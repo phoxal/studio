@@ -1906,6 +1906,9 @@ The standalone Examples checkout contains 30 schema 1 Projects, including separa
 The migrated sources preserve all 144 authored definition UIDs.
 Each Library Component, System or Behavior resolves through an alias on the exact Project pin.
 Studio resolves official Library Cargo dependencies from the same snapshot while preparing the managed application or capturing a release.
+Project releases carry upstream license files and Library asset provenance alongside the selected geometry.
+The UR5e workcell release used a passing Scenario at seed 7 and carried all seven link meshes, the upstream BSD license and mesh provenance.
+The extracted Project validated using its packaged Library snapshot and an empty shared Library cache.
 The Examples workflow uses the compatible Apple silicon Studio release and its bundled Library to validate all saved Projects.
 Run managed Scenarios on a suitable physical Mac to qualify execution as well.
 

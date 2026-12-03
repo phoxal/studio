@@ -28,17 +28,6 @@ use super::layout::{self, Layout};
 pub(super) const MAX_FILES: usize = 16_384;
 pub(super) const MAX_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PACKAGES: usize = 512;
-const NOTICE_FILES: &[&str] = &[
-    "LICENSE",
-    "LICENSE.md",
-    "LICENSE.txt",
-    "LICENSE-APACHE",
-    "LICENSE-MIT",
-    "COPYING",
-    "NOTICE",
-    "NOTICE.md",
-];
-
 #[derive(PartialEq, Eq)]
 pub(super) struct File {
     pub(super) bytes: Vec<u8>,
@@ -975,12 +964,24 @@ impl<'a> Inventory<'a> {
 
     fn read_notices(&mut self) -> Result<(), String> {
         for directory in std::mem::take(&mut self.notice_directories) {
-            for name in NOTICE_FILES {
-                let path = directory.join(name);
-                match path.symlink_metadata() {
-                    Ok(_) => self.add(&path, format::MAX_BYTES, None)?,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(format!("{}: {error}", path.display())),
+            let library_directory = self
+                .library
+                .is_some_and(|library| directory.starts_with(&library.source));
+            let entries = fs::read_dir(&directory)
+                .map_err(|error| format!("{}: {error}", directory.display()))?;
+            for entry in entries {
+                self.check_cancel()?;
+                let entry = entry.map_err(|error| format!("{}: {error}", directory.display()))?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                let stem = name.split(['.', '-']).next().unwrap_or(name);
+                let notice = matches!(stem, "LICENSE" | "COPYING" | "NOTICE");
+                let provenance =
+                    library_directory && matches!(name, "provenance.json" | "SHA256SUMS");
+                if notice || provenance {
+                    self.add(&entry.path(), format::MAX_BYTES, None)?;
                 }
             }
         }
@@ -1061,6 +1062,61 @@ pub(super) fn executable(path: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_released_library_asset_carries_its_upstream_license_and_provenance() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let owner = root.join("project");
+        let source = root.join("library");
+        let assets = source.join("components/arm/assets");
+        fs::create_dir(&owner).unwrap();
+        fs::create_dir_all(&assets).unwrap();
+        for path in [
+            source.join("LICENSE"),
+            source.join("NOTICE.md"),
+            assets.join("arm.glb"),
+            assets.join("LICENSE.upstream"),
+            assets.join("provenance.json"),
+            assets.join("SHA256SUMS"),
+            assets.join("unused.glb"),
+        ] {
+            fs::write(&path, path.file_name().unwrap().as_encoded_bytes()).unwrap();
+        }
+        let release = library::Release::new("v0.1.0", &"a".repeat(40)).unwrap();
+        let library = BundledLibrary {
+            directory: release
+                .directory(Path::new(library::BUNDLED_CACHE))
+                .join("source"),
+            release,
+            source,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut inventory = Inventory::new(&owner, Some(&library), &cancel);
+        inventory
+            .add(&assets.join("arm.glb"), MAX_BYTES, None)
+            .unwrap();
+        inventory.read_notices().unwrap();
+
+        for path in [
+            "LICENSE",
+            "NOTICE.md",
+            "components/arm/assets/LICENSE.upstream",
+            "components/arm/assets/provenance.json",
+            "components/arm/assets/SHA256SUMS",
+        ] {
+            let key = library.directory.join(path);
+            assert_eq!(
+                inventory.files[&key].bytes,
+                fs::read(library.source.join(path)).unwrap()
+            );
+        }
+        assert!(
+            !inventory
+                .files
+                .contains_key(&library.directory.join("components/arm/assets/unused.glb"))
+        );
+    }
 
     #[test]
     fn release_keeps_project_links_and_loose_participants_relative_after_extraction() {

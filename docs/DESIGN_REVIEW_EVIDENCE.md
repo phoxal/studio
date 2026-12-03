@@ -3380,7 +3380,7 @@ Dragging a polygon vertex changed the selected point and its measured edge lengt
 Dragging the rounded cutout’s through point changed X while Y remained 21 mm and linked to `arc_height`.
 Finish Sketch and Save retained the expression and the contour’s horizontal edge relationship in the valid source.
 The reopened Sketch kept the outer plate and other cutout visually quiet when the arc point was selected.
-The uncaptured follow-up edit was canceled, and Studio closed after review.
+The unsaved follow-up edit was canceled, and Studio closed after review.
 
 ![Full Studio window showing the selected rounded cutout, its through point and the locked Y coordinate](images/standalone-studio/sketch-cutout-point.jpg)
 
