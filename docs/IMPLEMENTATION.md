@@ -1904,6 +1904,9 @@ The tagged Studio workspace suite passed 1,044 tests on Apple silicon using the 
 The hosted `v1.0.0-alpha.1` build failed on Xcode 16.4 because the synthesized async socket API attempted to transfer a non-Sendable Virtualization connection.
 The early launcher check added for `v1.0.0-alpha.2` also found that Xcode 16.4 attempted to transfer the virtual machine when starting or stopping it.
 Studio `v1.0.0-alpha.3` uses the framework's completion handlers to keep the socket connection and VM lifecycle on the virtual machine's main queue.
+The macOS 15 GitHub runner compiled the updated launcher with warnings denied in both workflows.
+On macOS 26.6.2 on Apple silicon, the extracted local `v1.0.0-alpha.3` archive passed its ZIP checksum, app signature, VM tool receipt, offline Library lookup and exact STEP export checks.
+It validated all 30 public Examples Projects from the bundled Library and passed the Controlled Rover Scenario at seed 7 after setting up the managed environment in an empty Studio state directory.
 The standalone Cargo boundary audit also passed for Studio packages and the resolved SDK.
 The Library's hosted file-type and asset-checksum checks passed for the public tag.
 The [public Examples repository](https://github.com/phoxal/examples) contains 30 schema 1 Projects, including separate Projects for variants with different owned Systems.
