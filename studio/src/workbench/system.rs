@@ -469,21 +469,30 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
     }
     if !super::activity::test_active(editor) && crate::try_system::available(editor) {
         let label = "Open Simulation";
-        let connected = !parts_awaiting_connection(editor);
-        let help = if connected {
-            "Open a temporary simulation setup. Start it with Play, or save it as a Scenario."
+        let empty_system = editor.document().is_some_and(|doc| {
+            doc.kind() == Kind::System
+                && matches!(doc.definition(), Definition::Assembly(system)
+                    if system.solids.is_empty() && system.integration.children.is_empty())
+        });
+        let blocked = if empty_system {
+            Some(crate::try_system::EMPTY_SYSTEM_HELP)
+        } else if parts_awaiting_connection(editor) {
+            Some("Connect the loose parts before opening the simulation.")
         } else {
-            "Connect the loose parts before opening the simulation."
+            None
         };
+        let help = blocked.unwrap_or(
+            "Open a temporary simulation setup. Start it with Play, or save it as a Scenario.",
+        );
         let action = if icon_only {
-            widgets::button::toolbar_icon(ui, Icon::Scene, label, help, None, connected)
+            widgets::button::toolbar_icon(ui, Icon::Scene, label, help, None, blocked.is_none())
         } else {
             widgets::button::icon_action(
                 ui,
                 Icon::Scene,
                 label,
                 widgets::Action::Ordinary,
-                connected,
+                blocked.is_none(),
             )
             .on_hover_text(help)
             .on_disabled_hover_text(help)
@@ -1274,6 +1283,21 @@ pub fn canvas_context(response: &egui::Response, editor: &mut Editor) {
 }
 
 pub(super) fn composition_menu(ui: &mut egui::Ui, editor: &mut Editor) {
+    component_sources(ui, editor);
+    if widgets::submenu::command(
+        ui,
+        Icon::Hardware,
+        "Design a Component",
+        "",
+        editor.editable(),
+        "Design a new Component using this assembly as a reference.",
+    ) {
+        crate::assembly_ui::create_internal_component(editor);
+        ui.close();
+    }
+}
+
+fn component_sources(ui: &mut egui::Ui, editor: &mut Editor) {
     let project_help = if crate::assembly_ui::occurrence_has_changes(editor) {
         "Apply or cancel the changes in the occurrence editor first."
     } else {
@@ -1303,19 +1327,8 @@ pub(super) fn composition_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     }
     if widgets::submenu::command(
         ui,
-        Icon::Hardware,
-        "Design a Component",
-        "",
-        editor.editable(),
-        "Design a new Component using this assembly as a reference.",
-    ) {
-        crate::assembly_ui::create_internal_component(editor);
-        ui.close();
-    }
-    if widgets::submenu::command(
-        ui,
         Icon::Folder,
-        "Use existing Component…",
+        "Choose Component File…",
         "",
         editor.editable(),
         "Choose a Component and preview its placement in the viewport before adding it.",
@@ -2159,27 +2172,41 @@ pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                         widgets::Action::Primary,
                         false,
                     );
-                } else if widgets::button::icon_action(
-                    ui,
-                    Icon::Plus,
-                    "Design a Component",
-                    widgets::Action::Primary,
-                    true,
-                )
-                .clicked()
-                {
-                    crate::assembly_ui::create_internal_component(editor);
-                } else if widgets::button::icon_action(
-                    ui,
-                    Icon::Folder,
-                    "Add Existing Component…",
-                    widgets::Action::Ordinary,
-                    true,
-                )
-                .on_hover_text("Choose an existing Component to add to this assembly.")
-                .clicked()
-                {
-                    crate::assembly_ui::use_existing(editor);
+                } else {
+                    let create = widgets::button::icon_action(
+                        ui,
+                        Icon::Plus,
+                        "Design a Component",
+                        widgets::Action::Primary,
+                        true,
+                    );
+                    let existing = "Add Existing Component…";
+                    let help = "Choose an existing Component to add to this assembly.";
+                    if crate::assembly_ui::can_use_project_component(editor) {
+                        let sources = widgets::button::dropdown_action(
+                            ui,
+                            Icon::Folder,
+                            existing,
+                            widgets::Action::Ordinary,
+                            true,
+                        )
+                        .on_hover_text(help);
+                        widgets::submenu::popup(&sources, |ui| component_sources(ui, editor));
+                    } else if widgets::button::icon_action(
+                        ui,
+                        Icon::Folder,
+                        existing,
+                        widgets::Action::Ordinary,
+                        true,
+                    )
+                    .on_hover_text(help)
+                    .clicked()
+                    {
+                        crate::assembly_ui::use_existing(editor);
+                    }
+                    if create.clicked() {
+                        crate::assembly_ui::create_internal_component(editor);
+                    }
                 }
             });
         },

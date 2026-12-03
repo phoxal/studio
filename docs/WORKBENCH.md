@@ -349,7 +349,7 @@ Use the assembly's connection tools to attach the placed Component.
 **Add → Use Component from Project…** searches the saved Project for local Component definitions and exact installed Component pins.
 You can open the picker or start an attachment while inspecting a selected occurrence.
 If you have changed its properties, apply or cancel those edits first.
-**Use existing Component…** opens a Component file in the same placement review.
+**Choose Component File…** opens a Component file in the same placement review.
 An external file remains a read-only linked definition with its recorded UID.
 Choose a Component to preview its occurrence in the assembly and adjust its pose with the viewport transform tools or numeric fields.
 The placement panel shows the source definition and the editable name of this occurrence.
@@ -509,6 +509,7 @@ Save and recovery cover edits made across the Project's visited targets.
 An occurrence reached as a read-only link stays read-only even when the same definition can be edited independently through Project definitions.
 Empty Browser groups start collapsed and retain their add controls.
 A blank System or Component shows a small prompt directly on the viewport.
+In a saved Project, **Add Existing Component…** offers the Project's declared Components, the Library, and a Component file.
 
 ## Execution in the shell
 
@@ -850,6 +851,7 @@ Step, Reset and Fast are simulation operations.
 Hardware remains a development test of the current System, with verification and measured qualification evidence shown separately.
 
 Choose **Open Simulation** in Design to open a temporary setup of the current Component or System on **Default ground**.
+Add a Component to an empty System and connect any loose parts before opening its simulation.
 The preview opens in Test with **Play**, **Return to source** and **Save as Scenario** visible.
 Returning to source retains the preview so you can resume it from Design.
 From a System, open **Test → Simulation** and choose **Default ground**, a Project Scene, a saved Scene file or a Library Scene.

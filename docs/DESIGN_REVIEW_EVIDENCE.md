@@ -2639,6 +2639,27 @@ Studio saved the Scenario, returned to **Ready to play**, and closed after revie
 The CLI reopened the saved Scenario, completed 40 steps with no Host faults, and reported two authored Solids joined as one rigid solver body.
 The CLI help now shows the required `--definition` argument and how to repeat it for multiple targets.
 
+### Opening CLI-created Components in an empty System
+
+The bundled CLI created Bracket Workshop, registered Mounting bracket and Workbench base, and added an editable extrusion to each definition.
+The Project still had no occurrences when it opened in Design.
+The original UI offered **Open Simulation** and displayed a generic failure when pressed.
+Its empty-viewport action also opened a native file picker even though both Components were already in the Project.
+
+**Open Simulation** now explains the prerequisite while the System is empty.
+**Add Existing Component…** offers the current Project, the Library, and a file directly from the viewport.
+At 1024 × 672, the disabled action remained visible and all three choices fit below the prompt with keyboard focus on the Project choice.
+
+![Compact full Studio window showing the empty assembly and its three Component sources](images/design-review-2026-12-03-empty-assembly/compact-sources.jpg)
+
+At 1440 × 932, the Project picker showed both authored names and paths and enabled **Review placement** after choosing the bracket.
+Placing it enabled **Open Simulation**.
+Undo restored the empty System, and its saved checksum still matched the original.
+Redo and Save retained the occurrence, and **Play** ran the bracket as a passive simulation.
+The run stopped, Studio closed, and the bundled CLI validated the saved Project.
+
+![Full Studio window showing the Project Component picker with both CLI-created definitions](images/design-review-2026-12-03-empty-assembly/project-picker.jpg)
+
 ### Powered simulation from a fresh Project
 
 The bundled CLI created and validated a Project from Phoxal Robot V1 in Library `v0.1.0`.

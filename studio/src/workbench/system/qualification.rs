@@ -632,6 +632,14 @@ fn fresh_system_offers_child_component_creation_without_local_solid_controls() {
     assert!(!nodes.contains_key("Resources"));
     assert!(!nodes.contains_key("Add Solid"));
     assert!(!nodes.contains_key("Add to Solids"));
+    assert!(nodes["Open Simulation"].is_disabled());
+    assert_eq!(
+        nodes["Open Simulation"].description(),
+        Some(crate::try_system::EMPTY_SYSTEM_HELP)
+    );
+    click(&ctx, &mut editor, "Open Simulation");
+    assert!(!crate::try_system::active(&editor));
+    assert!(editor.error.is_none());
     assert_eq!(editor.document().unwrap().digest(), original);
     click(&ctx, &mut editor, "Design a Component");
     let draft = editor.design_draft.as_ref().unwrap();
@@ -643,6 +651,34 @@ fn fresh_system_offers_child_component_creation_without_local_solid_controls() {
     let nodes = draw(&ctx, &mut editor);
     assert!(nodes.contains_key("Finish Component"));
     assert!(!nodes.contains_key("New Component name"));
+}
+
+#[test]
+fn empty_project_offers_saved_components_from_the_viewport() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap();
+    let system = project.join("system.xml");
+    std::fs::write(
+        &system,
+        r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Workshop"/>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("part.xml"),
+        r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Mounting bracket"/>"#,
+    )
+    .unwrap();
+    std::fs::write(project.join("project.xml"), r#"<project schema="1" uid="uid://borkpyxqfjc3jlsgajq6vn3744" name="Workshop" entry="system.xml"><definition path="system.xml"/><definition path="part.xml"/></project>"#).unwrap();
+    let mut editor = Editor::testing(crate::documents::DocumentSession::open(&system).unwrap());
+    let ctx = context();
+    let original = editor.document().unwrap().digest();
+    click(&ctx, &mut editor, "Add Existing Component…");
+    let nodes = draw(&ctx, &mut editor);
+    assert!(nodes.contains_key("Use Component from Library…"));
+    assert!(nodes.contains_key("Choose Component File…"));
+    click(&ctx, &mut editor, "Use Component from Project…");
+    assert!(crate::assembly_ui::choosing_project_component(&editor));
+    assert_eq!(editor.document().unwrap().digest(), original);
 }
 
 #[test]

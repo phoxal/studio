@@ -8,6 +8,8 @@ use phoxal::model::identity::{DefinitionUid, InstanceId, ObjectId};
 use std::path::{Path, PathBuf};
 
 pub(crate) const PREVIEW_LABEL: &str = "Simulation preview";
+pub(crate) const EMPTY_SYSTEM_HELP: &str =
+    "Create or add a Component before opening this System’s simulation.";
 
 pub(crate) struct Temporary {
     pub directory: tempfile::TempDir,
@@ -197,7 +199,7 @@ pub(crate) fn begin_in(
                 .any(|consumer| plan.has_simulation_power(consumer))
         {
             return Err(if document.kind() == Kind::System {
-                "Create or add a Component before opening this System’s simulation."
+                EMPTY_SYSTEM_HELP
             } else {
                 "Add geometry or a Driver before opening this Component’s simulation."
             }
@@ -408,7 +410,7 @@ pub(crate) fn return_to_source(editor: &mut Editor) {
 /// Narrow repair affordances for the ordinary first-part journey, using existing edits.
 pub(crate) fn correction(ui: &mut bevy_egui::egui::Ui, editor: &mut Editor, message: &str) {
     use crate::ui::{icons::Icon, widgets};
-    if !message.starts_with("Create or add a Component")
+    if message != EMPTY_SYSTEM_HELP
         && !message.starts_with("Add geometry or a Driver")
         && !message.starts_with("Correct this System")
         && !message.starts_with("Correct this Component")

@@ -248,12 +248,9 @@ fn structure_add_accessible_names_identify_the_owner_group_and_preserve_menu_act
     for (kind, groups) in [
         (
             Kind::Component,
-            vec![("Solids", "Box"), ("Components", "Use existing Component…")],
+            vec![("Solids", "Box"), ("Components", "Choose Component File…")],
         ),
-        (
-            Kind::System,
-            vec![("Components", "Use existing Component…")],
-        ),
+        (Kind::System, vec![("Components", "Choose Component File…")]),
         (
             Kind::Scene,
             vec![
