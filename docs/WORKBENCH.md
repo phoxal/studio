@@ -1453,6 +1453,16 @@ The Attachment stores their names and a relative Mount offset while preserving t
 The attachment uses the final staged placements, keeps both bodies in place, and rejects endpoints that are already connected.
 The optional `collide` field keeps contact between attached bodies and defaults to `false`.
 Attachments in the group are staged in order within each definition, and the command prepares and acknowledges the endpoint geometry before applying the group.
+
+Use `align_and_attach_mounts` to match two direct-child Mount frames and attach their bodies in the same edit.
+The parent stays fixed and the attached Component moves with any bodies already connected to it.
+Optional `flip` reverses the facing direction about the parent Mount's X axis, then `twist_deg` rotates about its Z axis.
+The frames are matched without additional rotation when both options are omitted.
+
+```json
+{"op":"align_and_attach_mounts","id":"hub_to_shaft","parent":"motor.mount:shaft-seat","attached":"hub.mount:bore"}
+```
+
 Use `cad attachment-fit` on saved System source to check the gaps and interference at its rigid connections.
 Each pair includes `parent_offset` and `attached_offset` in the corresponding Solid or Mount frame.
 To adjust one of them, use `set_attachment_offsets` with the local attachment ID in the owning definition and the new offset using the same JSON fields.

@@ -308,11 +308,26 @@ struct Attach {
     preview: Vec<Edit>,
     collide: bool,
     error: Option<String>,
-    overlap: Option<Job<Vec<String>>>,
-    review: Option<Vec<String>>,
+    overlap: Option<Job<AttachmentReview>>,
+    review: Option<AttachmentReview>,
     repick: Option<SurfaceRepick>,
     mount_alignment: Option<MountAlignment>,
 }
+#[derive(Default)]
+struct AttachmentReview {
+    cad: Option<Result<crate::assets::clearance::Outcome, String>>,
+    warnings: Vec<String>,
+}
+
+impl AttachmentReview {
+    fn unavailable(error: String) -> Self {
+        Self {
+            warnings: vec![format!("Overlap review unavailable: {error}")],
+            ..Self::default()
+        }
+    }
+}
+
 struct SurfaceRepick {
     bodies: [assembly::Address; 2],
     fixed: Option<crate::viewport::SurfaceHit>,
@@ -764,39 +779,72 @@ fn adjust_attachment(editor: &Editor, attach: &mut Attach) -> Result<(), String>
         return Err("Source or geometry changed; cancel and review the attachment again".into());
     }
     let graph = editor.graph.as_ref().ok_or("Unresolved mechanism")?;
-    let fixed = graph.endpoint(&editor.occurrence, &attach.a)?;
-    let moving = graph.endpoint(&editor.occurrence, &attach.b)?;
-    let axis = DVec3::from_array(attach.adjustment_axis)
-        .try_normalize()
-        .ok_or("Invalid picked surface normal")?;
-    let tangent = DQuat::from_rotation_arc(DVec3::Z, axis) * DVec3::X;
-    let rotation = DQuat::from_axis_angle(axis, attach.twist)
-        * if attach.flip {
-            DQuat::from_axis_angle(tangent, std::f64::consts::PI)
-        } else {
-            DQuat::IDENTITY
-        };
-    let frame = mechanics::compose(
+    let frame = oriented_attachment_frame(
         attach.base_frame_a,
-        Pose {
-            rotation: rotation.to_array(),
-            ..Default::default()
-        },
-    );
-    let desired = mechanics::compose(
-        mechanics::compose(graph.world(&fixed)?, frame),
-        mechanics::source(mechanics::rigid(attach.frame_b).inverse()),
-    );
-    let delta = mechanics::compose(
-        desired,
-        mechanics::source(mechanics::rigid(graph.world(&moving)?).inverse()),
-    );
-    let edits = move_group(editor, &moving.body, &fixed.body, delta)?;
+        attach.adjustment_axis,
+        attach.flip,
+        attach.twist,
+    )?;
+    let document = editor.document().ok_or("The authoring source closed")?;
+    let edits = align_attachment_frames(
+        graph,
+        document.definition(),
+        &editor.occurrence,
+        [&attach.a, &attach.b],
+        [frame, attach.frame_b],
+    )?;
     attach.frame_a = frame;
     attach.preview = edits;
     attach.review = None;
     attach.overlap = None;
     Ok(())
+}
+
+pub(crate) fn oriented_attachment_frame(
+    base: Pose,
+    axis: [f64; 3],
+    flip: bool,
+    twist_rad: f64,
+) -> Result<Pose, String> {
+    let axis = DVec3::from_array(axis)
+        .try_normalize()
+        .ok_or("Invalid picked surface normal")?;
+    let tangent = DQuat::from_rotation_arc(DVec3::Z, axis) * DVec3::X;
+    let rotation = DQuat::from_axis_angle(axis, twist_rad)
+        * if flip {
+            DQuat::from_axis_angle(tangent, std::f64::consts::PI)
+        } else {
+            DQuat::IDENTITY
+        };
+    Ok(mechanics::compose(
+        base,
+        Pose {
+            rotation: rotation.to_array(),
+            ..Default::default()
+        },
+    ))
+}
+
+/// Move the complete disconnected group until the reviewed attachment frames coincide.
+pub(crate) fn align_attachment_frames(
+    graph: &Graph,
+    definition: &Definition,
+    scope: &[InstanceId],
+    [parent, attached]: [&Endpoint; 2],
+    [frame_a, frame_b]: [Pose; 2],
+) -> Result<Vec<Edit>, String> {
+    let fixed = graph.endpoint(scope, parent)?;
+    let moving = graph.endpoint(scope, attached)?;
+    let group = attachment_group(graph, scope, &moving.body, &fixed.body)?;
+    let desired = mechanics::compose(
+        mechanics::compose(graph.world(&fixed)?, frame_a),
+        mechanics::source(mechanics::rigid(frame_b).inverse()),
+    );
+    let delta = mechanics::compose(
+        desired,
+        mechanics::source(mechanics::rigid(graph.world(&moving)?).inverse()),
+    );
+    crate::mechanism_edit::group_edits(graph, definition, scope, &group, delta)
 }
 fn attachment_source_current(editor: &Editor, attach: &Attach) -> Result<bool, String> {
     Ok(editor.active.as_ref() == Some(&attach.source)
@@ -806,9 +854,10 @@ fn attachment_source_current(editor: &Editor, attach: &Attach) -> Result<bool, S
             .is_none_or(|alignment| alignment.scope == editor.occurrence)
         && editor.authoring_digest()? == attach.revision)
 }
-fn overlap_job(editor: &Editor, attach: &Attach) -> Result<Job<Vec<String>>, String> {
+fn overlap_job(editor: &Editor, attach: &Attach) -> Result<Job<AttachmentReview>, String> {
     let graph = editor.graph.as_ref().ok_or("No resolved mechanism")?;
     let body = graph.endpoint(&editor.occurrence, &attach.b)?.body;
+    let parent = graph.endpoint(&editor.occurrence, &attach.a)?.body;
     let nodes = graph
         .bodies
         .keys()
@@ -821,14 +870,34 @@ fn overlap_job(editor: &Editor, attach: &Attach) -> Result<Job<Vec<String>>, Str
         .find(|g| g.contains(&body))
         .ok_or("Moving group is missing")?;
     let candidate = crate::mechanism_edit::preview_graph(editor, &attach.preview)?;
-    let bodies = candidate
-        .bodies
-        .into_values()
-        .filter(|b| b.address.scope.starts_with(&editor.occurrence))
-        .collect::<Vec<_>>();
+    let scope = editor.occurrence.clone();
     let assets = editor.assets.ready.clone();
     Ok(Job::spawn(move |cancel| {
-        review_overlap(bodies, assets, moving, &candidate.names, &cancel)
+        let pair = [&candidate.bodies[&parent], &candidate.bodies[&body]];
+        let prepared = pair.map(|body| {
+            crate::assets::key(&body.source, &body.solid.geometry)
+                .and_then(|key| assets.get(&key))
+                .map(AsRef::as_ref)
+                .filter(|asset| asset.source_format() == crate::model::GeometryFormat::Step)
+        });
+        let cad = if prepared.iter().all(Option::is_some) {
+            Some(crate::assets::clearance::measure(
+                pair,
+                prepared,
+                Pose::default(),
+                std::time::Duration::from_secs(3),
+                &cancel,
+            ))
+        } else {
+            None
+        };
+        let bodies = candidate
+            .bodies
+            .into_values()
+            .filter(|body| body.address.scope.starts_with(&scope))
+            .collect();
+        let warnings = review_overlap(bodies, assets, moving, &candidate.names, &cancel)?;
+        Ok(AttachmentReview { cad, warnings })
     }))
 }
 fn review_overlap(
@@ -1178,13 +1247,12 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         if attach.overlap.is_none() && attach.review.is_none() {
             match overlap_job(editor, &attach) {
                 Ok(job) => attach.overlap = Some(job),
-                Err(e) => attach.review = Some(vec![format!("Overlap review unavailable: {e}")]),
+                Err(e) => attach.review = Some(AttachmentReview::unavailable(e)),
             }
         }
         if let Some(result) = attach.overlap.as_mut().and_then(Job::poll) {
             attach.overlap = None;
-            attach.review =
-                Some(result.unwrap_or_else(|e| vec![format!("Overlap review unavailable: {e}")]));
+            attach.review = Some(result.unwrap_or_else(AttachmentReview::unavailable));
         }
         let mut cancel = false;
         let mut commit = false;
@@ -1223,12 +1291,27 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         }
                     });
                     if let Some(review) = &attach.review {
-                        if review.is_empty() {
+                        if let Some(cad) = &review.cad {
+                            use crate::assets::clearance::Outcome;
+                            use crate::ui::quantity;
+                            match cad {
+                                Ok(Outcome::Separated { minimum_m, .. }) => {
+                                    ui.label(format!("CAD gap {} mm", quantity::compact(*minimum_m * 1000., 3)));
+                                }
+                                Ok(Outcome::Contact { .. }) => { ui.label("CAD surfaces in contact"); }
+                                Ok(Outcome::Interference { overlap_mm3, .. }) => {
+                                    ui.colored_label(theme::WARNING.color(), format!("CAD overlap {} mm³", quantity::compact(*overlap_mm3, 3)));
+                                }
+                                Err(reason) => { ui.weak("CAD fit unavailable").on_hover_text(reason); }
+                            }
+                        }
+                        if review.warnings.is_empty() {
                             ui.weak("No significant collision-shape overlap.");
                         } else {
-                            ui.colored_label(theme::WARNING.color(), "Review collision-shape overlap.");
+                            ui.colored_label(theme::WARNING.color(), "Review collision-shape overlap.")
+                                .on_hover_text("Simulation collision shapes can overlap even when there is clearance in the CAD geometry.");
                             widgets::dialog::disclosure(ui, "Overlap details", egui::Id::new("attachment-overlap-details"), true, |ui| {
-                                for warning in review {
+                                for warning in &review.warnings {
                                     ui.colored_label(theme::WARNING.color(), warning);
                                 }
                             });
@@ -1236,7 +1319,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                     } else {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.weak("Checking collision-shape overlap…");
+                        ui.weak("Checking attachment fit…");
                         });
                     }
                     if !keeps_positions {
@@ -2466,7 +2549,7 @@ mod qualification {
                     source: editor.active.clone().unwrap(), revision: editor.authoring_digest().unwrap(),
                     a: Endpoint::Body { path: vec![InstanceId::new("left").unwrap()], solid: ObjectId::new("body").unwrap() }, b: Endpoint::Body { path: vec![InstanceId::new("right").unwrap()], solid: ObjectId::new("body").unwrap() },
                     frame_a: Pose::default(), frame_b: Pose::default(), base_frame_a:Pose::default(), adjustment_axis:[0.,0.,1.], flip:false, twist:0., fields:Default::default(), preview: vec![], collide: false, error: None,
-                    overlap: None, review: Some((0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect()), repick: None, mount_alignment: None,
+                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect(), ..AttachmentReview::default() }), repick: None, mount_alignment: None,
                 });
             } else {
                 named_connection(&mut editor);

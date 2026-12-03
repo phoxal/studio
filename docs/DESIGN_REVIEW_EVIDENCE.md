@@ -330,6 +330,24 @@ An explicit offset below the motor returned an error with no PNG, and the origin
 
 ![Saved CLI cutaway with amber section surfaces](images/design-review-2026-12-03-cli-section/cli-section.png)
 
+### Matching Mounts from the CLI
+
+A disposable motor Project used a 2.36 mm bored hub and a 2.30 mm shaft.
+The original current-pose attachment recorded the gap between the loose parts without moving them.
+`align_and_attach_mounts` brought the named hub Mount to the named shaft Mount and saved a rigid attachment to the shaft Solid.
+The saved CLI, live CLI, and native Mount review agreed on the occurrence pose, frames and geometry acknowledgements.
+The same grouped request could also create the hub's CAD and both Mounts before aligning it.
+Dry-run preserved the saved sources, and one live Undo restored the loose hub.
+
+Exact CAD inspection found a 0.030 mm gap and zero interference at the attachment.
+The collision shapes used for simulation overlapped because the hub's convex collider filled the bore.
+The native preview now presents the exact CAD result alongside the collision-shape warning, with both visible at the minimum window size.
+The saved assembly completed 40 passive steps with eleven authored Solids, two solver bodies and the original shaft Joint.
+
+![Compact Mount Review with the aligned hub, exact CAD gap, and collision-shape warning](images/design-review-2026-12-03-cli-mounts/review-compact.jpg)
+
+![CLI section through the assembled motor shaft and blue hub](images/design-review-2026-12-03-cli-mounts/mounted-section.png)
+
 ### Dark-mode Section Analysis on Robot V1
 
 The compact native review used a disposable copy of Phoxal Robot V1 with 19 resolved occurrences and 20 rendered bodies, including imported wheels, boards and housings.

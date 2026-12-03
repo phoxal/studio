@@ -1367,6 +1367,8 @@ Connected rebuilds run in the background and one Undo action reverts a successfu
 The grouped input can create an editable extrusion in an owned integrated Component and place that Component repeatedly in the same batch.
 A disposable Project exported a two-bore bracket at its analytic volume and reported two placements of the same Component in inspection and the BOM.
 Grouped rigid attachments use Studio's current-pose frame calculation and record the prepared endpoint geometry.
+Grouped `align_and_attach_mounts` uses Studio's Mount frame matching to place and attach a moving group in one transaction.
+The motor and bored hub rehearsal matched the native result and preserved the shaft Joint in simulation. [Mount alignment evidence](DESIGN_REVIEW_EVIDENCE.md#matching-mounts-from-the-cli)
 A CLI workflow starting from an empty folder created an all-CAD chassis, editable bracket and motor housing, placed five occurrences, and saved four rigid connections in one batch.
 Exact inspection reported contact on all four connections and confirmed the two 6 mm bores.
 The workflow exported the bracket as STEP and 3MF, rendered the assembly, and counted two occurrences in the BOM.

@@ -103,6 +103,7 @@ enum AssemblyChange {
     SetJointTravel(travel::SetTravel),
     SetJointActuation(assembly::joint::SetActuation),
     AttachRigidAtCurrentPose(rigid::RigidAttachment),
+    AlignAndAttachMounts(rigid::AlignMounts),
     /// Edit offsets of an existing attachment, moving the attached group and keeping the parent fixed.
     SetAttachmentOffsets(rigid::Offsets),
 }
@@ -214,6 +215,11 @@ impl GroupChange {
             }
             Self::Assembly(AssemblyChange::AttachRigidAtCurrentPose(attachment)) => {
                 return Ok(ConvertedEdits::Attachment(rigid::Change::Attach(
+                    attachment,
+                )));
+            }
+            Self::Assembly(AssemblyChange::AlignAndAttachMounts(attachment)) => {
+                return Ok(ConvertedEdits::Attachment(rigid::Change::AlignMounts(
                     attachment,
                 )));
             }
