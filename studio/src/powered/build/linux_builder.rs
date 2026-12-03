@@ -22,7 +22,7 @@ use super::{
 };
 use crate::runtime::{
     elf::MAX_APPLICATION_BYTES,
-    native::linux_vm::{ApplicationTarget, Environment},
+    native::linux_vm::{ApplicationTarget, Environment, apt},
 };
 
 const GUEST_TARGET: &str = "/run/phoxal-build/target";
@@ -34,6 +34,7 @@ pub(super) struct Builder {
     pub cargo_target: &'static str,
     pub target: ApplicationTarget,
     pub sysroot: Option<PathBuf>,
+    pub sysroot_apt: Option<String>,
 }
 
 pub(super) struct Build {
@@ -252,6 +253,10 @@ impl Builder {
         .map_err(|error| error.to_string())?;
         fs::write(input.join("target"), format!("{}\n", self.cargo_target))
             .map_err(|error| format!("Cannot stage the Linux Cargo target: {error}"))?;
+        if let Some(requirements) = &self.sysroot_apt {
+            fs::write(input.join(apt::SYSROOT_REQUEST_FILE), requirements)
+                .map_err(|error| format!("Cannot stage the sysroot APT requirements: {error}"))?;
+        }
         let dependencies = self.acquire_dependencies(package, &lock, cache, cancel)?;
 
         let target_cache = base.join("cargo-disk");

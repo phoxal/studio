@@ -591,7 +591,19 @@ fn show_failure(ui: &mut egui::Ui, failure: &Failure) {
         );
         return;
     };
-    let detail = if failure.message == compiler.output {
+    let output = compiler
+        .output
+        .trim_start_matches("Run build failed:\n")
+        .trim();
+    let show_in_notice = failure.message == compiler.output
+        && compiler.diagnostics.is_empty()
+        && !compiler.truncated
+        && !output.is_empty()
+        && output.len() <= 320
+        && !output.contains('\n');
+    let detail = if show_in_notice {
+        output
+    } else if failure.message == compiler.output {
         "Review the compiler diagnostics and build again."
     } else {
         &failure.message
@@ -642,8 +654,12 @@ fn show_failure(ui: &mut egui::Ui, failure: &Failure) {
     }
     widgets::diagnostics::disclosure(
         ui,
-        "Compiler output",
-        compiler.output.trim_start_matches("Run build failed:\n"),
+        if show_in_notice {
+            "Build details"
+        } else {
+            "Compiler output"
+        },
+        output,
     );
 }
 

@@ -2017,6 +2017,7 @@ The software check rejected a missing Solid and a receiving field declared as `f
 Keep native dependency declarations in Rust package metadata.
 Use compact, integrity-verified VM images downloaded on demand and private temporary build and execution state.
 The current Pi setup acquires its official pinned inputs on demand and provisions ARM64 build tools separately from its read-only ARM32 sysroot.
+Declared ARM32 build and simulation runtime packages are checked before Cargo against the installed package database in that image. [Installed ARM32 package checks](DESIGN_REVIEW_EVIDENCE.md#checking-installed-arm32-packages)
 General target sysroot package provisioning remains open.
 A portable release can capture exact Library and SDK sources, linked Projects and standalone participants alongside the saved Project.
 Reference-only sources retain exact restoration paths and checksums, and release admission excludes artifacts that depend on those omitted sources.

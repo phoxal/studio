@@ -23,6 +23,19 @@ impl Packages {
         }
         Ok(self.builder)
     }
+
+    pub(super) fn for_simulation_sysroot(mut self) -> Result<Self, String> {
+        // The Pi build and simulation runtime use the same mounted target disk.
+        for requirement in std::mem::take(&mut self.runtime).into_values() {
+            merge(
+                &mut self.target_build,
+                "Selected Cargo packages",
+                "sysroot",
+                requirement,
+            )?;
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -36,6 +36,11 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Check the managed builder's package admission
+        run: |
+          rustc --edition 2024 --test -D warnings crates/runtime/platform/linux-vm/build_guest.rs \
+            -o "$RUNNER_TEMP/phoxal-build-guest-tests"
+          "$RUNNER_TEMP/phoxal-build-guest-tests"
       - name: Read the Library release pin
         run: cat .github/library-release.env >> "$GITHUB_ENV"
       - name: Check out pinned Library and Examples fixtures

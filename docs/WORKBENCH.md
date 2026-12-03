@@ -1188,7 +1188,9 @@ Studio prepares the Raspberry Pi cross-tools and sysroot when a Pi build first n
 Declare tools run by `build.rs`, such as `gperf`, in the compiling package's `[package.metadata.phoxal.requirements.apt]` table as `builder = ["gperf"]`.
 Studio automatically places requirements of build dependencies and procedural macros in the builder as well.
 The Pi profile provisions those requirements as ARM64 packages and uses the pinned Raspberry Pi OS sysroot for ARM32 linking and simulation.
-If the Project declares extra ARM32 target build or simulation runtime packages, Studio reports the exact selectors that need additional sysroot support.
+On Raspberry Pi, declare target libraries as `build` or `runtime` requirements in the Rust package that uses them.
+Studio checks them against the installed packages in the pinned Raspberry Pi OS sysroot before Cargo runs.
+Diagnostics show the missing package or the installed version when it differs from an exact requested version.
 Use `--step-ns` to match the intended Scene's logical step, with a default of 2 ms.
 Virtual Linux and Jetson Orin simulation builds finish after compilation and metadata admission.
 The receipt identifies the captured System, Host, target, file sizes, and checksums.

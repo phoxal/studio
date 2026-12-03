@@ -1,10 +1,10 @@
 //! Root-side installer for a trusted image booted with Studio provisioning media.
 
-mod apt;
+pub mod apt;
 
 use std::{
     fs::{self, File},
-    io::{self, BufRead as _, BufReader, Read as _, Write as _},
+    io::{self, Write as _},
     path::Path,
     process::{Command, Output},
 };
@@ -49,7 +49,7 @@ fn provision(pi_toolchain: bool) -> io::Result<Vec<u8>> {
         return Ok(Vec::new());
     }
 
-    let packages = read_request()?;
+    let packages = apt::read_request(File::open(APT_DEVICE)?)?;
     let status = Command::new("/lib/systemd/systemd-networkd-wait-online")
         .args(["--ipv4", "--any", "--timeout=30"])
         .status()?;
@@ -214,30 +214,6 @@ fn flush_disk() -> io::Result<()> {
         return Err(io::Error::other("could not flush the provisioned disk"));
     }
     Ok(())
-}
-
-fn read_request() -> io::Result<Vec<apt::Requirement>> {
-    let mut input = BufReader::new(File::open(APT_DEVICE)?.take(apt::REQUEST_LIMIT as u64));
-    let mut line = String::new();
-    input.read_line(&mut line)?;
-    if line.strip_suffix('\n') != Some(apt::REQUEST_HEADER) {
-        return Err(io::Error::other("invalid APT provisioning request"));
-    }
-    let mut packages = Vec::new();
-    loop {
-        line.clear();
-        input.read_line(&mut line)?;
-        let selector = line
-            .strip_suffix('\n')
-            .ok_or_else(|| io::Error::other("truncated APT provisioning request"))?;
-        if selector.is_empty() && !packages.is_empty() {
-            return Ok(packages);
-        }
-        if packages.len() == apt::MAX_PACKAGES {
-            return Err(io::Error::other("too many APT requirements"));
-        }
-        packages.push(selector.parse().map_err(io::Error::other)?);
-    }
 }
 
 fn check(operation: &str, output: Output) -> io::Result<Vec<u8>> {

@@ -376,13 +376,7 @@ impl Backend {
                 prepare_aarch64(self.profile, metadata, cache, runtime, builder, cancel)
             }
             Images::RaspberryPi(mut prepared) => {
-                let packages = selected_packages(metadata)?;
-                if !packages.runtime.is_empty() {
-                    return Err(pi_target_requirements_error(
-                        "simulation runtime",
-                        &packages.runtime,
-                    ));
-                }
+                let packages = selected_packages(metadata)?.for_simulation_sysroot()?;
                 prepared.builder = prepare_pi_builder(prepared.builder, packages, cache, cancel)?;
                 Ok(prepared)
             }
@@ -447,6 +441,7 @@ pub(super) fn raspberry_pi_builder() -> Result<Builder, String> {
         cargo_target: PI_TARGET,
         target: ApplicationTarget::ArmHardFloat,
         sysroot: Some(sysroot),
+        sysroot_apt: None,
     })
 }
 
@@ -481,6 +476,7 @@ fn aarch64_builder(
         cargo_target,
         target: ApplicationTarget::Aarch64,
         sysroot: None,
+        sysroot_apt: None,
     })
 }
 
@@ -490,7 +486,18 @@ pub(super) fn prepare_pi_builder(
     cache: &Path,
     cancel: &AtomicBool,
 ) -> Result<Builder, String> {
-    let requirements = pi_builder_requirements(packages)?;
+    if !packages.target_build.is_empty() {
+        let requirements = packages.target_build.into_values().collect::<Vec<_>>();
+        let wire = apt::encode_request(&requirements).map_err(|error| error.to_string())?;
+        builder.revision = Sha256::new()
+            .chain_update(b"phoxal-pi-sysroot-requirements-v1\0")
+            .chain_update(builder.revision)
+            .chain_update(&wire)
+            .finalize()
+            .into();
+        builder.sysroot_apt = Some(wire);
+    }
+    let requirements = pi_builder_requirements(packages.builder)?;
     if requirements.is_empty() {
         return Ok(builder);
     }
@@ -512,40 +519,22 @@ pub(super) fn prepare_pi_builder(
     Ok(builder)
 }
 
-fn pi_builder_requirements(mut packages: Packages) -> Result<Vec<apt::Requirement>, String> {
-    if !packages.target_build.is_empty() {
-        return Err(pi_target_requirements_error(
-            "target build",
-            &packages.target_build,
-        ));
-    }
-    if !packages.builder.is_empty() {
+fn pi_builder_requirements(
+    mut builder: BTreeMap<String, apt::Requirement>,
+) -> Result<Vec<apt::Requirement>, String> {
+    if !builder.is_empty() {
         // APT must preserve the cross compiler and all pinned support packages,
         // including when a requested host tool depends on one of them.
         for requirement in linux_setup::pi_builder::toolchain_packages()? {
             apt_requirements::merge(
-                &mut packages.builder,
+                &mut builder,
                 "Pinned Raspberry Pi toolchain",
                 "builder",
                 requirement,
             )?;
         }
     }
-    Ok(packages.builder.into_values().collect())
-}
-
-fn pi_target_requirements_error(
-    role: &str,
-    requirements: &BTreeMap<String, apt::Requirement>,
-) -> String {
-    let selectors = requirements
-        .values()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "Raspberry Pi {role} APT requirements ({selectors}) need an ARM32 sysroot that Studio cannot prepare yet. Use the pinned sysroot's supplied libraries. Declare ARM64 build tools under requirements.apt.builder."
-    )
+    Ok(builder.into_values().collect())
 }
 
 fn prepare_aarch64(
@@ -1000,13 +989,15 @@ mod tests {
     }
 
     #[test]
-    fn pi_builder_keeps_toolchain_pins_and_rejects_arm32_build_selectors() {
+    fn pi_builder_keeps_toolchain_pins_separate_from_arm32_selectors() {
         let cargo = |apt| metadata(package("driver", apt), package("dependency", json!({})));
-        let empty = pi_builder_requirements(selected_packages(&cargo(json!({}))).unwrap()).unwrap();
+        let empty =
+            pi_builder_requirements(selected_packages(&cargo(json!({}))).unwrap().builder).unwrap();
         assert!(empty.is_empty());
 
         let metadata = cargo(json!({"builder": ["gperf", "gcc-arm-linux-gnueabihf"]}));
-        let selected = pi_builder_requirements(selected_packages(&metadata).unwrap()).unwrap();
+        let selected =
+            pi_builder_requirements(selected_packages(&metadata).unwrap().builder).unwrap();
         let text = selected.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert!(text.contains(&"gperf".into()));
         assert!(text.contains(&"gcc-arm-linux-gnueabihf=4:13.2.0-7ubuntu1".into()));
@@ -1016,17 +1007,36 @@ mod tests {
         );
 
         let conflicting = cargo(json!({"builder": ["gcc-arm-linux-gnueabihf=1"]}));
-        let error = pi_builder_requirements(selected_packages(&conflicting).unwrap()).unwrap_err();
+        let error =
+            pi_builder_requirements(selected_packages(&conflicting).unwrap().builder).unwrap_err();
         assert!(
             error.contains("Pinned Raspberry Pi toolchain") && error.contains("conflicting"),
             "{error}"
         );
 
-        let target = cargo(json!({"build": ["libusb-1.0-0-dev"], "builder": ["gperf"]}));
-        let error = pi_builder_requirements(selected_packages(&target).unwrap()).unwrap_err();
+        let target = cargo(
+            json!({"build": ["libc6-dev"], "runtime": ["libusb-1.0-0=1"], "builder": ["gperf"]}),
+        );
+        let packages = selected_packages(&target)
+            .unwrap()
+            .for_simulation_sysroot()
+            .unwrap();
+        assert_eq!(
+            packages
+                .target_build
+                .values()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["libc6-dev", "libusb-1.0-0=1"]
+        );
+        assert_eq!(packages.builder.keys().collect::<Vec<_>>(), ["gperf"]);
+
+        let conflicting = cargo(json!({"build": ["libc6=1"], "runtime": ["libc6=2"]}));
         assert!(
-            error.contains("ARM32") && error.contains("libusb-1.0-0-dev"),
-            "{error}"
+            selected_packages(&conflicting)
+                .unwrap()
+                .for_simulation_sysroot()
+                .is_err()
         );
     }
 

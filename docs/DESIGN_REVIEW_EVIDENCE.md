@@ -2664,6 +2664,18 @@ The full Develop window kept the Controller-to-Driver link in view and the targe
 The dialog kept the authored System Host, Raspberry Pi OS profile, ARMv7 Rust target, step size and executable size visible above **Close**.
 The review instance of Studio was closed.
 
+#### Checking installed ARM32 packages
+
+The saved Light Panel declared `libc6-dev` for its ARM32 build and `libusb-1.0-0` for simulation, with `gperf` still declared by an ARM64 build dependency.
+The packaged CLI admitted the existing packages, exported an ARMv7 ELF that links `libusb-1.0.so.0`, and ran a Controller that reads the library version on startup.
+The managed Pi simulation finished 20 steps with zero Host faults.
+An incompatible copy requested `libusb-1.0-0=1` and a missing build package.
+The CLI reported the installed version `2:1.0.28-1` and the missing package in the same diagnostic, before the fixture's Cargo build script ran.
+It produced no application at the requested destination.
+In Studio, the full Develop window showed the failed Raspberry Pi target, but the first Build Output dialog hid both package details under **Compiler output**.
+The repeated review showed the package names and installed version in the main notice, with the copyable diagnostic under **Build details** and both actions visible below it.
+Studio was closed after review.
+
 ### Paused Run recovery
 
 The compact native review paused the Button-controlled indicator Scene and restarted it after adding a deliberate compiler error to the Indicator Behavior in a disposable copy.

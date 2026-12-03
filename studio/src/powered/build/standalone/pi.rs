@@ -99,7 +99,7 @@ pub(super) fn compile(
         return Err(output.diagnostics());
     }
     let selected = serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    let requirements = apt_requirements::selected_packages(&selected)?;
+    let requirements = apt_requirements::selected_packages(&selected)?.for_simulation_sysroot()?;
     let cache = crate::bindings::artifact_directory()?
         .canonicalize()
         .map_err(|error| format!("Cannot access Driver build cache: {error}"))?

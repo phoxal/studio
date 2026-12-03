@@ -141,21 +141,7 @@ impl Environment {
         directory: &Path,
         packages: &[apt::Requirement],
     ) -> io::Result<Command> {
-        let mut wire = format!("{}\n", apt::REQUEST_HEADER);
-        use std::fmt::Write as _;
-        for package in packages {
-            writeln!(wire, "{package}").expect("writing to a String");
-        }
-        wire.push('\n');
-        if packages.is_empty()
-            || packages.len() > apt::MAX_PACKAGES
-            || wire.len() > apt::REQUEST_LIMIT
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "APT request is out of bounds",
-            ));
-        }
+        let wire = apt::encode_request(packages)?;
         self.clone_guest(directory)?;
         let request = directory.join("request");
         write_disk(&request, wire.as_bytes())?;

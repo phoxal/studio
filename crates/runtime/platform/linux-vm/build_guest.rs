@@ -1,5 +1,7 @@
 //! Acquire locked dependencies or compile a captured Cargo package in Linux.
 
+pub mod apt;
+
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::{
@@ -671,6 +673,7 @@ fn prepare_pi_sysroot() -> io::Result<String> {
             PI_SYSROOT,
         ],
     )?;
+    verify_pi_sysroot_requirements()?;
     let libraries = format!("{PI_SYSROOT}/usr/lib/arm-linux-gnueabihf");
     for file in ["crt1.o", "Scrt1.o", "crti.o", "crtn.o", "libc.so"] {
         if !Path::new(&libraries).join(file).is_file() {
@@ -703,6 +706,78 @@ fn prepare_pi_sysroot() -> io::Result<String> {
         format!("-Clink-arg=-Wl,-rpath-link,{libraries}"),
     ]
     .join("\x1f"))
+}
+
+fn verify_pi_sysroot_requirements() -> io::Result<()> {
+    let request = Path::new(INPUT).join(apt::SYSROOT_REQUEST_FILE);
+    if !request.try_exists()? {
+        return Ok(());
+    }
+    let packages = apt::read_request(bounded_file(&request, apt::REQUEST_LIMIT as u64)?)?;
+    let mut query = Command::new("/usr/bin/dpkg-query");
+    query
+        .env_clear()
+        .env("LC_ALL", "C")
+        .arg(format!("--admindir={PI_SYSROOT}/var/lib/dpkg"))
+        .args([
+            "--no-pager",
+            "--show",
+            "--showformat=${db:Status-Status}\\t${db:Status-Eflag}\\t${Package}\\t${Architecture}\\t${Version}\\n",
+        ]);
+    let (status, records, diagnostic, truncated) = capture(&mut query)?;
+    if !status.success() || truncated {
+        return Err(io::Error::other(format!(
+            "Cannot read the Raspberry Pi OS sysroot package database: {}",
+            String::from_utf8_lossy(&diagnostic).trim(),
+        )));
+    }
+    check_pi_packages(
+        std::str::from_utf8(&records).map_err(io::Error::other)?,
+        &packages,
+    )
+}
+
+fn check_pi_packages(records: &str, packages: &[apt::Requirement]) -> io::Result<()> {
+    let mut unavailable = Vec::new();
+    for package in packages {
+        let installed = records.lines().find_map(|line| {
+            let mut fields = line.split('\t');
+            match (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) {
+                (
+                    Some("installed"),
+                    Some("ok"),
+                    Some(name),
+                    Some("armhf" | "all"),
+                    Some(version),
+                    None,
+                ) if name == package.name && !version.is_empty() => Some(version),
+                _ => None,
+            }
+        });
+        match installed {
+            Some(actual)
+                if package
+                    .version
+                    .as_deref()
+                    .is_none_or(|expected| actual == expected) => {}
+            Some(actual) => unavailable.push(format!("{package} (installed: {actual})")),
+            None => unavailable.push(format!("{package} (missing)")),
+        }
+    }
+    if unavailable.is_empty() {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "The pinned Raspberry Pi OS Trixie ARM32 sysroot does not satisfy: {}.",
+        unavailable.join(", "),
+    )))
 }
 
 fn unprivileged() -> Command {
@@ -806,5 +881,49 @@ fn capped(mut input: impl io::Read) -> io::Result<(Vec<u8>, bool)> {
         let keep = read.min(LOG_LIMIT - output.len());
         output.extend_from_slice(&bytes[..keep]);
         truncated |= keep != read;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apt, check_pi_packages};
+
+    #[test]
+    fn sysroot_requires_installed_armhf_or_architecture_independent_packages() {
+        let records = concat!(
+            "installed\tok\tlibusb-1.0-0\tarmhf\t2:1.0\n",
+            "installed\tok\tshared-data\tall\t1\n",
+            "installed\tok\thost-library\tarm64\t1\n",
+            "config-files\tok\tremoved-library\tarmhf\t1\n",
+            "installed\treinstreq\tbroken-library\tarmhf\t1\n",
+        );
+        let parse = |selectors: &[&str]| {
+            selectors
+                .iter()
+                .map(|selector| selector.parse().unwrap())
+                .collect::<Vec<apt::Requirement>>()
+        };
+        let matched = parse(&["libusb-1.0-0=2:1.0", "shared-data"]);
+        let wire = apt::encode_request(&matched).unwrap();
+        assert_eq!(apt::read_request(wire.as_bytes()).unwrap(), matched);
+        assert!(check_pi_packages(records, &matched).is_ok());
+
+        let requirements = parse(&[
+            "libusb-1.0-0=1",
+            "host-library",
+            "removed-library",
+            "broken-library",
+        ]);
+        let diagnostic = check_pi_packages(records, &requirements)
+            .unwrap_err()
+            .to_string();
+        for expected in [
+            "libusb-1.0-0=1 (installed: 2:1.0)",
+            "host-library (missing)",
+            "removed-library (missing)",
+            "broken-library (missing)",
+        ] {
+            assert!(diagnostic.contains(expected), "{diagnostic}");
+        }
     }
 }

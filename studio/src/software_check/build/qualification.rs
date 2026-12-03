@@ -66,6 +66,40 @@ fn build_menu_reports_the_host_target_without_starting_a_build() {
 }
 
 #[test]
+fn build_output_shows_a_short_preparation_error_without_expanding_details() {
+    let folder = tempfile::tempdir().unwrap();
+    let name = "examples/getting-started/button-indicator";
+    crate::run::testing::copy_repository_paths(folder.path(), &[name]);
+    let mut editor = Editor::testing(
+        DocumentSession::open(folder.path().join(name).join("system.xml")).unwrap(),
+    );
+    let ctx = context();
+    click(&ctx, &mut editor, "Develop");
+    let selection = current(&editor);
+    let message = "The pinned Raspberry Pi OS Trixie ARM32 sysroot does not satisfy: libusb-1.0-0=1 (installed: 2:1.0.28-1).";
+    let state = &mut editor.software_check.build;
+    state.reconcile_owner(Some(&selection.system.owner));
+    state.results.entry(selection).or_default().latest = Some(Completed::Failed(Failure {
+        message: message.into(),
+        compiler: Some(BuildFailure {
+            host: crate::resources::Origin {
+                scope: Vec::new(),
+                capability: crate::model::identity::ObjectId::new("computer").unwrap(),
+            },
+            drivers: Vec::new(),
+            diagnostics: Vec::new(),
+            output: message.into(),
+            truncated: false,
+        }),
+    }));
+    open_output(&mut editor);
+    let window = frame(&ctx, &mut editor, vec![]);
+    assert!(window.contains_key(message));
+    assert!(window.contains_key("Build details"));
+    assert!(!window.contains_key("Review the compiler diagnostics and build again."));
+}
+
+#[test]
 fn managed_build_remains_cancelable_after_its_host_selection_changes() {
     let folder = tempfile::tempdir().unwrap();
     let name = "examples/getting-started/button-indicator";
