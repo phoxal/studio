@@ -114,9 +114,17 @@ For tests that exercise the application's installed Library, use `PHOXAL_LIBRARY
 Studio's Cargo boundary check inspects the Studio workspace, the authored fixture packages, and the external Library and Examples snapshots.
 It also resolves the pinned SDK to check its dependency boundaries.
 
-CI checks Apple silicon macOS source builds, compiles all test targets, denies Clippy warnings, and runs native Host, runtime and CLI smoke tests.
-When the pinned Library and Examples are publicly available, set the repository variable `PHOXAL_PUBLIC_TEST_INPUTS` to `true` to add workspace and Cargo boundary qualification against those exact inputs.
+CI compiles the managed Linux launcher on Apple silicon macOS, fetches the exact public Library and Examples revisions, and installs the pinned Library before running the workspace tests.
+The workspace suite covers the native Host, runtime and CLI.
+CI also runs the Cargo boundary audit and denies Clippy warnings.
 Run native manual review and managed Linux Scenario tests on suitable hardware.
+
+### Public Library and Examples qualification on December 3
+
+On Apple silicon, Studio at `6f9e2fa` ran the locked workspace suite against Library `v0.1.0` at `dc0f17f4ce0c8931cc29aa67d5244161389ddfd1` and Examples at `2dde4a04abcd8d9a872d6ffb2121ee98ea92e685`.
+The suite passed 1,044 tests with zero failures and 192 ignored tests.
+The separate Cargo boundary audit passed against the same revisions.
+The native CAD worker also passed the two focused Pattern and downstream Fillet checks and the three CLI regressions for CAD history and repetition.
 
 ### Standalone macOS qualification on December 3
 

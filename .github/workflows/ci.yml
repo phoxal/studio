@@ -36,23 +36,9 @@ jobs:
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Compile workspace tests
-        run: cargo test --locked --workspace --no-run
-      - name: Run Clippy with warnings denied
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Test native runtime and Host contracts
-        run: cargo test --locked -p phoxal-runtime -p phoxal-host
-      - name: Test Studio CLI startup and exact Library resolution
-        run: >-
-          cargo test --locked --test cli -- --exact
-          studio_help_lists_workbench_paths_and_cli_commands
-          a_project_resolves_all_library_dependencies_from_one_snapshot
-          source_build_requires_an_installed_or_bundled_library
       - name: Read the Library release pin
-        if: vars.PHOXAL_PUBLIC_TEST_INPUTS == 'true'
         run: cat .github/library-release.env >> "$GITHUB_ENV"
       - name: Check out pinned Library and Examples fixtures
-        if: vars.PHOXAL_PUBLIC_TEST_INPUTS == 'true'
         shell: bash
         run: |
           inputs="$RUNNER_TEMP/phoxal-test-inputs"
@@ -66,7 +52,6 @@ jobs:
           git -C "$inputs/examples" checkout --detach "$EXAMPLES_COMMIT"
           echo "PHOXAL_TEST_DATA_DIR=$inputs" >> "$GITHUB_ENV"
       - name: Install the pinned Library and run workspace qualification
-        if: vars.PHOXAL_PUBLIC_TEST_INPUTS == 'true'
         shell: bash
         run: |
           export PHOXAL_STATE_DIR="$RUNNER_TEMP/phoxal-state"
@@ -76,3 +61,5 @@ jobs:
             --tag "$LIBRARY_TAG" --commit "$LIBRARY_COMMIT"
           cargo test --locked --workspace --no-fail-fast -- --test-threads=1
           cargo test --locked --test boundaries -- --ignored
+      - name: Run Clippy with warnings denied
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
