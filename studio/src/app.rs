@@ -2481,9 +2481,7 @@ impl Editor {
         crate::code_editor::poll(self);
         crate::driver_check::poll(self);
         crate::software_check::poll(self);
-        if self.run.poll() {
-            self.revision += 1;
-        }
+        let run_changed = self.run.poll();
         if let Some(prepared) = &self.run.state.prepared
             && self.metadata_capture.as_ref() != Some(&prepared.configuration)
         {
@@ -2522,9 +2520,10 @@ impl Editor {
                 &self.assets.mount_frames,
             ));
         }
-        if meshes_changed || mounts_changed {
-            crate::viewport::resume_pending_frame(self);
-            self.revision += 1;
+        if run_changed || meshes_changed || mounts_changed {
+            let previous_revision = self.revision;
+            self.revision = self.revision.wrapping_add(1);
+            crate::viewport::resume_pending_frame(self, previous_revision);
         }
         crate::construction::poll(self);
         crate::viewport::modeling_context::poll_temporary(self);

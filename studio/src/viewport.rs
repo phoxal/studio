@@ -539,10 +539,11 @@ pub(crate) fn model_frame_awaits_geometry(editor: &Editor) -> bool {
     })
 }
 
-pub(crate) fn resume_pending_frame(editor: &mut Editor) {
+/// Retry after geometry or Run data changes, while honoring intervening user edits and camera moves.
+pub(crate) fn resume_pending_frame(editor: &mut Editor, previous_revision: u64) {
     if let Some(pending) = editor.pending_frame.take()
         && pending.view == editor.view
-        && pending.revision == editor.revision
+        && pending.revision == previous_revision
         && (editor.assets.errors.is_empty()
             || matches!(
                 pending.target,
@@ -3339,9 +3340,7 @@ mod qualification {
         );
         assert_eq!(editor.document().unwrap().source(), before);
     }
-    #[test]
-    fn captured_gpu_geometry_survives_source_watch_and_is_released_with_its_capture() {
-        use crate::documents::DocumentSession;
+    fn imported_scene() -> (tempfile::TempDir, std::path::PathBuf) {
         use phoxal::model::identity::DefinitionUid;
         let temp = tempfile::tempdir().unwrap();
         let uid = |n| DefinitionUid::from_bytes([n; 16]).unwrap();
@@ -3354,6 +3353,57 @@ mod qualification {
         std::fs::write(temp.path().join("component.xml"), format!(r#"<component schema="1" uid="{}" name="Imported"><solid id="mesh" geometry="glb" asset="shape.glb" scale="1" up="+Z" forward="+X" collider="convex" mass="1" center="0 0 0" inertia="0.01 0.01 0.01 0 0 0"/><primary body="mesh"/></component>"#,uid(217))).unwrap();
         let scene = temp.path().join("scene.xml");
         std::fs::write(&scene,format!(r#"<scene schema="1" uid="{}" name="Scene"><include id="subject" ownership="owned" path="component.xml"/></scene>"#,uid(218))).unwrap();
+        (temp, scene)
+    }
+
+    #[test]
+    fn deferred_frame_survives_runtime_and_asset_updates_until_bounds_arrive() {
+        let (_temp, scene) = imported_scene();
+        let captured =
+            crate::run::Prepared::capture(&scene, &std::sync::atomic::AtomicBool::new(false))
+                .unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(&scene).unwrap());
+        editor.assets.ready.clear();
+        editor.view.distance = 100.;
+        let refresh = |editor: &mut Editor| {
+            let previous_revision = editor.revision;
+            editor.revision += 1;
+            resume_pending_frame(editor, previous_revision);
+        };
+
+        fit_all(&mut editor);
+        assert!(model_frame_awaits_geometry(&editor));
+        crate::ui_qualification::click(&crate::ui_qualification::context(), &mut editor, "Play");
+        assert!(editor.run.preparing);
+        assert!(model_frame_awaits_geometry(&editor));
+        editor.run.cancel_preparation();
+        refresh(&mut editor);
+        assert!(model_frame_awaits_geometry(&editor));
+        assert_eq!(editor.view.distance, 100.);
+
+        editor.run.state.prepared = Some(captured.clone());
+        editor.run.state.mode = crate::run::Mode::Running;
+        refresh(&mut editor);
+        assert!(editor.pending_frame.is_none());
+        assert!(editor.view.distance < 10.);
+
+        editor.run.state.mode = crate::run::Mode::Stopped;
+        editor.view.distance = 100.;
+        fit_all(&mut editor);
+        assert!(model_frame_awaits_geometry(&editor));
+        editor.view.yaw += 0.1;
+        let adjusted = editor.view.clone();
+        editor.run.state.prepared = Some(captured);
+        editor.run.state.mode = crate::run::Mode::Paused;
+        refresh(&mut editor);
+        assert!(editor.pending_frame.is_none());
+        assert!(editor.view == adjusted);
+    }
+
+    #[test]
+    fn captured_gpu_geometry_survives_source_watch_and_is_released_with_its_capture() {
+        use crate::documents::DocumentSession;
+        let (_temp, scene) = imported_scene();
         let captured =
             crate::run::Prepared::capture(&scene, &std::sync::atomic::AtomicBool::new(false))
                 .unwrap();

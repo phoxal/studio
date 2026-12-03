@@ -2674,6 +2674,25 @@ Later edits keep the engineer's camera.
 A saved Scenario built from the same headless transaction finished 40 steps with ten Solids, one Joint, and no Host faults.
 Studio closed after the temporary preview review.
 
+### Framing a simulation while geometry loads
+
+In a fresh motor session, opening **Simulation preview** and pressing **Play** during loading could leave the motor a few pixels wide even after the clock started.
+The saved source and runtime geometry were valid, and **Frame all** restored a legible view.
+The framing request now survives the save at Play and the separate arrival of mesh, mount and Run data.
+Moving the camera or changing the authored view still cancels the pending frame.
+
+![Full Studio window with the motor just visible beneath its label during the original paused run](images/design-review-2026-12-03-simulation-framing/before.jpg)
+
+The corrected motor stays visible when playback starts during model preparation.
+Quick View shows **Passive simulation** without repeating the title already used in the Project header.
+The desktop check covered Play and Pause.
+The minimum-size check covered Resume and Pause, and returning to Design kept the run paused.
+The Project, System and Component checksums matched the saved originals after Studio closed.
+
+![Full native Studio window showing the automatically framed paused motor](images/design-review-2026-12-03-simulation-framing/desktop.jpg)
+
+![Minimum-size native Studio window with the motor and playback controls in view](images/design-review-2026-12-03-simulation-framing/compact.jpg)
+
 ### Opening CLI-created Components in an empty System
 
 The bundled CLI created Bracket Workshop, registered Mounting bracket and Workbench base, and added an editable extrusion to each definition.

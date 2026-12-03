@@ -101,11 +101,13 @@ fn launch_play(
     entry: std::path::PathBuf,
     host_mode: crate::powered::HostMode,
 ) -> Result<(), String> {
+    let revision_before_save = editor.revision;
     editor.save()?;
     crate::scene_ui::cancel(editor);
     crate::workbench::spatial::cancel(editor);
     editor.clear_preview_return();
     editor.run.prepare(entry, host_mode);
+    crate::viewport::resume_pending_frame(editor, revision_before_save);
     Ok(())
 }
 
@@ -461,6 +463,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             .last()
             .map_or(doc.header().name.as_str(), |id| id.as_str())
     });
+    let title_in_header =
+        crate::try_system::active(editor) && crate::workbench::work_name_matches(editor, title);
     let bounds = crate::workbench::design_overlay::frame_rect(editor).shrink(8.);
     if !bounds.is_positive() {
         return;
@@ -538,10 +542,16 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     } else {
         "execution ready"
     };
-    let status = if drivers == 0 && supplies.is_empty() && !external_power {
+    let passive = drivers == 0 && supplies.is_empty() && !external_power;
+    let status = if passive {
         "Passive simulation".to_owned()
     } else {
         format!("{power} · {execution}")
+    };
+    let width = if title_in_header && passive {
+        160.
+    } else {
+        width
     };
     let window = widgets::dialog::popover(ctx, format!("{title} · Quick View"))
         .id(egui::Id::new("run-quick-view"))
@@ -557,8 +567,10 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         .show(ctx, |ui| {
             ui.set_width(width);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            ui.add(egui::Label::new(egui::RichText::new(title).heading()).truncate())
-                .on_hover_text(title);
+            if !title_in_header {
+                ui.add(egui::Label::new(egui::RichText::new(title).heading()).truncate())
+                    .on_hover_text(title);
+            }
             ui.label(
                 egui::RichText::new(&status)
                     .small()
