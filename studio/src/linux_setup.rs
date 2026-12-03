@@ -83,6 +83,7 @@ const BUILDER: &[(&str, &[u8])] = &[
     ),
 ];
 const PROVISION_AGENT: &[u8] = platform!("provision_guest.rs");
+const PI_SYSROOT_INSTALLER: &[u8] = platform!("pi_sysroot_provision.rs");
 const PACKAGE_SELECTOR: &[u8] = platform!("apt.rs");
 const BUILD_AGENT: &[u8] = platform!("build_guest.rs");
 
@@ -97,6 +98,7 @@ fn installation_revision() -> String {
         BOOTSTRAP,
         NETWORK,
         PROVISION_AGENT,
+        PI_SYSROOT_INSTALLER,
         PACKAGE_SELECTOR,
         BUILD_AGENT,
     ] {
@@ -816,6 +818,7 @@ fn compile_tools(
     let provisioner = work.join("provision_guest.rs");
     let builder = work.join("build_guest.rs");
     write(&provisioner, PROVISION_AGENT)?;
+    write(&work.join("pi_sysroot_provision.rs"), PI_SYSROOT_INSTALLER)?;
     write(&work.join("apt.rs"), PACKAGE_SELECTOR)?;
     write(&builder, BUILD_AGENT)?;
     guest_agent(&provisioner, &tools.provisioner, cancel)?;

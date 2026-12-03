@@ -2,6 +2,7 @@
 Description=Phoxal image provisioning result
 ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-provision
 ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-toolchain
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-pi-native
 
 [Socket]
 ListenStream=vsock::7332

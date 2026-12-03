@@ -1189,8 +1189,11 @@ Declare tools run by `build.rs`, such as `gperf`, in the compiling package's `[p
 Studio automatically places requirements of build dependencies and procedural macros in the builder as well.
 The Pi profile provisions those requirements as ARM64 packages and uses the pinned Raspberry Pi OS sysroot for ARM32 linking and simulation.
 On Raspberry Pi, declare target libraries as `build` or `runtime` requirements in the Rust package that uses them.
-Studio checks them against the installed packages in the pinned Raspberry Pi OS sysroot before compilation.
-Diagnostics show the missing package or the installed version when it differs from an exact requested version.
+Studio uses the pinned Raspberry Pi OS sysroot when it already satisfies the declarations.
+For additional packages, Studio resolves them from Raspberry Pi OS's signed package indexes and installs them into a derived sysroot.
+Compilation and emulated simulation mount the selected sysroot read-only.
+Studio retains exact package versions and archive hashes when you clear the build cache.
+A package that cannot be resolved alongside the pinned Raspberry Pi OS packages appears in Build Output before compilation.
 Use `--step-ns` to match the intended Scene's logical step, with a default of 2 ms.
 Virtual Linux and Jetson Orin simulation builds finish after compilation and metadata admission.
 The receipt identifies the captured System, Host, target, file sizes, and checksums.

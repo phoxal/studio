@@ -1,2 +1,3 @@
 SUBSYSTEM=="block", ENV{ID_SERIAL}=="phoxal-provision", TAG+="systemd", ENV{SYSTEMD_WANTS}+="phoxal-provision.socket"
 SUBSYSTEM=="block", ENV{ID_SERIAL}=="phoxal-toolchain", TAG+="systemd", ENV{SYSTEMD_WANTS}+="phoxal-provision.socket"
+SUBSYSTEM=="block", ENV{ID_SERIAL}=="phoxal-pi-native", TAG+="systemd", ENV{SYSTEMD_WANTS}+="phoxal-provision.socket"

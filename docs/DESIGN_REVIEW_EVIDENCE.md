@@ -3789,3 +3789,21 @@ The extracted application resolved its bundled Library from an empty user cache 
 Its CLI ran Controlled Rover at seed 7 through managed Linux and passed all three assertions.
 The visual cutout review also used the extracted application.
 The browser-downloaded first-launch approval is a separate manual check.
+
+### Provisioning native Raspberry Pi packages
+
+The saved Light panel requested the libusb development package and the Lua runtime, both absent from the pinned Raspberry Pi OS disk.
+The packaged Studio CLI resolved ARMHF `libusb-1.0-0-dev` at `2:1.0.28-1` and `liblua5.4-0` at `5.4.7-1` and recorded the SHA-256 of each archive.
+The generated ARM hard-float application linked against `libusb-1.0.so.0` and `liblua5.4.so.0`.
+The Controller initialized both libraries and the Scene ran 20 steps with no Host faults.
+Removing the derived sysroot from the build cache retained the package selection in Studio state.
+The next build recreated the same package manifest and produced byte-identical application and Cargo lock files.
+The pinned image still matched its published SHA-256.
+An unavailable libusb development version stopped before Cargo compilation and the diagnostic named the requested version.
+
+The native **Develop → Build → Build Simulation** path reached **Current**.
+The full Studio window shows the same Current status in Develop and Build Output.
+The dialog fits over the workbench with the Host, ARM32 build profile, Rust target, and Close action all visible.
+The isolated Studio instance was closed after review.
+
+![Full Studio window with the completed Raspberry Pi build and its ARM32 target](images/design-review-2026-12-04/pi-native-packages.jpg)

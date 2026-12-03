@@ -1,5 +1,7 @@
 //! Resolve the VM image for the selected simulation packages.
 
+mod pi_sysroot;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -301,15 +303,15 @@ pub(super) struct Prepared {
     pub environment: Environment,
     pub revision: [u8; 32],
     pub builder: Builder,
-    pi_builder_seed_revision: Option<[u8; 32]>,
+    pi_seed_revisions: Option<([u8; 32], [u8; 32])>,
 }
 
 impl Prepared {
     pub(super) fn require_current(&self) -> Result<(), String> {
-        if let Some(seed_revision) = self.pi_builder_seed_revision {
+        if let Some((builder_seed, runtime_seed)) = self.pi_seed_revisions {
             let (_, runtime_revision) = linux_setup::pi_runtime::environment()?;
             let (_, _, builder_revision) = linux_setup::pi_builder::builder()?;
-            if runtime_revision != self.revision || builder_revision != seed_revision {
+            if runtime_revision != runtime_seed || builder_revision != builder_seed {
                 return Err(
                     "The Raspberry Pi simulation environment changed during capture.".into(),
                 );
@@ -329,7 +331,7 @@ enum Images {
         runtime: Environment,
         builder: Environment,
     },
-    RaspberryPi(Prepared),
+    RaspberryPi(Box<Prepared>),
 }
 
 impl Backend {
@@ -350,12 +352,12 @@ impl Backend {
             Profile::RaspberryPi => {
                 let (environment, revision) = linux_setup::pi_runtime::environment()?;
                 let builder = raspberry_pi_builder()?;
-                Images::RaspberryPi(Prepared {
+                Images::RaspberryPi(Box::new(Prepared {
                     environment,
                     revision,
-                    pi_builder_seed_revision: Some(builder.revision),
+                    pi_seed_revisions: Some((builder.revision, revision)),
                     builder,
-                })
+                }))
             }
         };
         Ok(Self { profile, images })
@@ -378,7 +380,21 @@ impl Backend {
             Images::RaspberryPi(mut prepared) => {
                 let packages = selected_packages(metadata)?.for_simulation_sysroot()?;
                 prepared.builder = prepare_pi_builder(prepared.builder, packages, cache, cancel)?;
-                Ok(prepared)
+                let sysroot = prepared
+                    .builder
+                    .sysroot
+                    .as_ref()
+                    .ok_or("Raspberry Pi sysroot is missing")?;
+                prepared.environment = prepared
+                    .environment
+                    .with_pi_sysroot(sysroot)
+                    .map_err(|error| error.to_string())?;
+                prepared.revision = Sha256::new()
+                    .chain_update(prepared.revision)
+                    .chain_update(prepared.builder.revision)
+                    .finalize()
+                    .into();
+                Ok(*prepared)
             }
         }
     }
@@ -487,11 +503,24 @@ pub(super) fn prepare_pi_builder(
     cancel: &AtomicBool,
 ) -> Result<Builder, String> {
     if !packages.target_build.is_empty() {
+        let seed = builder
+            .sysroot
+            .as_ref()
+            .ok_or("Raspberry Pi sysroot is missing")?;
+        let (sysroot, revision) = pi_sysroot::prepare(
+            &builder.environment,
+            seed,
+            &packages.target_build,
+            cache,
+            cancel,
+        )?;
+        builder.sysroot = Some(sysroot);
         let requirements = packages.target_build.into_values().collect::<Vec<_>>();
         let wire = apt::encode_request(&requirements).map_err(|error| error.to_string())?;
         builder.revision = Sha256::new()
-            .chain_update(b"phoxal-pi-sysroot-requirements-v1\0")
+            .chain_update(b"phoxal-pi-sysroot-requirements-v2\0")
             .chain_update(builder.revision)
+            .chain_update(revision)
             .chain_update(&wire)
             .finalize()
             .into();
@@ -561,7 +590,7 @@ fn prepare_aarch64(
         environment,
         revision,
         builder,
-        pi_builder_seed_revision: None,
+        pi_seed_revisions: None,
     })
 }
 

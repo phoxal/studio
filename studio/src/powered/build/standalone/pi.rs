@@ -117,8 +117,8 @@ pub(super) fn compile(
     if inputs.changed() {
         return Err("Rust build inputs changed during capture. Build again.".into());
     }
-    let (_, current_sysroot, current_revision) = pi_builder::builder()?;
-    if builder.sysroot.as_ref() != Some(&current_sysroot) || current_revision != seed_revision {
+    let (_, _, current_revision) = pi_builder::builder()?;
+    if current_revision != seed_revision {
         return Err("The Raspberry Pi build environment changed during capture.".into());
     }
     let cargo_lock = fs::read(directory.join("Cargo.lock")).map_err(|error| error.to_string())?;

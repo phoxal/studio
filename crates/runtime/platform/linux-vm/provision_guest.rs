@@ -1,6 +1,7 @@
 //! Root-side installer for a trusted image booted with Studio provisioning media.
 
 pub mod apt;
+mod pi_sysroot_provision;
 
 use std::{
     fs::{self, File},
@@ -11,6 +12,7 @@ use std::{
 
 const TOOLCHAIN_DEVICE: &str = "/dev/disk/by-id/virtio-phoxal-toolchain";
 const APT_DEVICE: &str = "/dev/disk/by-id/virtio-phoxal-provision";
+const PI_APT_DEVICE: &str = "/dev/disk/by-id/virtio-phoxal-pi-native";
 
 fn main() -> io::Result<()> {
     let pi_toolchain = Path::new(TOOLCHAIN_DEVICE).try_exists()?;
@@ -41,12 +43,24 @@ fn main() -> io::Result<()> {
 }
 
 fn provision(pi_toolchain: bool) -> io::Result<Vec<u8>> {
+    let pi_packages = Path::new(PI_APT_DEVICE).try_exists()?;
+    let ubuntu_packages = Path::new(APT_DEVICE).try_exists()?;
+    if [pi_toolchain, pi_packages, ubuntu_packages]
+        .into_iter()
+        .filter(|attached| *attached)
+        .count()
+        != 1
+    {
+        return Err(io::Error::other(
+            "expected exactly one provisioning request device",
+        ));
+    }
     if pi_toolchain {
-        if Path::new(APT_DEVICE).try_exists()? {
-            return Err(io::Error::other("multiple provisioning devices attached"));
-        }
         install_pi_toolchain()?;
         return Ok(Vec::new());
+    }
+    if pi_packages {
+        return pi_sysroot_provision::provision(&apt::read_request(File::open(PI_APT_DEVICE)?)?);
     }
 
     let packages = apt::read_request(File::open(APT_DEVICE)?)?;

@@ -125,6 +125,19 @@ impl Environment {
         Self { guest, ..self }
     }
 
+    pub fn with_pi_sysroot(self, path: &Path) -> io::Result<Self> {
+        if self.pi_sysroot.is_none() {
+            return Err(io::Error::other(
+                "The managed runtime has no Raspberry Pi sysroot",
+            ));
+        }
+        validate_sysroot(path)?;
+        Ok(Self {
+            pi_sysroot: Some(path.canonicalize()?),
+            ..self
+        })
+    }
+
     pub fn digest_command(&self) -> Command {
         let mut command = Command::new(&self.launcher);
         command
@@ -165,6 +178,32 @@ impl Environment {
             .arg(directory.join("disk"))
             .arg(directory.join("efi"))
             .arg(image);
+        Ok(command)
+    }
+
+    /// Derive a target disk without exposing project source to privileged provisioning.
+    pub fn provision_pi_sysroot(
+        &self,
+        directory: &Path,
+        seed: &Path,
+        packages: &[apt::Requirement],
+    ) -> io::Result<Command> {
+        validate_sysroot(seed)?;
+        let wire = apt::encode_request(packages)?;
+        self.clone_guest(directory)?;
+        let request = directory.join("request");
+        let target = directory.join("sysroot");
+        write_disk(&request, wire.as_bytes())?;
+        clone_disk(seed, &target)?;
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600))?;
+        let mut command = Command::new(&self.launcher);
+        command.env_clear().current_dir(directory);
+        command.arg("provision-pi-sysroot").args([
+            directory.join("disk"),
+            directory.join("efi"),
+            request,
+            target,
+        ]);
         Ok(command)
     }
 

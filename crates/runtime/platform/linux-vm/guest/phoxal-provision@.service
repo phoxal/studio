@@ -2,6 +2,7 @@
 Description=Provision build tools or packages for the Phoxal guest
 ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-provision
 ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-toolchain
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-pi-native
 After=network.target
 
 [Service]

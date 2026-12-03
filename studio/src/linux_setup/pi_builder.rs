@@ -23,7 +23,8 @@ mod pi_assets;
 const TARGET: &str = "armv7-unknown-linux-gnueabihf";
 const SYSROOT_NAME: &str = "raspios.img";
 const SYSROOT_SIZE: u64 = 2_785_017_856;
-const SYSROOT_SHA256: &str = "acf39427d33c997fc2bbc237cc48a30f3b00c9cd60b831d67fedc9e3205fa816";
+pub(crate) const SYSROOT_SHA256: &str =
+    "acf39427d33c997fc2bbc237cc48a30f3b00c9cd60b831d67fedc9e3205fa816";
 const RUST_STD_SIZE: u64 = 28_347_764;
 const RUST_STD_SHA256: &str = "eb3f7baa17fda216a8ca6c871393ab61d656c9a7111c7f8e3a16736ad7c25463";
 const PACKAGES: usize = 18;

@@ -2017,8 +2017,12 @@ The software check rejected a missing Solid and a receiving field declared as `f
 Keep native dependency declarations in Rust package metadata.
 Use compact, integrity-verified VM images downloaded on demand and private temporary build and execution state.
 The current Pi setup acquires its official pinned inputs on demand and provisions ARM64 build tools separately from its read-only ARM32 sysroot.
-Studio checks declared ARM32 build and simulation runtime packages against the installed package database in that image before compilation. [Installed ARM32 package checks](DESIGN_REVIEW_EVIDENCE.md#checking-installed-arm32-packages)
-General target sysroot package provisioning remains open.
+Studio checks declared ARM32 build and simulation runtime packages against the pinned image.
+For extra packages, a disposable provisioning guest uses the Raspbian and Raspberry Pi signing keyrings and installs authenticated ARM32 or architecture-independent archives in a sysroot clone with networking disabled during package installation.
+Provisioning preserves the pinned base packages and records the exact added package closure and archive hashes in Studio state.
+The offline builder and simulated Pi runtime mount the chosen sysroot read-only. [Derived Raspberry Pi sysroot review](DESIGN_REVIEW_EVIDENCE.md#provisioning-native-raspberry-pi-packages)
+Clearing the build cache preserves the selection and requires the same archives to recreate the derived sysroot.
+Carry those selections into portable release dependency capture and qualify further native packages against their physical Host profiles.
 A portable release can capture exact Library and SDK sources, linked Projects and standalone participants alongside the saved Project.
 Reference-only sources retain exact restoration paths and checksums, and release admission excludes artifacts that depend on those omitted sources.
 

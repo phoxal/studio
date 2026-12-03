@@ -38,6 +38,13 @@ struct Launcher {
             try await provision(disk: urls[0], efi: urls[1], request: urls[2], piToolchain: arguments[1] == "provision-pi-toolchain")
             return
         }
+        if arguments.count == 6 && arguments[1] == "provision-pi-sysroot" {
+            let urls = arguments[2...5].map { URL(fileURLWithPath: $0) }
+            try await provision(
+                disk: urls[0], efi: urls[1], request: urls[2], piToolchain: false, targetDisk: urls[3]
+            )
+            return
+        }
         if arguments.count == 7 && arguments[1] == "acquire" {
             let urls = arguments.dropFirst(2).map { URL(fileURLWithPath: $0) }
             try await cargo(
@@ -167,9 +174,19 @@ struct Launcher {
         FileHandle.standardOutput.write(Data(hash.finalize()))
     }
 
-    @MainActor private static func provision(disk: URL, efi: URL, request: URL, piToolchain: Bool) async throws {
-        let identifier = piToolchain ? "phoxal-toolchain" : "phoxal-provision"
+    @MainActor private static func provision(
+        disk: URL, efi: URL, request: URL, piToolchain: Bool, targetDisk: URL? = nil
+    ) async throws {
+        let identifier = if targetDisk != nil { "phoxal-pi-native" }
+            else if piToolchain { "phoxal-toolchain" }
+            else { "phoxal-provision" }
         let configuration = try configuration(disk: disk, efi: efi, payload: request, identifier: identifier)
+        if let targetDisk {
+            let attachment = try VZDiskImageStorageDeviceAttachment(url: targetDisk, readOnly: false)
+            let device = VZVirtioBlockDeviceConfiguration(attachment: attachment)
+            device.blockDeviceIdentifier = "phoxal-pi-sysroot"
+            configuration.storageDevices.append(device)
+        }
         if !piToolchain {
             configuration.networkDevices = [provisioningNetwork()]
         }
