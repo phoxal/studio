@@ -1902,7 +1902,8 @@ The first public download requires a successful manual first launch, CAD export 
 The local package built from the `v1.0.0-alpha.1` tag verified its signature, offline catalog and CAD export after extraction, and the Controlled Rover Scenario passed three checks at seed 7.
 The tagged Studio workspace suite passed 1,044 tests on Apple silicon using the exact public Library and Examples revisions selected by CI.
 The hosted `v1.0.0-alpha.1` build failed on Xcode 16.4 because the synthesized async socket API attempted to transfer a non-Sendable Virtualization connection.
-Studio `v1.0.0-alpha.2` keeps the connection on the virtual machine's main queue and compiles the launcher before the full Rust build in both macOS workflows.
+The early launcher check added for `v1.0.0-alpha.2` also found that Xcode 16.4 attempted to transfer the virtual machine when starting or stopping it.
+Studio `v1.0.0-alpha.3` uses the framework's completion handlers to keep the socket connection and VM lifecycle on the virtual machine's main queue.
 The standalone Cargo boundary audit also passed for Studio packages and the resolved SDK.
 The Library's hosted file-type and asset-checksum checks passed for the public tag.
 The [public Examples repository](https://github.com/phoxal/examples) contains 30 schema 1 Projects, including separate Projects for variants with different owned Systems.

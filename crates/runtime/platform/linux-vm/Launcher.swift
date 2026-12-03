@@ -88,7 +88,7 @@ struct Launcher {
         )
         try configuration.validate()
         let vm = VZVirtualMachine(configuration: configuration)
-        try await vm.start()
+        try await start(vm)
         do {
             guard let socket = vm.socketDevices.first as? VZVirtioSocketDevice else {
                 throw LaunchError("guest has no VirtIO socket")
@@ -111,10 +111,10 @@ struct Launcher {
                 await relay(control: controlFd, bulk: nil)
             }
         } catch {
-            if vm.canStop { try? await vm.stop() }
+            if vm.canStop { try? await stop(vm) }
             throw error
         }
-        if vm.canStop { try await vm.stop() }
+        if vm.canStop { try await stop(vm) }
     }
 
     @MainActor private static func bootstrap(disk: URL, efi: URL, seed: URL, log: URL) async throws {
@@ -132,7 +132,7 @@ struct Launcher {
         configuration.serialPorts = [serial]
         try configuration.validate()
         let vm = VZVirtualMachine(configuration: configuration)
-        try await vm.start()
+        try await start(vm)
         let deadline = ContinuousClock.now + .seconds(260)
         while vm.state != .stopped && vm.state != .error && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(100))
@@ -144,7 +144,7 @@ struct Launcher {
         let text = String(decoding: try reader.read(upToCount: 128 * 1024) ?? Data(), as: UTF8.self)
         if vm.state == .stopped && text.replacingOccurrences(of: "\r", with: "").split(separator: "\n")
             .contains("PHOXAL_SEED_READY") { return }
-        if vm.canStop { try? await vm.stop() }
+        if vm.canStop { try? await stop(vm) }
         throw LaunchError("Ubuntu seed setup failed\n\(text.suffix(12_000))")
     }
 
@@ -175,7 +175,7 @@ struct Launcher {
         }
         try configuration.validate()
         let vm = VZVirtualMachine(configuration: configuration)
-        try await vm.start()
+        try await start(vm)
         do {
             guard let socket = vm.socketDevices.first as? VZVirtioSocketDevice else {
                 throw LaunchError("provisioning guest has no VirtIO socket")
@@ -197,7 +197,7 @@ struct Launcher {
             }
             FileHandle.standardOutput.write(result)
         } catch {
-            if vm.canStop { try? await vm.stop() }
+            if vm.canStop { try? await stop(vm) }
             throw error
         }
     }
@@ -242,7 +242,7 @@ struct Launcher {
         configuration.directorySharingDevices = [files]
         try configuration.validate()
         let vm = VZVirtualMachine(configuration: configuration)
-        try await vm.start()
+        try await start(vm)
         do {
             guard let socket = vm.socketDevices.first as? VZVirtioSocketDevice else {
                 throw LaunchError("Linux builder has no VirtIO socket")
@@ -251,10 +251,29 @@ struct Launcher {
             defer { connection.close() }
             try await receiveBuild(try blockingDescriptor(connection), at: output)
             // The guest unmounts the Cargo disk before reporting success. Its root is disposable.
-            if vm.canStop { try await vm.stop() }
+            if vm.canStop { try await stop(vm) }
         } catch {
-            if vm.canStop { try? await vm.stop() }
+            if vm.canStop { try? await stop(vm) }
             throw error
+        }
+    }
+
+    // Virtualization delivers these callbacks on the same queue that operates the VM.
+    @MainActor private static func start(_ vm: VZVirtualMachine) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            vm.start(completionHandler: { result in continuation.resume(with: result) })
+        }
+    }
+
+    @MainActor private static func stop(_ vm: VZVirtualMachine) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            vm.stop(completionHandler: { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            })
         }
     }
 
