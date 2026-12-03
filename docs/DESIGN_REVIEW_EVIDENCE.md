@@ -2653,6 +2653,27 @@ In a separate saved GLB fixture, the CLI applied an RGB override through the sin
 
 ![Full Studio window showing the motor with Solid colors applied by the CLI](images/design-review-2026-12-03-cli-solid-appearance/motor-painted-native.jpg)
 
+### Full motor authoring in one CLI transaction
+
+The previous CLI rejected the compact 19,398-byte RS PRO 238-9721 request and rejected a smaller edit file containing 33 operations.
+The same 50,556-byte readable request now applies 73 operations across a fresh Project's Component and System.
+The batch includes the parametric CAD, ten Solid appearances, Mounts, the shaft Joint, and assembly placement.
+Dry-run and apply reported identical candidate revisions in both saved mode and live Studio.
+One native Undo restored both original revisions, one Redo restored both candidate revisions, and the CLI saved the reviewed pair.
+Reapplying the original request returned a revision conflict.
+
+The empty System camera originally left the motor a few pixels wide after its geometry loaded.
+Studio now frames the first geometry as soon as its bounds are ready.
+Later edits keep the engineer's camera.
+
+![Full Studio window before the framing fix, with the motor just visible at the grid origin](images/design-review-2026-12-03-cli-motor-transaction/before.jpg)
+
+![Full Studio window after the CLI applies and automatically frames the colored motor](images/design-review-2026-12-03-cli-motor-transaction/after.jpg)
+
+**Open Simulation** brought the saved motor into a temporary preview, where Studio showed **Passive simulation** and the running clock advanced.
+A saved Scenario built from the same headless transaction finished 40 steps with ten Solids, one Joint, and no Host faults.
+Studio closed after the temporary preview review.
+
 ### Opening CLI-created Components in an empty System
 
 The bundled CLI created Bracket Workshop, registered Mounting bracket and Workbench base, and added an editable extrusion to each definition.

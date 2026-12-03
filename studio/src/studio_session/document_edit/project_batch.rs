@@ -18,8 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Change, DocumentSession, Editor, MAX_EDITS, MAX_INPUT_BYTES, assembly, behavior, cad,
-    cad_proof, hex, host, scenario,
+    Change, DocumentSession, Editor, assembly, behavior, cad, cad_proof, hex, host, scenario,
 };
 use crate::studio_session::project_save;
 use crate::{
@@ -36,10 +35,14 @@ use assembly::{
 };
 use cad_proof::stock;
 
+const MAX_GROUP_INPUT_BYTES: usize = 64 * 1024;
+const MAX_GROUP_EDITS: usize = 128;
+const MAX_DEFINITIONS: usize = 32;
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(in crate::studio_session) struct Group {
-    #[schemars(length(min = 1, max = MAX_EDITS))]
+    #[schemars(length(min = 1, max = MAX_DEFINITIONS))]
     documents: Vec<DefinitionEdits>,
 }
 
@@ -49,7 +52,7 @@ struct DefinitionEdits {
     definition: PathBuf,
     #[schemars(length(min = 64, max = 64))]
     if_revision: String,
-    #[schemars(length(min = 1, max = MAX_EDITS))]
+    #[schemars(length(min = 1, max = MAX_GROUP_EDITS))]
     edits: Vec<GroupChange>,
 }
 
@@ -448,7 +451,7 @@ struct DefinitionRevision {
 
 impl Group {
     pub(in crate::studio_session) fn load(path: &Path) -> Result<Self, String> {
-        let bytes = crate::file_io::read(path, MAX_INPUT_BYTES)
+        let bytes = crate::file_io::read(path, MAX_GROUP_INPUT_BYTES)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         let group: Self = serde_json::from_slice(&bytes)
             .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -457,20 +460,22 @@ impl Group {
     }
 
     fn validate_size(&self) -> Result<(), String> {
+        if !(1..=MAX_DEFINITIONS).contains(&self.documents.len()) {
+            return Err(format!("Provide 1 to {MAX_DEFINITIONS} owned definitions."));
+        }
         let edits = self
             .documents
             .iter()
             .map(|definition| definition.edits.len())
             .sum::<usize>();
-        if self.documents.is_empty()
-            || edits > MAX_EDITS
+        if edits > MAX_GROUP_EDITS
             || self
                 .documents
                 .iter()
                 .any(|definition| definition.edits.is_empty())
         {
             return Err(format!(
-                "Provide 1 to {MAX_EDITS} edits total, with at least one edit per definition."
+                "Provide 1 to {MAX_GROUP_EDITS} edits total, with at least one edit per definition."
             ));
         }
         Ok(())
@@ -893,8 +898,8 @@ impl Inspect {
         if session.journal_owner() != directory(project) {
             return Err("The selected Studio session no longer owns this Project.".into());
         }
-        if !(1..=MAX_EDITS).contains(&self.definitions.len()) {
-            return Err(format!("Choose 1 to {MAX_EDITS} owned definitions."));
+        if !(1..=MAX_DEFINITIONS).contains(&self.definitions.len()) {
+            return Err(format!("Choose 1 to {MAX_DEFINITIONS} owned definitions."));
         }
         let mut seen = BTreeSet::new();
         let mut documents = Vec::with_capacity(self.definitions.len());
@@ -1233,6 +1238,69 @@ mod tests {
     use std::fs;
 
     use serde_json::json;
+
+    #[test]
+    fn live_first_system_geometry_frames_once_and_later_edits_keep_the_camera() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        for (path, xml) in [
+            (
+                "project.xml",
+                r#"<project schema="1" uid="uid://lsbwihbo4zfwxfmwrbdv7d2a3a" name="Bench" entry="system.xml"><definition path="system.xml"/><definition path="motor.xml"/></project>"#,
+            ),
+            (
+                "system.xml",
+                r#"<system schema="1" uid="uid://5xznrh2synb5jnc4vguhojdpha"/>"#,
+            ),
+            (
+                "motor.xml",
+                r#"<component schema="1" uid="uid://pu77rhstifbcjlqe34qmp6x7ki"><solid id="can" geometry="cylinder" radius="0.014" length="0.038"/><primary body="can"/></component>"#,
+            ),
+        ] {
+            fs::write(root.join(path), xml).unwrap();
+        }
+        let project = Project::open(root).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(root.join("system.xml")).unwrap());
+        let original_view = editor.view.clone();
+        let request = |editor: &Editor, edit, dry_run| Request {
+            target: Target::new(&project),
+            dry_run,
+            group: serde_json::from_value(json!({"documents":[{
+                "definition":"system.xml",
+                "if_revision":hex(editor.document().unwrap().digest().as_bytes()),
+                "edits":[edit]
+            }]}))
+            .unwrap(),
+        };
+        let placement = json!({
+            "op":"place_component", "id":"motor", "component":"motor.xml",
+            "position_m":[0., 0., 0.02], "rotation_xyzw":[0., 0., 0., 1.]
+        });
+        for dry_run in [true, false] {
+            let edit = request(&editor, placement.clone(), dry_run);
+            assert!(matches!(
+                start_live(&mut editor, edit, || true).unwrap(),
+                Live::Applied(_)
+            ));
+            if dry_run {
+                assert!(editor.view == original_view);
+            }
+        }
+        assert_eq!(editor.graph.as_ref().unwrap().bodies.len(), 1);
+        assert!(editor.view.distance < original_view.distance / 10.);
+        editor.view.yaw += 0.4;
+        let adjusted = editor.view.clone();
+        let edit = request(
+            &editor,
+            json!({"op":"rename_definition","name":"Drive test"}),
+            false,
+        );
+        assert!(matches!(
+            start_live(&mut editor, edit, || true).unwrap(),
+            Live::Applied(_)
+        ));
+        assert!(editor.view == adjusted);
+    }
 
     #[test]
     fn scenario_subject_placement_edits_only_the_owned_include_and_undoes_live() {

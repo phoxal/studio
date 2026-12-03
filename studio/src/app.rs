@@ -1595,23 +1595,26 @@ impl Editor {
     }
 
     pub(crate) fn adopt_resolution(&mut self, current: ResolvedRoot) {
-        let frame_first_solid = crate::workbench::activity::design_active(self)
+        self.assets.refresh(&current);
+        let graph =
+            crate::assembly::Graph::build_with_mount_frames(&current, &self.assets.mount_frames);
+        let frame_first_geometry = crate::workbench::activity::design_active(self)
             && self.occurrence.is_empty()
             && self.active.as_ref() == Some(&current.entry)
-            && current.root().kind() == Kind::Component
-            && matches!(current.root().definition(), crate::source::Definition::Assembly(part) if !part.solids.is_empty())
-            && self.resolved.as_ref().is_some_and(|previous| {
-                previous.entry == current.entry
-                    && matches!(previous.root().definition(), crate::source::Definition::Assembly(part) if part.solids.is_empty())
-            });
-        self.assets.refresh(&current);
-        self.graph = Some(crate::assembly::Graph::build_with_mount_frames(
-            &current,
-            &self.assets.mount_frames,
-        ));
+            && matches!(current.root().kind(), Kind::Component | Kind::System)
+            && self
+                .resolved
+                .as_ref()
+                .is_some_and(|previous| previous.entry == current.entry)
+            && self
+                .graph
+                .as_ref()
+                .is_some_and(|previous| previous.bodies.is_empty())
+            && !graph.bodies.is_empty();
+        self.graph = Some(graph);
         self.resolved = Some(current);
         self.revision = self.revision.wrapping_add(1);
-        if frame_first_solid {
+        if frame_first_geometry {
             crate::viewport::fit_all(self);
         }
     }

@@ -1323,6 +1323,8 @@ A disposable Project pinned and placed an exact Component twice, retained both p
 `--dry-run` validates the same candidate and reports its revision without writing source or adding Undo history.
 The grouped input applies batches across existing owned definitions with one revision token per target.
 Studio keeps the current view and records the group as one Undo action, and headless apply uses one Project save journal.
+A first placement in an empty Design viewport frames the added geometry when its bounds are ready.
+The RS PRO 238-9721 motor rehearsal applied 73 edits across the Component and System in one request, including exact CAD, appearance, and placement. [Native motor rehearsal](DESIGN_REVIEW_EVIDENCE.md#full-motor-authoring-in-one-cli-transaction)
 A disposable Project verified that a stale second target rejects the whole batch and that an unchanged Scene can remain open while the edits apply to its sibling definitions.
 Studio holds write ownership across its authoring session, and a saved CLI mutation takes the same lock before editing.
 An isolated Studio session excluded a saved edit from another state directory until the session closed.

@@ -25,6 +25,8 @@ mod local_joints;
 #[path = "cli/managed_authoring.rs"]
 mod managed_authoring;
 mod physical_topology;
+#[path = "cli/project_batch.rs"]
+mod project_batch;
 #[path = "cli/published_copy.rs"]
 mod published_copy;
 #[path = "cli/solid_appearance.rs"]
