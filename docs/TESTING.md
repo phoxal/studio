@@ -116,7 +116,8 @@ It also resolves the pinned SDK to check its dependency boundaries.
 
 CI compiles the managed Linux launcher on Apple silicon macOS, fetches the exact public Library and Examples revisions, and installs the pinned Library before running the workspace tests.
 The workspace suite covers the native Host, runtime and CLI.
-CI also runs the Cargo boundary audit and denies Clippy warnings.
+CI fetches the exact SDK checkout's locked host dependencies before running the offline Cargo boundary audit.
+Clippy warnings fail the workflow.
 Run native manual review and managed Linux Scenario tests on suitable hardware.
 
 ### Public Library and Examples qualification on December 3

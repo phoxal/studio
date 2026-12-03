@@ -60,6 +60,12 @@ jobs:
           cargo run --locked -- library fetch --repository "$PHOXAL_TEST_DATA_DIR/library" \
             --tag "$LIBRARY_TAG" --commit "$LIBRARY_COMMIT"
           cargo test --locked --workspace --no-fail-fast -- --test-threads=1
+      - name: Fetch the locked SDK graph and audit package boundaries
+        shell: bash
+        run: |
+          sdk=$(cargo run --locked --quiet -- sdk-source)
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo fetch --locked --manifest-path "$sdk/Cargo.toml" --target "$host"
           cargo test --locked --test boundaries -- --ignored
       - name: Run Clippy with warnings denied
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
