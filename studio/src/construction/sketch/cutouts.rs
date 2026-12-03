@@ -97,21 +97,7 @@ impl Draft {
             }
             self.fields.valid = true;
             if centered(selected) {
-                ui.columns(2, |columns| {
-                    for (column, (value, label)) in columns
-                        .iter_mut()
-                        .zip(self.center.iter_mut().zip(["Center X", "Center Y"]))
-                    {
-                        *value = self.fields.number_with_spec(
-                            column,
-                            label,
-                            label,
-                            *value,
-                            ("m", 1.),
-                            super::sketch_length_spec,
-                        );
-                    }
-                });
+                super::show_center(ui, &mut self.fields, &mut self.center);
             }
             self.profile
                 .show_fields(ui, &mut self.fields, None, false, false);
@@ -169,6 +155,17 @@ impl Cutouts {
         self.drafts
             .iter()
             .map(|draft| outline(&draft.profile, draft.center))
+    }
+
+    pub(super) fn centers(&self) -> impl Iterator<Item = (usize, [f64; 2])> + '_ {
+        self.drafts.iter().enumerate().filter_map(|(index, draft)| {
+            centered(draft.profile.kind()).then_some((index, draft.center))
+        })
+    }
+
+    pub(super) fn set_center(&mut self, index: usize, center: [f64; 2]) {
+        let draft = &mut self.drafts[index];
+        super::set_dragged_center(&mut draft.fields, &mut draft.center, center);
     }
 
     pub(super) fn snap_targets(&self) -> impl Iterator<Item = snap::Target> + '_ {
@@ -359,12 +356,6 @@ impl Cutouts {
                 self.reveal_selected = Some(Reveal::Fields);
                 ui.ctx().request_repaint();
             }
-            if !self.drafts.is_empty()
-                && widgets::button::action(ui, "Remove Cutout", widgets::Action::Ordinary, true)
-                    .clicked()
-            {
-                self.remove(self.selected);
-            }
         });
         if reveal_selected == Some(Reveal::Controls)
             && !ui.clip_rect().contains_rect(controls.response.rect)
@@ -376,6 +367,11 @@ impl Cutouts {
             if reveal_selected == Some(Reveal::Fields) && !ui.clip_rect().contains_rect(fields.rect)
             {
                 fields.scroll_to_me(None);
+            }
+            if widgets::button::action(ui, "Remove Cutout", widgets::Action::Ordinary, true)
+                .clicked()
+            {
+                self.remove(self.selected);
             }
         }
         if self.drafts.len() > 1 {

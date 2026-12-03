@@ -2036,13 +2036,19 @@ pub(crate) fn remove_picked_geometry(editor: &mut Editor) {
     }
 }
 
+const CENTER_FIELDS: [(&str, &str); 2] = [("center-x", "Center X"), ("center-y", "Center Y")];
+
 fn show_center(ui: &mut egui::Ui, fields: &mut Fields, center: &mut [f64; 2]) {
-    show_point(
-        ui,
-        fields,
-        center,
-        [("center-x", "Center X"), ("center-y", "Center Y")],
-    );
+    show_point(ui, fields, center, CENTER_FIELDS);
+}
+
+fn set_dragged_center(fields: &mut Fields, center: &mut [f64; 2], position: [f64; 2]) {
+    for ((coordinate, value), (field, _)) in center.iter_mut().zip(position).zip(CENTER_FIELDS) {
+        if *coordinate != value {
+            fields.discard_number(field);
+            *coordinate = value;
+        }
+    }
 }
 
 fn show_point(
@@ -3279,7 +3285,10 @@ mod qualification {
             pick(&mut editor, [0.029, 0.012], egui::Modifiers::NONE)
                 .contains_key("Profile selected")
         );
-        assert!(pick(&mut editor, [0., 0.], egui::Modifiers::NONE).contains_key("Choose geometry"));
+        assert!(pick(&mut editor, [0., 0.], egui::Modifiers::NONE).contains_key("Cutout selected"));
+        assert!(
+            pick(&mut editor, [0., 0.0035], egui::Modifiers::NONE).contains_key("Choose geometry")
+        );
         let cutout = pick(&mut editor, [0.007, 0.], egui::Modifiers::NONE);
         assert!(cutout.contains_key("Cutout selected"));
         assert!(cutout.contains_key("Diameter (mm)"));

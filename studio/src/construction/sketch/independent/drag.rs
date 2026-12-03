@@ -1,5 +1,6 @@
 //! Commit a point move only after its complete Sketch geometry can be resolved.
 
+use super::super::set_dragged_center;
 use super::{
     Draft, Outline, Pick, Picked, Point, Profile, Selection, egui, theme, validity, widgets,
 };
@@ -22,6 +23,13 @@ impl Draft {
             (Selection::Profile(index), Some(Picked::Point(Point::Arc(_)))) => {
                 matches!(self.profiles[index].shape, Profile::Contour(_))
             }
+            (Selection::Profile(index), Some(Picked::Point(Point::Center))) => {
+                matches!(
+                    self.profiles[index].shape,
+                    Profile::Rectangle(_) | Profile::Circle(_)
+                )
+            }
+            (Selection::Profile(_), Some(Picked::Cutout(_))) => true,
             (Selection::OpenPath(_) | Selection::ConstructionLine(_), Some(Picked::Point(_))) => {
                 true
             }
@@ -34,8 +42,10 @@ impl Draft {
         pick: Pick,
         target: Position,
     ) -> Result<Option<&'static str>, String> {
-        let Some(Picked::Point(point)) = pick.part else {
-            return Ok(None);
+        let (point, cutout) = match pick.part {
+            Some(Picked::Point(point)) => (point, None),
+            Some(Picked::Cutout(index)) => (Point::Center, Some(index)),
+            _ => return Ok(None),
         };
         let before = self.authored(CadSketchPlane::Principal(CadPlane::Xy))?;
         if driven_endpoint(&before, pick.item, point) {
@@ -45,6 +55,10 @@ impl Draft {
         }
         let mut candidate = before.clone();
         let locked = match (pick.item, point) {
+            (Selection::Profile(index), Point::Center) => {
+                let center = center_coordinates(&mut candidate, index, cutout)?;
+                move_coordinates(center, target)?
+            }
             (Selection::Profile(index), point) => match &mut candidate.profiles[index].exterior {
                 CadProfile::Contour(contour) => move_contour(contour, point, target)?,
                 CadProfile::Polygon(points) => {
@@ -85,6 +99,15 @@ impl Draft {
 
         let metres = |coordinates: &[CadLength; 2]| coordinates.each_ref().map(CadLength::metres);
         match (pick.item, point) {
+            (Selection::Profile(index), Point::Center) => {
+                let center = metres(center_coordinates(&mut candidate, index, cutout)?);
+                if let Some(cutout) = cutout {
+                    self.profiles[index].cutouts.set_center(cutout, center);
+                } else {
+                    let profile = &mut self.profiles[index];
+                    set_dragged_center(&mut profile.fields, &mut profile.center, center);
+                }
+            }
             (Selection::Profile(index), point) => {
                 match (
                     &mut self.profiles[index].shape,
@@ -141,6 +164,22 @@ impl Draft {
                     );
                 });
         });
+    }
+}
+
+fn center_coordinates(
+    sketch: &mut ComponentSketch,
+    profile: usize,
+    cutout: Option<usize>,
+) -> Result<&mut [CadLength; 2], String> {
+    let profile = &mut sketch.profiles[profile];
+    let shape = match cutout {
+        Some(index) => &mut profile.cutouts[index],
+        None => &mut profile.exterior,
+    };
+    match shape {
+        CadProfile::Rectangle { center, .. } | CadProfile::Circle { center, .. } => Ok(center),
+        _ => Err("Choose an editable point on this outline.".into()),
     }
 }
 
@@ -275,6 +314,84 @@ fn validate_moved_geometry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centered_boundaries_move_independently_and_retain_shared_dimensions() {
+        use crate::source::{Definition, SourceDocument};
+
+        let document = SourceDocument::parse(
+            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae">
+  <cad_parameter name="bore_row" value="0 mm"/>
+  <cad_parameter name="bore" value="12 mm"/>
+  <sketch id="layout" plane="xy">
+    <profile id="plate"><rectangle width="80 mm" height="60 mm"/>
+      <cutout><circle x="-20 mm" y="bore_row" diameter="bore"/></cutout>
+      <cutout><circle x="20 mm" y="bore_row" diameter="bore"/></cutout>
+    </profile>
+    <profile id="collar"><circle x="70 mm" diameter="24 mm"/></profile>
+    <equal_diameters first="plate" first_cutout="1" second="plate" second_cutout="2"/>
+  </sketch>
+</component>"#,
+        )
+        .unwrap();
+        assert!(document.is_valid(), "{:?}", document.issues());
+        let Definition::Assembly(component) = document.definition() else {
+            panic!("expected a Component")
+        };
+        let saved = &component.sketches[0];
+        let mut draft = Draft::from_source(saved, &component.cad_parameters);
+        let plate = Pick::new(Selection::Profile(0), Picked::Point(Point::Center));
+        let bore = Pick::new(Selection::Profile(0), Picked::Cutout(0));
+        let collar = Pick::new(Selection::Profile(1), Picked::Point(Point::Center));
+        assert!(draft.can_drag_point(plate));
+        assert!(draft.can_drag_point(bore));
+        assert!(draft.can_drag_point(collar));
+        let context = crate::ui_qualification::context();
+        let show_palette = |draft: &mut Draft| {
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                draft.show(ui, true, true, |_| false);
+            });
+            output.textures_delta.clear();
+        };
+        let move_center = |draft: &mut Draft, pick, target| {
+            draft.set_pick(Some(pick), false);
+            show_palette(draft);
+            let result = draft.move_point(pick, target);
+            show_palette(draft);
+            result
+        };
+        assert_eq!(move_center(&mut draft, plate, [0.003, 0.]), Ok(None));
+        assert_eq!(move_center(&mut draft, collar, [0.076, 0.01]), Ok(None));
+        assert_eq!(
+            move_center(&mut draft, bore, [-0.015, 0.005]),
+            Ok(Some(
+                "Y follows an expression. Edit the expression to move Y."
+            ))
+        );
+        let moved = draft.authored(saved.plane).unwrap();
+        let CadProfile::Rectangle { center, .. } = &moved.profiles[0].exterior else {
+            panic!("expected a rectangle")
+        };
+        assert_eq!(center.each_ref().map(CadLength::metres), [0.003, 0.]);
+        let CadProfile::Circle { center, diameter } = &moved.profiles[1].exterior else {
+            panic!("expected a standalone circle")
+        };
+        assert_eq!(center.each_ref().map(CadLength::metres), [0.076, 0.01]);
+        assert_eq!(diameter.metres(), 0.024);
+        let CadProfile::Circle { center, diameter } = &moved.profiles[0].cutouts[0] else {
+            panic!("expected a circular cutout")
+        };
+        assert_eq!(center[0].metres(), -0.015);
+        assert_eq!(center[1].metres(), 0.);
+        assert!(!center[1].is_literal());
+        assert_eq!(diameter.metres(), 0.012);
+        assert!(!diameter.is_literal());
+        assert_eq!(moved.profiles[0].cutouts[1], saved.profiles[0].cutouts[1]);
+        assert_eq!(moved.equal_diameters, saved.equal_diameters);
+        assert!(draft.move_point(bore, [0.02, 0.]).is_err());
+        assert!(draft.move_point(bore, [0.055, 0.]).is_err());
+        assert_eq!(draft.authored(saved.plane).unwrap(), moved);
+    }
 
     #[test]
     fn an_open_path_moves_its_driven_line_only_when_the_candidate_resolves() {

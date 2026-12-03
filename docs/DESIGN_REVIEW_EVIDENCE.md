@@ -3357,3 +3357,18 @@ The scratch Sketch was canceled and the app closed after review.
 ![Full Studio window showing the complete height label beside the Component Browser](images/standalone-studio/sketch-dimension.jpg)
 
 ![Full Studio window showing the inline height editor clear of the Component Browser](images/standalone-studio/sketch-dimension-editor.jpg)
+
+### Moving Sketch boundaries by their centers
+
+At 1280 × 800, dragging the standalone circle moved its center from `(49, 10)` to `(62.4, 19.9)` mm with a constant 26 mm diameter.
+Dragging the rectangular boundary changed its center X from −15 to −9.3 mm while the cutouts kept their positions in the Sketch.
+Dragging the first cutout diagonally changed X while Y continued to follow `bore_row`, and a canvas notice explained why Y stayed fixed.
+Finish Sketch and Save retained both coordinate expressions and all three circle diameters in the valid source.
+In the reopened 1024 × 640 window, a drag toward the other cutout was blocked with a clearance message while the Sketch Palette kept both center fields visible above Remove Cutout.
+The saved shapes fitted between the panels when the Sketch reopened.
+In a second fixture, dragging a center shared by an exterior rectangle and a circular cutout moved the inner boundary.
+The second fixture was left unchanged on disk and the isolated app closed after each review.
+
+![Full Studio window showing the moved exterior circle and its center fields](images/standalone-studio/sketch-circle-center.jpg)
+
+![Compact full Studio window showing blocked cutout overlap and both center fields](images/standalone-studio/sketch-cutout-clearance.jpg)

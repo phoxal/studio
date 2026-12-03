@@ -441,6 +441,8 @@ When they form one closed outline without branches or crossings, Studio previews
 Choose **Create Profile** to replace the selected paths with the profile, then **Finish Sketch** to save it.
 **Cancel** or Escape returns to Select with the paths intact.
 **Add Cutout** selects the new cutout and scrolls its editable fields into view.
+With **Select** active, drag the center of a circle or rectangle to move that boundary independently, including a cutout.
+Coordinates that follow expressions stay fixed, and a move stops at the last valid position if a cutout would cross the surrounding profile or another cutout.
 In **Sketch Editing**, choose **Construction** to start the Line tool and place a dashed reference between two endpoints.
 Select the line to edit its endpoint coordinates in the Sketch Palette.
 Its endpoints are available for snapping.

@@ -646,11 +646,18 @@ impl Fields {
     }
 
     fn discard_color(&mut self, key: &str) {
-        let prefix = format!("construction.{key}");
+        self.discard_fields(&format!("construction.{key}"));
+    }
+
+    pub(crate) fn discard_number(&mut self, key: &str) {
+        self.discard_fields(&format!("construction.{key}@"));
+    }
+
+    fn discard_fields(&mut self, prefix: &str) {
         let removed = self
             .values
             .keys()
-            .filter(|field| field.starts_with(&prefix))
+            .filter(|field| field.starts_with(prefix))
             .cloned()
             .collect::<Vec<_>>();
         for field in removed {

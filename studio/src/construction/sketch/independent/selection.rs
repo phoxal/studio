@@ -301,7 +301,7 @@ impl Draft {
                         view.painter.circle_stroke(center, 4.5, stroke);
                     } else if matches!(
                         pick.part,
-                        Some(Picked::Point(Point::Arc(_) | Point::Center))
+                        Some(Picked::Point(Point::Arc(_) | Point::Center) | Picked::Cutout(_))
                     ) {
                         view.painter.circle_stroke(center, 2.8, stroke);
                     } else {
@@ -317,6 +317,13 @@ impl Draft {
         let mut geometry = Vec::new();
         for (index, profile) in self.profiles.iter().enumerate() {
             let item = Selection::Profile(index);
+            // A shared center picks the inner boundary, just as a region pick prefers the innermost outline.
+            geometry.extend(profile.cutouts.centers().map(|(index, center)| {
+                (
+                    Pick::new(item, Picked::Cutout(index)),
+                    Geometry::Point(center),
+                )
+            }));
             let exterior = profile.outline();
             match &profile.shape {
                 Profile::Contour(contour) => {
@@ -351,6 +358,12 @@ impl Draft {
                         geometry.push((
                             Pick::new(item, Picked::Point(Point::Vertex(i))),
                             Geometry::Point(edge[0]),
+                        ));
+                    }
+                    if matches!(profile.shape, Profile::Rectangle(_)) {
+                        geometry.push((
+                            Pick::new(item, Picked::Point(Point::Center)),
+                            Geometry::Point(profile.center),
                         ));
                     }
                 }
