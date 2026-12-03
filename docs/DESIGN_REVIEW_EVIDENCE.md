@@ -2611,6 +2611,34 @@ After returning to Design, **Return to simulation · Paused** reopened the same 
 Sixteen focused checks passed, including Project Scenario registration, compact header layout, and source restoration.
 The disposable fixture matched the checkout after the review, and the Studio instance was closed.
 
+### CLI authoring and simulation handoff
+
+On Apple silicon, the rehearsal started with `project create` and two `component create` calls.
+A revision-checked grouped edit added a 160 × 110 mm plate with an 8 mm through bore, added a smaller block, and placed both Components in the Project System.
+The dry run reported all three candidate source revisions before the CLI saved the batch.
+The original review opened the Project manifest through Welcome and attempted to simulate the unjoined parts.
+Studio opened a generic error over the assembly and expanded the Console with the physical graph diagnostic.
+
+Design now disables **Open Simulation** while the active assembly has unjoined physical groups.
+The card explains what to do and opens the existing surface picker through **Connect parts…**.
+The accessibility description explains the disabled action, and the attempt leaves the Console closed.
+At 1025 × 672, the loose bodies, guidance and Simulation action all fit together.
+
+![Compact Design window showing the assembly and the connection prerequisite](images/design-review-2026-12-03-cli-simulation-handoff/connect-before-simulation-compact.jpg)
+
+With Studio open, a second CLI batch repositioned and rigidly attached the block.
+Both changes appeared together, and the saved System checksum stayed unchanged until Save.
+Undo restored the loose pair and the disabled simulation action, and Redo restored the connected assembly and the available action.
+Save, **Open Simulation** and **Play** ran the assembly on Default ground with the clock advancing.
+The Quick View identifies this run as **Passive simulation** in one line.
+
+![Compact simulation window showing the connected assembly during passive playback](images/design-review-2026-12-03-cli-simulation-handoff/passive-simulation-compact.jpg)
+
+After Pause, **Save as Scenario** described the locally owned System and showed the expected destination for this Project without a Library pin.
+Studio saved the Scenario, returned to **Ready to play**, and closed after review.
+The CLI reopened the saved Scenario, completed 40 steps with no Host faults, and reported two authored Solids joined as one rigid solver body.
+The CLI help now shows the required `--definition` argument and how to repeat it for multiple targets.
+
 ### Robot V1 measured drive
 
 The [Measured drive Scenario](https://github.com/phoxal/library/blob/741c491df9feb9c0f8b9f60ce78bc9318c3ec76e/systems/robots/robot-v1/drive_distance.scenario.xml) uses the saved four-wheel Robot V1, its two DDSM115 Drivers and the shared Library odometry Behavior.

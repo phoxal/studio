@@ -97,7 +97,7 @@ fn standalone_system_offers_simulation_and_create_scenario() {
     let ctx = context();
     let nodes = draw(&ctx, &mut editor);
     assert!(nodes.contains_key("Create Scenario"));
-    assert!(nodes.contains_key("Open Simulation"));
+    assert!(!nodes["Open Simulation"].is_disabled());
     click(&ctx, &mut editor, "Create Scenario");
     assert_eq!(editor.new_root.as_ref().unwrap().kind, Kind::Scenario);
     assert_eq!(editor.new_root.as_ref().unwrap().primary, editor.active);
@@ -136,7 +136,7 @@ fn connection_guidance_uses_the_active_assembly_during_in_context_design() {
     let ctx = context();
     let assert_guidance = |editor: &mut Editor, expected| {
         let nodes = draw(&ctx, editor);
-        for label in ["Connect your parts", "Parts awaiting connection"] {
+        for label in ["Connect parts to simulate", "Parts awaiting connection"] {
             assert_eq!(
                 nodes.contains_key(label),
                 expected,
@@ -146,6 +146,15 @@ fn connection_guidance_uses_the_active_assembly_during_in_context_design() {
         }
     };
     assert_guidance(&mut editor, true);
+    let nodes = draw(&ctx, &mut editor);
+    assert!(nodes["Open Simulation"].is_disabled());
+    assert_eq!(
+        nodes["Open Simulation"].description(),
+        Some("Connect the loose parts before opening the simulation.")
+    );
+    click(&ctx, &mut editor, "Open Simulation");
+    assert!(!crate::try_system::active(&editor));
+    assert!(editor.error.is_none());
 
     crate::assembly_ui::design::begin(&mut editor, "Raven Offset Bracket").unwrap();
     assert!(modeling_context::visible(&editor));

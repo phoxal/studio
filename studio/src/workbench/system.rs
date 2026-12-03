@@ -469,14 +469,27 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
     }
     if !super::activity::test_active(editor) && crate::try_system::available(editor) {
         let label = "Open Simulation";
-        let help =
-            "Open a temporary simulation setup. Start it with Play, or save it as a Scenario.";
-        let action = if icon_only {
-            widgets::button::toolbar_icon(ui, Icon::Scene, label, help, None, true)
+        let connected = !parts_awaiting_connection(editor);
+        let help = if connected {
+            "Open a temporary simulation setup. Start it with Play, or save it as a Scenario."
         } else {
-            widgets::button::icon_action(ui, Icon::Scene, label, widgets::Action::Ordinary, true)
-                .on_hover_text(help)
+            "Connect the loose parts before opening the simulation."
         };
+        let action = if icon_only {
+            widgets::button::toolbar_icon(ui, Icon::Scene, label, help, None, connected)
+        } else {
+            widgets::button::icon_action(
+                ui,
+                Icon::Scene,
+                label,
+                widgets::Action::Ordinary,
+                connected,
+            )
+            .on_hover_text(help)
+            .on_disabled_hover_text(help)
+        };
+        ui.ctx()
+            .accesskit_node_builder(action.id, |node| node.set_description(help));
         if action.clicked() {
             editor.request(Intent::OpenSimulationPreview);
         }
@@ -2035,11 +2048,13 @@ pub(super) fn construction_guidance(ui: &mut egui::Ui, editor: &mut Editor) -> b
             widgets::surface::viewport(ui, 12., |ui| {
                 let can_place = spatial::can_place(editor);
                 ui.set_width(260_f32.min((editor.canvas.width() - 48.).max(120.)));
-                ui.strong("Connect your parts");
+                ui.strong("Connect parts to simulate");
                 ui.label(
-                    egui::RichText::new("Connect loose parts so they stay with the assembly.")
-                        .small()
-                        .color(theme::SECONDARY.color()),
+                    egui::RichText::new(
+                        "Join the loose parts to the assembly, then open the simulation.",
+                    )
+                    .small()
+                    .color(theme::SECONDARY.color()),
                 );
                 ui.add_space(6.);
                 if widgets::button::icon_action(

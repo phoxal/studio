@@ -805,8 +805,12 @@ fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
             form.picker = Some(crate::dialogs::pick_folder(prompt));
         }
     });
-    if form.request.scenario_project.is_some() {
-        ui.weak("The Scenario uses this Project's System and Library snapshot.");
+    if let Some(project) = &form.request.scenario_project {
+        ui.weak(if project.library.is_some() {
+            "The Scenario uses this Project’s System and pinned Library."
+        } else {
+            "The Scenario uses this Project’s System."
+        });
     } else {
         destination_path(ui, &form.parent, None);
     }

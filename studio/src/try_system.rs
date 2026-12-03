@@ -986,6 +986,7 @@ mod tests {
         crate::reuse_ui::save_scenario(&mut editor);
         let labels = frame(&ctx, &mut editor, vec![]);
         assert!(labels.contains_key("Project Scenarios"));
+        assert!(labels.contains_key("The Scenario uses this Project’s System."));
         assert!(!labels.contains_key("Choose parent folder…"));
         let destination = "scenarios/review-part-scenario/scenario.xml";
         assert!(labels.contains_key(destination));

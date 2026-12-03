@@ -505,9 +505,10 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     let available = supplies
         .iter()
         .all(|origin| obs.powered.batteries.get(*origin).is_some_and(|j| *j > 0.));
+    let external_power = prepared.powered.plan.external_power.contains(&scope);
     let power = if !available {
         "Power unavailable"
-    } else if prepared.powered.plan.external_power.contains(&scope) {
+    } else if external_power {
         "External simulation power"
     } else if supplies.is_empty() {
         "Power not required"
@@ -537,6 +538,11 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     } else {
         "execution ready"
     };
+    let status = if drivers == 0 && supplies.is_empty() && !external_power {
+        "Passive simulation".to_owned()
+    } else {
+        format!("{power} · {execution}")
+    };
     let window = widgets::dialog::popover(ctx, format!("{title} · Quick View"))
         .id(egui::Id::new("run-quick-view"))
         .title_bar(false)
@@ -554,7 +560,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             ui.add(egui::Label::new(egui::RichText::new(title).heading()).truncate())
                 .on_hover_text(title);
             ui.label(
-                egui::RichText::new(format!("{power} · {execution}"))
+                egui::RichText::new(&status)
                     .small()
                     .color(if !available || unavailable {
                         theme::WARNING.color()

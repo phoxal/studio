@@ -34,7 +34,7 @@ pub(super) enum ProjectCommand {
     /// Validate or apply an atomic edit batch to owned Project definitions.
     #[cfg(unix)]
     #[command(
-        after_help = "Use project edit-schema --grouped for CAD, Component placement, attachments, Host selection, ports, and Scenario edits. Use system inspect to discover saved Solid and Mount endpoints before connecting them. Get target revisions with project revisions. Use --dry-run to review the candidate revisions before applying."
+        after_help = "Use project edit-schema --grouped for CAD, Component placement, attachments, Host selection, ports, and Scenario edits. Use system inspect to discover saved Solid and Mount endpoints before connecting them. Run project revisions --definition <PATH>, repeating --definition for each target. Use --dry-run to review the candidate revisions before applying."
     )]
     Apply {
         /// Project directory, subdirectory, or project.xml.
