@@ -112,9 +112,11 @@ Camera samples use the Host's dedicated bulk stream with bounded memory and immu
 The [implementation plan](IMPLEMENTATION.md#build-and-artifact-decisions) records the ARM64 builder and target-specific execution profiles.
 
 Resolve APT requirements from `[package.metadata.phoxal.requirements.apt]` in the selected Cargo packages.
-Build and runtime lists have distinct purposes.
-Build dependencies and procedural macros run in the builder, so their runtime APT requirements are installed there.
-When a dependency runs in both phases, its runtime requirements reach both images.
+`builder` explicitly selects tools and libraries for the builder architecture, including tools invoked by a target package's `build.rs`.
+`build` and `runtime` apply to the architecture on which Cargo compiles each selected package.
+Build dependencies and procedural macros run in the builder, so both of their lists apply there.
+When a dependency is compiled for both architectures, its lists apply to both.
+On native ARM64 builds, the builder also receives the target's `build` requirements and the simulation runtime receives the target's `runtime` requirements.
 Simulation excludes physical Driver packages and their hardware-only requirements.
 Key provisioned images by the base image, toolchain and resolved requirements.
 Recreate the affected image when its requirements change and reuse incremental builds for Rust source edits.
@@ -129,6 +131,10 @@ On Apple silicon, the shared installer verifies a pinned Ubuntu ARM64 image and 
 Virtual Linux and Jetson Orin share the ARM64 builder seed.
 Raspberry Pi cross-compilation uses an offline clone of that seed with pinned cross-tools and the ARMv7 Rust standard library.
 The Pi build uses a read-only Raspberry Pi OS sysroot.
+Studio provisions required ARM64 builder packages on a derived copy with exact pins for the installed cross-toolchain packages.
+The resulting package receipt and the verified Pi seed contribute to the compilation identity.
+Extra ARM32 build and simulation runtime packages require a target sysroot provisioning path.
+Physical runtime requirements continue through the Development Host requirements report.
 Studio prepares the separate ARM32 execution environment to admit a runnable simulation capture.
 The macOS app bundle includes the signed launcher and the Linux guest agents.
 Setup checks the bundled tools against the installation recipe before use.

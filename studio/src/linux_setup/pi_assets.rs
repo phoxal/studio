@@ -27,7 +27,7 @@ const UBUNTU_PORTS: &str = "https://ports.ubuntu.com/ubuntu-ports/pool/main";
 // Pool directory, offline kit filename, and verified payload size. The offline
 // staging path also verifies the original filenames and all 18 SHA-256 values
 // together against the pinned manifest before using the packages in the builder.
-const PACKAGES: &[(&str, &str, u64)] = &[
+pub(super) const PACKAGES: &[(&str, &str, u64)] = &[
     (
         "b/binutils",
         "binutils-arm-linux-gnueabihf_2.42-4ubuntu2.11_arm64.deb",

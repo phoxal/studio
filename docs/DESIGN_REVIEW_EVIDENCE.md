@@ -2646,6 +2646,24 @@ The review instance of Studio was closed after testing.
 | Downloading the Pi runtime | The full Develop workspace shows the named runtime stage in the status bar and the amount and Cancel Build in Build Output. |
 | Current Pi application | The dialog identifies the System, Host profile, Rust target, 2 ms step and executable size. |
 
+#### Native build tools for a Raspberry Pi target
+
+A disposable Light Panel Project added a Cargo build dependency that verifies it runs on ARM64 and invokes `gperf --version` during compilation.
+The original CLI rejected `build = ["gperf"]` on that build dependency as a Raspberry Pi target-library request.
+The updated CLI installed `gperf` 3.1-1build1 on the derived ARM64 builder while retaining the exact cross-toolchain package pins.
+The resulting 658,624-byte ARM EABI5 executable used `/lib/ld-linux-armhf.so.3`.
+The warm build reproduced its executable, Cargo lockfile and source revision.
+The same Project completed 20 managed Raspberry Pi simulation steps with no Host faults.
+
+A target `build = ["libusb-1.0-0-dev"]` declaration reported the missing ARM32 sysroot support and named the exact package.
+A conflicting `gcc-arm-linux-gnueabihf` version failed against the pinned toolchain selector before provisioning.
+Both rejected builds left the destination without an application.
+
+In Studio, **Develop → Build → Build Simulation** changed the status from **Raspberry Pi 2B · Building…** to **Raspberry Pi 2B · Current**.
+The full Develop window kept the Controller-to-Driver link in view and the target status visible after closing Build Output.
+The dialog kept the authored System Host, Raspberry Pi OS profile, ARMv7 Rust target, step size and executable size visible above **Close**.
+The review instance of Studio was closed.
+
 ### Paused Run recovery
 
 The compact native review paused the Button-controlled indicator Scene and restarted it after adding a deliberate compiler error to the Indicator Behavior in a disposable copy.

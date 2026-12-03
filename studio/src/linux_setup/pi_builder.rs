@@ -15,7 +15,7 @@ use super::{
     BUILDER_RUST, Stage, UBUNTU_SHA256, UBUNTU_SIZE, checksum, clone_file, hex,
     installation_revision, lease_at, publish_installation, run, supported, write,
 };
-use crate::runtime::native::linux_vm::Environment;
+use crate::runtime::native::linux_vm::{Environment, apt};
 
 #[path = "pi_assets.rs"]
 mod pi_assets;
@@ -257,6 +257,20 @@ pub(crate) fn builder() -> Result<(Environment, PathBuf, [u8; 32]), String> {
         .map_err(|error| error.to_string())?
         .with_image(install.join("builder"));
     Ok((environment, install.join(SYSROOT_NAME), installed_revision))
+}
+
+pub(crate) fn toolchain_packages() -> Result<Vec<apt::Requirement>, String> {
+    pi_assets::PACKAGES
+        .iter()
+        .map(|&(_, archive, _)| {
+            let invalid = || format!("Invalid pinned Raspberry Pi toolchain package {archive}.");
+            let (package, suffix) = archive.split_once('_').ok_or_else(invalid)?;
+            let (version, _) = suffix.split_once('_').ok_or_else(invalid)?;
+            format!("{package}={}", version.replace("%3a", ":"))
+                .parse()
+                .map_err(|_| invalid())
+        })
+        .collect()
 }
 
 pub(crate) fn setup_required() -> Result<bool, String> {

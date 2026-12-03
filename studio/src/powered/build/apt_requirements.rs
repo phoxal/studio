@@ -6,8 +6,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Packages {
-    pub(super) build: BTreeMap<String, apt::Requirement>,
+    pub(super) builder: BTreeMap<String, apt::Requirement>,
+    pub(super) target_build: BTreeMap<String, apt::Requirement>,
     pub(super) runtime: BTreeMap<String, apt::Requirement>,
+}
+
+impl Packages {
+    pub(super) fn native_build(mut self) -> Result<BTreeMap<String, apt::Requirement>, String> {
+        for requirement in self.target_build.into_values() {
+            merge(
+                &mut self.builder,
+                "Selected Cargo packages",
+                "build",
+                requirement,
+            )?;
+        }
+        Ok(self.builder)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -95,12 +110,13 @@ pub(super) fn selected_packages(metadata: &Value) -> Result<Packages, String> {
             .as_object()
             .ok_or_else(|| format!("{path}: requirements.apt must be a table"))?;
         for (phase, entries) in table {
-            let (build, runtime) = match phase.as_str() {
-                "build" => (true, false),
-                "runtime" => (host, target),
+            let (builder, target_build, runtime) = match phase.as_str() {
+                "builder" => (true, false, false),
+                "build" => (host, target, false),
+                "runtime" => (host, false, target),
                 _ => {
                     return Err(format!(
-                        "{path}: unknown APT requirements phase {phase:?}; use build or runtime"
+                        "{path}: unknown APT requirements phase {phase:?}. Use builder, build, or runtime."
                     ));
                 }
             };
@@ -114,8 +130,16 @@ pub(super) fn selected_packages(metadata: &Value) -> Result<Packages, String> {
                 let requirement: apt::Requirement = input
                     .parse()
                     .map_err(|error| format!("{path}: APT selector {input:?}: {error}"))?;
-                if build {
-                    merge(&mut result.build, path, "build", requirement.clone())?;
+                if builder {
+                    merge(&mut result.builder, path, "builder", requirement.clone())?;
+                }
+                if target_build {
+                    merge(
+                        &mut result.target_build,
+                        path,
+                        "target build",
+                        requirement.clone(),
+                    )?;
                 }
                 if runtime {
                     merge(&mut result.runtime, path, "runtime", requirement)?;
@@ -126,7 +150,7 @@ pub(super) fn selected_packages(metadata: &Value) -> Result<Packages, String> {
     Ok(result)
 }
 
-fn merge(
+pub(super) fn merge(
     packages: &mut BTreeMap<String, apt::Requirement>,
     path: &str,
     phase: &str,

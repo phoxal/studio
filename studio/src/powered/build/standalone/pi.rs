@@ -12,10 +12,10 @@ use crate::{
     powered::{
         ArtifactProvenance,
         build::{
-            CheckedInputs, DriverApplication, HostComposition, cargo_resolution, composition,
-            effective_locks, ensure_driver_cache, hardware, lease,
+            CheckedInputs, DriverApplication, HostComposition, apt_requirements, cargo_resolution,
+            composition, effective_locks, ensure_driver_cache, hardware, lease,
             linux_environment::{
-                PI_TARGET, Profile, is_raspberry_pi_2, pi_requirements, raspberry_pi_builder,
+                PI_TARGET, Profile, is_raspberry_pi_2, prepare_pi_builder, raspberry_pi_builder,
             },
             resolved_sdk,
         },
@@ -50,7 +50,7 @@ pub(super) fn compile(
         .cloned()
         .ok_or("Choose one Computing Host for the Raspberry Pi System.")?;
     let builder = raspberry_pi_builder()?;
-    let revision = builder.revision;
+    let seed_revision = builder.revision;
     let routes = composition::runtime_links(&root, &plan)?;
     let empty_routes = composition::Routing::default();
     let drivers = plan
@@ -99,12 +99,13 @@ pub(super) fn compile(
         return Err(output.diagnostics());
     }
     let selected = serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    pi_requirements(&selected)?;
+    let requirements = apt_requirements::selected_packages(&selected)?;
     let cache = crate::bindings::artifact_directory()?
         .canonicalize()
         .map_err(|error| format!("Cannot access Driver build cache: {error}"))?
         .join("drivers");
     ensure_driver_cache(&cache)?;
+    let builder = prepare_pi_builder(builder, requirements, &cache, cancel)?;
     let built = builder.compile(&directory, &executable, &inputs, &cache, cancel)?;
     if !built.output.success {
         return Err(built.output.diagnostics());
@@ -117,13 +118,13 @@ pub(super) fn compile(
         return Err("Rust build inputs changed during capture. Build again.".into());
     }
     let (_, current_sysroot, current_revision) = pi_builder::builder()?;
-    if builder.sysroot.as_ref() != Some(&current_sysroot) || current_revision != revision {
+    if builder.sysroot.as_ref() != Some(&current_sysroot) || current_revision != seed_revision {
         return Err("The Raspberry Pi build environment changed during capture.".into());
     }
     let cargo_lock = fs::read(directory.join("Cargo.lock")).map_err(|error| error.to_string())?;
     let source_revision = Sha256::new()
         .chain_update(b"phoxal-pi-build-source-v1\0")
-        .chain_update(revision)
+        .chain_update(builder.revision)
         .chain_update(executable.as_bytes())
         .chain_update(inputs.revision())
         .chain_update(&built.toolchain)

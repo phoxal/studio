@@ -1185,6 +1185,10 @@ Standard output keeps the command result, so redirecting it to a file preserves 
 The System's assigned Host determines the managed target.
 Virtual Linux, Jetson Orin and Raspberry Pi share one managed Linux builder on Apple silicon.
 Studio prepares the Raspberry Pi cross-tools and sysroot when a Pi build first needs them.
+Declare tools run by `build.rs`, such as `gperf`, in the compiling package's `[package.metadata.phoxal.requirements.apt]` table as `builder = ["gperf"]`.
+Studio automatically places requirements of build dependencies and procedural macros in the builder as well.
+The Pi profile provisions those requirements as ARM64 packages and uses the pinned Raspberry Pi OS sysroot for ARM32 linking and simulation.
+If the Project declares extra ARM32 target build or simulation runtime packages, Studio reports the exact selectors that need additional sysroot support.
 Use `--step-ns` to match the intended Scene's logical step, with a default of 2 ms.
 Virtual Linux and Jetson Orin simulation builds finish after compilation and metadata admission.
 The receipt identifies the captured System, Host, target, file sizes, and checksums.

@@ -237,7 +237,9 @@ Use the existing source transactions, resource admission, authority and shared R
   Its seed 7 Scenario passed all four assertions, including an obstacle measurement of 1.939 m, and exported its exact 716,720-byte ARM32 ELF with a matching receipt.
   A fresh managed Jetson environment also completed 20 Light Panel steps without Host faults after the launcher change.
   Standalone managed simulation builds still produce `compile_only: true` receipts.
-  General cross-build APT support and hardware qualification remain open.
+  The Pi profile provisions ARM64 builder requirements on a derived copy with exact toolchain package pins.
+  The Light Panel built with an ARM64 native tool, reproduced its application and lockfile on a warm build, and completed 20 managed ARM32 simulation steps. [Pi native build tools evidence](DESIGN_REVIEW_EVIDENCE.md#native-build-tools-for-a-raspberry-pi-target)
+  General provisioning of ARM32 build and simulation runtime packages and broader hardware qualification remain open.
   The CLI physical check reports one set of declared Linux runtime APT selectors per System, using one target-filtered Cargo graph for the selected hardware Drivers, executable Controller, and Behaviors.
   Build dependencies and procedural macros contribute their package requirements to the builder, and target dependencies contribute to the hardware runtime report.
   The Raspberry Pi fixture reported all three application roles, excluded build-only packages, and rejected conflicting versions across roles.
@@ -2014,7 +2016,8 @@ The software check rejected a missing Solid and a receiving field declared as `f
 
 Keep native dependency declarations in Rust package metadata.
 Use compact, integrity-verified VM images downloaded on demand and private temporary build and execution state.
-The current Pi setup can acquire its official pinned inputs on demand, and general sysroot and target package support remain open.
+The current Pi setup acquires its official pinned inputs on demand and provisions ARM64 build tools separately from its read-only ARM32 sysroot.
+General target sysroot package provisioning remains open.
 A portable release can capture exact Library and SDK sources, linked Projects and standalone participants alongside the saved Project.
 Reference-only sources retain exact restoration paths and checksums, and release admission excludes artifacts that depend on those omitted sources.
 

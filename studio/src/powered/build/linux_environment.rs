@@ -13,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     CargoOutput,
-    apt_requirements::{Packages, selected_packages},
+    apt_requirements::{self, Packages, selected_packages},
     command,
     linux_builder::Builder,
 };
@@ -301,14 +301,15 @@ pub(super) struct Prepared {
     pub environment: Environment,
     pub revision: [u8; 32],
     pub builder: Builder,
+    pi_builder_seed_revision: Option<[u8; 32]>,
 }
 
 impl Prepared {
     pub(super) fn require_current(&self) -> Result<(), String> {
-        if self.builder.target == ApplicationTarget::ArmHardFloat {
+        if let Some(seed_revision) = self.pi_builder_seed_revision {
             let (_, runtime_revision) = linux_setup::pi_runtime::environment()?;
             let (_, _, builder_revision) = linux_setup::pi_builder::builder()?;
-            if runtime_revision != self.revision || builder_revision != self.builder.revision {
+            if runtime_revision != self.revision || builder_revision != seed_revision {
                 return Err(
                     "The Raspberry Pi simulation environment changed during capture.".into(),
                 );
@@ -348,10 +349,12 @@ impl Backend {
             }
             Profile::RaspberryPi => {
                 let (environment, revision) = linux_setup::pi_runtime::environment()?;
+                let builder = raspberry_pi_builder()?;
                 Images::RaspberryPi(Prepared {
                     environment,
                     revision,
-                    builder: raspberry_pi_builder()?,
+                    pi_builder_seed_revision: Some(builder.revision),
+                    builder,
                 })
             }
         };
@@ -372,13 +375,15 @@ impl Backend {
             Images::Aarch64 { runtime, builder } => {
                 prepare_aarch64(self.profile, metadata, cache, runtime, builder, cancel)
             }
-            Images::RaspberryPi(prepared) => {
-                if !pi_requirements(metadata)?.runtime.is_empty() {
-                    return Err(
-                        "Raspberry Pi simulation currently uses the runtime libraries in its pinned sysroot. Runtime APT installation is unavailable."
-                            .into(),
-                    );
+            Images::RaspberryPi(mut prepared) => {
+                let packages = selected_packages(metadata)?;
+                if !packages.runtime.is_empty() {
+                    return Err(pi_target_requirements_error(
+                        "simulation runtime",
+                        &packages.runtime,
+                    ));
                 }
+                prepared.builder = prepare_pi_builder(prepared.builder, packages, cache, cancel)?;
                 Ok(prepared)
             }
         }
@@ -422,21 +427,15 @@ impl CheckEnvironment {
         cache: &Path,
         cancel: &AtomicBool,
     ) -> Result<Builder, String> {
+        let packages = selected_packages(metadata)?;
         let (profile, seed) = match self {
             Self::Virtual(seed) => (Profile::Virtual, seed),
             Self::Jetson(seed) => (Profile::JetsonCpu, seed),
             Self::RaspberryPi(builder) => {
-                pi_requirements(metadata)?;
-                return Ok(builder);
+                return prepare_pi_builder(builder, packages, cache, cancel);
             }
         };
-        aarch64_builder(
-            profile,
-            seed,
-            selected_packages(metadata)?.build,
-            cache,
-            cancel,
-        )
+        aarch64_builder(profile, seed, packages.native_build()?, cache, cancel)
     }
 }
 
@@ -485,15 +484,68 @@ fn aarch64_builder(
     })
 }
 
-pub(super) fn pi_requirements(metadata: &Value) -> Result<Packages, String> {
-    let packages = selected_packages(metadata)?;
-    if !packages.build.is_empty() {
-        return Err(
-            "Raspberry Pi cross-builds require build libraries supplied by the pinned sysroot. Target-specific build APT installation is unavailable."
-                .into(),
-        );
+pub(super) fn prepare_pi_builder(
+    mut builder: Builder,
+    packages: Packages,
+    cache: &Path,
+    cancel: &AtomicBool,
+) -> Result<Builder, String> {
+    let requirements = pi_builder_requirements(packages)?;
+    if requirements.is_empty() {
+        return Ok(builder);
     }
-    Ok(packages)
+    let (environment, revision) = resolve_image(
+        Profile::RaspberryPi,
+        builder.environment,
+        "build",
+        requirements,
+        cache,
+        cancel,
+    )?;
+    builder.environment = environment;
+    builder.revision = Sha256::new()
+        .chain_update(b"phoxal-pi-native-builder-v1\0")
+        .chain_update(builder.revision)
+        .chain_update(revision)
+        .finalize()
+        .into();
+    Ok(builder)
+}
+
+fn pi_builder_requirements(mut packages: Packages) -> Result<Vec<apt::Requirement>, String> {
+    if !packages.target_build.is_empty() {
+        return Err(pi_target_requirements_error(
+            "target build",
+            &packages.target_build,
+        ));
+    }
+    if !packages.builder.is_empty() {
+        // APT must preserve the cross compiler and all pinned support packages,
+        // including when a requested host tool depends on one of them.
+        for requirement in linux_setup::pi_builder::toolchain_packages()? {
+            apt_requirements::merge(
+                &mut packages.builder,
+                "Pinned Raspberry Pi toolchain",
+                "builder",
+                requirement,
+            )?;
+        }
+    }
+    Ok(packages.builder.into_values().collect())
+}
+
+fn pi_target_requirements_error(
+    role: &str,
+    requirements: &BTreeMap<String, apt::Requirement>,
+) -> String {
+    let selectors = requirements
+        .values()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Raspberry Pi {role} APT requirements ({selectors}) need an ARM32 sysroot that Studio cannot prepare yet. Use the pinned sysroot's supplied libraries. Declare ARM64 build tools under requirements.apt.builder."
+    )
 }
 
 fn prepare_aarch64(
@@ -504,20 +556,23 @@ fn prepare_aarch64(
     builder: Environment,
     cancel: &AtomicBool,
 ) -> Result<Prepared, String> {
-    let packages = selected_packages(metadata)?;
+    let mut packages = selected_packages(metadata)?;
+    let runtime_packages = std::mem::take(&mut packages.runtime);
+    let build_packages = packages.native_build()?;
     let (environment, revision) = resolve_image(
         profile,
         runtime,
         "runtime",
-        packages.runtime.into_values().collect(),
+        runtime_packages.into_values().collect(),
         cache,
         cancel,
     )?;
-    let builder = aarch64_builder(profile, builder, packages.build, cache, cancel)?;
+    let builder = aarch64_builder(profile, builder, build_packages, cache, cancel)?;
     Ok(Prepared {
         environment,
         revision,
         builder,
+        pi_builder_seed_revision: None,
     })
 }
 
@@ -683,9 +738,9 @@ pub(super) fn hex(bytes: &[u8; 32]) -> String {
 mod tests {
     use super::{
         HostTarget, LinuxHosts, LinuxReadiness, Origin, PI_TARGET, Plan, Profile, SetupPlan,
-        selected_packages, verify_packages,
+        pi_builder_requirements, selected_packages, verify_packages,
     };
-    use crate::runtime::native::linux_vm::apt::Requirement;
+    use crate::{linux_setup::pi_builder, runtime::native::linux_vm::apt::Requirement};
     use serde_json::{Value, json};
 
     fn package(id: &str, phases: Value) -> Value {
@@ -878,7 +933,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["libc6=2.39-0ubuntu8.7", "libzstd1"]
         );
-        assert_eq!(packages.build.keys().collect::<Vec<_>>(), ["clang"]);
+        assert!(packages.builder.is_empty());
+        assert_eq!(packages.target_build.keys().collect::<Vec<_>>(), ["clang"]);
+        assert_eq!(
+            packages.native_build().unwrap().keys().collect::<Vec<_>>(),
+            ["clang"]
+        );
     }
 
     #[test]
@@ -900,9 +960,9 @@ mod tests {
                 {"id":"development", "deps":[]}
             ]},
             "packages":[
-                package("app", json!({"build":["app-build"], "runtime":["app-runtime"]})),
+                package("app", json!({"builder":["app-tool"], "build":["app-build"], "runtime":["app-runtime"]})),
                 package("shared", json!({"runtime":["shared-runtime"]})),
-                package("build-tool", json!({"runtime":["build-tool-runtime"]})),
+                package("build-tool", json!({"build":["build-tool-dev"], "runtime":["build-tool-runtime"]})),
                 derive,
                 package("utility", json!({"runtime":["utility-runtime"]})),
                 package("development", json!({"runtime":["--not-an-apt-selector"]}))
@@ -911,17 +971,22 @@ mod tests {
         let packages = selected_packages(&cargo).unwrap();
         assert_eq!(
             packages
-                .build
+                .builder
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
             [
-                "app-build",
+                "app-tool",
+                "build-tool-dev",
                 "build-tool-runtime",
                 "derive-runtime",
                 "shared-runtime",
                 "utility-runtime"
             ]
+        );
+        assert_eq!(
+            packages.target_build.keys().collect::<Vec<_>>(),
+            ["app-build"]
         );
         assert_eq!(
             packages
@@ -930,6 +995,38 @@ mod tests {
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
             ["app-runtime", "shared-runtime"]
+        );
+        assert!(packages.native_build().unwrap().contains_key("app-build"));
+    }
+
+    #[test]
+    fn pi_builder_keeps_toolchain_pins_and_rejects_arm32_build_selectors() {
+        let cargo = |apt| metadata(package("driver", apt), package("dependency", json!({})));
+        let empty = pi_builder_requirements(selected_packages(&cargo(json!({}))).unwrap()).unwrap();
+        assert!(empty.is_empty());
+
+        let metadata = cargo(json!({"builder": ["gperf", "gcc-arm-linux-gnueabihf"]}));
+        let selected = pi_builder_requirements(selected_packages(&metadata).unwrap()).unwrap();
+        let text = selected.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert!(text.contains(&"gperf".into()));
+        assert!(text.contains(&"gcc-arm-linux-gnueabihf=4:13.2.0-7ubuntu1".into()));
+        assert_eq!(
+            text.len(),
+            pi_builder::toolchain_packages().unwrap().len() + 1
+        );
+
+        let conflicting = cargo(json!({"builder": ["gcc-arm-linux-gnueabihf=1"]}));
+        let error = pi_builder_requirements(selected_packages(&conflicting).unwrap()).unwrap_err();
+        assert!(
+            error.contains("Pinned Raspberry Pi toolchain") && error.contains("conflicting"),
+            "{error}"
+        );
+
+        let target = cargo(json!({"build": ["libusb-1.0-0-dev"], "builder": ["gperf"]}));
+        let error = pi_builder_requirements(selected_packages(&target).unwrap()).unwrap_err();
+        assert!(
+            error.contains("ARM32") && error.contains("libusb-1.0-0-dev"),
+            "{error}"
         );
     }
 

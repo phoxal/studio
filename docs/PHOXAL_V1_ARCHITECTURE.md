@@ -669,6 +669,7 @@ The following example illustrates the metadata without fixing its syntax.
 
 ```toml
 [package.metadata.phoxal.requirements.apt]
+builder = ["gperf"]
 build = ["libusb-1.0-0-dev"]
 runtime = ["libusb-1.0-0"]
 ```
@@ -679,6 +680,7 @@ APT is the initial provider.
 Select requirements from the actual resolved package/target graph, including relevant transitive requirements, not from every package present in the Project.
 Do not include simulation-only or build-only packages in a physical runtime manifest.
 Distinguish host-tool build dependencies from target libraries in cross-compilation.
+The `builder` list places prerequisites of the package's build script on the builder architecture.
 Provision the correct sysroot and prevent host library leakage.
 Missing or incompatible requirements must be diagnosed.
 The builder is not a general-purpose privileged shell provisioner for arbitrary authored scripts.
