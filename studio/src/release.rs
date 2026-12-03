@@ -7,11 +7,12 @@ pub(crate) mod reference;
 pub(crate) mod seal;
 mod source;
 pub(crate) mod ui;
+pub(crate) mod verify;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Seek, Write as _},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,7 +20,7 @@ use std::{
 };
 
 use phoxal_tooling::project::Project;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -187,10 +188,33 @@ struct ProjectRecord<'a> {
     revision: String,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct FileRecord {
     bytes: usize,
     sha256: String,
+}
+
+impl FileRecord {
+    fn new(bytes: &[u8]) -> Self {
+        Self {
+            bytes: bytes.len(),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+        }
+    }
+
+    fn matches(&self, bytes: &[u8]) -> bool {
+        self.bytes == bytes.len() && self.sha256 == format!("{:x}", Sha256::digest(bytes))
+    }
+}
+
+fn portable_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path.components().all(|part| {
+            matches!(part, Component::Normal(name) if name.to_str().is_some_and(|name| {
+                !name.contains(['\\', ':']) && !name.chars().any(char::is_control)
+            }))
+        })
+        && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
 }
 
 #[derive(Serialize)]
@@ -398,10 +422,7 @@ fn export(
         sdk: frozen.sdk.as_ref().map(|sdk| SdkRecord {
             package: crate::powered::build::SDK_PACKAGE,
             version: &sdk.version,
-            directory: Path::new("project")
-                .join(frozen.project_manifest.parent().unwrap_or(Path::new("")))
-                .join(crate::bindings::RELEASE_SDK_DIR)
-                .join("sdk"),
+            directory: Path::new("project").join(&sdk.directory),
         }),
         linked_projects: frozen
             .linked_projects
@@ -840,13 +861,7 @@ fn write_file<W: std::io::Write + Seek>(
     )
     .map_err(|error| error.to_string())?;
     zip.write_all(bytes).map_err(|error| error.to_string())?;
-    records.insert(
-        path,
-        FileRecord {
-            bytes: bytes.len(),
-            sha256: format!("{:x}", Sha256::digest(bytes)),
-        },
-    );
+    records.insert(path, FileRecord::new(bytes));
     Ok(())
 }
 

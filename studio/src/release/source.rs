@@ -82,13 +82,14 @@ impl BundledLibrary {
 #[derive(PartialEq, Eq)]
 pub(super) struct BundledSdk {
     pub(super) version: String,
+    pub(super) directory: PathBuf,
     source: PathBuf,
 }
 
 impl BundledSdk {
     fn location(&self, path: &Path) -> Option<PathBuf> {
         let relative = path.strip_prefix(&self.source).ok()?;
-        Some(Path::new(RELEASE_SDK_DIR).join(relative))
+        Some(self.directory.join(relative))
     }
 }
 
@@ -372,7 +373,7 @@ impl<'a> Inventory<'a> {
         }
         Ok(
             if let Some(relative) = self.sdk.as_ref().and_then(|sdk| sdk.location(path)) {
-                path_in(self.base(), self.owner)?.join(relative)
+                relative
             } else if let Some(library) = self.library
                 && root == library.source
             {
@@ -712,7 +713,12 @@ impl<'a> Inventory<'a> {
                 continue;
             }
             self.cargo.insert(source.join("Cargo.toml"));
-            self.sdk = Some(BundledSdk { version, source });
+            let directory = path_in(self.base(), self.owner)?.join(RELEASE_SDK_DIR);
+            self.sdk = Some(BundledSdk {
+                version,
+                directory,
+                source,
+            });
             return self.read_cargo();
         }
         Ok(())

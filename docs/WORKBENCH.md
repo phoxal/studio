@@ -816,6 +816,7 @@ The ZIP includes the saved Project's supported definitions, such as declared Sce
 It also carries the pinned Library definitions, their dependencies and model assets, and the license and notice files discovered alongside those sources.
 `release.json` identifies the exact Library tag and commit.
 Extract the ZIP and open the `project_manifest` path recorded in `release.json`.
+To check the extracted files first, run `phoxal-studio release verify extracted/release.json`.
 For a Project without sibling source folders this is `project/project.xml`.
 Bundled linked Projects and standalone definitions keep their authored relative layout, so they resolve after extraction without retargeting the Scene or System.
 Studio displays the main Project path after saving when the archive has a nested layout.
@@ -1246,7 +1247,10 @@ Use `phoxal-studio release sources .` to list the archive-relative directories o
 Pass `--reference-only project/marker` to `release create` to omit the files for that source.
 Repeat the option to omit multiple directories.
 Release creation rejects a selected artifact that uses an omitted source.
-After extracting and restoring the original files into their recorded paths, use `phoxal-studio release verify-sources extracted/release.json` to verify the exact restored files.
+Extract the ZIP and restore any reference-only files to their recorded paths.
+Run `phoxal-studio release verify extracted/release.json` to check the file sizes and SHA-256 checksums in the release manifest.
+This covers the bundled Project and dependencies, applications, lockfiles, test evidence, and restored source files.
+The verification checks executable permissions for simulation applications and test programs and reports the first missing or changed file.
 
 Use `phoxal-studio behavior settings inspect --occurrence motion` to read one Behavior's authored operating settings in the Project's System.
 The JSON includes the current System revision, literal settings, stored design references, and either their effective length in metres or an explanation when a measurement is unavailable.

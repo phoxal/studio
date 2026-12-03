@@ -1062,6 +1062,24 @@ The CLI rejected a Jetson candidate for the Pi target.
 These are build, source-admission and packaging checks.
 The review did not transfer to a Development Host or run the hardware application.
 
+### Verifying an extracted Project release
+
+The former receipt check returned success with zero files for a fully bundled release, including after its packed executable changed.
+A fresh Button Indicator ZIP then exposed an SDK directory in the manifest that did not match the files actually packed.
+The release now records the SDK directory from the captured source layout.
+
+The corrected ZIP passed verification for 86 files covering the saved Project, SDK, a standalone simulation Build, and an independent passing Scenario capture.
+The packaged two applications, two application lockfiles, and Scenario report matched their original files byte for byte.
+A one-byte change to the standalone application failed verification at its exact path, and re-extraction restored a passing result.
+The emulated GPIO hardware release passed verification for all 84 recorded files, including its candidate and test report.
+A reference-only release reported the missing marker license and verified its 76 bundled files and four restored files after receiving the original marker source.
+
+Studio opened the extracted Button Indicator and passed all three Scenario checks at seed 1 with the SDK override pointing to an unavailable folder.
+The compact window kept the full Scenario title, read-only capture state, and passing result visible, with the model clear of Structure and the footer.
+Studio closed after the review.
+
+![Full compact Studio window showing the passing Scenario from the verified release](images/design-review-2026-12-03-release-verification/compact.jpg)
+
 ### Portable release with a pinned Library
 
 | Full-window capture at 1440 × 900 | What to inspect |

@@ -933,9 +933,9 @@ enum ReleaseCommand {
         /// Saved Project directory or project.xml.
         project: PathBuf,
     },
-    /// Verify that reference-only sources were restored into an extracted release.
-    VerifySources {
-        /// Path to release.json in the extracted ZIP.
+    /// Verify the recorded files, artifacts and restored sources of an extracted release.
+    Verify {
+        /// Path to release.json beside the extracted Project and artifacts.
         manifest: PathBuf,
     },
     /// Package exact simulation Builds, passing Scenario artifacts and hardware candidates.
@@ -989,15 +989,14 @@ fn execute(command: Command) -> Result<bool, String> {
             Ok(true)
         }
         Command::Release {
-            command: ReleaseCommand::VerifySources { manifest },
+            command: ReleaseCommand::Verify { manifest },
         } => {
-            let files = crate::release::reference::verify(&manifest)?;
-            writeln!(
-                std::io::stdout(),
-                "{}",
-                serde_json::json!({ "status": "verified", "files": files })
-            )
-            .map_err(|error| error.to_string())?;
+            let cancel = terminal_cancellation()?;
+            let progress = progress::Progress::start("Verifying extracted release files…")?;
+            let report = crate::release::verify::extracted(&manifest, &cancel)?;
+            drop(progress);
+            serde_json::to_writer(std::io::stdout(), &report).map_err(|error| error.to_string())?;
+            writeln!(std::io::stdout()).map_err(|error| error.to_string())?;
             Ok(true)
         }
         Command::Release {

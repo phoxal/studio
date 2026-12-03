@@ -585,6 +585,8 @@ Use the [approved Test workspace](WORKBENCH.md#accepted-test-workspace) to quali
   The archive can carry sealed hardware candidates.
   A completed run can supply a report for its exact hardware candidate, declared Host environment and binding file checksums.
   Native Mac and CLI export preserved the same emulated GPIO report.
+  The receiving CLI verifies every file recorded in an extracted release, including restored sources.
+  The release manifest now records the SDK directory from the same source mapping used to package it. [Release verification evidence](DESIGN_REVIEW_EVIDENCE.md#verifying-an-extracted-project-release)
 
 ## 1. Consolidate domain ownership
 

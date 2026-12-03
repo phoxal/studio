@@ -33,6 +33,8 @@ mod physical_topology;
 mod project_batch;
 #[path = "cli/published_copy.rs"]
 mod published_copy;
+#[path = "cli/release_verify.rs"]
+mod release_verify;
 #[path = "cli/solid_appearance.rs"]
 mod solid_appearance;
 #[path = "cli/system_inspection.rs"]
