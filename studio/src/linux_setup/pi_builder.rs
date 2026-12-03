@@ -1,7 +1,7 @@
 //! Derive a Raspberry Pi cross-builder from the shared Linux builder seed.
 use std::{
     fmt::Write as _,
-    fs, io,
+    fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
@@ -13,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     BUILDER_RUST, Stage, UBUNTU_SHA256, UBUNTU_SIZE, checksum, clone_file, hex,
-    installation_revision, lease_at, run, supported, write,
+    installation_revision, lease_at, publish_installation, run, supported, write,
 };
 use crate::runtime::native::linux_vm::Environment;
 
@@ -251,22 +251,20 @@ pub(crate) fn builder() -> Result<(Environment, PathBuf, [u8; 32]), String> {
     let recipe = revision();
     let install = directory(&recipe);
     let base = super::directory();
-    let installed_revision = verify_installation(&install, &base, &recipe).map_err(|error| {
-        format!(
-            "Cannot use the managed Raspberry Pi builder at {}: {error} Run phoxal-studio setup-linux-vm --raspberry-pi to prepare it.",
-            install.display(),
-        )
-    })?;
+    let installed_revision = verify_installation(&install, &base, &recipe)
+        .map_err(|error| format!("Cannot use the Raspberry Pi build environment: {error}"))?;
     let environment = Environment::managed_builder(&base)
         .map_err(|error| error.to_string())?
         .with_image(install.join("builder"));
     Ok((environment, install.join(SYSROOT_NAME), installed_revision))
 }
 
-pub(crate) fn missing() -> bool {
-    directory(&revision())
-        .symlink_metadata()
-        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+pub(crate) fn setup_required() -> Result<bool, String> {
+    let recipe = revision();
+    let path = directory(&recipe);
+    super::setup_required(&path, || {
+        verify_installation(&path, &super::directory(), &recipe).is_ok()
+    })
 }
 
 pub(super) fn download_size() -> u64 {
@@ -287,25 +285,17 @@ pub(crate) fn ensure(
     let destination = directory(&recipe);
     let parent = destination
         .parent()
-        .ok_or("Missing Linux VM state directory.")?;
+        .ok_or("Missing build environment location.")?;
     let _lease = lease_at(parent, cancel)?;
-    match destination.symlink_metadata() {
-        Ok(_) => {
-            verify_installation(&destination, &base, &recipe).map_err(|error| {
-                format!(
-                    "{error} Move {} aside and retry setup.",
-                    destination.display()
-                )
-            })?;
-            return Ok((
-                destination
-                    .canonicalize()
-                    .map_err(|error| error.to_string())?,
-                true,
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("{}: {error}", destination.display())),
+    if !super::setup_required(&destination, || {
+        verify_installation(&destination, &base, &recipe).is_ok()
+    })? {
+        return Ok((
+            destination
+                .canonicalize()
+                .map_err(|error| error.to_string())?,
+            true,
+        ));
     }
     let work = tempfile::Builder::new()
         .prefix("setting-up-pi-builder-")
@@ -353,8 +343,7 @@ pub(crate) fn ensure(
     if cancel.load(Ordering::Acquire) {
         return Err("Raspberry Pi builder setup cancelled.".into());
     }
-    fs::rename(install, &destination)
-        .map_err(|error| format!("Cannot publish the Raspberry Pi builder: {error}"))?;
+    publish_installation(&install, &destination)?;
     Ok((
         destination
             .canonicalize()

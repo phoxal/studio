@@ -740,6 +740,8 @@ In Develop, the selected Simulation target has a **Not built** status before the
 Select the indicator to open that target's **Build Output**.
 Show managed environment download, preparation and compilation as progress during the existing Develop workflow.
 Keep detailed diagnostics in Build Output and manage toolchains, VMs and generated Cargo projects internally.
+Build, Play and Test prepare a fresh environment when the existing managed files fail verification.
+Studio keeps the earlier files in app state after publishing the verified replacement.
 
 **Create Release…** belongs in the Project menu.
 The action opens a modal for naming the release, selecting existing immutable artifacts, reviewing available qualification evidence and choosing a ZIP destination.
@@ -1817,7 +1819,7 @@ Run `phoxal-studio studio run inspect` from an open Scene or Scenario checkout t
 Use `--project` or `--session` to select an open checkout explicitly.
 Use `studio run start|pause|resume|step|reset|stop --if-state <state_revision>` with the revision returned by inspection.
 Start saves the authored source and prepares the simulation using Studio's default Host setup.
-CLI Start requires the managed environments to be installed first.
+Studio prepares any required environment as part of Start and reports that work in the live Run status.
 Step requires a paused simulation and advances one logical tick.
 Reset uses the captured setup and creates a new generation.
 Action replies confirm acceptance and report any pending transition.

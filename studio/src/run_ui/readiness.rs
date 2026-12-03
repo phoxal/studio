@@ -186,11 +186,8 @@ impl Setup {
             if self.checking_assets {
                 ui.weak("Checking setup…");
             } else if let Ok(LinuxReadiness::Setup(plan)) = self.linux {
-                let label = if plan.standard && !plan.pi_builder && !plan.pi_runtime {
-                    "First run · 617 MB download"
-                } else {
-                    "First run needs a download"
-                };
+                let download_mb = plan.download_size() as f64 / 1e6;
+                let label = format!("Build setup · {download_mb:.0} MB download");
                 ui.add(egui::Label::new(egui::RichText::new(label).weak()).extend())
                     .on_hover_text(plan.download_notice());
             } else if let Some(ready) = ready {

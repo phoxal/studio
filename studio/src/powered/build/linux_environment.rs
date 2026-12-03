@@ -212,15 +212,18 @@ pub(super) fn simulation_readiness(profile: Profile) -> Result<LinuxReadiness, S
 }
 
 pub(super) fn managed_check_readiness() -> Result<LinuxReadiness, String> {
-    setup_if_missing(Profile::Virtual, virtual_builder()).map(readiness)
+    setup_if_required(Profile::Virtual, virtual_builder()).map(readiness)
 }
 
 pub(super) fn hardware_check_readiness(profile: Profile) -> Result<LinuxReadiness, String> {
     let builder = CheckEnvironment::open(profile);
     let setup = if profile == Profile::RaspberryPi {
-        if builder.is_err() && linux_setup::supported() && linux_setup::pi_builder::missing() {
+        if builder.is_err()
+            && linux_setup::supported()
+            && linux_setup::pi_builder::setup_required()?
+        {
             SetupPlan {
-                standard: linux_setup::standard_setup_missing()?,
+                standard: linux_setup::standard_setup_required()?,
                 pi_builder: true,
                 ..SetupPlan::default()
             }
@@ -228,7 +231,7 @@ pub(super) fn hardware_check_readiness(profile: Profile) -> Result<LinuxReadines
             builder.map(|_| SetupPlan::default())?
         }
     } else {
-        setup_if_missing(profile, builder)?
+        setup_if_required(profile, builder)?
     };
     with_resolution_builder(profile, setup).map(readiness)
 }
@@ -242,7 +245,7 @@ fn readiness(setup: SetupPlan) -> LinuxReadiness {
 }
 
 fn profile_setup(profile: Profile) -> Result<SetupPlan, String> {
-    with_resolution_builder(profile, setup_if_missing(profile, Backend::open(profile))?)
+    with_resolution_builder(profile, setup_if_required(profile, Backend::open(profile))?)
 }
 
 fn with_resolution_builder(profile: Profile, mut setup: SetupPlan) -> Result<SetupPlan, String> {
@@ -256,7 +259,7 @@ fn with_resolution_builder(profile: Profile, mut setup: SetupPlan) -> Result<Set
     Ok(setup)
 }
 
-fn setup_if_missing(
+fn setup_if_required(
     profile: Profile,
     environment: Result<impl Sized, String>,
 ) -> Result<SetupPlan, String> {
@@ -269,7 +272,7 @@ fn setup_if_missing(
             if !setup.is_empty() {
                 return Ok(setup);
             }
-        } else if may_setup_standard(profile) && linux_setup::standard_setup_missing()? {
+        } else if may_setup_standard(profile) && linux_setup::standard_setup_required()? {
             return Ok(SetupPlan {
                 standard: true,
                 ..SetupPlan::default()
@@ -331,7 +334,7 @@ enum Images {
 impl Backend {
     pub(super) fn open(profile: Profile) -> Result<Self, String> {
         let images = match profile {
-            Profile::Virtual => {
+            Profile::Virtual if !may_setup_standard(profile) => {
                 let installation = linux_setup::directory();
                 Images::Aarch64 {
                     runtime: Environment::configured(&installation)
@@ -339,7 +342,7 @@ impl Backend {
                     builder: virtual_builder()?,
                 }
             }
-            Profile::JetsonCpu => {
+            Profile::Virtual | Profile::JetsonCpu => {
                 let (runtime, builder) = linux_setup::managed_environments()?;
                 Images::Aarch64 { runtime, builder }
             }
@@ -383,6 +386,9 @@ impl Backend {
 }
 
 pub(super) fn virtual_builder() -> Result<Environment, String> {
+    if may_setup_standard(Profile::Virtual) {
+        return linux_setup::managed_environments().map(|(_, builder)| builder);
+    }
     Environment::configured_builder(&linux_setup::directory())
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "The managed build environment is missing. Restore the builder paired with this runtime, then try again.".into())

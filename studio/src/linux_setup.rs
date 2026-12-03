@@ -133,16 +133,133 @@ fn bundle_contents() -> Option<PathBuf> {
         .then(|| contents.to_path_buf())
 }
 
-pub(crate) fn standard_setup_missing() -> Result<bool, String> {
-    let installation = directory();
-    match installation.symlink_metadata() {
-        Ok(_) if installation_ready(&installation) => Ok(false),
+pub(crate) fn standard_setup_required() -> Result<bool, String> {
+    let path = directory();
+    setup_required(&path, || installation_ready(&path))
+}
+
+fn installation_exists(path: &Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
         Ok(_) => Err(format!(
-            "Linux VM installation is incomplete at {}. Move that directory aside and retry setup.",
-            installation.display()
+            "The build environment location must be a regular directory. Check {} and try again.",
+            path.display()
         )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(format!("{}: {error}", installation.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!(
+            "Cannot access the build environment at {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+fn setup_required(path: &Path, ready: impl FnOnce() -> bool) -> Result<bool, String> {
+    Ok(!installation_exists(path)? || !ready())
+}
+
+/// Publish under the setup lease after validating the replacement in its staging directory.
+fn publish_installation(staged: &Path, destination: &Path) -> Result<(), String> {
+    let publish = || {
+        fs::rename(staged, destination)
+            .map_err(|error| format!("Cannot install the build environment: {error}"))
+    };
+    if !installation_exists(destination)? {
+        return publish();
+    }
+
+    let parent = destination
+        .parent()
+        .ok_or("Missing build environment location")?;
+    let backup = tempfile::Builder::new()
+        .prefix("incomplete-")
+        .tempdir_in(parent)
+        .map_err(|error| format!("Cannot set aside the incomplete build environment: {error}"))?;
+    let original = backup.path().join("installation");
+    fs::rename(destination, &original)
+        .map_err(|error| format!("Cannot set aside the incomplete build environment: {error}"))?;
+    if let Err(error) = publish() {
+        if let Err(restore) = fs::rename(&original, destination) {
+            let retained = backup.keep();
+            return Err(format!(
+                "{error}. The earlier files are available at {} ({restore}).",
+                retained.display()
+            ));
+        }
+        return Err(error);
+    }
+    let retained = backup.keep();
+    tracing::info!(path = %retained.display(), "Set aside an incomplete build environment");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_repairs_an_incomplete_installation_and_preserves_its_files() {
+        let parent = tempfile::tempdir().unwrap();
+        let destination = parent.path().join("environment");
+        let ready = || setup_required(&destination, || destination.join("receipt").is_file());
+        assert!(ready().unwrap());
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("old"), b"prior installation").unwrap();
+        assert!(ready().unwrap());
+
+        let staged = parent.path().join("staged");
+        fs::create_dir(&staged).unwrap();
+        fs::write(staged.join("receipt"), b"verified replacement").unwrap();
+        publish_installation(&staged, &destination).unwrap();
+        assert!(!ready().unwrap());
+        assert_eq!(
+            fs::read(destination.join("receipt")).unwrap(),
+            b"verified replacement"
+        );
+        let retained = fs::read_dir(parent.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("incomplete-")
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read(retained.join("installation/old")).unwrap(),
+            b"prior installation"
+        );
+    }
+
+    #[test]
+    fn failed_publication_restores_the_original_installation() {
+        let parent = tempfile::tempdir().unwrap();
+        let destination = parent.path().join("environment");
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("old"), b"prior installation").unwrap();
+
+        assert!(publish_installation(&parent.path().join("missing"), &destination).is_err());
+        assert_eq!(
+            fs::read(destination.join("old")).unwrap(),
+            b"prior installation"
+        );
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_never_replaces_a_link_to_an_external_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let destination = parent.path().join("environment");
+        let staged = parent.path().join("staged");
+        fs::create_dir(&staged).unwrap();
+        std::os::unix::fs::symlink(external.path(), &destination).unwrap();
+
+        assert!(setup_required(&destination, || panic!("followed a link")).is_err());
+        assert!(publish_installation(&staged, &destination).is_err());
+        assert_eq!(fs::read_link(destination).unwrap(), external.path());
+        assert!(staged.is_dir());
     }
 }
 
@@ -168,6 +285,15 @@ impl SetupPlan {
             }
     }
 
+    pub(crate) fn download_size(self) -> u64 {
+        self.build_download_size()
+            + if self.pi_runtime {
+                pi_runtime::download_size()
+            } else {
+                0
+            }
+    }
+
     pub(crate) fn download_notice(self) -> &'static str {
         match (self.standard, self.pi_builder, self.pi_runtime) {
             (true, true, true) => {
@@ -184,7 +310,7 @@ impl SetupPlan {
             }
             (false, true, false) => "Setup downloads the Raspberry Pi build tools and sysroot.",
             (false, false, true) => "Setup downloads the Raspberry Pi runtime files.",
-            _ => "Setup downloads 617 MB for the shared Linux environment. Later runs reuse it.",
+            _ => "Setup downloads the shared Linux environment. Later runs reuse it.",
         }
     }
 
@@ -214,11 +340,8 @@ pub(crate) fn managed_environments() -> Result<(Environment, Environment), Strin
         );
     }
     let installation = directory();
-    if !installation_ready(&installation) {
-        return Err(format!(
-            "Set up Managed Linux in Studio or run phoxal-studio setup-linux-vm to prepare the Ubuntu 24.04 ARM64 runtime and builder at {}.",
-            installation.display()
-        ));
+    if setup_required(&installation, || installation_ready(&installation))? {
+        return Err("The Linux build environment needs to be prepared.".into());
     }
     Environment::managed_pair(&installation).map_err(|error| {
         format!(
@@ -403,29 +526,24 @@ pub(crate) fn ensure(
     progress: impl Fn(Stage),
 ) -> Result<(PathBuf, bool), String> {
     if !supported() {
-        return Err("Studio Linux VM setup requires an Apple silicon Mac".into());
+        return Err("Preparing the Linux build environment requires an Apple silicon Mac.".into());
     }
     let destination = directory();
-    let downloads = destination.parent().ok_or("Missing VM state directory")?;
+    let downloads = destination
+        .parent()
+        .ok_or("Missing build environment location")?;
     let _lease = lease_at(downloads, cancel)?;
-    let reused = installation_ready(&destination);
+    let reused = !setup_required(&destination, || installation_ready(&destination))?;
     if !reused {
-        if destination.exists() {
-            return Err(format!(
-                "Linux VM installation is incomplete at {}. Move that directory aside and retry setup.",
-                destination.display()
-            ));
-        }
         let work = tempfile::Builder::new()
             .prefix("setting-up-")
             .tempdir_in(downloads)
             .map_err(|error| error.to_string())?;
         setup(work.path(), local_ubuntu, cancel, progress)?;
         if cancel.load(Ordering::Acquire) {
-            return Err("Linux VM setup cancelled".into());
+            return Err("Build environment preparation cancelled".into());
         }
-        fs::rename(work.path().join("install"), &destination)
-            .map_err(|error| format!("Cannot publish Linux VM installation: {error}"))?;
+        publish_installation(&work.path().join("install"), &destination)?;
     }
     let directory = destination
         .canonicalize()
@@ -472,7 +590,7 @@ fn setup(
         boot_seed(work, &install, role, &launcher, cancel)?;
     }
     if !installation_ready(&install) {
-        return Err("The Linux VM setup produced an incomplete installation".into());
+        return Err("The prepared build environment did not pass verification. Try again.".into());
     }
     Ok(())
 }

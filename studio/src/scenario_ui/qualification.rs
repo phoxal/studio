@@ -1277,7 +1277,7 @@ fn missing_manifest_explains_the_source_problem_before_starting_a_worker() {
     open_program(&mut editor, ObjectId::new("settle").unwrap());
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Test source unavailable"));
-    assert!(!labels.keys().any(|label| label.starts_with("First run")));
+    assert!(!labels.keys().any(|label| label.starts_with("Build setup")));
     assert!(!labels.contains_key("Run in Background"));
     assert!(!labels.contains_key("Run in Viewport"));
     assert!(labels.keys().any(|label| {

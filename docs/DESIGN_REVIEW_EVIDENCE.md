@@ -181,6 +181,16 @@ The second CLI Run reused the installation without starting preparation again.
 | --- | --- |
 | Dark Scenario, compact | Download progress and cancellation are visible above the viewport while the model and full Scenario name remain readable. |
 
+### Managed environment recovery
+
+A disposable Button Indicator Scene on Apple silicon reproduced the CLI error that asked the engineer to move an incomplete installation by hand.
+The native Scene now offers its ordinary build preparation and shows the download size before starting.
+The full-window review showed **Starting simulation**, the verification stage and **Cancel preparation** without covering the model or the Structure panel.
+Studio downloaded the shared environment, verified and installed the replacement, preserved a marker in the previous directory, and reached **Simulation · Running** with the logical clock advancing.
+**Stop** returned the Scene to **Ready to play**, and the isolated app instance was closed.
+A second native run canceled during the transfer and returned to **Build setup · 617 MB download** with the earlier installation intact.
+Focused checks cover keeping the earlier files, restoring them if installation fails, and rejecting a symbolic link at the destination.
+
 ### Component tool tabs and Sketch contrast
 
 The full-window review of an existing mechanism identified a separate row for the Solid and Mechanics tabs, opaque Solid faces behind the Dark Sketch, and a Dark panel that let a strong axis show through its text area.

@@ -1,6 +1,6 @@
 //! Install the Raspberry Pi ARM32 user-mode runtime on a separate Ubuntu seed.
 use std::{
-    fs, io,
+    fs,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -11,8 +11,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     BOOTSTRAP, SeedRole, SetupPlan, Stage, UBUNTU_SIZE, boot_seed, checksum, download, hex,
-    installation_revision, lease_at, pi_builder, prepare_base, prepare_seed, setup_tools,
-    supported, write,
+    installation_revision, lease_at, pi_builder, prepare_base, prepare_seed, publish_installation,
+    setup_required, setup_tools, supported, write,
 };
 use crate::runtime::native::linux_vm::Environment;
 
@@ -21,7 +21,6 @@ const PACKAGE_VERSION: &str = "1:8.2.2+ds-0ubuntu1.18";
 const PACKAGE_SIZE: u64 = 11_912_872;
 const PACKAGE_SHA256: &str = "0160e88bbcabb5fa400b6242ebc921302ad574e4d302c0123dabe4375438ae79";
 const RECEIPT: &str = "pi-runtime.json";
-const SETUP: &str = "phoxal-studio setup-linux-vm --raspberry-pi-runtime";
 const STAGE_UNIT: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../crates/runtime/platform/linux-vm/guest/phoxal-pi-host-stage.conf"
@@ -82,25 +81,18 @@ fn directory(recipe: &[u8; 32]) -> PathBuf {
         .join(format!("pi-runtime-{}", &key[..24]))
 }
 
+pub(super) fn download_size() -> u64 {
+    UBUNTU_SIZE + PACKAGE_SIZE
+}
+
 pub(crate) fn setup_plan() -> Result<SetupPlan, String> {
-    let builder = pi_builder::missing();
-    if !builder {
-        pi_builder::builder()?;
-    }
+    let standard = super::standard_setup_required()?;
+    let builder = pi_builder::setup_required()? || standard;
     let recipe = revision();
     let install = directory(&recipe);
-    let runtime = match install.symlink_metadata() {
-        Ok(_) => {
-            verify_installation(&install, &recipe).map_err(|error| {
-                format!("{error} Move {} aside and retry setup.", install.display())
-            })?;
-            false
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        Err(error) => return Err(format!("{}: {error}", install.display())),
-    };
+    let runtime = setup_required(&install, || verify_installation(&install, &recipe).is_ok())?;
     Ok(SetupPlan {
-        standard: builder && super::standard_setup_missing()?,
+        standard,
         pi_builder: builder,
         pi_runtime: runtime,
     })
@@ -174,18 +166,8 @@ pub(crate) fn environment() -> Result<(Environment, [u8; 32]), String> {
     let (_, sysroot, builder_revision) = pi_builder::builder()?;
     let recipe = revision();
     let install = directory(&recipe);
-    let runtime_revision = verify_installation(&install, &recipe).map_err(|error| {
-        if install
-            .symlink_metadata()
-            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        {
-            format!("The Raspberry Pi simulation runtime is missing. Run {SETUP} to prepare it.")
-        } else {
-            format!(
-                "Cannot use the managed Raspberry Pi runtime: {error} Run {SETUP} to prepare it."
-            )
-        }
-    })?;
+    let runtime_revision = verify_installation(&install, &recipe)
+        .map_err(|error| format!("Cannot use the Raspberry Pi simulation environment: {error}"))?;
     let environment =
         Environment::managed_pi_runtime(&install, &sysroot).map_err(|error| error.to_string())?;
     let revision = Sha256::new()
@@ -209,28 +191,20 @@ pub(crate) fn ensure(
     let destination = directory(&recipe);
     let parent = destination
         .parent()
-        .ok_or("Missing Linux VM state directory.")?;
+        .ok_or("Missing build environment location.")?;
     let _lease = lease_at(parent, cancel)?;
     // The runtime attaches the exact builder's verified raw disk. Setup does
     // not clone or modify the builder's Ubuntu disk or EFI store.
     pi_builder::builder()?;
-    match destination.symlink_metadata() {
-        Ok(_) => {
-            verify_installation(&destination, &recipe).map_err(|error| {
-                format!(
-                    "{error} Move {} aside and retry setup.",
-                    destination.display()
-                )
-            })?;
-            return Ok((
-                destination
-                    .canonicalize()
-                    .map_err(|error| error.to_string())?,
-                true,
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("{}: {error}", destination.display())),
+    if !setup_required(&destination, || {
+        verify_installation(&destination, &recipe).is_ok()
+    })? {
+        return Ok((
+            destination
+                .canonicalize()
+                .map_err(|error| error.to_string())?,
+            true,
+        ));
     }
 
     let config = seed_script()?;
@@ -246,7 +220,11 @@ pub(crate) fn ensure(
     let tools = setup_tools(work, cancel)?;
     let launcher = install.join("phoxal-vz-host");
     fs::copy(&tools.launcher, &launcher).map_err(|error| error.to_string())?;
-    let download_total = PACKAGE_SIZE + if ubuntu.is_none() { UBUNTU_SIZE } else { 0 };
+    let download_total = if ubuntu.is_some() {
+        PACKAGE_SIZE
+    } else {
+        download_size()
+    };
     let raw = prepare_base(work, ubuntu, cancel, &|stage| {
         progress(match stage {
             Stage::Download { received, .. } => Stage::DownloadPiRuntime {
@@ -308,8 +286,7 @@ pub(crate) fn ensure(
     if cancel.load(Ordering::Acquire) {
         return Err("Raspberry Pi runtime setup cancelled.".into());
     }
-    fs::rename(&install, &destination)
-        .map_err(|error| format!("Cannot publish the Raspberry Pi runtime: {error}"))?;
+    publish_installation(&install, &destination)?;
     Ok((
         destination
             .canonicalize()
