@@ -1483,15 +1483,14 @@ The strengthened checks completed at 2, 102 and 222 ms.
 A separate Battery-backed Driver requested a 20 mW light for 1 ms of a 2 ms step.
 It used 20 µJ during that step and zero during the next, with the output off at both observation boundaries.
 
-Advance the physical LED lane once the available Host supports authenticated admission, exact artifact staging, explicit activation and controlled stopping.
 The [GPIO LED bench](https://github.com/phoxal/examples/blob/9d82cca59e70c8f94bf20380c28fd15483192db1/hardware-benches/gpio-led-bench/README.md) uses one Blue LED, the reusable Blink Behavior and one GPIO output on the selected logical Host.
 Its seed 7 Scenario measured 483.6 lx, 0.0 lx and 483.6 lx across the on, off and on phases.
 The same software and wiring compiled for Raspberry Pi ARMv7 and Jetson ARM64.
 The bench uses an authored Raspberry Pi target by default, and the Jetson check used a separate Project copy.
 Native Develop compiled the applied Raspberry Pi System, marked that result Outdated after a cable edit, and recognized the original source after Undo.
 The CLI independently discovered the saved ports, reconnected the same cable ID and resolved the LED Driver requirement to the replacement Host interface.
-These checks cover simulation and compilation.
-The first physical LED measurement is still open.
+These checks qualified simulation and compilation for the original fixture.
+The supervised [Raspberry Pi LED and button bench](#raspberry-pi-led-and-button-bench-on-december-2) subsequently qualified authenticated staging, activation, button input and a confirmed Stop on the physical Pi.
 
 The native Hardware review used the same Raspberry Pi bench throughout.
 
@@ -1848,10 +1847,9 @@ The presentation follows the displayed world's ground flag while preserving its 
 
 The implementation sequence follows technical dependencies and the [architecture acceptance milestones](PHOXAL_V1_ARCHITECTURE.md#15-acceptance-gates-and-milestone-ordering).
 Core implementation, the accepted UX/UI design and qualification through actual Studio and CLI use advance together.
-- Continue [domain ownership](#1-consolidate-domain-ownership) and [typed composition](#3-qualify-sdk-reuse-and-simulation-fundamentals) from the current local migration.
-  The latest evidence covers the schema-1 cutovers and the wired Button Indicator.
-  The next execution dependency is managed Linux and authenticated Host admission for the first physical LED.
-  Retire superseded simulation backends after the supported workflows have qualified replacements.
+- Continue [domain ownership](#1-consolidate-domain-ownership) and [typed composition](#3-qualify-sdk-reuse-and-simulation-fundamentals) through complete robot trials.
+  Build, Play and Test now use the managed Linux environment selected from the authored Host. [Managed execution review](DESIGN_REVIEW_EVIDENCE.md#managed-execution-from-build-play-and-test)
+  The physical Raspberry Pi bench qualified the LED and button lifecycle, including a confirmed Stop. [Supervised Raspberry Pi review](#raspberry-pi-led-and-button-bench-on-december-2)
 - Advance [CAD and composite authoring](#4-build-the-cad-and-mechanical-foundation), [Library and BOM](#5-establish-project-and-library-ownership), [CLI](#6-establish-the-cli-foundation) and [native UX](#7-deliver-the-approved-workbench-foundation) in parallel once they share the needed ownership and measurement interfaces.
   Keep the end-to-end bracket workflow as a regression and continue the other P4 CAD parts and composite assembly acceptance checks.
   Use the [Twin articulated arms Project](https://github.com/phoxal/examples/blob/9d82cca59e70c8f94bf20380c28fd15483192db1/robotics/twin-arm/README.md) and its grouped CLI reconstruction as the M2 baseline for reusable composites.
@@ -1862,19 +1860,21 @@ Core implementation, the accepted UX/UI design and qualification through actual 
 - Extend the existing named ZIP to preserve the complete dependency and physical artifact closure.
   Use the early LED workflow to qualify packaging where possible and retain the final supported artifacts and their exact evidence after Gate B.
 
-Apply Chapter 08's native workflow and visual qualification criteria at each milestone.
+Apply Chapter 8's native workflow and visual qualification criteria at each milestone.
 Its controlled collection trial is an intermediate proof within the approved street-cleaning journey.
-Use the current [testing policy](TESTING.md) and its 1280 × 800 minimum native review and retain the approved CAD scope and Open Cascade worker.
+Use the approved CAD scope and Open Cascade worker, and exercise the desktop and 1024 × 640 compact layouts specified by the [testing policy](TESTING.md).
+
 ## Remaining implementation and qualification
 
-1. Finish concrete target profile and OS image packaging, native dependency provisioning, and the release archive layout for resolved external dependencies and physical artifacts.
-2. Fill in physical development workflow details for authentication and enrollment, local resource binding, artifact transfer, explicit start and stop, safe recovery and live interaction.
+1. Qualify target profiles, managed OS images and native dependencies for the supported physical applications, and verify that their release archives contain the resolved dependencies and exact tested artifacts.
+2. Exercise authenticated enrollment, resource binding, artifact transfer, explicit start and stop, live interaction and recovery on the remaining physical setups.
+   Qualify discovery from the downloaded macOS package with its Local Network permission.
 3. Numerical capability models, actual hardware measurements, and physics qualification limits under the settled fidelity architecture.
 4. Complete editable System templates, SDK and Library compatibility, and Git-based publishing.
    Accepted decisions and design-linked settings are tracked below.
 5. Complete the [CLI rollout and acceptance](#6-establish-the-cli-foundation).
 6. Set measured tolerances, representative performance budgets and hardware procedures under the approved qualification approach.
-7. Qualify the approved Test and shared interaction workflows in native Studio using Chapter 08's migration sequence.
+7. Qualify the approved Test and shared interaction workflows in native Studio using Chapter 8's migration sequence.
 
 Prior evidence applies to the recorded source and setup.
 The current migration requires its own qualification before it can supersede that evidence.
@@ -1907,6 +1907,8 @@ Studio `v1.0.0-alpha.3` uses the framework's completion handlers to keep the soc
 The macOS 15 GitHub runner compiled the updated launcher with warnings denied in both workflows.
 On macOS 26.6.2 on Apple silicon, the extracted local `v1.0.0-alpha.3` archive passed its ZIP checksum, app signature, VM tool receipt, offline Library lookup and exact STEP export checks.
 It validated all 30 public Examples Projects from the bundled Library and passed the Controlled Rover Scenario at seed 7 after setting up the managed environment in an empty Studio state directory.
+The same archive passed all 16 assertions across five Robot V1 Scenarios at seed 7 using Library `v0.1.0` and managed Linux.
+The cases measured drive distance from both encoders and chassis motion, verified a depth-guided stop with a live drive request, compared forward camera coverage for three motion requests and verified that narrow and partially visible obstacles kept the rover stopped.
 The standalone Cargo boundary audit also passed for Studio packages and the resolved SDK.
 The Library's hosted file-type and asset-checksum checks passed for the public tag.
 The [public Examples repository](https://github.com/phoxal/examples) contains 30 schema 1 Projects, including separate Projects for variants with different owned Systems.
@@ -2309,7 +2311,8 @@ The Assembly Browser and Component Browser follow the active scope, and empty gr
 The Solid toolbar moves whole groups into **More tools** at compact widths, and the Design Inspector follows the selected geometry and keeps it visible in the viewport.
 The [native design review evidence](DESIGN_REVIEW_EVIDENCE.md) tracks the requested capture set and documents the current CAD states.
 
-The staged LED bench awaits supervised physical qualification on the actual boards.
+The [supervised Raspberry Pi follow-up](#raspberry-pi-led-and-button-bench-on-december-2) verified both LEDs and the button and confirmed that Stop released the outputs.
+Qualification for additional physical targets and resource transports remains open.
 State and camera inputs expose the source capture time and exclusive deadline.
 Depth Obstacle and Battery Reserve preserve that time and cap each derived State at the input deadline.
 Wheel Odometry uses the earlier deadline of its paired Encoders, and Joint Position caps velocity by both the target and Encoder deadlines.
