@@ -93,7 +93,11 @@ enum Command {
         raspberry_pi_runtime: bool,
     },
     #[command(hide = true)]
-    BundleLinuxVmTools { contents: PathBuf },
+    BundleLinuxVmTools {
+        contents: PathBuf,
+        #[arg(long)]
+        signing_identity: Option<String>,
+    },
     #[command(hide = true)]
     SdkSource,
     /// Validate source without Cargo preparation, a VM or physics.
@@ -1357,7 +1361,10 @@ fn execute(command: Command) -> Result<bool, String> {
             )?;
             Ok(true)
         }
-        Command::BundleLinuxVmTools { contents } => crate::linux_setup::bundle_tools(&contents),
+        Command::BundleLinuxVmTools {
+            contents,
+            signing_identity,
+        } => crate::linux_setup::bundle_tools(&contents, signing_identity.as_deref()),
         Command::SdkSource => {
             let source = crate::bindings::locked_sdk_directory()?;
             writeln!(std::io::stdout().lock(), "{}", source.display())

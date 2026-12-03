@@ -17,6 +17,7 @@ PHOXAL_STEP_IMPORTER="$step_tools/phoxal-step-import" studio/target/debug/phoxal
 ```
 
 The worker can also be installed beside the Studio binary.
+The [Studio macOS app bundle](../../../docs/DISTRIBUTION.md) includes the worker and the libraries it needs.
 The SDK and the base Studio binary build without Open Cascade.
 The worker build is verified with Open Cascade 7.9.3 on Apple Silicon macOS and 7.9.2 on Ubuntu 26.04 ARM64.
 On Ubuntu, install the C++ compiler and Ubuntu's developer package and set `OCCT_ROOT=/usr`. [Ubuntu Open Cascade developer package](https://packages.ubuntu.com/resolute/libocct-data-exchange-dev)

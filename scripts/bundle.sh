@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+  printf '%s\n' 'The Studio app bundle requires an Apple silicon Mac.' >&2
+  exit 2
+fi
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
   printf '%s\n' "Usage: $0 LIBRARY_TAG LIBRARY_COMMIT [LIBRARY_REPOSITORY]" >&2
   exit 2
@@ -9,6 +13,8 @@ library_commit=$2
 library_repository=${3:-https://github.com/phoxal/library.git}
 studio_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 build_target=${CARGO_TARGET_DIR:-"$studio_root/target"}
+export MACOSX_DEPLOYMENT_TARGET=15.0
+export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$(sysctl -n hw.ncpu)}
 profile=${PHOXAL_BUILD_PROFILE:-release}
 case "$profile" in
   release) profile_dir=release ;;
@@ -24,15 +30,20 @@ case "$build_number" in
   *[!0-9]*|0) printf '%s\n' 'PHOXAL_BUILD_NUMBER must be a positive integer.' >&2; exit 2 ;;
 esac
 output="$build_target/$profile_dir/Phoxal.app"
-bundle=$(mktemp -d "$build_target/$profile_dir/.phoxal-app.XXXXXX")
-trap 'rm -rf "$bundle"' 0
+scratch=$(mktemp -d "$build_target/$profile_dir/.phoxal-app.XXXXXX")
+trap 'rm -rf "$scratch"' 0
+bundle="$scratch/Phoxal.app"
 mkdir -p "$bundle/Contents/MacOS"
 cp "$build_target/$profile_dir/phoxal-studio" "$bundle/Contents/MacOS/phoxal-studio"
 chmod 755 "$bundle/Contents/MacOS/phoxal-studio"
 resources="$bundle/Contents/Resources"
-if [ "$(uname -m)" = arm64 ]; then
-  "$build_target/$profile_dir/phoxal-studio" bundle-linux-vm-tools "$bundle/Contents"
+if [ -n "${PHOXAL_MACOS_SIGNING_IDENTITY:-}" ]; then
+  set -- --signing-identity "$PHOXAL_MACOS_SIGNING_IDENTITY"
+else
+  set --
 fi
+"$build_target/$profile_dir/phoxal-studio" bundle-linux-vm-tools "$bundle/Contents" "$@"
+sh "$studio_root/scripts/bundle-cad.sh" "$bundle/Contents" "$build_target/bundle-cad" >&2
 assets="$studio_root/studio/assets"
 iconset="$bundle/Phoxal.iconset"
 mkdir -p "$resources" "$iconset"
@@ -47,6 +58,7 @@ rsync -a --delete --exclude target --exclude .git --exclude .github --exclude .g
   "$sdk_source/" "$resources/sdk/"
 cp "$assets/inter-OFL.txt" "$resources/Inter-OFL.txt"
 cp "$assets/lucide/LICENSE" "$resources/Lucide-LICENSE.txt"
+cp "$studio_root/LICENSE" "$resources/Studio-AGPL-3.0.txt"
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" "$assets/phoxal-icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
   double=$((size * 2))
@@ -68,6 +80,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$release_version</string>
 <key>CFBundleVersion</key><string>$build_number</string>
+<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Phoxal Studio finds and connects to Development Hosts on your local network.</string>
 <key>NSBonjourServices</key><array><string>_phoxal._tcp</string></array>
@@ -76,6 +89,13 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 PLIST
 if [ ! -f "$resources/Phoxal.icns" ]; then
   /usr/libexec/PlistBuddy -c 'Delete :CFBundleIconFile' "$bundle/Contents/Info.plist"
+fi
+if [ -n "${PHOXAL_MACOS_SIGNING_IDENTITY:-}" ]; then
+  for code in "$bundle/Contents/Frameworks/"*.dylib "$bundle/Contents/MacOS/phoxal-step-import" "$bundle"; do
+    [ ! -L "$code" ] || continue
+    codesign --force --sign "$PHOXAL_MACOS_SIGNING_IDENTITY" --timestamp --options runtime "$code"
+  done
+  codesign --verify --deep --strict "$bundle"
 fi
 rm -rf "$output"
 mv "$bundle" "$output"

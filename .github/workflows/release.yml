@@ -1,0 +1,157 @@
+name: Prepare Studio release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+  RUSTUP_TOOLCHAIN: 1.99.0
+
+jobs:
+  macos:
+    name: Build and verify the Apple silicon package
+    runs-on: macos-15
+    environment: macos-release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-unknown-linux-musl
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
+      - name: Confirm the Studio version tag
+        shell: bash
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          version=$(cargo metadata --locked --format-version 1 --no-deps |
+            jq -er '.packages[] | select(.name == "phoxal-studio") | .version')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Confirm the published Library pin
+        shell: bash
+        run: |
+          source .github/library-release.env
+          tag="refs/tags/$LIBRARY_TAG"
+          refs=$(git ls-remote --exit-code https://github.com/phoxal/library.git "$tag" "$tag^{}")
+          commit=$(printf '%s\n' "$refs" | awk -v ref="$tag" '$2 == ref {direct=$1} $2 == ref "^{}" {peeled=$1} END {print peeled ? peeled : direct}')
+          test "$commit" = "$LIBRARY_COMMIT"
+          cat .github/library-release.env >> "$GITHUB_ENV"
+      - name: Install Developer ID in a temporary keychain
+        shell: bash
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          : "${APPLE_CERTIFICATE_BASE64:?Set the macos-release Developer ID certificate secret}"
+          : "${APPLE_CERTIFICATE_PASSWORD:?Set the macos-release certificate password secret}"
+          umask 077
+          cert="$RUNNER_TEMP/phoxal-developer-id.p12"
+          keychain="$RUNNER_TEMP/phoxal-release.keychain-db"
+          trap 'rm -f "$cert"' EXIT
+          password=$(openssl rand -hex 32)
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$cert"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$cert" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            awk '/Developer ID Application:/ {print $2}')
+          [[ "$identity" =~ ^[0-9A-F]{40}$ ]]
+          echo "PHOXAL_MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Build, sign and exercise the app bundle
+        shell: bash
+        env:
+          PHOXAL_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          sh scripts/bundle.sh "$LIBRARY_TAG" "$LIBRARY_COMMIT"
+          sh scripts/check-macos-bundle.sh target/release/Phoxal.app "$GITHUB_REF_NAME" "$LIBRARY_TAG" "$LIBRARY_COMMIT"
+      - name: Notarize and staple the signed app
+        shell: bash
+        env:
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          : "${APPLE_NOTARY_KEY_BASE64:?Set the macos-release notary key}"
+          : "${APPLE_NOTARY_KEY_ID:?Set the macos-release notary key identifier}"
+          : "${APPLE_NOTARY_ISSUER:?Set the macos-release notary issuer identifier}"
+          umask 077
+          key="$RUNNER_TEMP/phoxal-notary.p8"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$key"
+          app=target/release/Phoxal.app
+          submission="$RUNNER_TEMP/Phoxal-notarization.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$submission"
+          xcrun notarytool submit "$submission" --key "$key" --key-id "$APPLE_NOTARY_KEY_ID" \
+            --issuer "$APPLE_NOTARY_ISSUER" --wait --output-format json > "$RUNNER_TEMP/notary-result.json"
+          jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary-result.json"
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+      - name: Archive and check the app a recipient will open
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/delivery" "$RUNNER_TEMP/recipient"
+          filename=Phoxal-Studio-macos-arm64.zip
+          archive="$RUNNER_TEMP/delivery/$filename"
+          ditto -c -k --sequesterRsrc --keepParent target/release/Phoxal.app "$archive"
+          ditto -x -k "$archive" "$RUNNER_TEMP/recipient"
+          app="$RUNNER_TEMP/recipient/Phoxal.app"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          sh scripts/check-macos-bundle.sh "$app" "$GITHUB_REF_NAME" "$LIBRARY_TAG" "$LIBRARY_COMMIT"
+          cd "$RUNNER_TEMP/delivery"
+          shasum -a 256 "$filename" > "$filename.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-macos-arm64
+          path: ${{ runner.temp }}/delivery/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Remove the temporary signing keychain
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/phoxal-release.keychain-db"
+          if [ -f "$keychain" ]; then security delete-keychain "$keychain"; fi
+
+  draft:
+    name: Create the release draft for native qualification
+    needs: macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: studio-macos-arm64
+          path: delivery
+      - name: Create the GitHub release draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd delivery
+          sha256sum -c Phoxal-Studio-macos-arm64.zip.sha256
+          args=()
+          [[ "$GITHUB_REF_NAME" != *-* ]] || args+=(--prerelease)
+          cat > "$RUNNER_TEMP/studio-release-notes.md" <<'NOTES'
+          Download **Phoxal-Studio-macos-arm64.zip** on an Apple silicon Mac, unzip it, and move **Phoxal.app** to Applications.
+          The bundle includes Studio’s CLI, CAD worker, and the pinned offline Library.
+          Studio prepares the managed Linux environment when a Project first needs it.
+          NOTES
+          gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${args[@]}" \
+            --title "Phoxal Studio $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/studio-release-notes.md" \
+            --generate-notes -- "$GITHUB_REF_NAME" \
+            Phoxal-Studio-macos-arm64.zip Phoxal-Studio-macos-arm64.zip.sha256

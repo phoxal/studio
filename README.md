@@ -28,7 +28,7 @@ See the [Studio documentation](docs/README.md) for architecture, source contract
 
 ## Simulation on Apple silicon
 
-To build the app bundle, install the Xcode command-line tools and the `aarch64-unknown-linux-musl` Rust target.
+To build the app bundle, install the Xcode command-line tools, CMake, Ninja, and the `aarch64-unknown-linux-musl` Rust target.
 Pass the Library release tag and its full Git commit so the bundle can include the exact offline catalog.
 Supply a Git repository path or URL as the optional third argument when qualifying a local release candidate.
 
@@ -37,6 +37,8 @@ sh scripts/bundle.sh "$LIBRARY_TAG" "$LIBRARY_COMMIT"
 ~~~
 
 The bundle includes that Library snapshot and the tools Studio needs to prepare an isolated Linux environment.
+It also includes the CAD worker and its Open Cascade libraries.
+See the [distribution guide](docs/DISTRIBUTION.md) for package verification and GitHub Releases.
 Choose **Play** in a Scene or run a Scenario test to start preparation for its authored Host.
 The first run downloads and verifies the required files and shows progress in the normal startup view.
 Later runs reuse the prepared environment.

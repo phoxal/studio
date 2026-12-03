@@ -13,3 +13,4 @@
 | [Assets](ASSETS.md) and [GLB import](GLB_IMPORT.md) | Source geometry, collision, mass properties, and external asset handling |
 | [Diagnostics](DIAGNOSTICS.md) | Studio logs, diagnostic filters, and Console behavior |
 | [Testing](TESTING.md) | Platform scope, feature review, and automated checks |
+| [Distribution](DISTRIBUTION.md) | Building, verifying, and publishing the macOS application package |

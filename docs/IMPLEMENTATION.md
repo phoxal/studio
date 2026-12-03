@@ -1895,6 +1895,9 @@ Studio installed this candidate into an empty cache and validated all 85 indexed
 The native Library created and opened an editable Phoxal Robot V1 Project with all five declared Scenarios and the exact offline Library sources.
 The macOS packaging script now fetches the Library by tag and commit, and Studio can use the bundle to resolve the exact pin with an empty user cache.
 A Studio-only checkout built and packaged the candidate without an adjacent Library or Examples checkout. [Bundled Library review](DESIGN_REVIEW_EVIDENCE.md#bundled-library-from-a-standalone-studio-checkout)
+The macOS bundle now builds and includes the CAD worker and its Open Cascade libraries from verified source inputs.
+The [Studio release workflow](DISTRIBUTION.md) verifies the bundle before and after archive extraction, preserves the signed launcher’s tool receipt, and stages the notarized ZIP as a GitHub release draft for native qualification.
+The first public download still requires a public Library release and Developer ID signing credentials.
 The Studio workspace test targets compile from a standalone checkout.
 Tests that exercise the exact Library and Examples sources now use a separate input directory, and the standalone Cargo boundary audit inspects Studio packages and the resolved SDK.
 The standalone Library's snapshot checks passed locally, and GitHub reported that its private CI job could not start because of the account's payments or spending limit.

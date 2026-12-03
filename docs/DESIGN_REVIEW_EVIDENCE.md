@@ -3333,3 +3333,15 @@ At 1280 × 800, the list and details scrolled independently, the selection and r
 The app was closed after review.
 
 ![The standalone Studio app showing a selected Component and its model preview](images/standalone-studio/library.jpg)
+
+### CAD from the extracted macOS bundle
+
+The local Apple silicon package opened a schema 1 CAD plate with the STEP worker and Open Cascade libraries supplied by the app.
+The release package check also rebuilt the same box operation and produced a STEP file.
+At 1280 × 800 and 1024 × 640, the selected Solid stayed fully visible between the Component Browser and Inspector, the Box stayed visible in the Timeline, and the Inspector and available Solid tools remained reachable.
+At minimum size, Pattern and Mirror moved into **More tools** and the Timeline title remained legible after resize.
+The Studio instance was closed after review.
+These captures used a locally built release-profile ZIP on macOS 26.6.2.
+The same extracted ZIP passed the three Controlled Rover assertions at seed 7 using the managed Linux environment provisioned for package qualification.
+
+![The CAD plate displayed in the Studio window after unzipping the local package](images/standalone-studio/packaged-cad.jpg)

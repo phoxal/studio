@@ -331,13 +331,16 @@ fn tool_receipt(tools: &Tools, cancel: &AtomicBool) -> Result<ToolReceipt, Strin
     })
 }
 
-pub(super) fn bundle_tools(contents: &Path) -> Result<bool, String> {
+pub(super) fn bundle_tools(
+    contents: &Path,
+    signing_identity: Option<&str>,
+) -> Result<bool, String> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err("Bundling the Linux VM tools requires an Apple silicon Mac".into());
     }
     let work = tempfile::tempdir().map_err(|error| error.to_string())?;
     let cancel = AtomicBool::new(false);
-    let compiled = compile_tools(work.path(), &cancel)?;
+    let compiled = compile_tools(work.path(), &cancel, signing_identity)?;
     let bundled = Tools::bundled(contents);
     for (from, to) in compiled.files().into_iter().zip(bundled.files()) {
         fs::create_dir_all(to.parent().ok_or("Missing app bundle tool directory")?)
@@ -376,7 +379,7 @@ fn setup_tools(work: &Path, cancel: &AtomicBool) -> Result<Tools, String> {
         }
         return Ok(tools);
     }
-    compile_tools(work, cancel)
+    compile_tools(work, cancel, None)
 }
 
 pub(super) fn install(local_ubuntu: Option<&Path>) -> Result<bool, String> {
@@ -656,13 +659,20 @@ fn boot_seed(
     Ok(())
 }
 
-fn compile_tools(work: &Path, cancel: &AtomicBool) -> Result<Tools, String> {
+fn compile_tools(
+    work: &Path,
+    cancel: &AtomicBool,
+    signing_identity: Option<&str>,
+) -> Result<Tools, String> {
     let tools = Tools::development(work);
     let swift = work.join("Launcher.swift");
     let entitlements = work.join("virtualization.entitlements");
     write(&swift, LAUNCHER)?;
     write(&entitlements, ENTITLEMENTS)?;
     let mut compile = Command::new("/usr/bin/swiftc");
+    if let Ok(minimum) = std::env::var("MACOSX_DEPLOYMENT_TARGET") {
+        compile.args(["-target", &format!("arm64-apple-macos{minimum}")]);
+    }
     compile
         .args([
             "-swift-version",
@@ -677,9 +687,13 @@ fn compile_tools(work: &Path, cancel: &AtomicBool) -> Result<Tools, String> {
         .arg(&tools.launcher);
     run(compile, "Compiling the Linux launcher", cancel)?;
     let mut sign = Command::new("/usr/bin/codesign");
-    sign.args(["--force", "--sign", "-", "--entitlements"])
-        .arg(entitlements)
-        .arg(&tools.launcher);
+    sign.args(["--force", "--sign", signing_identity.unwrap_or("-")])
+        .arg("--entitlements")
+        .arg(entitlements);
+    if signing_identity.is_some() {
+        sign.args(["--timestamp", "--options", "runtime"]);
+    }
+    sign.arg(&tools.launcher);
     run(sign, "Signing the Linux launcher", cancel)?;
     let provisioner = work.join("provision_guest.rs");
     let builder = work.join("build_guest.rs");
