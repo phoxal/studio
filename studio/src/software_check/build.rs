@@ -199,13 +199,7 @@ impl BuildStage {
         match self {
             Self::Source => "Checking build inputs…",
             Self::Environment(stage) => return stage.label(),
-            Self::Application(standalone::BuildStage::CaptureInputs) => "Capturing System assets…",
-            Self::Application(standalone::BuildStage::BuildApplication) => {
-                "Preparing dependencies and compiling…"
-            }
-            Self::Application(standalone::BuildStage::VerifyInputs) => {
-                "Checking whether System assets changed during the build…"
-            }
+            Self::Application(stage) => stage.label(),
         }
         .into()
     }

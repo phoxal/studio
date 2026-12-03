@@ -139,6 +139,16 @@ pub(crate) enum BuildStage {
     VerifyInputs,
 }
 
+impl BuildStage {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::CaptureInputs => "Capturing System assets…",
+            Self::BuildApplication => "Preparing dependencies and compiling…",
+            Self::VerifyInputs => "Checking whether System assets changed during the build…",
+        }
+    }
+}
+
 impl Build {
     pub(crate) fn for_target(
         root: ResolvedRoot,
@@ -223,9 +233,13 @@ impl Build {
         })
     }
 
-    pub(crate) fn prepare_export(self, cancel: &AtomicBool) -> Result<ExportCapture, String> {
+    pub(crate) fn prepare_export(
+        self,
+        cancel: &AtomicBool,
+        progress: impl Fn(BuildStage),
+    ) -> Result<ExportCapture, String> {
         if pi::selected(&self) {
-            return pi::compile(self, cancel);
+            return pi::compile(self, cancel, progress);
         }
         let Capture {
             root,
@@ -233,7 +247,7 @@ impl Build {
             artifact,
             step_ns,
             asset_revisions,
-        } = self.prepare(cancel, None, |_| {})?;
+        } = self.prepare(cancel, None, progress)?;
         let executable = artifact.captured_executable()?;
         let compiler_inputs = artifact.require_compiler_inputs();
         Ok(ExportCapture {

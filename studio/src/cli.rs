@@ -5,6 +5,7 @@ mod cad_import;
 #[cfg(unix)]
 mod hardware_commands;
 mod library;
+mod progress;
 mod project;
 mod test_artifacts;
 
@@ -100,7 +101,7 @@ enum Command {
     },
     #[command(hide = true)]
     SdkSource,
-    /// Validate source without Cargo preparation, a VM or physics.
+    /// Validate saved source and references without compiling or simulating.
     Validate {
         root: PathBuf,
         /// Recover an interrupted package save before validation.
@@ -1495,19 +1496,14 @@ fn execute(command: Command) -> Result<bool, String> {
             artifacts,
             release_ready,
         } => {
-            use std::sync::{
-                Arc,
-                atomic::{AtomicBool, Ordering},
-            };
-            let cancelled = Arc::new(AtomicBool::new(false));
+            let cancelled = terminal_cancellation()?;
             let destination = artifacts
                 .as_deref()
                 .map(|path| test_artifacts::destination(path, &report))
                 .transpose()?;
-            let signal = cancelled.clone();
-            ctrlc::set_handler(move || signal.store(true, Ordering::Release))
-                .map_err(|error| error.to_string())?;
+            let progress = progress::Progress::start("Checking Scenario inputs…")?;
             let paths = if all {
+                progress.set("Finding authored Scenarios…");
                 crate::scenario::discover_tests(&scenario)?
             } else {
                 vec![scenario]
@@ -1548,22 +1544,20 @@ fn execute(command: Command) -> Result<bool, String> {
                     &seed,
                     &parameters,
                     &cancelled,
-                    report_environment,
+                    |stage| progress.set(stage.label()),
                 )
             } else {
                 (
-                    crate::scenario::run_matrix(
-                        &paths,
-                        &seed,
-                        &parameters,
-                        &cancelled,
-                        report_environment,
-                    ),
+                    crate::scenario::run_matrix(&paths, &seed, &parameters, &cancelled, |stage| {
+                        progress.set(stage.label())
+                    }),
                     None,
                 )
             };
+            progress.set("Writing Scenario report…");
             let report_bytes = crate::scenario::report_bytes(&results)?;
             crate::scenario::export_bytes(&report_bytes, &report)?;
+            drop(progress);
             writeln!(std::io::stdout(), "Scenario report: {}", report.display())
                 .map_err(|error| error.to_string())?;
             for result in &results.results {
@@ -1579,6 +1573,7 @@ fn execute(command: Command) -> Result<bool, String> {
             if let Some(destination) = destination
                 && results.passed()
             {
+                let progress = progress::Progress::start("Exporting tested applications…")?;
                 test_artifacts::export(
                     &destination,
                     &capture.ok_or("The passing Scenario did not retain an executable capture.")?,
@@ -1587,6 +1582,7 @@ fn execute(command: Command) -> Result<bool, String> {
                     release_ready,
                     &cancelled,
                 )?;
+                drop(progress);
                 writeln!(
                     std::io::stdout(),
                     "Scenario artifacts saved to {}",
@@ -2026,12 +2022,6 @@ fn check(
     Ok(output.success)
 }
 
-fn report_environment(stage: crate::run::PreparationStage) {
-    if let crate::run::PreparationStage::Environment(stage) = stage {
-        report_build_environment(stage);
-    }
-}
-
 fn report_build_environment(stage: crate::linux_setup::Stage) {
     let _ = writeln!(std::io::stderr(), "{}", stage.label());
 }
@@ -2063,9 +2053,11 @@ fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool
         return Err("steps must be 1 to 1000000".into());
     }
     let cancel = terminal_cancellation()?;
+    let progress = progress::Progress::start("Resolving the saved simulation source…")?;
     let root = crate::resolution::resolve(path)?;
     let kind = root.root().kind();
     let (root, preview, _preview_directory) = if kind.is_assembly() {
+        progress.set("Preparing the preview on Default ground…");
         let preview = json!({
             "source": root.entry,
             "kind": kind.name(),
@@ -2077,8 +2069,9 @@ fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool
         (root, None, None)
     };
     let preview_kind = preview.as_ref().map(|_| kind);
-    let prepared =
-        crate::run::Prepared::capture_cli_run(root, &cancel, preview_kind, report_environment)?;
+    let prepared = crate::run::Prepared::capture_cli_run(root, &cancel, preview_kind, |stage| {
+        progress.set(stage.label());
+    })?;
     let mode = if prepared.powered.plan.drivers.is_empty() {
         "passive"
     } else {
@@ -2091,12 +2084,14 @@ fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool
         }
         builds
     });
+    progress.set(crate::run::PreparationStage::Simulation.label());
     let mut simulation =
         crate::run::Simulation::new(prepared, phoxal::model::identity::RunGeneration::INITIAL)?;
     let mut recent_ports = diagnostics.then(crate::run_observation::ports::Recent::default);
     if diagnostics {
         simulation.observe_port_activity();
     }
+    progress.set(format!("Running simulation for {steps} steps…"));
     for _ in 0..steps {
         if cancel.load(Ordering::Acquire) {
             return Err("Simulation cancelled.".into());
@@ -2108,6 +2103,7 @@ fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool
             }
         }
     }
+    progress.set("Collecting simulation results…");
     let observed = simulation.observation();
     let faulted = !observed.powered.host_faults.is_empty();
     let root = &simulation.prepared.root;
@@ -2228,6 +2224,7 @@ fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool
                 .fold(0_u64, u64::saturating_add)
         );
     }
+    drop(progress);
     serde_json::to_writer(std::io::stdout(), &report).map_err(|error| error.to_string())?;
     writeln!(std::io::stdout()).map_err(|error| error.to_string())?;
     Ok(!faulted)

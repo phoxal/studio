@@ -111,6 +111,11 @@ fn scenario_reports_a_missing_manifest_before_environment_preparation() {
         .output()
         .unwrap();
     assert!(!output.status.success());
+    let progress = String::from_utf8_lossy(&output.stderr);
+    assert!(progress.starts_with("Checking Scenario inputs…\n"));
+    assert!(progress.contains("Writing Scenario report…"));
+    assert!(!progress.contains("Downloading"));
+    assert!(!progress.contains('\x1b'));
     let report: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
     let [case] = report["results"].as_array().unwrap().as_slice() else {
         panic!("expected one rejected test case: {report}");
@@ -1431,6 +1436,12 @@ fn saved_components_and_systems_run_on_temporary_default_ground() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let progress = String::from_utf8_lossy(&output.stderr);
+        assert!(progress.starts_with("Resolving the saved simulation source…\n"));
+        assert!(progress.contains("Preparing the preview on Default ground…"));
+        assert!(progress.contains("Running simulation for 2 steps…"));
+        assert!(progress.ends_with("Collecting simulation results…\n"));
+        assert!(!progress.contains('\x1b'));
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
             report["preview"]["source"],

@@ -32,6 +32,7 @@ pub(crate) enum PreparationStage {
     Geometry,
     TestProgram,
     Simulation,
+    TestExecution,
 }
 
 impl PreparationStage {
@@ -42,7 +43,8 @@ impl PreparationStage {
             Self::Application => "Preparing simulation applications…",
             Self::Geometry => "Preparing physics geometry…",
             Self::TestProgram => "Preparing the Rust test program…",
-            Self::Simulation => "Initializing the world and Driver Hosts…",
+            Self::Simulation => "Initializing the simulation…",
+            Self::TestExecution => "Running the Scenario test program…",
         }
         .into()
     }

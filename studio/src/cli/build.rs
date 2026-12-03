@@ -5,12 +5,10 @@ pub(super) mod publish;
 use std::{
     io::{self, Write as _},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::Ordering,
 };
 
+use super::{progress::Progress, terminal_cancellation};
 use publish::Destination;
 
 use phoxal_tooling::project::{self, Project};
@@ -72,20 +70,13 @@ pub(super) fn execute(
 ) -> Result<(), String> {
     standalone::require_step(step_ns)?;
     let output = Destination::new(output)?;
+    let cancel = terminal_cancellation()?;
+    let progress = Progress::start("Checking the saved System and its Host target…")?;
     let entry = system_entry(source)?;
     let root = resolution::resolve(&entry)?;
-    let name = root.root().header().name.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let signal = cancel.clone();
-    ctrlc::set_handler(move || signal.store(true, Ordering::Release))
-        .map_err(|error| error.to_string())?;
     let build = standalone::Build::new(root, step_ns, &cancel)?;
-    let _ = writeln!(
-        io::stderr().lock(),
-        "Preparing the simulation build for {name}…"
-    );
-    build.prepare_environment(&cancel, super::report_build_environment)?;
-    let capture = build.prepare_export(&cancel)?;
+    build.prepare_environment(&cancel, |stage| progress.set(stage.label()))?;
+    let capture = build.prepare_export(&cancel, |stage| progress.set(stage.label()))?;
     let root = &capture.root;
     if capture.inputs.tracks_output(output.path())? {
         return Err(
@@ -136,6 +127,7 @@ pub(super) fn execute(
         // The receipt is the final admission record for this build.
         ("build.json", report.as_slice(), 0o600),
     ];
+    progress.set("Exporting the simulation application and build receipt…");
     output.publish(&files, || {
         if cancel.load(Ordering::Acquire) {
             return Err("Build cancelled.".into());
@@ -155,6 +147,7 @@ pub(super) fn execute(
         }
         Ok(())
     })?;
+    drop(progress);
     io::stdout()
         .lock()
         .write_all(&report)
@@ -167,19 +160,12 @@ pub(super) fn execute_physical(
     release_ready: bool,
 ) -> Result<(), String> {
     let output = Destination::new(output)?;
+    let cancel = terminal_cancellation()?;
+    let progress = Progress::start("Checking the saved System and its Host target…")?;
     let root = resolution::resolve(&system_entry(source)?)?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let signal = cancel.clone();
-    ctrlc::set_handler(move || signal.store(true, Ordering::Release))
-        .map_err(|error| error.to_string())?;
-    let _ = writeln!(
-        io::stderr().lock(),
-        "Building {} for its Development Host…",
-        root.root().header().name
-    );
     let candidate =
         crate::powered::build::hardware::build_candidate(root, output.path(), &cancel, |stage| {
-            let _ = writeln!(io::stderr().lock(), "{}", stage.label());
+            progress.set(stage.label());
         })?;
     let [metadata, application, lock] = candidate.bundle.files();
     let seal = release_ready
@@ -196,6 +182,7 @@ pub(super) fn execute_physical(
         files.push((RECEIPT, seal.bytes(), 0o600));
     }
     files.push(("hardware.json", metadata, 0o600));
+    progress.set("Exporting the hardware candidate…");
     output.publish(&files, || {
         candidate.require_current(&cancel)?;
         if let Some(seal) = &seal {
@@ -203,6 +190,7 @@ pub(super) fn execute_physical(
         }
         Ok(())
     })?;
+    drop(progress);
     let mut stdout = io::stdout().lock();
     stdout
         .write_all(metadata)

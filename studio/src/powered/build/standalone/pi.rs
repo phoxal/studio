@@ -6,7 +6,7 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
-use super::{Build, ExportCapture, capture_assets, confirm_assets};
+use super::{Build, BuildStage, ExportCapture, capture_assets, confirm_assets};
 use crate::{
     linux_setup::pi_builder,
     powered::{
@@ -30,14 +30,20 @@ pub(super) fn selected(build: &Build) -> bool {
         .is_some_and(is_raspberry_pi_2)
 }
 
-pub(super) fn compile(build: Build, cancel: &AtomicBool) -> Result<ExportCapture, String> {
+pub(super) fn compile(
+    build: Build,
+    cancel: &AtomicBool,
+    progress: impl Fn(BuildStage),
+) -> Result<ExportCapture, String> {
     let Build {
         root,
         graph,
         plan,
         step_ns,
     } = build;
+    progress(BuildStage::CaptureInputs);
     let asset_revisions = capture_assets(&root);
+    progress(BuildStage::BuildApplication);
     let host = root
         .system_host(&[])
         .filter(|host| plan.execution.values().all(|used| used == *host))
@@ -103,6 +109,7 @@ pub(super) fn compile(build: Build, cancel: &AtomicBool) -> Result<ExportCapture
     if !built.output.success {
         return Err(built.output.diagnostics());
     }
+    progress(BuildStage::VerifyInputs);
     if cancel.load(Ordering::Acquire) {
         return Err("Build cancelled.".into());
     }

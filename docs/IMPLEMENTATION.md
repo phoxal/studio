@@ -2655,6 +2655,8 @@ Studio removes the execution picker and the CLI removes both transport flags.
 First-use Play, Scenario tests and CLI simulation Build, Run, and Test prepare the required environment inside the requested operation.
 Studio identifies the Play or Run action that starts a required download and shows progress in its preparation view.
 The CLI reports the same stages on standard error.
+CLI Build, Run and Test now identify the active phase before resolving the saved inputs and report elapsed time through quiet phases.
+Their result streams and report files stay usable by scripts. [Terminal progress review](DESIGN_REVIEW_EVIDENCE.md#following-cli-build-run-and-test-progress)
 The [powered simulation rehearsal](DESIGN_REVIEW_EVIDENCE.md#powered-simulation-from-a-fresh-project) used a new CLI-created Project and verified clean-profile setup, playback, and Quick View beside Structure on Apple silicon.
 Raspberry Pi compile-only export prepares the cross-builder and shared Cargo resolution environment, and Run and Test also prepare the target-compatible runtime.
 The [first-use preparation review](DESIGN_REVIEW_EVIDENCE.md#first-use-simulation-preparation) covers a cold Button Indicator environment, compact Scenario cancellation, and CLI Build, Run and Test on Apple silicon.

@@ -1173,7 +1173,9 @@ Driver workspace checks default to `aarch64-unknown-linux-gnu` and accept `--tar
 Run `phoxal-studio build system.xml --output build-output` to compile a saved System and write its simulation application, `Cargo.lock`, and `build.json` to a new directory.
 Pass the Project directory to build its declared System.
 Put output within a Rust package under `target/` so it stays outside the captured Cargo inputs.
-Build, Run and Test prepare the managed environment on first use and report download progress to standard error.
+Build, Run and Test print the active phase to standard error before working on the saved source.
+First-use downloads show the transferred and total size, and a quiet phase reports its elapsed time every few seconds.
+Standard output keeps the command result, so redirecting it to a file preserves the result while progress stays visible in the terminal.
 The System's assigned Host determines the managed target.
 Virtual Linux, Jetson Orin and Raspberry Pi share one managed Linux builder on Apple silicon.
 Studio prepares the Raspberry Pi cross-tools and sysroot when a Pi build first needs them.

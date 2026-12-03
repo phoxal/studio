@@ -1399,6 +1399,8 @@ fn narrow_scenario_task_keeps_run_and_export_actions_reachable_with_large_diagno
 #[test]
 fn preparing_scenario_header_shows_authored_scene_and_subject() {
     let (_folder, mut editor) = editor();
+    let name = "The indicator follows the physical button";
+    editor.apply(&[Edit::RenameRoot(name.into())]).unwrap();
     editor.scenarios.snapshot = Some(Snapshot {
         revision: 1,
         phase: Phase::Preparing,
@@ -1412,11 +1414,46 @@ fn preparing_scenario_header_shows_authored_scene_and_subject() {
         results: None,
     });
     editor.scenarios.visual = true;
-    let labels = frame(&context(), &mut editor, vec![]);
+    let ctx = context();
+    let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Scene · Cube drop world"));
     assert!(labels.contains_key("System under test · Cube"));
     assert!(!labels.contains_key("Read-only capture"));
     assert!(!labels.contains_key("Simulation · Scenario test"));
+    let title = format!("Scenario test · {name}");
+    for width in [1024., 1280., 1440.] {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 640.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                crate::workbench::show(
+                    ui.ctx(),
+                    &mut editor,
+                    &mut bevy_egui::EguiClipboard::default(),
+                )
+            },
+        );
+        let (shape, clip) = output
+            .shapes
+            .iter()
+            .find_map(|paint| match &paint.shape {
+                egui::Shape::Text(text) if text.galley.text() == title => {
+                    Some((text, paint.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("visible Scenario title");
+        assert!(
+            !shape.galley.elided && clip.contains_rect(shape.visual_bounding_rect()),
+            "Scenario title clipped at {width} points"
+        );
+        output.drop_without_applying_deltas();
+    }
 }
 
 #[test]

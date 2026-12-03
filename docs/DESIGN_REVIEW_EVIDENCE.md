@@ -2807,6 +2807,31 @@ At 1024 × 640 the Structure row truncates the long name, which still appears in
 
 ![Full compact Studio window with the motor paused at 64 milliseconds after a native Step](images/design-review-2026-12-03-live-preview/compact.jpg)
 
+### Following CLI Build, Run and Test progress
+
+The previous CLI left both output streams empty while the RS PRO motor run prepared its CAD.
+The rebuilt CLI reported source resolution, Default ground preparation and physics geometry, including the elapsed time during geometry preparation.
+A 40-step run returned valid JSON and zero Host faults.
+A second run accepted Ctrl-C during geometry preparation, returned a cancellation diagnostic and left standard output empty.
+
+The Button Indicator simulation build reported compilation progress through a 30-second quiet phase and exported its application, Cargo lockfile and JSON receipt.
+The Scenario for the same Project distinguished preparation of the Rust program, simulation initialization and test execution.
+All three checks passed at seed 7, and the report parsed as JSON.
+The progress lines appeared on standard error throughout.
+
+### Keeping the Scenario name visible in Test
+
+The full Button Indicator window cut off “The indicator follows the physical button” during viewport test preparation despite unused space in the row.
+The Scenario title now uses the space available after the return action while reserving room for Scene and System context and respecting the capture actions on the right.
+At 1440 × 900 the full name and both roles were visible above the unchanged model and the initialization panel.
+The completed capture retained the full name, both roles and its read-only status at 1280 × 800 and at 1024 × 640.
+The compact footer showed all three checks passed at seed 1.
+Studio closed after the review.
+
+![Full desktop Studio window showing the complete Scenario name and initialization stage](images/design-review-2026-12-03-cli-progress/scenario-desktop.jpg)
+
+![Full compact Studio window retaining the complete Scenario name and passing test status](images/design-review-2026-12-03-cli-progress/scenario-compact.jpg)
+
 ### Opening CLI-created Components in an empty System
 
 The bundled CLI created Bracket Workshop, registered Mounting bracket and Workbench base, and added an editable extrusion to each definition.

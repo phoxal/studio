@@ -1319,7 +1319,9 @@ pub fn header(ui: &mut egui::Ui, editor: &mut Editor) {
                 });
             ui.scope_builder(egui::UiBuilder::new(), |ui| {
                 if context.is_some() {
-                    ui.set_max_width(ui.available_width().min(320.));
+                    let available = ui.available_width();
+                    let context_width = (available * 0.4).min(200.);
+                    ui.set_max_width(available - context_width);
                 }
                 ui.add(egui::Label::new(egui::RichText::new(title).strong()).truncate())
                     .on_hover_text(&name);

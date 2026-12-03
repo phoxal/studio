@@ -1643,6 +1643,7 @@ fn execute_prepared_inner(
                         }
                         Err(error) => Report::preparation_failed(&id, &source_path, seed, error),
                         Ok(mut session) => {
+                            progress(PreparationStage::TestExecution);
                             drive(
                                 &mut session,
                                 configured.as_ref().expect("configured session"),
