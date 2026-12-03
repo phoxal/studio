@@ -583,6 +583,86 @@ pub(crate) fn primary_placement(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_entry_keeps_the_prepared_subject_while_loading_a_scene_participant() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/workbench/imported");
+        let directory = tempfile::tempdir().unwrap();
+        let package = directory.path();
+        let part = package.join("component.xml");
+        let asset = package.join("assets/cube.glb");
+        std::fs::create_dir(package.join("assets")).unwrap();
+        std::fs::copy(fixture.join("assets/cube.glb"), &asset).unwrap();
+        std::fs::copy(fixture.join("component.xml"), &part).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&part).unwrap());
+        let wait_for_assets = |editor: &mut Editor| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while editor.assets.is_loading() {
+                editor.poll();
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(
+                editor.assets.errors.is_empty(),
+                "{:?}",
+                editor.assets.errors
+            );
+        };
+        wait_for_assets(&mut editor);
+        let (key, prepared) = editor.assets.ready.first_key_value().unwrap();
+        let (key, prepared) = (key.clone(), prepared.clone());
+
+        editor.execute(Intent::OpenSimulationPreview).unwrap();
+        assert!(active(&editor));
+        assert!(!editor.assets.is_loading());
+        assert!(std::sync::Arc::ptr_eq(
+            &prepared,
+            &editor.assets.ready[&key]
+        ));
+        editor.execute(Intent::ReturnFromTry).unwrap();
+        assert!(!editor.assets.is_loading());
+        assert!(std::sync::Arc::ptr_eq(
+            &prepared,
+            &editor.assets.ready[&key]
+        ));
+        editor.execute(Intent::ClosePreview).unwrap();
+
+        let template = package.join("scene.xml");
+        let marker = std::fs::read_to_string(&part)
+            .unwrap()
+            .replace(
+                "uid://6adzfypdoipezscbhzsowfk6ta",
+                "uid://fivcukrkfivcukrkfivcukrkfi",
+            )
+            .replace("assets/cube.glb", "assets/marker.glb");
+        std::fs::write(package.join("marker.component.xml"), marker).unwrap();
+        std::fs::copy(&asset, package.join("assets/marker.glb")).unwrap();
+        std::fs::write(
+            &template,
+            r#"<scene schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Bench">
+  <include id="marker" ownership="owned" path="marker.component.xml" position="2 0 0"/>
+</scene>"#,
+        )
+        .unwrap();
+        begin_in(&mut editor, Some(&template), true).unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &prepared,
+            &editor.assets.ready[&key]
+        ));
+        wait_for_assets(&mut editor);
+        assert_eq!(editor.assets.ready.len(), 2);
+        assert!(std::sync::Arc::ptr_eq(
+            &prepared,
+            &editor.assets.ready[&key]
+        ));
+
+        std::fs::write(&asset, b"changed GLB").unwrap();
+        editor.execute(Intent::ReturnFromTry).unwrap();
+        assert!(!editor.assets.ready.contains_key(&key));
+        assert!(editor.assets.is_loading());
+    }
+
     fn part() -> (tempfile::TempDir, Editor) {
         let dir = tempfile::tempdir().unwrap();
         let uid = |id| DefinitionUid::from_bytes([id; 16]).unwrap();

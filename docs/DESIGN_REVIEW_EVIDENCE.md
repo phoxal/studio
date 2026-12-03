@@ -2752,6 +2752,24 @@ Studio closed after review of the disposable assembly.
 
 ![Full compact Studio window with both close-preview instructions and actions visible](images/design-review-2026-12-03-direct-simulation/close-preview.jpg)
 
+### Keeping prepared geometry when opening Simulation
+
+On the previous build, the assembled RS PRO motor and its hub disappeared from the viewport immediately after **Open Simulation**.
+The full desktop window showed Default ground and the selected System, with an empty canvas and **Checking setup…** while the same meshes loaded again.
+The rebuilt window showed the prepared model and **Ready to play** in the first observed preview frame.
+The motor and hub fit to the right of Structure, with the playback controls clear below the model.
+
+Play still captured and prepared the physics world before the clock advanced.
+The freely rolling motor could leave a static close-up, and **Follow Robot** brought it back into view.
+Pausing, returning to Design and reopening Simulation kept the clock at 16.016 seconds.
+The compact window kept the motor, its hub and the playback controls visible.
+The Studio instance was closed after review, and all saved XML checksums matched.
+
+The regression uses an imported Component and an additional Scene participant.
+It verifies immediate reuse of the subject mesh, preparation of the new participant, and invalidation when the subject's file changes.
+
+![Full compact Studio window after returning to the same paused motor simulation](images/design-review-2026-12-03-preview-continuity/paused.jpg)
+
 ### Opening CLI-created Components in an empty System
 
 The bundled CLI created Bracket Workshop, registered Mounting bracket and Workbench base, and added an editable extrusion to each definition.

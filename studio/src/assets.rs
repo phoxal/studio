@@ -478,12 +478,25 @@ pub fn prepare(
     requests: BTreeMap<Key, Request>,
     cancel: &AtomicBool,
 ) -> Result<(Prepared, Vec<String>), String> {
-    let mut ready = BTreeMap::new();
+    prepare_missing(requests, Prepared::new(), cancel)
+}
+
+fn prepare_missing(
+    requests: BTreeMap<Key, Request>,
+    mut ready: Prepared,
+    cancel: &AtomicBool,
+) -> Result<(Prepared, Vec<String>), String> {
     let mut errors = Vec::new();
-    let mut total = 0;
+    let mut total = ready
+        .values()
+        .map(|asset| asset.retained_bytes())
+        .sum::<usize>();
     for (key, request) in requests {
         if cancel.load(Ordering::Acquire) {
             return Err("Asset preparation cancelled".into());
+        }
+        if ready.contains_key(&key) {
+            continue;
         }
         let result: Result<Arc<imported::Asset>, String> = (|| {
             let asset = match (&key, request) {
@@ -884,10 +897,28 @@ impl Preview {
         if self.stamp == stamp {
             return mounts_changed;
         }
+        self.ready.retain(|key, _| {
+            let previous = self
+                .stamp
+                .binary_search_by(|(candidate, _)| candidate.cmp(key));
+            let current = stamp.binary_search_by(|(candidate, _)| candidate.cmp(key));
+            matches!((previous, current), (Ok(a), Ok(b)) if self.stamp[a] == stamp[b])
+        });
+        if self
+            .ready
+            .values()
+            .map(|asset| asset.retained_bytes())
+            .sum::<usize>()
+            > MAX_PREPARED_BYTES
+        {
+            self.ready.clear();
+        }
         self.stamp = stamp;
-        self.ready.clear();
         self.errors.clear();
-        self.job = Some(Job::spawn(move |cancel| prepare(requests, &cancel)));
+        self.job = (self.ready.len() != requests.len()).then(|| {
+            let ready = self.ready.clone();
+            Job::spawn(move |cancel| prepare_missing(requests, ready, &cancel))
+        });
         true
     }
     pub(crate) fn poll_mounts(&mut self) -> bool {

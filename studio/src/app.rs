@@ -1446,6 +1446,14 @@ impl Editor {
         self.reuse.close_root();
         self.project_settings = None;
         self.release = None;
+        let preview_transition = self.try_system.as_ref().is_some_and(|preview| {
+            self.session.as_ref().is_some_and(|previous| {
+                (previous.entry == preview.entry
+                    && session.entry.starts_with(preview.directory.path()))
+                    || (previous.entry.starts_with(preview.directory.path())
+                        && session.entry == preview.entry)
+            })
+        });
         if !retain_run
             && self
                 .try_system
@@ -1473,7 +1481,9 @@ impl Editor {
         self.mechanism = Default::default();
         self.spatial = Default::default();
         self.integration = Default::default();
-        self.assets = Default::default();
+        if !preview_transition {
+            self.assets = Default::default();
+        }
         self.session = Some(session);
         self.write_owner = owner;
         self.activity = crate::workbench::activity::State::for_source(resolved.root().kind());

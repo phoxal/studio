@@ -861,6 +861,7 @@ The JSON result identifies the saved source and the default ground under `previe
 The CLI discards the temporary Scene when it exits.
 From a System, open **Test → Simulation** and choose **Default ground**, a Project Scene, a saved Scene file or a Library Scene.
 **Set up simulation** opens an editable temporary arrangement of that environment and places the current System in it.
+The current design stays visible when its geometry is already prepared, including while additional Scene assets load.
 Studio frames the temporary Scene when its geometry is ready.
 Use **Position System** to enable viewport handles or edit the initial pose in Structure.
 Use **Add participant** to place a Library or external System or Component with its own runtime occurrence.
