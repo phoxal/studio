@@ -104,7 +104,7 @@ fn render_saved(
     png::require_new(output)?;
     let mut editor = Editor::saved_view(source, cancel)?;
     if let Some(section) = &mut view.section {
-        section.configure(&mut editor)?;
+        section.configure(&mut editor, cancel)?;
     }
     let prepared_fit = independent::prepare_fit(&editor, &view.camera, cancel)?;
     geometry_ready();

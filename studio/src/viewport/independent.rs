@@ -3,7 +3,7 @@ use super::{
     ProjectedBody, ProjectionCache, SceneCamera, SectionCap, body_bounds, body_corners, fit_points,
     projection_for,
 };
-use bevy::camera::{Exposure, RenderTarget, visibility::RenderLayers};
+use bevy::camera::{Exposure, RenderTarget, primitives::MeshAabb, visibility::RenderLayers};
 use bevy::ecs::{schedule::ScheduleLabel, system::SystemParam};
 use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster, Skybox, cluster::ClusterConfig};
 use bevy::prelude::*;
@@ -262,6 +262,7 @@ impl Scene {
 pub(crate) struct Renderer<'w, 's> {
     cache: Option<Res<'w, ProjectionCache>>,
     images: Option<ResMut<'w, Assets<Image>>>,
+    meshes: Option<Res<'w, Assets<Mesh>>>,
     materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
     camera: Query<'w, 's, Lens, With<SceneCamera>>,
     sun: Query<'w, 's, (&'static DirectionalLight, &'static Transform), With<super::lighting::Sun>>,
@@ -308,6 +309,7 @@ impl Renderer<'_, '_> {
             .as_deref_mut()
             .ok_or("The Studio renderer is still preparing.")?;
         let mut visible = BTreeSet::new();
+        let mut focused = BTreeSet::new();
         let mut points = Vec::new();
         for body in &cache.bodies {
             let focus = request.matches(&body.address.to_string());
@@ -315,32 +317,59 @@ impl Renderer<'_, '_> {
                 continue;
             }
             if focus {
-                let (low, high) = body_bounds(editor, body).ok_or_else(|| {
-                    format!(
-                        "Geometry for {} is still preparing or unavailable.",
-                        body.address
-                    )
-                })?;
-                points.extend(body_corners(body.pose, low, high));
+                focused.insert(&body.address);
+                if cache.section.is_none() {
+                    let (low, high) = body_bounds(editor, body).ok_or_else(|| {
+                        format!(
+                            "Geometry for {} is still preparing or unavailable.",
+                            body.address
+                        )
+                    })?;
+                    points.extend(body_corners(body.pose, low, high));
+                }
             }
             visible.insert(&body.address);
         }
-        if points.is_empty() {
+        if focused.is_empty() {
             return Err(request.target.as_ref().map_or_else(
                 || "The selected viewport has no Solid geometry.".into(),
                 |target| format!("No Solid or occurrence matches {target} in the displayed model."),
             ));
         }
-        if cache.section.is_some()
-            && !self
-                .surfaces
-                .iter()
-                .any(|(body, ..)| visible.contains(&body.0))
-        {
-            return Err(
-                "The section hides all visible Solids. Adjust the offset or flip the section."
-                    .into(),
-            );
+        if cache.section.is_some() {
+            let meshes = self
+                .meshes
+                .as_deref()
+                .ok_or("The Studio renderer is still preparing.")?;
+            for (body, mesh, _, transform, _) in &self.surfaces {
+                if !focused.contains(&body.0) {
+                    continue;
+                }
+                let bounds = meshes
+                    .get(mesh)
+                    .and_then(MeshAabb::get_aabb)
+                    .ok_or_else(|| format!("Section geometry for {} is unavailable.", body.0))?;
+                let low = bounds.min();
+                let high = bounds.max();
+                points.extend((0..8).map(|corner| {
+                    let position = Vec3::from_array(std::array::from_fn(|axis| {
+                        if corner & (1 << axis) == 0 {
+                            low[axis]
+                        } else {
+                            high[axis]
+                        }
+                    }));
+                    transform.transform_point(position)
+                }));
+            }
+            if points.is_empty() {
+                return Err(if request.target.is_some() {
+                    "The section hides the requested target. Adjust the offset or flip the section."
+                } else {
+                    "The section hides all visible Solids. Adjust the offset or flip the section."
+                }
+                .into());
+            }
         }
         let mut view = request.preset.view();
         fit_points(&mut view, &points, size.x as f32 / size.y as f32);

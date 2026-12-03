@@ -5,7 +5,7 @@ use super::Editor;
 use crate::{
     assets::PlanarFace,
     preparation::Job,
-    source::CadPlane,
+    source::{CadPlane, Pose},
     ui::{icons::Icon, quantity, theme, widgets},
 };
 use bevy::{
@@ -16,7 +16,7 @@ use bevy_egui::egui;
 use cut::Plane;
 use phoxal::model::identity::{InstanceId, SourceDigest};
 use serde::{Serialize, Serializer};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 pub(super) use cut::{Cut, Surface};
 
@@ -27,6 +27,13 @@ enum Datum {
 }
 
 impl Datum {
+    fn from_face(face: Pose) -> Self {
+        Self::Face(Plane {
+            origin: DVec3::from_array(face.position),
+            normal: DQuat::from_array(face.rotation).normalize() * DVec3::Z,
+        })
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Principal(CadPlane::Xy) => "XY Plane",
@@ -50,27 +57,105 @@ impl Datum {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Serialize)]
 pub(crate) struct SavedSection {
-    #[serde(serialize_with = "serialize_plane")]
-    pub plane: CadPlane,
+    pub plane: SavedPlane,
     pub offset_mm: Option<f64>,
     pub flipped: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum SavedPlane {
+    Principal(#[serde(serialize_with = "serialize_plane")] CadPlane),
+    Face(SavedFace),
+}
+
+#[derive(Serialize)]
+pub(crate) struct SavedFace {
+    solid: String,
+    ray_origin_m: [f64; 3],
+    ray_direction: [f64; 3],
+    root_plane: Option<FacePlane>,
+}
+
+#[derive(Serialize)]
+struct FacePlane {
+    origin_m: [f64; 3],
+    normal: [f64; 3],
 }
 
 fn serialize_plane<S: Serializer>(plane: &CadPlane, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(plane.name())
 }
 
+impl SavedFace {
+    pub(crate) fn new(solid: String, ray_origin_m: [f64; 3], ray_direction: [f64; 3]) -> Self {
+        Self {
+            solid,
+            ray_origin_m,
+            ray_direction,
+            root_plane: None,
+        }
+    }
+
+    fn resolve(&mut self, editor: &Editor, cancel: &AtomicBool) -> Result<Datum, String> {
+        let body = super::bodies(editor)
+            .into_iter()
+            .find(|body| body.address.to_string() == self.solid)
+            .ok_or_else(|| {
+                format!(
+                    "Unknown Solid {:?}. Use its occurrence path and Solid ID.",
+                    self.solid
+                )
+            })?;
+        let asset = body
+            .asset
+            .as_ref()
+            .and_then(|key| super::asset(editor, key));
+        let rotation = DQuat::from_array(body.pose.rotation).normalize();
+        let origin = crate::mechanics::point(body.pose, self.ray_origin_m);
+        let direction = (rotation * DVec3::from_array(self.ray_direction)).to_array();
+        let face = crate::assets::pick_planar_face(
+            &body.geometry,
+            asset.map(AsRef::as_ref),
+            body.pose,
+            origin,
+            direction,
+            10.,
+            cancel,
+        )
+        .map_err(|error| format!("{}: {error}", self.solid))?;
+        let datum = Datum::from_face(face);
+        let plane = datum.plane();
+        self.root_plane = Some(FacePlane {
+            origin_m: plane.origin.to_array(),
+            normal: plane.normal.to_array(),
+        });
+        Ok(datum)
+    }
+}
+
 impl SavedSection {
-    pub(super) fn configure(&mut self, editor: &mut Editor) -> Result<(), String> {
+    pub(super) fn configure(
+        &mut self,
+        editor: &mut Editor,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
         if self.offset_mm.is_some_and(|offset| !offset.is_finite()) {
             return Err("The section offset must be a finite number of millimetres.".into());
         }
-        let datum = Datum::Principal(self.plane);
-        let offset_mm = self
-            .offset_mm
-            .unwrap_or_else(|| first_offset(editor, datum) * 1000.);
+        if !available(editor) {
+            return Err("Section rendering requires a saved Component or System.".into());
+        }
+        let datum = match &mut self.plane {
+            SavedPlane::Principal(plane) => Datum::Principal(*plane),
+            SavedPlane::Face(face) => face.resolve(editor, cancel)?,
+        };
+        let offset_mm = self.offset_mm.unwrap_or_else(|| match datum {
+            Datum::Principal(_) => first_offset(editor, datum) * 1000.,
+            Datum::Face(_) => 0.,
+        });
         if !open(editor, datum, offset_mm * 0.001, self.flipped) {
             return Err("Section rendering requires a saved Component or System.".into());
         }
@@ -251,10 +336,7 @@ pub(crate) fn poll(editor: &mut Editor) {
             match result {
                 Ok(face) => {
                     let digest = *revision;
-                    state.set_datum(Datum::Face(Plane {
-                        origin: DVec3::from_array(face.plane.position),
-                        normal: DQuat::from_array(face.plane.rotation).normalize() * DVec3::Z,
-                    }));
+                    state.set_datum(Datum::from_face(face.plane));
                     state.face_revision = Some((editor.revision, digest));
                 }
                 Err(_) => state.message = Some("Choose a flat face on exact CAD geometry.".into()),

@@ -1115,8 +1115,13 @@ Use `phoxal-studio viewport render system.xml --view top --section xy --section-
 Choose `xy`, `xz`, or `yz` in the root coordinate frame.
 The offset accepts signed millimetres along positive Z, Y, or X respectively.
 Omit it to use the same starting cut as Studio.
+To start from an exact planar face, use `--section-face motor/front --section-origin 0.011 0 0.05 --section-direction 0 0 -1` in place of `--section`.
+Use the Solid's occurrence path and a ray in Solid-local coordinates, with the origin in metres.
+The face starts at zero offset, and a negative offset moves into an outward-facing surface.
+The JSON report includes the picked point and face normal in the root frame under `section.plane.root_plane`.
 Add `--section-flip` to keep the opposite side of the same plane.
 The render uses the Design section contours and amber caps, and the JSON report records the plane, offset, side and source revision.
+Independent section renders frame the remaining geometry, including when a Solid or occurrence is selected as the target.
 
 Use `phoxal-studio studio edit --if-revision <revision> --input edits.json` to apply a typed batch to the selected root.
 Get the revision from `studio inspect` and use the same checkout or session ID for the edit.

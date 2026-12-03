@@ -602,6 +602,9 @@ impl StudioRunCommand {
 #[derive(Subcommand)]
 enum ViewportCommand {
     /// Render a saved definition without opening a Studio window.
+    #[command(
+        after_help = "To section from a Solid's flat face, use --section-face drive/plate --section-origin 0 0 0.1 --section-direction 0 0 -1. The ray is in Solid-local coordinates. Use a negative --section-offset-mm to move into an outward-facing surface."
+    )]
     Render {
         /// Saved Component, System, Scene, Scenario, or Project.
         source: PathBuf,
@@ -621,13 +624,34 @@ enum ViewportCommand {
         #[arg(long, value_enum)]
         overlay: Option<crate::viewport::independent::Overlay>,
         /// Cut along this principal plane of the saved Component or System.
-        #[arg(long, value_parser = ["xy", "xz", "yz"])]
+        #[arg(long, group = "section_datum", value_parser = ["xy", "xz", "yz"])]
         section: Option<String>,
+        /// Cut from an exact CAD face on this Solid or occurrence path.
+        #[arg(long, group = "section_datum", requires_all = ["section_origin", "section_direction"])]
+        section_face: Option<String>,
+        /// Face pick ray origin in Solid-local metres.
+        #[arg(
+            long,
+            requires = "section_face",
+            value_names = ["X", "Y", "Z"],
+            num_args = 3,
+            allow_negative_numbers = true
+        )]
+        section_origin: Vec<f64>,
+        /// Face pick ray direction in Solid-local XYZ.
+        #[arg(
+            long,
+            requires = "section_face",
+            value_names = ["X", "Y", "Z"],
+            num_args = 3,
+            allow_negative_numbers = true
+        )]
+        section_direction: Vec<f64>,
         /// Move the section plane along its positive normal in millimetres.
-        #[arg(long, requires = "section", allow_negative_numbers = true)]
+        #[arg(long, requires = "section_datum", allow_negative_numbers = true)]
         section_offset_mm: Option<f64>,
         /// Show the opposite side of the same plane.
-        #[arg(long, requires = "section")]
+        #[arg(long, requires = "section_datum")]
         section_flip: bool,
     },
     /// Render a small model preview for the Library browser.
@@ -1309,10 +1333,14 @@ fn execute(command: Command) -> Result<bool, String> {
                     isolate,
                     overlay,
                     section,
+                    section_face,
+                    section_origin,
+                    section_direction,
                     section_offset_mm,
                     section_flip,
                 },
         } => {
+            use crate::viewport::section::{SavedFace, SavedPlane, SavedSection};
             use std::sync::{
                 Arc,
                 atomic::{AtomicBool, Ordering},
@@ -1327,17 +1355,30 @@ fn execute(command: Command) -> Result<bool, String> {
                 isolate,
                 overlay,
             };
-            let section = section
-                .map(|name| {
-                    let plane = crate::source::CadPlane::parse(&name)
-                        .ok_or("Choose xy, xz, or yz for the section plane.")?;
-                    Ok::<_, &str>(crate::viewport::section::SavedSection {
-                        plane,
-                        offset_mm: section_offset_mm,
-                        flipped: section_flip,
+            let plane = if let Some(solid) = section_face {
+                Some(SavedPlane::Face(SavedFace::new(
+                    solid,
+                    section_origin
+                        .try_into()
+                        .map_err(|_| "Use three section ray origin coordinates")?,
+                    section_direction
+                        .try_into()
+                        .map_err(|_| "Use three section ray direction coordinates")?,
+                )))
+            } else {
+                section
+                    .map(|name| {
+                        crate::source::CadPlane::parse(&name)
+                            .map(SavedPlane::Principal)
+                            .ok_or("Choose xy, xz, or yz for the section plane.")
                     })
-                })
-                .transpose()?;
+                    .transpose()?
+            };
+            let section = plane.map(|plane| SavedSection {
+                plane,
+                offset_mm: section_offset_mm,
+                flipped: section_flip,
+            });
             let view = crate::viewport::headless::View {
                 camera: view,
                 section,

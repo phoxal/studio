@@ -330,6 +330,22 @@ An explicit offset below the motor returned an error with no PNG, and the origin
 
 ![Saved CLI cutaway with amber section surfaces](images/design-review-2026-12-03-cli-section/cli-section.png)
 
+#### Motor section from a planar face
+
+In the full Studio window, **Pick Planar Face** showed the uncut motor and a short instruction beside **Cancel**.
+Picking the front plate enabled the offset and **Flip** controls.
+The signed −18.9 mm offset exposed the shaft and housing cross section, with the offset and units visible beside the model.
+**Flip** kept the offset, and the Design document remained clean.
+
+The CLI picked `motor/front` with a Solid-local ray from `[0.011, 0, 0.05]` toward `[0, 0, -1]` and resolved the face normal along positive System X.
+The first render left excessive space on the right because the camera framed the original shaft and front plate even after clipping both away.
+The repeated render frames the geometry that remains, with amber caps around the shaft and housing walls and their openings still visible.
+The flipped render retained the opposite half at the same offset.
+A ray against the curved steel can returned guidance to choose a flat face and wrote no PNG.
+The System and Component source checksums matched after review, and a fresh STEP export matched the original STEP data section.
+
+![CLI render framed around the remaining motor after cutting from the front plate](images/design-review-2026-12-03-cli-section/cli-planar-face.png)
+
 ### Matching Mounts from the CLI
 
 A disposable motor Project used a 2.36 mm bored hub and a 2.30 mm shaft.
