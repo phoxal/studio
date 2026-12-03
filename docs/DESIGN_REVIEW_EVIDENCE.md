@@ -191,6 +191,15 @@ Studio downloaded the shared environment, verified and installed the replacement
 A second native run canceled during the transfer and returned to **Build setup · 617 MB download** with the earlier installation intact.
 Focused checks cover keeping the earlier files, restoring them if installation fails, and rejecting a symbolic link at the destination.
 
+### Project Settings and Resources
+
+The native review found **Save changes** inside the scrollable form, where the bottom of the control was clipped.
+The footer now keeps Save and Discard actions visible, and General puts the editable settings before the folder and startup file.
+Resources shows the active definition and gives other definitions an **Open** action with their name, kind, version and relative path on compact rows.
+The dedicated creation form puts **Create and Open** and **Cancel** together in its footer.
+In Studio on Apple silicon, the setting changed to metres and survived reopening, and **Create and Open** saved Mount Plate and opened it in Component Design with the Project still active.
+The review closed the app, and the focused compact-workbench check verifies both footers and that canceling Component creation keeps the saved resources intact.
+
 ### Component tool tabs and Sketch contrast
 
 The full-window review of an existing mechanism identified a separate row for the Solid and Mechanics tabs, opaque Solid faces behind the Dark Sketch, and a Dark panel that let a strong axis show through its text area.

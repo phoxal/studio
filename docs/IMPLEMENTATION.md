@@ -58,7 +58,7 @@ Use the existing source transactions, resource admission, authority and shared R
   Project Settings edits the saved Project name and length display unit and shows declared Resources and exact Library Dependency availability.
   Length display can follow the application or use metres or millimetres in shared Studio controls, measurements and the Status Bar.
   Resources opens saved definitions and can add the sole root System while preserving the Project startup definition and other resources.
-  Native workflow qualification remains open.
+  Native macOS review verified unit changes survive reopening, the active resource is visible, and **Create and Open** saves the Component and switches to its Design workspace. [Project Settings review](DESIGN_REVIEW_EVIDENCE.md#project-settings-and-resources)
   Develop can create a named Behavior starter or attach an existing local Behavior package.
   Creating a Behavior saves its standalone Cargo package and System attachment together, and Undo removes the attachment while preserving the package files.
   Develop can create, edit or remove a System's typed port connections through undoable source edits.

@@ -43,6 +43,18 @@ struct GeneralForm {
     saving: Option<Job<Project>>,
 }
 
+impl GeneralForm {
+    fn changed(&self, project: &Project) -> bool {
+        self.name.trim() != project.name || self.length_unit != project.length_unit
+    }
+
+    fn can_save(&self, project: &Project, units_locked: bool) -> bool {
+        !self.name.trim().is_empty()
+            && self.changed(project)
+            && (!units_locked || self.length_unit == project.length_unit)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NewResourceKind {
     System,
@@ -63,6 +75,14 @@ struct NewResourceForm {
     name: String,
     error: Option<String>,
     saving: Option<Job<SavedResource>>,
+}
+
+impl NewResourceForm {
+    fn can_create(&self, component_available: bool) -> bool {
+        !self.name.trim().is_empty()
+            && (self.kind == NewResourceKind::System
+                || component_available && !folder_name(&self.name).is_empty())
+    }
 }
 
 struct SavedResource {
@@ -280,6 +300,117 @@ impl State {
             || matches!(self.library_update, Some(LibraryUpdateForm::Saving(_)))
     }
 
+    fn footer(
+        &self,
+        writer: Option<&AuthoringLease>,
+        active_project: Option<&Path>,
+        units_locked: bool,
+    ) -> widgets::dialog::Footer<'static> {
+        let mut footer = widgets::dialog::Footer {
+            accept: "",
+            enabled: false,
+            dismiss: "Close",
+            remove: None,
+        };
+        let Contents::Ready(snapshot) = &self.contents else {
+            return footer;
+        };
+        let writable = snapshot.editable && project_writer(writer, &snapshot.project).is_some();
+        if matches!(self.library_update, Some(LibraryUpdateForm::Review(_))) {
+            footer.accept = "Update Library";
+            footer.enabled = writable;
+        } else if let Some(form) = &self.new_resource {
+            footer.accept = match form.kind {
+                NewResourceKind::System => "Create System",
+                NewResourceKind::Component => "Create and Open",
+            };
+            footer.enabled = writable
+                && form.can_create(active_project == Some(snapshot.project.manifest.as_path()));
+        } else if self.section == Section::General && writable {
+            footer.accept = "Save changes";
+            footer.enabled = self
+                .general
+                .as_ref()
+                .is_some_and(|form| form.can_save(&snapshot.project, units_locked));
+        }
+        if self.new_resource.is_some() || self.library_update.is_some() {
+            footer.dismiss = "Cancel";
+        } else if self
+            .general
+            .as_ref()
+            .is_some_and(|form| form.changed(&snapshot.project))
+        {
+            footer.dismiss = "Discard changes";
+        }
+        footer
+    }
+
+    fn submit(&mut self, writer: Option<&AuthoringLease>) {
+        let Contents::Ready(snapshot) = &self.contents else {
+            return;
+        };
+        let Some(owner) = project_writer(writer, &snapshot.project).cloned() else {
+            return;
+        };
+        let mut project = snapshot.project.clone();
+        match self.section {
+            Section::General => {
+                let Some(form) = &mut self.general else {
+                    return;
+                };
+                let name = form.name.trim().to_owned();
+                let unit = form.length_unit;
+                form.saving = Some(Job::spawn(move |_| {
+                    owner.verify_current()?;
+                    phoxal_project::save_project_general(&mut project, &name, unit)?;
+                    Ok(project)
+                }));
+            }
+            Section::Resources => {
+                let Some(form) = &mut self.new_resource else {
+                    return;
+                };
+                let name = form.name.trim().to_owned();
+                let kind = form.kind;
+                form.saving = Some(Job::spawn(move |_| {
+                    owner.verify_current()?;
+                    let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes())
+                        .map_err(|error| error.to_string())?;
+                    let entry = match kind {
+                        NewResourceKind::System => {
+                            phoxal_project::create_owned_system(&mut project, uid, &name)?
+                        }
+                        NewResourceKind::Component => phoxal_project::create_owned_component(
+                            &mut project,
+                            &folder_name(&name),
+                            uid,
+                            &name,
+                        )?,
+                    };
+                    let resource = Resource::read(&entry);
+                    Ok(SavedResource {
+                        project,
+                        entry,
+                        resource,
+                    })
+                }));
+            }
+            Section::Dependencies => {
+                let Some(LibraryUpdateForm::Review(plan)) = self.library_update.take() else {
+                    return;
+                };
+                self.library_update = Some(LibraryUpdateForm::Saving(Job::spawn(move |_| {
+                    owner.verify_current()?;
+                    plan.apply(
+                        &mut project,
+                        crate::powered::build::settings::validate_source,
+                    )?;
+                    Ok(project.manifest)
+                })));
+            }
+        }
+    }
+
     fn poll_general(&mut self) -> Option<Project> {
         let form = self.general.as_mut()?;
         let result = form.saving.as_mut()?.poll()?;
@@ -447,17 +578,20 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
             _ => "Saved Project",
         };
         widgets::dialog::header(ui, Icon::Settings, "Project Settings", name);
-        ui.add_enabled_ui(!saving && settings.library_update.is_none(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (section, title) in [
-                    (Section::General, "General"),
-                    (Section::Resources, "Resources"),
-                    (Section::Dependencies, "Dependencies"),
-                ] {
-                    ui.selectable_value(&mut settings.section, section, title);
-                }
-            });
-        });
+        ui.add_enabled_ui(
+            !saving && settings.library_update.is_none() && settings.new_resource.is_none(),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (section, title) in [
+                        (Section::General, "General"),
+                        (Section::Resources, "Resources"),
+                        (Section::Dependencies, "Dependencies"),
+                    ] {
+                        ui.selectable_value(&mut settings.section, section, title);
+                    }
+                });
+            },
+        );
         ui.add_space(theme::GAP);
         let body = match settings.section {
             Section::General => "project-general",
@@ -484,19 +618,23 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                     &mut settings.general,
                     display_unit,
                     units_locked,
-                    project_writer(writer.as_ref(), &snapshot.project),
+                    project_writer(writer.as_ref(), &snapshot.project).is_some(),
                 ),
                 Section::Resources => {
-                    render_new_resource(
-                        ui,
-                        snapshot,
-                        &mut settings.new_resource,
-                        active_project == Some(snapshot.project.manifest.as_path()),
-                        project_writer(writer.as_ref(), &snapshot.project),
-                    );
-                    open_resource = ui
-                        .add_enabled_ui(!saving, |ui| resources(ui, snapshot, active_entry))
-                        .inner;
+                    if let Some(form) = &mut settings.new_resource {
+                        render_resource_form(ui, form);
+                    } else {
+                        let writable = project_writer(writer.as_ref(), &snapshot.project).is_some();
+                        if writable && snapshot.editable {
+                            settings.new_resource = resource_actions(
+                                ui,
+                                &snapshot.project,
+                                active_project == Some(snapshot.project.manifest.as_path()),
+                            );
+                            ui.add_space(theme::GAP);
+                        }
+                        open_resource = resources(ui, snapshot, active_entry);
+                    }
                 }
                 Section::Dependencies => {
                     if let Some(form) = &settings.library_update {
@@ -507,45 +645,19 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 }
             },
         });
-        let review = matches!(settings.library_update, Some(LibraryUpdateForm::Review(_)));
-        let write_available = match &settings.contents {
-            Contents::Ready(snapshot) => {
-                project_writer(writer.as_ref(), &snapshot.project).is_some()
-            }
-            _ => false,
-        };
         footer = ui
             .add_enabled_ui(!saving, |ui| {
-                widgets::dialog::Footer {
-                    accept: if review { "Update Library" } else { "" },
-                    enabled: review && write_available,
-                    dismiss: if settings.library_update.is_some() {
-                        "Cancel"
-                    } else {
-                        "Close"
-                    },
-                    remove: None,
-                }
-                .show(ui)
+                settings
+                    .footer(writer.as_ref(), active_project, units_locked)
+                    .show(ui)
             })
             .inner;
     });
-    if footer.accept
-        && let Contents::Ready(snapshot) = &settings.contents
-        && let Some(owner) = project_writer(writer.as_ref(), &snapshot.project).cloned()
-        && let Some(LibraryUpdateForm::Review(plan)) = settings.library_update.take()
-    {
-        let mut project = snapshot.project.clone();
-        settings.library_update = Some(LibraryUpdateForm::Saving(Job::spawn(move |_| {
-            owner.verify_current()?;
-            plan.apply(
-                &mut project,
-                crate::powered::build::settings::validate_source,
-            )?;
-            Ok(project.manifest)
-        })));
+    if footer.accept {
+        settings.submit(writer.as_ref());
     } else if !settings.saving()
         && (footer.dismiss || response.should_close() || open_resource.is_some())
+        && settings.new_resource.take().is_none()
     {
         match settings.library_update.take() {
             Some(LibraryUpdateForm::Failed(_)) => {
@@ -578,7 +690,7 @@ fn general(
     form: &mut Option<GeneralForm>,
     display_unit: &str,
     units_locked: bool,
-    owner: Option<&AuthoringLease>,
+    writable: bool,
 ) {
     let project = &snapshot.project;
     let default = format!("Application default ({display_unit})");
@@ -595,11 +707,22 @@ fn general(
         ui.weak(&form.name);
         return;
     }
-    if !snapshot.editable || owner.is_none() {
+    let can_edit = snapshot.editable && writable;
+    if !can_edit {
+        widgets::dialog::notice(
+            ui,
+            widgets::dialog::Tone::Info,
+            "Read-only",
+            if snapshot.editable {
+                "Open the Project for editing to change its settings."
+            } else {
+                "Create a Project copy to change these Library settings."
+            },
+        );
         ui.strong("Project name");
         ui.label(&project.name);
     }
-    let mut form = snapshot.editable.then(|| {
+    let mut form = can_edit.then(|| {
         form.get_or_insert_with(|| GeneralForm {
             name: project.name.clone(),
             length_unit: project.length_unit,
@@ -613,103 +736,99 @@ fn general(
         form.error = None;
     }
     ui.add_space(theme::GAP);
-    let folder = project.manifest.parent().unwrap_or(&project.manifest);
-    for (label, value) in [
-        ("Location", folder.display().to_string()),
-        ("Startup definition", relative(&project.entry, folder)),
-    ] {
-        ui.strong(label);
-        ui.label(value);
-        ui.add_space(theme::GAP);
-    }
     let label = ui.strong("Length display unit");
-    let Some(form) = form else {
-        ui.label(unit_label(project.length_unit));
-        return;
-    };
-    ui.add_enabled_ui(!units_locked, |ui| {
-        egui::ComboBox::from_id_salt("project-length-unit")
-            .selected_text(unit_label(form.length_unit))
-            .show_ui(ui, |ui| {
-                for option in [
-                    None,
-                    Some(LengthDisplayUnit::Metres),
-                    Some(LengthDisplayUnit::Millimetres),
-                ] {
-                    if ui
-                        .selectable_value(&mut form.length_unit, option, unit_label(option))
-                        .changed()
-                    {
-                        form.error = None;
+    if let Some(form) = form {
+        ui.add_enabled_ui(!units_locked, |ui| {
+            egui::ComboBox::from_id_salt("project-length-unit")
+                .selected_text(unit_label(form.length_unit))
+                .show_ui(ui, |ui| {
+                    for option in [
+                        None,
+                        Some(LengthDisplayUnit::Metres),
+                        Some(LengthDisplayUnit::Millimetres),
+                    ] {
+                        if ui
+                            .selectable_value(&mut form.length_unit, option, unit_label(option))
+                            .changed()
+                        {
+                            form.error = None;
+                        }
                     }
-                }
-            })
-            .response
-            .labelled_by(label.id)
-            .on_disabled_hover_text(
-                "Apply or cancel property edits before changing measurement units.",
-            );
-    });
-    if let Some(error) = &form.error {
-        ui.colored_label(theme::ERROR.color(), error);
+                })
+                .response
+                .labelled_by(label.id)
+                .on_disabled_hover_text(
+                    "Apply or cancel property edits before changing measurement units.",
+                );
+        });
+        if let Some(error) = &form.error {
+            ui.colored_label(theme::ERROR.color(), error);
+        }
+        if form.name.trim().is_empty() {
+            ui.colored_label(theme::ERROR.color(), "Enter a Project name.");
+        }
+    } else {
+        ui.label(unit_label(project.length_unit));
     }
     ui.add_space(theme::GAP);
-    let name = form.name.trim();
-    let unit_changed = form.length_unit != project.length_unit;
-    let can_save = !name.is_empty()
-        && (name != project.name || unit_changed)
-        && !(unit_changed && units_locked);
-    if widgets::button::action(ui, "Save changes", widgets::Action::Primary, can_save).clicked()
-        && let Some(owner) = owner.cloned()
-    {
-        let mut project = project.clone();
-        let name = name.to_owned();
-        let unit = form.length_unit;
-        form.saving = Some(Job::spawn(move |_| {
-            owner.verify_current()?;
-            phoxal_project::save_project_general(&mut project, &name, unit)?;
-            Ok(project)
-        }));
-    }
-}
-
-fn render_new_resource(
-    ui: &mut egui::Ui,
-    snapshot: &Snapshot,
-    form: &mut Option<NewResourceForm>,
-    component_available: bool,
-    owner: Option<&AuthoringLease>,
-) {
-    let Some(owner) = owner.filter(|_| snapshot.editable) else {
-        return;
-    };
-    let Some(draft) = form.as_mut() else {
-        ui.horizontal_wrapped(|ui| {
-            if snapshot.project.system.is_none() && ui.button("Create System…").clicked() {
-                *form = Some(NewResourceForm {
-                    kind: NewResourceKind::System,
-                    name: snapshot.project.name.clone(),
-                    error: None,
-                    saving: None,
-                });
-            }
-            if ui
-                .add_enabled(component_available, egui::Button::new("Create Component…"))
-                .on_disabled_hover_text(
-                    "Return to the Project and finish the active task to create a Component.",
-                )
-                .clicked()
-            {
-                *form = Some(NewResourceForm {
-                    kind: NewResourceKind::Component,
-                    name: String::new(),
-                    error: None,
-                    saving: None,
-                });
+    let folder = project.manifest.parent().unwrap_or(&project.manifest);
+    egui::Grid::new("project-settings-location")
+        .num_columns(2)
+        .spacing(egui::vec2(12., 6.))
+        .show(ui, |ui| {
+            for (label, value) in [
+                ("Location", folder.display().to_string()),
+                ("Startup definition", relative(&project.entry, folder)),
+            ] {
+                ui.weak(label);
+                ui.add(egui::Label::new(&value).truncate())
+                    .on_hover_text(&value);
+                ui.end_row();
             }
         });
-        return;
-    };
+}
+
+fn resource_actions(
+    ui: &mut egui::Ui,
+    project: &Project,
+    component_available: bool,
+) -> Option<NewResourceForm> {
+    ui.horizontal_wrapped(|ui| {
+        let system = project.system.is_none()
+            && widgets::button::action(ui, "Create System…", widgets::Action::Ordinary, true)
+                .clicked();
+        let component = widgets::button::action(
+            ui,
+            "Create Component…",
+            widgets::Action::Ordinary,
+            component_available,
+        )
+        .on_disabled_hover_text(
+            "Return to the Project and finish the active task to create a Component.",
+        )
+        .clicked();
+        if system {
+            Some(NewResourceForm {
+                kind: NewResourceKind::System,
+                name: project.name.clone(),
+                error: None,
+                saving: None,
+            })
+        } else if component {
+            Some(NewResourceForm {
+                kind: NewResourceKind::Component,
+                name: String::new(),
+                error: None,
+                saving: None,
+            })
+        } else {
+            None
+        }
+    })
+    .inner
+}
+
+fn render_resource_form(ui: &mut egui::Ui, draft: &mut NewResourceForm) {
     let label = draft.kind.label();
     if draft.saving.is_some() {
         ui.horizontal(|ui| {
@@ -718,72 +837,28 @@ fn render_new_resource(
         });
         return;
     }
-    let dismiss = ui
-        .group(|ui| {
-            ui.strong(format!("New {label}"));
-            if widgets::text_field::labeled(ui, "Name", &mut draft.name).changed() {
-                draft.error = None;
-            }
-            let component = draft.kind == NewResourceKind::Component;
-            let folder = folder_name(&draft.name);
-            if component && !folder.is_empty() {
-                ui.label(format!("components/{folder}/component.xml"));
-            }
-            if let Some(error) = &draft.error {
-                widgets::dialog::notice(
-                    ui,
-                    widgets::dialog::Tone::Error,
-                    &format!("Could not create {label}"),
-                    error,
-                );
-            }
-            let mut dismiss = false;
-            ui.horizontal(|ui| {
-                let action = if component {
-                    "Create and Open"
-                } else {
-                    "Create and Save"
-                };
-                let eligible = !draft.name.trim().is_empty()
-                    && (!component || component_available && !folder.is_empty());
-                if ui
-                    .add_enabled(eligible, egui::Button::new(action))
-                    .clicked()
-                {
-                    let mut project = snapshot.project.clone();
-                    let name = draft.name.clone();
-                    let kind = draft.kind;
-                    let owner = owner.clone();
-                    draft.saving = Some(Job::spawn(move |_| {
-                        owner.verify_current()?;
-                        let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes())
-                            .map_err(|error| error.to_string())?;
-                        let entry = match kind {
-                            NewResourceKind::System => {
-                                phoxal_project::create_owned_system(&mut project, uid, &name)?
-                            }
-                            NewResourceKind::Component => phoxal_project::create_owned_component(
-                                &mut project,
-                                &folder,
-                                uid,
-                                &name,
-                            )?,
-                        };
-                        let resource = Resource::read(&entry);
-                        Ok(SavedResource {
-                            project,
-                            entry,
-                            resource,
-                        })
-                    }));
-                }
-                dismiss |= ui.button("Cancel").clicked();
-            });
-            dismiss
-        })
-        .inner;
-    if dismiss {
-        *form = None;
+    ui.strong(format!("New {label}"));
+    let component = draft.kind == NewResourceKind::Component;
+    ui.weak(if component {
+        "The Component opens in Design as a Project definition."
+    } else {
+        "The System is added to this Project's resources."
+    });
+    ui.add_space(theme::GAP);
+    if widgets::text_field::labeled(ui, "Name", &mut draft.name).changed() {
+        draft.error = None;
+    }
+    let folder = folder_name(&draft.name);
+    if component && !folder.is_empty() {
+        ui.weak(format!("components/{folder}/component.xml"));
+    }
+    if let Some(error) = &draft.error {
+        widgets::dialog::notice(
+            ui,
+            widgets::dialog::Tone::Error,
+            &format!("Could not create {label}"),
+            error,
+        );
     }
 }
 
@@ -799,32 +874,67 @@ fn resources(
         .unwrap_or(&snapshot.project.manifest);
     let mut open = None;
     for (path, resource) in &snapshot.resources {
-        ui.group(|ui| match resource {
-            Ok(resource) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(&resource.name);
-                    if active_entry != Some(path.as_path()) && ui.button("Open").clicked() {
-                        open = Some(path.clone());
+        widgets::surface::Surface::Card
+            .frame()
+            .inner_margin(8.)
+            .show(ui, |ui| match resource {
+                Ok(resource) => {
+                    let mut details = path.display().to_string();
+                    if let Some(uid) = &resource.uid {
+                        details.push_str(&format!("\nDefinition ID {uid}"));
                     }
-                });
-                ui.weak(format!("{} · {}", resource.kind.label(), resource.version));
-                ui.label(relative(path, folder))
-                    .on_hover_text(path.display().to_string());
-                if let Some(uid) = &resource.uid {
-                    ui.weak(uid.as_str());
+                    if let Some(origin) = &resource.origin {
+                        details.push_str(&format!("\nSource {} · {}", origin.uid, origin.version));
+                    }
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 34.),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if active_entry == Some(path.as_path()) {
+                                ui.weak("Currently open");
+                            } else if widgets::button::action(
+                                ui,
+                                "Open",
+                                widgets::Action::Ordinary,
+                                true,
+                            )
+                            .on_hover_text(format!("Open {}", resource.name))
+                            .clicked()
+                            {
+                                open = Some(path.clone());
+                            }
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&resource.name).strong())
+                                        .truncate(),
+                                )
+                                .on_hover_text(&resource.name);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!(
+                                            "{} · {} · {}",
+                                            resource.kind.label(),
+                                            resource.version,
+                                            relative(path, folder),
+                                        ))
+                                        .weak(),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&details);
+                            });
+                        },
+                    );
+                    if let Some(issue) = &resource.issue {
+                        ui.colored_label(theme::WARNING.color(), issue);
+                    }
                 }
-                if let Some(origin) = &resource.origin {
-                    ui.weak(format!("Source {} · {}", origin.uid, origin.version));
+                Err(error) => {
+                    ui.strong(relative(path, folder));
+                    ui.colored_label(theme::ERROR.color(), error);
                 }
-                if let Some(issue) = &resource.issue {
-                    ui.colored_label(theme::WARNING.color(), issue);
-                }
-            }
-            Err(error) => {
-                ui.strong(relative(path, folder));
-                ui.colored_label(theme::ERROR.color(), error);
-            }
-        });
+            });
     }
     open
 }
@@ -964,4 +1074,45 @@ fn relative(path: &Path, owner: &Path) -> String {
         .unwrap_or(path)
         .display()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        documents::DocumentSession,
+        ui_qualification::{click, context, frame, frame_size},
+    };
+
+    #[test]
+    fn project_settings_keeps_primary_actions_with_cancel_or_close() {
+        let directory = tempfile::tempdir().unwrap();
+        let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
+        let mut session =
+            DocumentSession::create(directory.path(), Kind::System, uid, "Fixture Bench").unwrap();
+        crate::project_seed::save(&mut session, Kind::System, "Fixture Bench").unwrap();
+        let manifest = directory.path().join("project.xml").canonicalize().unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(manifest.clone()).unwrap());
+        let ctx = context();
+        open(&mut editor, &manifest);
+        editor.project_settings.as_mut().unwrap().contents = Contents::Ready(Box::new(
+            Snapshot::read(&manifest, &AtomicBool::new(false)).unwrap(),
+        ));
+
+        let compact = egui::vec2(1024., 640.);
+        frame_size(&ctx, &mut editor, vec![], compact);
+        let general = frame_size(&ctx, &mut editor, vec![], compact);
+        assert_eq!(general["Save changes"].y, general["Close"].y);
+        assert!(general["Save changes"].y > general["Length display unit"].y);
+
+        click(&ctx, &mut editor, "Resources");
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Currently open"));
+        click(&ctx, &mut editor, "Create Component…");
+        let resource = frame(&ctx, &mut editor, vec![]);
+        assert_eq!(resource["Create and Open"].y, resource["Cancel"].y);
+        assert!(!resource.contains_key("Currently open"));
+        click(&ctx, &mut editor, "Cancel");
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Currently open"));
+        assert_eq!(Project::open(manifest).unwrap().definitions.len(), 1);
+    }
 }

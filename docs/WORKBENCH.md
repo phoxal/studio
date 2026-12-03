@@ -593,7 +593,7 @@ With Ground enabled, the incoming occurrence starts on the ground and **Set on G
 Choose **Fixed to Environment** and review the anchor body when the occurrence should stay in place.
 **Place System** or **Place Component** applies the name, pose and placement mode together as one undoable edit.
 Project Settings contains General, Resources and Dependencies.
-General saves the Project name and length display unit.
+General saves the Project name and length display unit using **Save changes** in the footer.
 Studio displays lengths in millimetres by default.
 Choose metres, millimetres, or the Application default while leaving authored geometry in its original units.
 Design fields keep a comparable display resolution when units change and omit trailing zeros.
@@ -606,6 +606,8 @@ Retained Runs continue using their captured inputs.
 When the exact snapshot is stored inside the Project for offline use, its pin stays fixed so the definitions and Rust dependencies continue to use the same Library sources.
 General shows the application length display default alongside the saved Project metadata.
 Resources can create and save the sole owned System in a Project that started with another definition.
+Resources identifies the currently open definition and shows each saved resource's type, version and path.
+Component creation opens a dedicated form with **Create and Open** and **Cancel** in the footer.
 Opening a saved resource uses the ordinary source navigation and unsaved-change flow.
 The System definition menu opens the Bill of Materials for the current authored design.
 The view expands composite Components and shows integrated Component quantities and unambiguous modeled materials.
