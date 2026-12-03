@@ -26,7 +26,8 @@ mod playback;
 pub(crate) mod readiness;
 pub(crate) use build_result::{available as build_output_available, open as open_build_output};
 pub(crate) use inspection::{
-    Inspection, analysis_content, capture_structure, dock_visible, motion_speed, open_inspection,
+    Inspection, analysis_content, capture_structure, close_inspection, dock_visible, motion_speed,
+    open_inspection,
 };
 pub(crate) use playback::{panel as transport, source_lifecycle};
 

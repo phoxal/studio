@@ -1192,6 +1192,12 @@ Run `phoxal-studio build system.xml --output build-output` and check `build.json
 This build provides an ARM hard-float application and matching Cargo lockfile for inspection.
 Run `phoxal-studio run scene.xml --steps 20` for the Scene or `phoxal-studio test scenario.xml --seed 7 --report result.json` for a Scenario with a Pi System subject.
 Run and Test also prepare the ARM32 runtime, which preserves the System's Host control and camera streams.
+
+To save a headless camera sample, run `phoxal-studio run scene.xml --steps 17 --camera bench/camera/depth --camera-output depth.png`.
+Use an exact camera address from the run's `perception` report and a new filename in an existing folder.
+The command exports the fresh sample from the final observation and reports the file path, intrinsics, validity, and logical sample and delivery times under `camera_capture`.
+It uses the same 8-bit RGB and raw 16-bit millimeter depth formats as live Studio capture.
+If the run has no fresh sample at its last step, check the address, camera power, and sampling period and rerun with enough steps.
 General cross-build APT support and hardware qualification remain open.
 Use `phoxal-studio system inspect` to list the saved System's `host_candidates`.
 Use `phoxal-studio system interfaces` to discover physical interface paths, occupied cables and available endpoints in the saved System.

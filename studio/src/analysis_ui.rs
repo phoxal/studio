@@ -279,8 +279,7 @@ fn content(ui: &mut egui::Ui, editor: &mut Editor, detached: bool) {
                 )
                 .clicked()
             {
-                crate::run_ui::inspector_mut(editor).open = false;
-                editor.revision = editor.revision.wrapping_add(1);
+                crate::run_ui::close_inspection(editor);
             }
             crate::ui::panels::dock_button(ui, PANEL_ROUTE);
             if !detached && !compact {

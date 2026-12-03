@@ -35,6 +35,11 @@ pub(crate) fn open_inspection(editor: &mut Editor) {
     inspection.open = true;
 }
 
+pub(crate) fn close_inspection(editor: &mut Editor) {
+    inspector_mut(editor).open = false;
+    editor.revision = editor.revision.wrapping_add(1);
+}
+
 pub(super) fn capture_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     if widgets::submenu::command(
         ui,

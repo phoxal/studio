@@ -1362,6 +1362,8 @@ Native Camera selected its Host through the CLI and produced fresh RGB and depth
 A fresh Project reconstructed the Native Camera bench through the CLI from a disposable exact Git Library snapshot of the shipped sources.
 Its Scenario linked the pinned optical Scene and observed the compiled Controller ports from the locally owned subject.
 Native simulation passed all four assertions at seed 7, including detection, Battery draw, Reserve State and measured obstacle distance.
+Headless Run now exports a fresh RGB or depth sample from its final observation with intrinsics, validity, and logical sample timing.
+The Native Camera review compared the image and sample metadata with a paused Studio Run at the same tick. [Camera export review](DESIGN_REVIEW_EVIDENCE.md#exporting-sampled-camera-frames-without-studio)
 A disposable Differential Drive Project retained its cylinder reference and reported the new wheel radius after a Component edit, and the live socket returned the applied unsaved setting.
 `cad inspect` reads an exact Solid address and reports authored CAD history, named values, the owning revision and its initial placement.
 Connected inspection resolves the requested owned definition against applied drafts while preserving Studio's active view.

@@ -152,6 +152,12 @@ enum Command {
         /// Include bounded recent Driver logs and port activity in the current JSON result.
         #[arg(long)]
         diagnostics: bool,
+        /// Save the last fresh sample from an exact camera address, such as rover/camera/depth.
+        #[arg(long, requires = "camera_output", value_name = "ADDRESS")]
+        camera: Option<String>,
+        /// New PNG file for the camera sample from the final simulation observation.
+        #[arg(long, requires = "camera", value_name = "PNG")]
+        camera_output: Option<PathBuf>,
     },
     /// Run independent authored Scenarios without a window or free-Run mutation.
     #[command(
@@ -1485,7 +1491,14 @@ fn execute(command: Command) -> Result<bool, String> {
             world,
             steps,
             diagnostics,
-        } => stepped(&world, steps, diagnostics),
+            camera,
+            camera_output,
+        } => stepped(
+            &world,
+            steps,
+            diagnostics,
+            camera.as_deref().zip(camera_output.as_deref()),
+        ),
         Command::Test {
             scenario,
             all,
@@ -2045,13 +2058,27 @@ fn terminal_cancellation() -> Result<std::sync::Arc<std::sync::atomic::AtomicBoo
     Ok(cancel)
 }
 
-fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool, String> {
+fn stepped(
+    path: &std::path::Path,
+    steps: u64,
+    diagnostics: bool,
+    camera_capture: Option<(&str, &std::path::Path)>,
+) -> Result<bool, String> {
     use serde_json::json;
     use std::sync::atomic::Ordering;
 
     if steps == 0 || steps > 1_000_000 {
         return Err("steps must be 1 to 1000000".into());
     }
+    let camera_capture = camera_capture
+        .map(|(address, path)| {
+            let sensor = address
+                .parse::<crate::assembly::Address>()
+                .map_err(|error| format!("Camera address {address:?}: {error}"))?;
+            crate::viewport::png::require_new(path)?;
+            Ok::<_, String>((sensor, path))
+        })
+        .transpose()?;
     let cancel = terminal_cancellation()?;
     let progress = progress::Progress::start("Resolving the saved simulation source…")?;
     let root = crate::resolution::resolve(path)?;
@@ -2223,6 +2250,18 @@ fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool
                 .copied()
                 .fold(0_u64, u64::saturating_add)
         );
+    }
+    if let Some((sensor, path)) = camera_capture
+        && !faulted
+    {
+        progress.set("Saving the sampled camera frame…");
+        let (mut capture, png) = crate::run_observation::camera::capture(&observed, &sensor)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("Simulation cancelled.".into());
+        }
+        crate::viewport::png::publish(path, &png)?;
+        capture["path"] = json!(path);
+        report["camera_capture"] = capture;
     }
     drop(progress);
     serde_json::to_writer(std::io::stdout(), &report).map_err(|error| error.to_string())?;

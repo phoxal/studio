@@ -2819,6 +2819,29 @@ The Scenario for the same Project distinguished preparation of the Rust program,
 All three checks passed at seed 7, and the report parsed as JSON.
 The progress lines appeared on standard error throughout.
 
+### Exporting sampled camera frames without Studio
+
+The previous headless Run reported the dimensions and timing of both Native Camera samples but only the live Studio session could export the pixels.
+With Studio closed, a 17-step CLI run saved the fresh 1920 × 1080 RGB image and the 64 × 40 raw 16-bit depth image in separate invocations.
+Both frames were sampled and delivered at 20 ms, with a validity deadline of 60 ms.
+In a second comparison, pausing the native Run at tick 131 preserved the frames sampled at 260 ms.
+The headless replay through tick 131 returned the same intrinsics, timing, and validity, and both exported PNG files matched the corresponding live exports byte for byte.
+
+The CLI regression decodes both image formats.
+It measures the known depth target at 1,880 mm, preserves a zero for no return, and rejects an export before the first sample.
+It also verifies that an occupied output path is rejected before simulation and keeps the original file.
+
+The full desktop window showed the RGB preview and sample timing beside the Scene and Structure.
+At 1024 × 640 the docked Run data panel could leave too little room for Structure, and **Show Structure** left it hidden.
+The corrected action closes Run data when Structure needs the space.
+Selecting Depth then reopened its analysis with the model, depth image, resolution, clipping range and no-return legend visible in the compact window.
+Both steps retained the same paused capture and tick.
+Studio stopped the simulation and closed after review.
+
+![Full compact Studio window after restoring Structure in the paused Scene](images/design-review-2026-12-03-camera-export/compact-structure.jpg)
+
+![Full compact Studio window showing the paused 16-bit depth sample](images/design-review-2026-12-03-camera-export/compact-depth.jpg)
+
 ### Keeping the Scenario name visible in Test
 
 The full Button Indicator window cut off “The indicator follows the physical button” during viewport test preparation despite unused space in the row.

@@ -1,4 +1,5 @@
 //! Bounded recent observations and diagnostics for the current Run.
+pub(crate) mod camera;
 pub(crate) mod ports;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};

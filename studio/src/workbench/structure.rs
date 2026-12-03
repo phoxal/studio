@@ -120,9 +120,17 @@ pub(crate) fn heading(ui: &mut egui::Ui, editor: &mut Editor, retained: bool) {
 }
 
 pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
+    use super::design_overlay::{Panels, Side};
+
     let title = title_for_document(editor);
-    let overlay = &mut editor.activity.design_overlay;
+    let overlay = &editor.activity.design_overlay;
     let temporarily_hidden = overlay.requested.browser && !overlay.shown.browser;
+    let browser = Panels {
+        browser: true,
+        palette: false,
+    };
+    let needs_analysis_space = !browser.arrange(editor.canvas, Side::Browser).browser
+        && crate::analysis_ui::beside_viewport(ui.ctx(), editor);
     if (editor.preferences.structure_collapsed || temporarily_hidden)
         && !work_area_maximized(editor)
         && has_model_viewport(editor)
@@ -130,14 +138,21 @@ pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
             ui,
             Icon::PanelLeft,
             &format!("Show {title}"),
-            "Show the browser.",
+            if needs_analysis_space {
+                "Show Structure and close Run data to make room."
+            } else {
+                "Show the browser."
+            },
             None,
             true,
         )
         .clicked()
     {
         editor.preferences.structure_collapsed = false;
-        editor.activity.design_overlay.priority = super::design_overlay::Side::Browser;
+        editor.activity.design_overlay.priority = Side::Browser;
+        if needs_analysis_space {
+            crate::run_ui::close_inspection(editor);
+        }
         ui.data_mut(|data| data.insert_temp(egui::Id::new(REVEAL_ON_REOPEN), true));
         ui.ctx().request_repaint();
     }

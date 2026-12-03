@@ -16,6 +16,8 @@ mod cad_import;
 mod cad_repetition;
 #[path = "cli/cad_sweep.rs"]
 mod cad_sweep;
+#[path = "cli/camera_capture.rs"]
+mod camera_capture;
 #[path = "cli/collector_feedback.rs"]
 mod collector_feedback;
 #[path = "cli/driver_settings.rs"]

@@ -178,6 +178,14 @@ fn opening_run_data_keeps_a_framed_capture_clear_of_structure() {
     editor.select(ObjectId::new("robot").unwrap());
     crate::run_ui::select_root(&mut editor);
     assert!(draw(&ctx, &mut editor, size).contains_key("Frame selection"));
+
+    let compact = egui::vec2(1024., 640.);
+    let nodes = draw(&ctx, &mut editor, compact);
+    assert!(nodes.contains_key("Show Structure") && nodes.contains_key("Close analysis"));
+    click(&ctx, &mut editor, compact, "Show Structure");
+    let nodes = draw(&ctx, &mut editor, compact);
+    assert!(nodes.contains_key("Hide Structure") && !nodes.contains_key("Close analysis"));
+    assert_eq!(editor.run.state.mode, Mode::Paused);
     assert_eq!(editor.run.state.observation.as_ref().unwrap().tick, tick);
 }
 
