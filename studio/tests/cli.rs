@@ -2687,7 +2687,7 @@ fn cad_repeats_features_across_planes_rows_and_arcs() {
         ),
         (
             row.replace("count=\"4\"", "count=\"8\""),
-            "CAD feature 'row': Position 5: the bore must stay inside the CAD base",
+            "CAD feature 'row': Position 5: keep the bore inside the solid",
         ),
         (
             circle.replace("count=\"4\"", "count=\"4\" angle=\"0 deg\""),
@@ -3239,7 +3239,7 @@ fn authored_cad_rebuilds_before_capture_and_refuses_invalid_features() {
     assert_ne!(original["configuration"], rebuilt["configuration"]);
 
     for (offset, diagnostic) in [
-        (0.03, "the bore must stay inside the CAD base"),
+        (0.03, "keep the bore inside the solid"),
         (0.001, "the bore touches or intersects an earlier bore"),
     ] {
         plate(0.024, offset);

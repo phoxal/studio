@@ -2213,6 +2213,28 @@ The detailed diagnostic remained available under **Rebuild details**.
 Cancelling cleared the failure marker and left the saved Component XML byte for byte unchanged.
 The Studio review instance closed after verification.
 
+### Pattern rebuild recovery
+
+On Apple silicon, the Rover deck review changed a saved linear Pattern from 35 mm to 55 mm between four bores.
+The fourth bore fell outside the Solid.
+In the original Inspector, the failed position appeared only after opening **Rebuild details**.
+The last valid plate and the draft stayed visible.
+The Inspector now shows the failed position and reason directly below **Pattern spacing**, and keeps the full worker diagnostic in **Rebuild details**.
+The first inline message wrapped its last word at compact width, so the worker wording now fits on one line in the Inspector.
+
+At 1281 × 802, the full plate, failed Timeline feature, drafted dimension, diagnostic and footer fit together with the details disclosure visible.
+At 1025 × 672, the Inspector keeps the same essentials visible and the details remain reachable by scrolling.
+
+[Desktop window showing the failed Pattern](images/design-review-2026-12-03-pattern-recovery/desktop.jpg)
+
+![Compact Studio window showing the rejected 55 mm Pattern spacing alongside the last valid plate](images/design-review-2026-12-03-pattern-recovery/compact.jpg)
+
+The saved Component matched its original bytes after rejection.
+Changing the draft to 40 mm rebuilt the Pattern and cleared its failure marker.
+Reopening Studio restored the saved spacing, and cancelling a second rejected draft preserved 40 mm.
+The review instance closed and the CLI exported exact STEP from the saved Component.
+The focused checks cover the inline diagnostic at 1024 × 640, cancellation, downstream feature attribution and Pattern rebuilds from the CLI.
+
 ### STEP plate with linked Cut and Fillet
 
 The macOS review imported a 90 × 44 × 8 mm STEP plate into a disposable Component and created a circular Sketch on its upper face.

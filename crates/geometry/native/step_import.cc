@@ -737,7 +737,7 @@ void build_hole(TopoDS_Shape& shape, const Hole& hole, const gp_Ax1& drilling,
     if (along_z) {
         require(center.X() - clearance > low[0] && center.X() + clearance < high[0] &&
                 center.Y() - clearance > low[1] && center.Y() + clearance < high[1],
-                imported ? "the bore must stay inside the STEP base" : "the bore must stay inside the CAD base");
+                "keep the bore inside the solid");
         for (const auto& prior : holes) {
             require(std::hypot(center.X() - prior.x, center.Y() - prior.y) > hole.radius + prior.radius + tolerance,
                     "the bore touches or intersects an earlier bore");

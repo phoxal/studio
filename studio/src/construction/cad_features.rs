@@ -521,6 +521,13 @@ impl Task {
             );
         }
         if let Some(error) = &self.review.error {
+            if let Some(reason) = error
+                .feature
+                .as_ref()
+                .and_then(|feature| feature.reason.as_deref())
+            {
+                ui.colored_label(theme::ERROR.color(), reason);
+            }
             widgets::dialog::disclosure(
                 ui,
                 "Rebuild details",

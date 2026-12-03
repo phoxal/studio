@@ -89,7 +89,7 @@ fn grouped_cad_history_checks_dependencies_and_rebuilds_every_affected_feature()
         ),
         (
             dimension("hole_diameter", "80 mm"),
-            "the bore must stay inside the CAD base",
+            "keep the bore inside the solid",
         ),
         (suppression("mount", true), "Suppress 'copy' first"),
         (remove("mount"), "Remove dependent CAD features copy"),

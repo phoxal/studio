@@ -294,16 +294,14 @@ impl Task {
                 ui.colored_label(theme::ERROR.color(), message);
             }
             Some(cad_edit::PreviewError::Build(diagnostic)) => {
-                let feature = format!("CAD feature '{}':", self.feature);
-                let message = diagnostic.split_once(&feature).map_or_else(
+                let message = cad_edit::feature_reason(diagnostic, &self.feature).map_or_else(
                     || "Could not build the exact preview.".to_owned(),
-                    |(_, reason)| {
+                    |reason| {
                         if self.kind == Kind::Mirror {
                             return "The copy does not fit. Try a different plane or offset."
                                 .into();
                         }
                         let position = reason
-                            .trim()
                             .strip_prefix("Position ")
                             .and_then(|reason| reason.split_once(':')?.0.parse::<u8>().ok());
                         if let Some(index) = position

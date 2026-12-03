@@ -36,6 +36,13 @@ pub(super) struct BuildFailure {
 pub(super) struct FailedFeature {
     pub(super) solid: ObjectId,
     pub(super) feature: ObjectId,
+    pub(super) reason: Option<String>,
+}
+
+pub(super) fn feature_reason<'a>(diagnostic: &'a str, feature: &ObjectId) -> Option<&'a str> {
+    let (_, reason) = diagnostic.split_once(&format!("CAD feature '{feature}':"))?;
+    let reason = reason.lines().next()?.trim();
+    (!reason.is_empty()).then_some(reason)
 }
 
 impl From<String> for BuildFailure {
@@ -394,6 +401,7 @@ fn prepare(
                 message: format!("{name} · {}", error.message),
                 feature: error.feature.map(|feature| FailedFeature {
                     solid: solid.id.clone(),
+                    reason: feature_reason(&error.message, &feature).map(str::to_owned),
                     feature,
                 }),
             })?;

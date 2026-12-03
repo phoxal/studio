@@ -777,6 +777,69 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
+    fn a_rejected_pattern_exposes_the_failed_position_next_to_its_dimensions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        let source = r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Rover deck">
+  <solid id="deck" geometry="cad"><cad>
+    <box id="stock" size="0.18 0.1 0.006"/>
+    <hole id="mount" center="-0.06 -0.02" diameter="5 mm" depth="through"/>
+    <linear_pattern id="pattern" feature="mount" axis="x" count="4" spacing="35 mm"/>
+  </cad></solid>
+  <primary body="deck"/>
+</component>"#;
+        std::fs::write(&path, source).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
+        editor.preferences.length_unit = "mm".into();
+        let (ready, errors) = crate::assets::prepare(
+            crate::assets::requests(editor.resolved.as_ref().unwrap()),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        editor.assets.ready = ready;
+        let before = editor.document().unwrap().digest();
+        let ctx = context();
+        click(&ctx, &mut editor, "Linear pattern · pattern");
+        crate::ui_qualification::focus_text_input(&ctx, &mut editor, "35");
+        frame(
+            &ctx,
+            &mut editor,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Paste("55".into()),
+            ],
+        );
+        click(&ctx, &mut editor, "Apply Dimensions");
+        let size = egui::vec2(1024., 640.);
+        let reason = "Position 4: keep the bore inside the solid";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let labels = loop {
+            let labels = frame_size(&ctx, &mut editor, vec![], size);
+            if labels.contains_key(reason) && labels.contains_key("Cancel") {
+                break labels;
+            }
+            assert!(std::time::Instant::now() < deadline, "{labels:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let inspector = crate::ui::panels::object_rect(&ctx).unwrap();
+        for label in ["Pattern spacing (mm)", reason, "Rebuild details", "Cancel"] {
+            assert!(inspector.contains(labels[label]), "{label}: {labels:?}");
+        }
+        assert_eq!(editor.document().unwrap().digest(), before);
+        click(&ctx, &mut editor, "Cancel");
+        assert!(!frame(&ctx, &mut editor, vec![]).contains_key(reason));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+
+    #[test]
     fn timeline_reveals_appended_operations_without_jumping_on_open() {
         use crate::{
             model::Axis,
