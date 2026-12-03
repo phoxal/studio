@@ -2639,6 +2639,20 @@ Studio saved the Scenario, returned to **Ready to play**, and closed after revie
 The CLI reopened the saved Scenario, completed 40 steps with no Host faults, and reported two authored Solids joined as one rigid solver body.
 The CLI help now shows the required `--definition` argument and how to repeat it for multiple targets.
 
+### Solid appearance authored from the CLI
+
+The original CLI could author the RS PRO 238-9721 motor's geometry but had no edit for its steel housing, bronze bearing or yellow brush cap colors.
+In a disposable copy of the motor Project, a single dry-run batch reported the candidate revision for ten Solid color edits.
+Applying that batch through the CLI repainted the model while Design stayed on the assembled System.
+The full-window review showed that the cap, bearing and shaft remained distinct at the same camera angle.
+Undo restored all ten previous colors together, and Redo brought back the applied palette.
+The Component checksum stayed unchanged until the CLI saved the reviewed revision.
+Solid inspection reported the saved sRGB color, and the geometry and pose matched the baseline.
+The saved Project rendered with those colors through `viewport render` after Studio closed.
+In a separate saved GLB fixture, the CLI applied an RGB override through the single-definition edit command and restored the original XML and GLB checksums when the override was cleared.
+
+![Full Studio window showing the motor with Solid colors applied by the CLI](images/design-review-2026-12-03-cli-solid-appearance/motor-painted-native.jpg)
+
 ### Opening CLI-created Components in an empty System
 
 The bundled CLI created Bracket Workshop, registered Mounting bracket and Workbench base, and added an editable extrusion to each definition.

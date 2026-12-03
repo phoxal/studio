@@ -1,4 +1,5 @@
 //! Revision-checked authoring operations for live and saved documents.
+pub(super) mod appearance;
 mod assembly;
 pub(super) mod behavior;
 pub(super) mod cad;
@@ -41,6 +42,11 @@ enum Change {
     RenameSolid {
         id: String,
         name: String,
+    },
+    SetSolidAppearance {
+        /// Local Solid ID in the owning Component.
+        id: String,
+        appearance: appearance::Appearance,
     },
     MoveSceneOccurrence {
         id: String,
@@ -332,6 +338,10 @@ impl Change {
                     label: name_for_edit(name)?,
                 })
             }
+            Self::SetSolidAppearance { id, appearance } => Ok(Edit::SetSolidAppearance {
+                id: ObjectId::new(id).map_err(|error| error.to_string())?,
+                appearance: appearance.into(),
+            }),
             Self::MoveSceneOccurrence {
                 id,
                 position_m,

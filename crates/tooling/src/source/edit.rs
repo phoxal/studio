@@ -48,6 +48,15 @@ impl RemovalDependency {
         }
     }
 }
+
+/// Authored sRGB appearance, independent of physical material and imported opacity.
+#[derive(Clone, Debug)]
+pub enum SolidAppearance {
+    SurfaceColor([f64; 4]),
+    ImportedColors,
+    ImportedColorOverride([f64; 3]),
+}
+
 #[derive(Clone, Debug)]
 pub enum Edit {
     RenameRoot(String),
@@ -57,6 +66,10 @@ pub enum Edit {
     },
     AddSolid(Solid),
     ReplaceSolid(Solid),
+    SetSolidAppearance {
+        id: ObjectId,
+        appearance: SolidAppearance,
+    },
     UpsertSketch(ComponentSketch),
     SetComponentCadParameter {
         name: String,
@@ -2507,6 +2520,9 @@ impl SourceDocument {
                     self.syntax().append_child(0, &solid(s))?
                 }
             }
+            Edit::SetSolidAppearance { id, appearance } => {
+                return self.set_solid_appearance(id, appearance);
+            }
             Edit::UpsertSketch(sketch) => return self.upsert_sketch(sketch),
             Edit::SetCadSweepOperation {
                 solid,
@@ -2928,6 +2944,82 @@ impl SourceDocument {
             return Err(issue.diagnostic.clone());
         }
         self.finish_component_cad_edit(next)
+    }
+
+    fn set_solid_appearance(
+        &self,
+        id: &ObjectId,
+        appearance: &SolidAppearance,
+    ) -> Result<Self, Diagnostic> {
+        let syntax = self.syntax();
+        let index = self
+            .object_element(id.as_str())
+            .filter(|&index| syntax.elements()[index].name() == "solid")
+            .ok_or_else(|| syntax.diagnostic(0, format!("No local Solid named {id}.")))?;
+        let solid = match self.definition() {
+            Definition::Assembly(assembly) => assembly.solids.iter().find(|solid| solid.id == *id),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            syntax.diagnostic(
+                index,
+                "Resolve this Solid's source errors before editing its appearance.",
+            )
+        })?;
+        let imported = matches!(solid.geometry, Geometry::Imported { .. });
+        let (attribute, current, requested): (&str, Option<&[f64]>, Option<&[f64]>) =
+            match (appearance, imported) {
+                (SolidAppearance::SurfaceColor(color), false) => {
+                    ("color", Some(&solid.visual.color), Some(color))
+                }
+                (SolidAppearance::ImportedColors, true) => (
+                    "color_override",
+                    solid.visual.import_color.as_ref().map(<[_; 3]>::as_slice),
+                    None,
+                ),
+                (SolidAppearance::ImportedColorOverride(color), true) => (
+                    "color_override",
+                    solid.visual.import_color.as_ref().map(<[_; 3]>::as_slice),
+                    Some(color),
+                ),
+                (SolidAppearance::SurfaceColor(_), true) => {
+                    return Err(syntax.diagnostic(
+                        index,
+                        "For an imported Solid, use imported colors or an RGB override.",
+                    ));
+                }
+                _ => {
+                    return Err(syntax.diagnostic(
+                        index,
+                        "This Solid has authored geometry. Set its surface color.",
+                    ));
+                }
+            };
+        if current == requested {
+            return Ok(self.clone());
+        }
+        let next = if let Some(channels) = requested {
+            if channels
+                .iter()
+                .any(|channel| !(0.0..=1.0).contains(channel))
+            {
+                return Err(
+                    syntax.diagnostic(index, "sRGB color channels must be between 0 and 1.")
+                );
+            }
+            syntax.set_attribute(index, attribute, &vector(channels))?
+        } else {
+            let span = syntax.elements()[index]
+                .attribute(attribute)
+                .expect("an imported override is present in the source")
+                .span();
+            let start = syntax.source().as_bytes()[..span.start]
+                .iter()
+                .rposition(|byte| !byte.is_ascii_whitespace())
+                .map_or(span.start, |position| position + 1);
+            syntax.edit(&[(start..span.end, String::new())])?
+        };
+        Self::parse(next.source())
     }
 
     fn set_component_cad_parameter(

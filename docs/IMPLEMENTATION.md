@@ -2675,6 +2675,8 @@ Scene restart recovery uses the same editable source mapping and confirms when t
 The powered model and captured Inspector fixtures use managed Linux for authored Drivers and programs.
 When a Scene has a retained simulation, compact Build Output identifies the Scene in the dialog header and fits one Host's build profile, Rust target and application size above Close. [Controlled Rover capture review](DESIGN_REVIEW_EVIDENCE.md#controlled-rover-capture-in-managed-linux)
 Design has **Color by Component** and an Appearance editor with a saved color override for Solids that reference GLB or STEP. [Component colors](DESIGN_REVIEW_EVIDENCE.md#color-by-component) [Imported Solid appearance](DESIGN_REVIEW_EVIDENCE.md#imported-solid-appearance)
+The [CLI appearance edit](WORKBENCH.md#inspect-an-open-studio-session) sets authored surface colors, overrides imported RGB, and restores imported colors in both grouped and single-definition transactions.
+Solid inspection returns the appearance record used by the edit.
 **View → Section Analysis** now cuts the Design viewport through a Component or System.
 It supports XY, XZ, YZ and exact planar faces, an offset field, a draggable handle, **Flip**, and amber caps that preserve bore openings.
 The native Component and System checks, source and export comparison, and focused simulation checks are recorded in the [Section Analysis evidence](DESIGN_REVIEW_EVIDENCE.md#section-analysis).

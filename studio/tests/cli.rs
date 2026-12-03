@@ -27,6 +27,8 @@ mod managed_authoring;
 mod physical_topology;
 #[path = "cli/published_copy.rs"]
 mod published_copy;
+#[path = "cli/solid_appearance.rs"]
+mod solid_appearance;
 #[path = "cli/system_inspection.rs"]
 mod system_inspection;
 #[path = "../../tests/support/test_data.rs"]

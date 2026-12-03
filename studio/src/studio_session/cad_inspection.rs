@@ -1,5 +1,6 @@
 //! Read-only CAD history from one resolved authoring capture.
 
+use super::document_edit::appearance::Appearance;
 use super::document_edit::cad::history::Field as LengthField;
 use super::document_edit::cad::sketch::Sketch as EditableSketch;
 use crate::assets::EdgeReference;
@@ -59,6 +60,7 @@ struct Solid {
     initial_root_pose: Option<Frame>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collision_cylinders: Vec<CylinderRegion>,
+    appearance: Appearance,
     geometry: Shape,
 }
 
@@ -449,6 +451,7 @@ pub(super) fn inspect(
                     max_z_metres: cylinder.max_z,
                 })
                 .collect(),
+            appearance: Appearance::from(solid),
             geometry: (&solid.geometry).into(),
         },
         findings,

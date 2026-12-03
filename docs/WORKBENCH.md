@@ -1127,6 +1127,17 @@ Apply the same input to commit the complete group through one Studio Undo action
 Grouped edits can target declared definitions while Studio shows another definition in the same Project.
 The command accepts up to 32 edits across the entire group.
 
+Use `set_solid_appearance` to give a local Solid the same appearance available in Studio's **Appearance** tab.
+`cad inspect --solid <address>` returns its `appearance` record, which can be passed back to the edit.
+Each edit takes the owning Component's local Solid ID.
+Choose `surface_color` for a primitive or authored CAD Solid and `imported_color_override` for a directly linked GLB or STEP Solid.
+Use `imported_colors` to restore the file's appearance.
+Channels are normalized sRGB values from 0 to 1, and the imported RGB override retains the file's opacity.
+
+```json
+{"op":"set_solid_appearance","id":"cap","appearance":{"kind":"surface_color","rgba_srgb":[0.92,0.70,0.03,1.0]}}
+```
+
 To save applied edits in an open Project, review `save.definitions` and get `save.save_revision` from `project revisions` or a successful live grouped `project apply`.
 Run `phoxal-studio project save --project <project> --if-revision <save_revision>` to write exactly that set through Studio's save journal.
 The reply lists the saved definition paths and returns the next save token.

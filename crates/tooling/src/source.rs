@@ -12,7 +12,7 @@ pub use connectivity::{HardwareRequirement, HostTarget, InterfaceKind, Interface
 pub(crate) use connectivity::{PhysicalConnectivity, UsbRole};
 pub use contour_constraints::{CadContour, CadContourAxis, CadContourError, CadContourSegment};
 pub use document::{Issue, SourceDocument, ValidatedAssembly};
-pub use edit::{Edit, RemovalDependency, resource_target};
+pub use edit::{Edit, RemovalDependency, SolidAppearance, resource_target};
 pub use line_constraints::{SketchLineConstraint, SketchLineRelation, SketchSegmentRef};
 pub use parse::material_presets;
 pub use types::*;
