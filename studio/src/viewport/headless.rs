@@ -1,5 +1,5 @@
 //! Render the saved document through the independent viewport camera without a window.
-use super::{independent, png};
+use super::{independent, png, section::SavedSection};
 use crate::app::Editor;
 use bevy::{
     ecs::observer::On,
@@ -26,13 +26,22 @@ pub(crate) const THUMBNAIL_SIZE: UVec2 = UVec2::new(640, 360);
 pub(crate) const THUMBNAIL_RENDERING: &str = "rendering";
 
 #[derive(Serialize)]
+pub(crate) struct View {
+    #[serde(rename = "view")]
+    pub camera: independent::View,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<SavedSection>,
+}
+
+#[derive(Serialize)]
 pub(crate) struct Report {
     path: PathBuf,
     entry: PathBuf,
     document_revision: String,
     width: u32,
     height: u32,
-    view: independent::View,
+    #[serde(flatten)]
+    view: View,
     #[serde(skip_serializing_if = "Option::is_none")]
     attachment_fit: Option<independent::FitSummary>,
 }
@@ -50,7 +59,7 @@ struct Capture {
 pub(crate) fn render(
     source: &Path,
     output: &Path,
-    view: independent::View,
+    view: View,
     cancel: &AtomicBool,
 ) -> Result<Report, String> {
     render_saved(source, output, view, independent::SIZE, None, cancel, || {})
@@ -66,11 +75,14 @@ pub(crate) fn render_thumbnail(
     render_saved(
         source,
         output,
-        independent::View {
-            preset: independent::Preset::Isometric,
-            target: None,
-            isolate: false,
-            overlay: None,
+        View {
+            camera: independent::View {
+                preset: independent::Preset::Isometric,
+                target: None,
+                isolate: false,
+                overlay: None,
+            },
+            section: None,
         },
         THUMBNAIL_SIZE,
         Some(if light { Theme::Light } else { Theme::Dark }),
@@ -83,15 +95,18 @@ pub(crate) fn render_thumbnail(
 fn render_saved(
     source: &Path,
     output: &Path,
-    view: independent::View,
+    mut view: View,
     size: UVec2,
     theme: Option<bevy_egui::egui::Theme>,
     cancel: &AtomicBool,
     geometry_ready: impl FnOnce(),
 ) -> Result<Report, String> {
     png::require_new(output)?;
-    let editor = Editor::saved_view(source, cancel)?;
-    let prepared_fit = independent::prepare_fit(&editor, &view, cancel)?;
+    let mut editor = Editor::saved_view(source, cancel)?;
+    if let Some(section) = &mut view.section {
+        section.configure(&mut editor)?;
+    }
+    let prepared_fit = independent::prepare_fit(&editor, &view.camera, cancel)?;
     geometry_ready();
     let root = editor.session.as_ref().expect("saved view has a source");
     let entry = root.entry.clone();
@@ -109,7 +124,7 @@ fn render_saved(
     app.insert_resource(editor)
         .insert_resource(Capture {
             size,
-            view: Some(view.clone()),
+            view: Some(view.camera.clone()),
             prepared_fit,
             scene: None,
             ready: false,

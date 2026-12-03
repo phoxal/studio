@@ -1,6 +1,6 @@
 //! Temporary camera and model snapshot for a CLI viewport capture.
 use super::{
-    ProjectedBody, ProjectionCache, SceneCamera, body_bounds, body_corners, fit_points,
+    ProjectedBody, ProjectionCache, SceneCamera, SectionCap, body_bounds, body_corners, fit_points,
     projection_for,
 };
 use bevy::camera::{Exposure, RenderTarget, visibility::RenderLayers};
@@ -40,6 +40,13 @@ type GroundSurface = (
     &'static MeshMaterial3d<StandardMaterial>,
     &'static Transform,
     &'static Visibility,
+);
+
+type CapSurface = (
+    &'static SectionCap,
+    &'static Mesh3d,
+    &'static MeshMaterial3d<StandardMaterial>,
+    &'static Transform,
 );
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
@@ -261,6 +268,7 @@ pub(crate) struct Renderer<'w, 's> {
     spots: Query<'w, 's, (&'static SpotLight, &'static Transform), Without<RenderLayers>>,
     ground: Query<'w, 's, GroundSurface, With<super::lighting::Ground>>,
     surfaces: Query<'w, 's, Surface>,
+    section_caps: Query<'w, 's, CapSurface>,
 }
 
 impl Renderer<'_, '_> {
@@ -322,6 +330,17 @@ impl Renderer<'_, '_> {
                 || "The selected viewport has no Solid geometry.".into(),
                 |target| format!("No Solid or occurrence matches {target} in the displayed model."),
             ));
+        }
+        if cache.section.is_some()
+            && !self
+                .surfaces
+                .iter()
+                .any(|(body, ..)| visible.contains(&body.0))
+        {
+            return Err(
+                "The section hides all visible Solids. Adjust the offset or flip the section."
+                    .into(),
+            );
         }
         let mut view = request.preset.view();
         fit_points(&mut view, &points, size.x as f32 / size.y as f32);
@@ -404,6 +423,17 @@ impl Renderer<'_, '_> {
                 ));
                 if no_shadow {
                     entity.insert(NotShadowCaster);
+                }
+            }
+            for (cap, mesh, material, transform) in &self.section_caps {
+                if visible.contains(&cap.0) {
+                    children.spawn((
+                        mesh.clone(),
+                        material.clone(),
+                        *transform,
+                        layer.clone(),
+                        NotShadowCaster,
+                    ));
                 }
             }
         });

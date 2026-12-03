@@ -186,11 +186,13 @@ If **Color by Component** is active, use **Show Solid colors** to see the Solid'
 
 Use **View → Section Analysis** in a Component or System to inspect the inside of the active design.
 Choose an origin plane or **Pick Planar Face**, then drag the viewport handle or enter an exact **Offset**.
+When the model lies entirely on one side of the origin plane, the section starts at the middle of its bounds along that axis.
 Choose **Flip** to show the opposite side of the same plane.
 The button stays selected while the flipped side is displayed, and the offset stays fixed.
 Amber caps show closed cut contours, with holes left open.
 Close the section to return to the full model and resume editing.
-The section affects the Design viewport only.
+Section Analysis changes the rendered view.
+Source, simulation and geometry exports retain the complete model.
 
 Design must support native parametric modeling of routine robotics parts such as adapters, brackets, chassis parts and enclosures in integrated Component definitions.
 The required 2D Sketch editor creates and edits dimension-driven geometry on principal planes, custom planes and planar faces.
@@ -1103,6 +1105,13 @@ Use `phoxal-studio viewport render system.xml --view isometric --overlay attachm
 The command accepts a Component, System, Scene, Scenario, or Project and uses the Project's default entry.
 It loads saved geometry and lighting, uses the same camera, target, and isolation options, and reports the saved root revision.
 An offscreen graphics adapter is required.
+
+Use `phoxal-studio viewport render system.xml --view top --section xy --section-offset-mm 14 --output section.png` to render a section through a saved Component or System.
+Choose `xy`, `xz`, or `yz` in the root coordinate frame.
+The offset accepts signed millimetres along positive Z, Y, or X respectively.
+Omit it to use the same starting cut as Studio.
+Add `--section-flip` to keep the opposite side of the same plane.
+The render uses the Design section contours and amber caps, and the JSON report records the plane, offset, side and source revision.
 
 Use `phoxal-studio studio edit --if-revision <revision> --input edits.json` to apply a typed batch to the selected root.
 Get the revision from `studio inspect` and use the same checkout or session ID for the edit.

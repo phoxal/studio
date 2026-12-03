@@ -141,6 +141,8 @@ pub struct SceneCamera;
 pub struct PreviewBody;
 #[derive(Component)]
 pub struct ProjectedBody(crate::assembly::Address);
+#[derive(Component)]
+struct SectionCap(crate::assembly::Address);
 pub type ProjectedEntities<'w, 's> = Query<
     'w,
     's,
@@ -1199,6 +1201,7 @@ fn section_surface(
 
 fn section_cap(
     cut: Option<section::Cut>,
+    address: &crate::assembly::Address,
     transform: Transform,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -1212,6 +1215,7 @@ fn section_cap(
         };
         commands.spawn((
             PreviewBody,
+            SectionCap(address.clone()),
             Mesh3d(meshes.add(cap)),
             MeshMaterial3d(materials.add(material)),
             transform,
@@ -1468,7 +1472,14 @@ pub fn project(
                     surface.insert(bevy::light::NotShadowCaster);
                 }
             }
-            section_cap(cut, transform, &mut commands, &mut meshes, &mut materials);
+            section_cap(
+                cut,
+                &body.address,
+                transform,
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+            );
             continue;
         };
         let span = extent(&body.geometry).into_iter().fold(0., f64::max);
@@ -1497,7 +1508,14 @@ pub fn project(
         if sketch_reference.is_some() {
             surface.insert(bevy::light::NotShadowCaster);
         }
-        section_cap(cut, transform, &mut commands, &mut meshes, &mut materials);
+        section_cap(
+            cut,
+            &body.address,
+            transform,
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+        );
     }
     if let Some((preview, color)) = cad.as_ref() {
         let transform = Transform::from_translation(camera::point(preview.pose.position))

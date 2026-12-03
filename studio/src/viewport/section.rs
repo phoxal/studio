@@ -5,6 +5,7 @@ use super::Editor;
 use crate::{
     assets::PlanarFace,
     preparation::Job,
+    source::CadPlane,
     ui::{icons::Icon, quantity, theme, widgets},
 };
 use bevy::{
@@ -14,39 +15,67 @@ use bevy::{
 use bevy_egui::egui;
 use cut::Plane;
 use phoxal::model::identity::{InstanceId, SourceDigest};
+use serde::{Serialize, Serializer};
 use std::path::PathBuf;
 
 pub(super) use cut::{Cut, Surface};
 
 #[derive(Clone, Copy)]
 enum Datum {
-    Xy,
-    Xz,
-    Yz,
+    Principal(CadPlane),
     Face(Plane),
 }
 
 impl Datum {
     fn label(self) -> &'static str {
         match self {
-            Self::Xy => "XY Plane",
-            Self::Xz => "XZ Plane",
-            Self::Yz => "YZ Plane",
+            Self::Principal(CadPlane::Xy) => "XY Plane",
+            Self::Principal(CadPlane::Xz) => "XZ Plane",
+            Self::Principal(CadPlane::Yz) => "YZ Plane",
             Self::Face(_) => "Planar Face",
         }
     }
 
     fn plane(self) -> Plane {
         let normal = match self {
-            Self::Xy => DVec3::Z,
-            Self::Xz => DVec3::Y,
-            Self::Yz => DVec3::X,
+            Self::Principal(CadPlane::Xy) => DVec3::Z,
+            Self::Principal(CadPlane::Xz) => DVec3::Y,
+            Self::Principal(CadPlane::Yz) => DVec3::X,
             Self::Face(plane) => return plane,
         };
         Plane {
             origin: DVec3::ZERO,
             normal,
         }
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct SavedSection {
+    #[serde(serialize_with = "serialize_plane")]
+    pub plane: CadPlane,
+    pub offset_mm: Option<f64>,
+    pub flipped: bool,
+}
+
+fn serialize_plane<S: Serializer>(plane: &CadPlane, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(plane.name())
+}
+
+impl SavedSection {
+    pub(super) fn configure(&mut self, editor: &mut Editor) -> Result<(), String> {
+        if self.offset_mm.is_some_and(|offset| !offset.is_finite()) {
+            return Err("The section offset must be a finite number of millimetres.".into());
+        }
+        let datum = Datum::Principal(self.plane);
+        let offset_mm = self
+            .offset_mm
+            .unwrap_or_else(|| first_offset(editor, datum) * 1000.);
+        if !open(editor, datum, offset_mm * 0.001, self.flipped) {
+            return Err("Section rendering requires a saved Component or System.".into());
+        }
+        self.offset_mm = Some(offset_mm);
+        Ok(())
     }
 }
 
@@ -121,6 +150,11 @@ pub(crate) fn active(editor: &Editor) -> bool {
 }
 
 pub(crate) fn begin(editor: &mut Editor) {
+    let datum = Datum::Principal(CadPlane::Xy);
+    open(editor, datum, first_offset(editor, datum), false);
+}
+
+fn open(editor: &mut Editor, datum: Datum, offset: f64, flipped: bool) -> bool {
     if available(editor)
         && let (Some(root), Some(owner)) = (&editor.resolved, &editor.active)
     {
@@ -128,10 +162,10 @@ pub(crate) fn begin(editor: &mut Editor) {
             root: root.entry.clone(),
             owner: owner.clone(),
             occurrence: editor.occurrence.clone(),
-            datum: Datum::Xy,
-            offset: 0.,
-            flipped: false,
-            editing: "0".into(),
+            datum,
+            offset,
+            flipped,
+            editing: (offset * 1000.).to_string(),
             unit: "mm",
             unit_scale: 0.001,
             picking: false,
@@ -142,6 +176,32 @@ pub(crate) fn begin(editor: &mut Editor) {
             scrub_start: None,
         });
         super::measurement::cancel(editor);
+        true
+    } else {
+        false
+    }
+}
+
+fn first_offset(editor: &Editor, datum: Datum) -> f64 {
+    let bodies = super::bodies(editor);
+    let Some(points) = super::frame_points(editor, &super::FrameTarget::All, &bodies) else {
+        return 0.;
+    };
+    let normal = render_axes(datum.plane().normal);
+    let (low, high) = points
+        .into_iter()
+        .map(|point| point.as_dvec3().dot(normal))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), point| {
+            (low.min(point), high.max(point))
+        });
+    if !low.is_finite() || !high.is_finite() {
+        return 0.;
+    }
+    let tolerance = (high - low) * f64::from(f32::EPSILON) * 4.;
+    if low >= -tolerance || high <= tolerance {
+        low.midpoint(high)
+    } else {
+        0.
     }
 }
 
@@ -275,11 +335,12 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
         return;
     };
     let mut done = false;
+    let mut plane = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.;
         ui.label(egui::RichText::new("Section Analysis").strong());
         if width >= 410. {
-            controls(ui, state);
+            controls(ui, state, &mut plane);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             done = widgets::button::icon_action(
@@ -294,7 +355,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
         });
     });
     if width < 410. {
-        ui.horizontal(|ui| controls(ui, state));
+        ui.horizontal(|ui| controls(ui, state, &mut plane));
     }
     if state.picking {
         ui.horizontal(|ui| {
@@ -321,10 +382,15 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
     }
     if done {
         close(editor);
+    } else if let Some(datum) = plane {
+        let offset = first_offset(editor, datum);
+        let state = editor.section.as_mut().expect("active Section Analysis");
+        state.set_datum(datum);
+        state.set_offset(offset);
     }
 }
 
-fn controls(ui: &mut egui::Ui, state: &mut State) {
+fn controls(ui: &mut egui::Ui, state: &mut State, selected_plane: &mut Option<Datum>) {
     let label = if state.picking {
         "Pick Face"
     } else {
@@ -334,7 +400,8 @@ fn controls(ui: &mut egui::Ui, state: &mut State) {
         .selected_text(label)
         .width(91.)
         .show_ui(ui, |ui| {
-            for datum in [Datum::Xy, Datum::Xz, Datum::Yz] {
+            for plane in [CadPlane::Xy, CadPlane::Xz, CadPlane::Yz] {
+                let datum = Datum::Principal(plane);
                 if ui
                     .selectable_label(
                         !state.picking && state.datum.label() == datum.label(),
@@ -342,7 +409,7 @@ fn controls(ui: &mut egui::Ui, state: &mut State) {
                     )
                     .clicked()
                 {
-                    state.set_datum(datum);
+                    *selected_plane = Some(datum);
                     ui.close();
                 }
             }

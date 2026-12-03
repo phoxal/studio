@@ -314,6 +314,22 @@ Screenshots use a 1024 × 672 Light window including its title bar.
 | Assembled System section | One vertical plane crosses both occurrences, exposing the left manifold's internal walls. |
 | Missed face | Inline feedback keeps the assembly visible and leaves a clear way to cancel the pick. |
 
+### Motor section from the CLI
+
+The saved RS PRO 238-9721 System opens with its motor above the XY origin, so the former 0 mm cut could hide the entire assembly.
+Choosing an origin plane now starts through the model's bounds when the geometry lies entirely to one side.
+In Studio and the saved CLI render, the motor opened at 13.85 mm and showed the shaft, the housing walls and the front openings.
+Studio showed the same cut at desktop and minimum sizes, and **Flip** kept the offset fixed.
+Closing Section Analysis restored the complete native view with a clean document.
+
+`viewport render` produced the same cut from the saved model, and `viewport capture` preserved the amber surfaces in an independent view while Studio had the section open.
+The report identified the plane, resolved offset, side and saved revision.
+An explicit offset below the motor returned an error with no PNG, and the original source checksums matched after the review.
+
+![Minimum-size Studio window with the first XY section through the motor](images/design-review-2026-12-03-cli-section/studio-compact.jpg)
+
+![Saved CLI cutaway with amber section surfaces](images/design-review-2026-12-03-cli-section/cli-section.png)
+
 ### Dark-mode Section Analysis on Robot V1
 
 The compact native review used a disposable copy of Phoxal Robot V1 with 19 resolved occurrences and 20 rendered bodies, including imported wheels, boards and housings.

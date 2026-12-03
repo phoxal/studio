@@ -2681,6 +2681,8 @@ The [CLI appearance edit](WORKBENCH.md#inspect-an-open-studio-session) sets auth
 Solid inspection returns the appearance record used by the edit.
 **View → Section Analysis** now cuts the Design viewport through a Component or System.
 It supports XY, XZ, YZ and exact planar faces, an offset field, a draggable handle, **Flip**, and amber caps that preserve bore openings.
+The CLI can render the same section contours from a saved design using a principal plane, a signed offset, and the selected side.
+Studio and the CLI start through the model when the selected origin plane would miss it. [Motor section review](DESIGN_REVIEW_EVIDENCE.md#motor-section-from-the-cli)
 The native Component and System checks, source and export comparison, and focused simulation checks are recorded in the [Section Analysis evidence](DESIGN_REVIEW_EVIDENCE.md#section-analysis).
 The imported Robot V1 review exercised compact Dark appearance, handle dragging, exact offsets and the selected Flip state. [Dark Section Analysis evidence](DESIGN_REVIEW_EVIDENCE.md#dark-mode-section-analysis-on-robot-v1)
 Virtual Linux, Jetson Orin and Raspberry Pi 2B use the same managed ARM64 builder base on Apple silicon.

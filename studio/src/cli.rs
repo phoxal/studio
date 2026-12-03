@@ -612,6 +612,15 @@ enum ViewportCommand {
         /// Add analysis to the independent view.
         #[arg(long, value_enum)]
         overlay: Option<crate::viewport::independent::Overlay>,
+        /// Cut along this principal plane of the saved Component or System.
+        #[arg(long, value_parser = ["xy", "xz", "yz"])]
+        section: Option<String>,
+        /// Move the section plane along its positive normal in millimetres.
+        #[arg(long, requires = "section", allow_negative_numbers = true)]
+        section_offset_mm: Option<f64>,
+        /// Show the opposite side of the same plane.
+        #[arg(long, requires = "section")]
+        section_flip: bool,
     },
     /// Render a small model preview for the Library browser.
     #[command(hide = true)]
@@ -1292,6 +1301,9 @@ fn execute(command: Command) -> Result<bool, String> {
                     focus,
                     isolate,
                     overlay,
+                    section,
+                    section_offset_mm,
+                    section_flip,
                 },
         } => {
             use std::sync::{
@@ -1307,6 +1319,21 @@ fn execute(command: Command) -> Result<bool, String> {
                 target: focus,
                 isolate,
                 overlay,
+            };
+            let section = section
+                .map(|name| {
+                    let plane = crate::source::CadPlane::parse(&name)
+                        .ok_or("Choose xy, xz, or yz for the section plane.")?;
+                    Ok::<_, &str>(crate::viewport::section::SavedSection {
+                        plane,
+                        offset_mm: section_offset_mm,
+                        flipped: section_flip,
+                    })
+                })
+                .transpose()?;
+            let view = crate::viewport::headless::View {
+                camera: view,
+                section,
             };
             let report = crate::viewport::headless::render(&source, &output, view, &cancelled)?;
             let mut stdout = std::io::stdout().lock();

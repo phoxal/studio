@@ -35,6 +35,8 @@ mod solid_appearance;
 mod system_inspection;
 #[path = "../../tests/support/test_data.rs"]
 mod test_data;
+#[path = "cli/viewport_section.rs"]
+mod viewport_section;
 
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_phoxal-studio"))
