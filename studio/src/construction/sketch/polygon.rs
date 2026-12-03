@@ -50,13 +50,17 @@ impl Polygon {
     }
 
     pub(super) fn outline(&self) -> Vec<[f64; 2]> {
-        let mut points = self
-            .vertices
-            .iter()
-            .map(|vertex| vertex.position)
-            .collect::<Vec<_>>();
+        let mut points = self.points().collect::<Vec<_>>();
         points.extend(points.first().copied());
         points
+    }
+
+    pub(super) fn points(&self) -> impl Iterator<Item = [f64; 2]> + '_ {
+        self.vertices.iter().map(|vertex| vertex.position)
+    }
+
+    pub(super) fn show_vertex(&mut self, ui: &mut egui::Ui, index: usize) {
+        self.vertices[index].show(ui);
     }
 
     pub(super) fn select_vertex(&mut self, vertex: usize) {
@@ -144,7 +148,7 @@ impl Polygon {
                 self.selected = self.selected.min(self.vertices.len() - 1);
             }
         });
-        self.vertices[self.selected].show(ui);
+        self.show_vertex(ui, self.selected);
         if let Some(index) = self.vertices.iter().position(|vertex| !vertex.valid()) {
             ui.colored_label(
                 theme::ERROR.color(),

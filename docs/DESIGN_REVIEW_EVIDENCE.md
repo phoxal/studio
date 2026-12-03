@@ -3372,3 +3372,22 @@ The second fixture was left unchanged on disk and the isolated app closed after 
 ![Full Studio window showing the moved exterior circle and its center fields](images/standalone-studio/sketch-circle-center.jpg)
 
 ![Compact full Studio window showing blocked cutout overlap and both center fields](images/standalone-studio/sketch-cutout-clearance.jpg)
+
+### Dragging points on polygon and contour cutouts
+
+The native review edited a rectangular plate with one polygon cutout and one rounded contour cutout.
+Dragging a polygon vertex changed the selected point and its measured edge lengths.
+Dragging the rounded cutout’s through point changed X while Y remained 21 mm and linked to `arc_height`.
+Finish Sketch and Save retained the expression and the contour’s horizontal edge relationship in the valid source.
+The reopened Sketch kept the outer plate and other cutout visually quiet when the arc point was selected.
+The uncaptured follow-up edit was canceled, and Studio closed after review.
+
+![Full Studio window showing the selected rounded cutout, its through point and the locked Y coordinate](images/standalone-studio/sketch-cutout-point.jpg)
+
+### Alpha archive without Apple notarization
+
+The local release-profile ZIP passed the checksum, nested signature and extracted bundle checks on Apple silicon.
+The extracted application resolved its bundled Library from an empty user cache and exported the exact STEP test plate.
+Its CLI ran Controlled Rover at seed 7 through managed Linux and passed all three assertions.
+The visual cutout review also used the extracted application.
+The browser-downloaded first-launch approval is a separate manual check.

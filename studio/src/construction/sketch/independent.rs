@@ -12,12 +12,12 @@ mod selection;
 mod validity;
 pub(super) use coincident::Coincident;
 use phoxal_geometry::sketch::Boundary;
-use selection::{Pick, Picked, Point, Selection};
+use selection::{Pick, Picked, Selection};
 
 use super::{
     Contour, Dimensions, Fields, Profile, annotation, construction_line, cutouts, drawing,
     edited_length, egui, literal_length, open_path,
-    profile_fields::{Outline, PointDrag, fits, outline_distance_sq},
+    profile_fields::{Outline, Point, PointDrag, fits, outline_distance_sq},
     profile_join, show_center, snap, theme, trim, widgets,
 };
 use crate::source::{
@@ -533,7 +533,7 @@ impl Draft {
         self.show_line_constraints(ui, selecting);
 
         let action = match (item, part) {
-            (_, Some(Picked::Point(_) | Picked::Cutout(_))) => None,
+            (_, Some(Picked::Point(_) | Picked::Cutout(_) | Picked::CutoutPoint { .. })) => None,
             (Selection::Profile(_), Some(Picked::Segment(_))) => Some("Open at Selected Edge"),
             (Selection::Profile(_), _) => Some("Remove Profile"),
             (Selection::ConstructionLine(_), _) => Some("Remove Line"),
@@ -636,6 +636,11 @@ impl Draft {
             Some(Picked::Point(Point::Center)) => Some("Center selected"),
             Some(Picked::Point(Point::Vertex(_))) => Some("Point selected"),
             Some(Picked::Cutout(_)) => Some("Cutout selected"),
+            Some(Picked::CutoutPoint {
+                point: Point::Arc(_),
+                ..
+            }) => Some("Cutout arc point selected"),
+            Some(Picked::CutoutPoint { .. }) => Some("Cutout vertex selected"),
             Some(Picked::Segment(segment)) => Some(
                 if match item {
                     Selection::Profile(index) => {
@@ -872,6 +877,12 @@ impl ProfileDraft {
         topology_locked: bool,
         length_driven: bool,
     ) {
+        if let Some(Picked::CutoutPoint { index, point }) = part {
+            Self::show_parameters(ui, &mut self.dimensions);
+            self.cutouts
+                .show_point(ui, index, point, self.dimensions.expression_parameters());
+            return;
+        }
         if let Some(Picked::Point(point)) = part
             && let Profile::Contour(contour) = &mut self.shape
         {

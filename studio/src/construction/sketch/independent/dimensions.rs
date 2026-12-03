@@ -47,6 +47,7 @@ impl Draft {
         let profile = &self.profiles[index];
         let editable = match (&profile.shape, pick.part) {
             (_, Some(Picked::Cutout(cutout))) => profile.cutouts.dimension_editable(cutout),
+            (_, Some(Picked::CutoutPoint { .. })) => false,
             (Profile::Contour(contour), Some(Picked::Segment(segment))) => {
                 contour.can_resize_dimension(segment).is_ok()
                     && !self.driven_length(&profile.id, segment)

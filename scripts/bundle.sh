@@ -37,8 +37,9 @@ mkdir -p "$bundle/Contents/MacOS"
 cp "$build_target/$profile_dir/phoxal-studio" "$bundle/Contents/MacOS/phoxal-studio"
 chmod 755 "$bundle/Contents/MacOS/phoxal-studio"
 resources="$bundle/Contents/Resources"
-if [ -n "${PHOXAL_MACOS_SIGNING_IDENTITY:-}" ]; then
-  set -- --signing-identity "$PHOXAL_MACOS_SIGNING_IDENTITY"
+signing_identity=${PHOXAL_MACOS_SIGNING_IDENTITY:--}
+if [ "$signing_identity" != '-' ]; then
+  set -- --signing-identity "$signing_identity"
 else
   set --
 fi
@@ -90,13 +91,16 @@ PLIST
 if [ ! -f "$resources/Phoxal.icns" ]; then
   /usr/libexec/PlistBuddy -c 'Delete :CFBundleIconFile' "$bundle/Contents/Info.plist"
 fi
-if [ -n "${PHOXAL_MACOS_SIGNING_IDENTITY:-}" ]; then
-  for code in "$bundle/Contents/Frameworks/"*.dylib "$bundle/Contents/MacOS/phoxal-step-import" "$bundle"; do
-    [ ! -L "$code" ] || continue
-    codesign --force --sign "$PHOXAL_MACOS_SIGNING_IDENTITY" --timestamp --options runtime "$code"
-  done
-  codesign --verify --deep --strict "$bundle"
+if [ "$signing_identity" = '-' ]; then
+  set -- --timestamp=none
+else
+  set -- --timestamp --options runtime
 fi
+for code in "$bundle/Contents/Frameworks/"*.dylib "$bundle/Contents/MacOS/phoxal-step-import" "$bundle"; do
+  [ ! -L "$code" ] || continue
+  codesign --force --sign "$signing_identity" "$@" "$code"
+done
+codesign --verify --deep --strict "$bundle"
 rm -rf "$output"
 mv "$bundle" "$output"
 printf '%s\n' "$output"

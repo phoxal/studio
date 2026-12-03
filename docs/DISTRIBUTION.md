@@ -23,24 +23,15 @@ Use a suitable Apple silicon Mac to open an extracted candidate in Studio and ru
 
 ## GitHub Releases
 
-The release workflow runs for a version tag that matches the Studio Cargo package and points to a commit on `main`.
+The alpha release workflow runs for a `v1.0.0-alpha.N` tag that matches the Studio Cargo package and points to a commit on `main`.
 It verifies the exact public Library pin from `.github/library-release.env` before compiling the application.
 CI uses the same pin for workspace qualification.
-Configure the following secrets in the repository’s `macos-release` environment.
-
-| Secret | Value |
-| --- | --- |
-| `APPLE_CERTIFICATE_BASE64` | Base64-encoded Developer ID Application certificate and private key in a PKCS#12 archive |
-| `APPLE_CERTIFICATE_PASSWORD` | Archive password |
-| `APPLE_NOTARY_KEY_BASE64` | Base64-encoded App Store Connect notarization API private key |
-| `APPLE_NOTARY_KEY_ID` | Notarization API key ID |
-| `APPLE_NOTARY_ISSUER` | App Store Connect issuer ID |
-
-The workflow signs the VM launcher with its Virtualization entitlement before calculating the tool receipt.
-It also signs the CAD worker and libraries and applies the outer app signature last.
-It notarizes the signed app, staples the accepted ticket, and then verifies the app extracted from the final ZIP. [Apple distribution signing](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/) · [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+The current alpha uses ad hoc signatures for the app, launcher, CAD worker and bundled libraries.
+The launcher is signed before its verification receipt is written, and the outer app bundle is signed last.
+The workflow verifies the signatures and executes the CLI, offline Library lookup and CAD export from the extracted ZIP.
+The alpha has no Apple notarization ticket, and macOS may require users to approve Phoxal individually in Privacy & Security. [Apple’s guidance for opening downloaded apps](https://support.apple.com/en-us/102445)
 
 GitHub receives a draft release with the ZIP and its SHA-256 checksum.
-Use the draft asset for native app, CAD, and managed Scenario qualification on a suitable Mac.
+Use the draft asset for manual first launch from a browser download, native CAD and a managed Scenario on a suitable Mac.
 Add the qualified system requirements and known limitations to the release notes before making the draft public.
 The Studio website reads the published release metadata.

@@ -2,11 +2,12 @@
 use super::{
     CadLength, CadProfile, Contour, Fields, Polygon, Profile, ProfileKind, annotation,
     edited_length, egui, literal_length,
-    profile_fields::{Outline, fits, screen_distance_sq},
+    profile_fields::{Outline, Point, fits, screen_distance_sq},
     snap, theme, widgets,
 };
 use crate::source::SketchProfile;
 use phoxal::model::identity::ObjectId;
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Cutouts {
@@ -157,10 +158,32 @@ impl Cutouts {
             .map(|draft| outline(&draft.profile, draft.center))
     }
 
-    pub(super) fn centers(&self) -> impl Iterator<Item = (usize, [f64; 2])> + '_ {
-        self.drafts.iter().enumerate().filter_map(|(index, draft)| {
-            centered(draft.profile.kind()).then_some((index, draft.center))
-        })
+    pub(super) fn shapes(&self) -> impl Iterator<Item = (&Profile, [f64; 2])> + '_ {
+        self.drafts
+            .iter()
+            .map(|draft| (&draft.profile, draft.center))
+    }
+
+    pub(super) fn shape_mut(&mut self, index: usize) -> &mut Profile {
+        &mut self.drafts[index].profile
+    }
+
+    pub(super) fn show_point(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        point: Point,
+        parameters: Option<&BTreeMap<String, f64>>,
+    ) {
+        let draft = &mut self.drafts[index];
+        ui.push_id(draft.id, |ui| match (&mut draft.profile, point) {
+            (Profile::Polygon(polygon), Point::Vertex(index)) => polygon.show_vertex(ui, index),
+            (Profile::Contour(contour), Point::Vertex(index) | Point::Arc(index)) => {
+                contour.select_segment(index);
+                contour.show_point(ui, parameters, matches!(point, Point::Arc(_)));
+            }
+            _ => {}
+        });
     }
 
     pub(super) fn set_center(&mut self, index: usize, center: [f64; 2]) {

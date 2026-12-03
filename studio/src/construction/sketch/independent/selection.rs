@@ -1,6 +1,6 @@
 //! Hit-test, edit and paint the same sketch geometry in the viewport.
-use super::PointDrag;
 use super::{Boundary, Draft, Outline, Profile, draw_outline, egui, outline_distance_sq, theme};
+use super::{Point, PointDrag};
 use crate::construction::sketch::{
     construction_line,
     profile_selection::{innermost, inside_outline},
@@ -14,18 +14,12 @@ pub(super) enum Selection {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Point {
-    Vertex(usize),
-    Arc(usize),
-    Center,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Picked {
     Whole,
     Segment(usize),
     Point(Point),
     Cutout(usize),
+    CutoutPoint { index: usize, point: Point },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,9 +99,10 @@ impl Draft {
                 Profile::Polygon(polygon) => polygon.select_vertex(segment),
                 _ => {}
             },
-            (Selection::Profile(index), Some(Picked::Cutout(cutout))) => {
-                self.profiles[index].cutouts.select(cutout)
-            }
+            (
+                Selection::Profile(index),
+                Some(Picked::Cutout(cutout) | Picked::CutoutPoint { index: cutout, .. }),
+            ) => self.profiles[index].cutouts.select(cutout),
             (
                 Selection::OpenPath(index),
                 Some(Picked::Segment(segment) | Picked::Point(Point::Arc(segment))),
@@ -271,12 +266,22 @@ impl Draft {
                 && self.selection.iter().any(|selected| {
                     selected == pick
                         || (selected.item == pick.item
-                            && matches!(selected.part, None | Some(Picked::Whole))
-                            && !matches!(pick.part, Some(Picked::Point(_))))
+                            && match selected.part {
+                                None | Some(Picked::Whole) => {
+                                    !matches!(geometry, Geometry::Point(_))
+                                }
+                                Some(Picked::CutoutPoint { index, .. }) => {
+                                    pick.part == Some(Picked::Cutout(index))
+                                }
+                                _ => false,
+                            })
                 });
             let hovered = !drawing
                 && (hover == Some(*pick)
-                    || matches!(hover, Some(Pick { item, part: Some(Picked::Whole) }) if item == pick.item && matches!(item, Selection::Profile(_)) && !matches!(pick.part, Some(Picked::Point(_)))));
+                    || matches!(hover, Some(Pick { item, part: Some(Picked::Whole) })
+                        if item == pick.item
+                            && matches!(item, Selection::Profile(_))
+                            && matches!(pick.part, Some(Picked::Whole | Picked::Segment(_)))));
             let stroke = if active || joining {
                 egui::Stroke::new(2.5, theme::ACCENT.color())
             } else if hovered {
@@ -301,7 +306,14 @@ impl Draft {
                         view.painter.circle_stroke(center, 4.5, stroke);
                     } else if matches!(
                         pick.part,
-                        Some(Picked::Point(Point::Arc(_) | Point::Center) | Picked::Cutout(_))
+                        Some(
+                            Picked::Point(Point::Arc(_) | Point::Center)
+                                | Picked::Cutout(_)
+                                | Picked::CutoutPoint {
+                                    point: Point::Arc(_),
+                                    ..
+                                }
+                        )
                     ) {
                         view.painter.circle_stroke(center, 2.8, stroke);
                     } else {
@@ -318,12 +330,19 @@ impl Draft {
         for (index, profile) in self.profiles.iter().enumerate() {
             let item = Selection::Profile(index);
             // A shared center picks the inner boundary, just as a region pick prefers the innermost outline.
-            geometry.extend(profile.cutouts.centers().map(|(index, center)| {
-                (
-                    Pick::new(item, Picked::Cutout(index)),
-                    Geometry::Point(center),
-                )
-            }));
+            for (index, (shape, center)) in profile.cutouts.shapes().enumerate() {
+                if matches!(shape, Profile::Circle(_) | Profile::Rectangle(_)) {
+                    geometry.push((
+                        Pick::new(item, Picked::Cutout(index)),
+                        Geometry::Point(center),
+                    ));
+                } else {
+                    for_outline_point(shape, |point, position| {
+                        let pick = Pick::new(item, Picked::CutoutPoint { index, point });
+                        geometry.push((pick, Geometry::Point(position)));
+                    });
+                }
+            }
             let exterior = profile.outline();
             match &profile.shape {
                 Profile::Contour(contour) => {
@@ -332,14 +351,6 @@ impl Draft {
                             Pick::new(item, Picked::Segment(segment)),
                             Geometry::Edge(edge),
                         )
-                    }));
-                    geometry.extend(contour.control_points().map(|(index, arc, point)| {
-                        let part = if arc {
-                            Point::Arc(index)
-                        } else {
-                            Point::Vertex(index)
-                        };
-                        (Pick::new(item, Picked::Point(part)), Geometry::Point(point))
                     }));
                 }
                 Profile::Circle(_) => {
@@ -355,10 +366,12 @@ impl Draft {
                             Pick::new(item, Picked::Segment(i)),
                             Geometry::Edge(edge.to_vec()),
                         ));
-                        geometry.push((
-                            Pick::new(item, Picked::Point(Point::Vertex(i))),
-                            Geometry::Point(edge[0]),
-                        ));
+                        if matches!(profile.shape, Profile::Rectangle(_)) {
+                            geometry.push((
+                                Pick::new(item, Picked::Point(Point::Vertex(i))),
+                                Geometry::Point(edge[0]),
+                            ));
+                        }
                     }
                     if matches!(profile.shape, Profile::Rectangle(_)) {
                         geometry.push((
@@ -368,6 +381,12 @@ impl Draft {
                     }
                 }
             }
+            for_outline_point(&profile.shape, |point, position| {
+                geometry.push((
+                    Pick::new(item, Picked::Point(point)),
+                    Geometry::Point(position),
+                ));
+            });
             geometry.extend(profile.cutouts.outlines().enumerate().map(|(index, edge)| {
                 (Pick::new(item, Picked::Cutout(index)), Geometry::Edge(edge))
             }));
@@ -413,5 +432,26 @@ impl Draft {
             }));
         }
         geometry
+    }
+}
+
+fn for_outline_point(shape: &Profile, mut add: impl FnMut(Point, [f64; 2])) {
+    match shape {
+        Profile::Polygon(polygon) => {
+            for (index, position) in polygon.points().enumerate() {
+                add(Point::Vertex(index), position);
+            }
+        }
+        Profile::Contour(contour) => {
+            for (index, arc, position) in contour.control_points() {
+                let point = if arc {
+                    Point::Arc(index)
+                } else {
+                    Point::Vertex(index)
+                };
+                add(point, position);
+            }
+        }
+        _ => {}
     }
 }

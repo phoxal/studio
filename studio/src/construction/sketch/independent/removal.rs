@@ -68,6 +68,9 @@ impl Draft {
                 match part {
                     Picked::Segment(segment) => segments.push(segment),
                     Picked::Cutout(index) => cutouts.push(index),
+                    Picked::CutoutPoint { .. } => {
+                        return Err("Select the cutout boundary to remove it.");
+                    }
                     Picked::Point(_) => return Err("Select the curve to remove its points."),
                     Picked::Whole => unreachable!(),
                 }

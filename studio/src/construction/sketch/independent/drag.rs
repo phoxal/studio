@@ -2,7 +2,8 @@
 
 use super::super::set_dragged_center;
 use super::{
-    Draft, Outline, Pick, Picked, Point, Profile, Selection, egui, theme, validity, widgets,
+    Draft, Outline, Pick, Picked, Point, Profile, ProfileDraft, Selection, egui, theme, validity,
+    widgets,
 };
 use crate::source::{
     CadContour, CadLength, CadPlane, CadProfile, CadSketchPlane, ComponentSketch,
@@ -29,7 +30,7 @@ impl Draft {
                     Profile::Rectangle(_) | Profile::Circle(_)
                 )
             }
-            (Selection::Profile(_), Some(Picked::Cutout(_))) => true,
+            (Selection::Profile(_), Some(Picked::Cutout(_) | Picked::CutoutPoint { .. })) => true,
             (Selection::OpenPath(_) | Selection::ConstructionLine(_), Some(Picked::Point(_))) => {
                 true
             }
@@ -45,27 +46,20 @@ impl Draft {
         let (point, cutout) = match pick.part {
             Some(Picked::Point(point)) => (point, None),
             Some(Picked::Cutout(index)) => (Point::Center, Some(index)),
+            Some(Picked::CutoutPoint { index, point }) => (point, Some(index)),
             _ => return Ok(None),
         };
         let before = self.authored(CadSketchPlane::Principal(CadPlane::Xy))?;
-        if driven_endpoint(&before, pick.item, point) {
+        if cutout.is_none() && driven_endpoint(&before, pick.item, point) {
             return Err(
                 "This endpoint follows a line relationship. Move its reference instead.".into(),
             );
         }
         let mut candidate = before.clone();
         let locked = match (pick.item, point) {
-            (Selection::Profile(index), Point::Center) => {
-                let center = center_coordinates(&mut candidate, index, cutout)?;
-                move_coordinates(center, target)?
+            (Selection::Profile(index), point) => {
+                move_shape(boundary_mut(&mut candidate, index, cutout), point, target)?
             }
-            (Selection::Profile(index), point) => match &mut candidate.profiles[index].exterior {
-                CadProfile::Contour(contour) => move_contour(contour, point, target)?,
-                CadProfile::Polygon(points) => {
-                    move_coordinates(&mut points[vertex(point)], target)?
-                }
-                _ => return Ok(None),
-            },
             (Selection::OpenPath(index), point) => {
                 move_coordinates(path_point(&mut candidate.open_paths[index], point), target)?
             }
@@ -99,29 +93,13 @@ impl Draft {
 
         let metres = |coordinates: &[CadLength; 2]| coordinates.each_ref().map(CadLength::metres);
         match (pick.item, point) {
-            (Selection::Profile(index), Point::Center) => {
-                let center = metres(center_coordinates(&mut candidate, index, cutout)?);
-                if let Some(cutout) = cutout {
-                    self.profiles[index].cutouts.set_center(cutout, center);
-                } else {
-                    let profile = &mut self.profiles[index];
-                    set_dragged_center(&mut profile.fields, &mut profile.center, center);
-                }
-            }
             (Selection::Profile(index), point) => {
-                match (
-                    &mut self.profiles[index].shape,
-                    &candidate.profiles[index].exterior,
-                ) {
-                    (Profile::Contour(draft), CadProfile::Contour(contour)) => {
-                        draft.adopt_dragged_contour(contour)
-                    }
-                    (Profile::Polygon(draft), CadProfile::Polygon(points)) => {
-                        let index = vertex(point);
-                        draft.set_vertex(index, metres(&points[index]));
-                    }
-                    _ => unreachable!("moving a point preserves its profile kind"),
-                }
+                adopt_shape_move(
+                    &mut self.profiles[index],
+                    cutout,
+                    point,
+                    boundary_mut(&mut candidate, index, cutout),
+                );
             }
             (Selection::OpenPath(index), point) => {
                 let position = metres(path_point(&mut candidate.open_paths[index], point));
@@ -167,27 +145,62 @@ impl Draft {
     }
 }
 
-fn center_coordinates(
+fn boundary_mut(
     sketch: &mut ComponentSketch,
     profile: usize,
     cutout: Option<usize>,
-) -> Result<&mut [CadLength; 2], String> {
+) -> &mut CadProfile {
     let profile = &mut sketch.profiles[profile];
-    let shape = match cutout {
+    match cutout {
         Some(index) => &mut profile.cutouts[index],
         None => &mut profile.exterior,
-    };
-    match shape {
-        CadProfile::Rectangle { center, .. } | CadProfile::Circle { center, .. } => Ok(center),
+    }
+}
+
+fn move_shape(shape: &mut CadProfile, point: Point, target: Position) -> Result<[bool; 2], String> {
+    match (shape, point) {
+        (
+            CadProfile::Rectangle { center, .. } | CadProfile::Circle { center, .. },
+            Point::Center,
+        ) => move_coordinates(center, target),
+        (CadProfile::Contour(contour), Point::Arc(_) | Point::Vertex(_)) => {
+            move_contour(contour, point, target)
+        }
+        (CadProfile::Polygon(points), Point::Vertex(index)) => {
+            move_coordinates(&mut points[index], target)
+        }
         _ => Err("Choose an editable point on this outline.".into()),
     }
 }
 
-fn vertex(point: Point) -> usize {
-    let Point::Vertex(index) = point else {
-        unreachable!("this outline has only vertices");
+fn adopt_shape_move(
+    profile: &mut ProfileDraft,
+    cutout: Option<usize>,
+    point: Point,
+    source: &CadProfile,
+) {
+    if let Some(center) = super::super::cutouts::shape_center(source) {
+        let center = center.each_ref().map(CadLength::metres);
+        if let Some(cutout) = cutout {
+            profile.cutouts.set_center(cutout, center);
+        } else {
+            set_dragged_center(&mut profile.fields, &mut profile.center, center);
+        }
+        return;
+    }
+    let shape = match cutout {
+        Some(index) => profile.cutouts.shape_mut(index),
+        None => &mut profile.shape,
     };
-    index
+    match (shape, source, point) {
+        (Profile::Contour(draft), CadProfile::Contour(contour), _) => {
+            draft.adopt_dragged_contour(contour)
+        }
+        (Profile::Polygon(draft), CadProfile::Polygon(points), Point::Vertex(index)) => {
+            draft.set_vertex(index, points[index].each_ref().map(CadLength::metres));
+        }
+        _ => unreachable!("moving a point preserves its profile kind"),
+    }
 }
 
 fn path_point(path: &mut SketchPath, point: Point) -> &mut [CadLength; 2] {
@@ -314,6 +327,69 @@ fn validate_moved_geometry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_cutout_drags_preserve_exterior_and_arc_relationships() {
+        use crate::source::{Definition, SourceDocument};
+
+        let document = SourceDocument::parse(
+            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae">
+  <cad_parameter name="arc_height" value="21 mm"/>
+  <sketch id="layout" plane="xy">
+    <profile id="plate"><rectangle width="140 mm" height="84 mm"/>
+      <cutout><polygon>
+        <point x="-52 mm" y="-15 mm"/><point x="-20 mm" y="-15 mm"/>
+        <point x="-20 mm" y="14 mm"/><point x="-45 mm" y="18 mm"/>
+      </polygon></cutout>
+      <cutout><contour>
+        <line x="14 mm" y="-15 mm" axis="horizontal"/><line x="48 mm"/>
+        <arc x="48 mm" y="8 mm" through_x="31 mm" through_y="arc_height"/>
+        <line x="14 mm" y="8 mm"/>
+      </contour></cutout>
+    </profile>
+  </sketch>
+</component>"#,
+        )
+        .unwrap();
+        assert!(document.is_valid(), "{:?}", document.issues());
+        let Definition::Assembly(component) = document.definition() else {
+            panic!("expected a Component")
+        };
+        let saved = &component.sketches[0];
+        let mut draft = Draft::from_source(saved, &component.cad_parameters);
+        let pick =
+            |index, point| Pick::new(Selection::Profile(0), Picked::CutoutPoint { index, point });
+        let polygon = pick(0, Point::Vertex(3));
+        let arc = pick(1, Point::Arc(2));
+        assert_eq!(draft.move_point(polygon, [-0.048, 0.023]), Ok(None));
+        let vertex = pick(1, Point::Vertex(1));
+        assert_eq!(draft.move_point(vertex, [0.048, -0.02]), Ok(None));
+        assert_eq!(
+            draft.move_point(arc, [0.039, 0.03]),
+            Ok(Some(
+                "Y follows an expression. Edit the expression to move Y."
+            ))
+        );
+        let moved = draft.authored(saved.plane).unwrap();
+        assert_eq!(moved.profiles[0].exterior, saved.profiles[0].exterior);
+        let CadProfile::Polygon(points) = &moved.profiles[0].cutouts[0] else {
+            panic!("expected a polygon cutout")
+        };
+        assert_eq!(points[3].each_ref().map(CadLength::metres), [-0.048, 0.023]);
+        let CadProfile::Contour(contour) = &moved.profiles[0].cutouts[1] else {
+            panic!("expected a contour cutout")
+        };
+        let outline = contour.evaluated_segments().collect::<Vec<_>>();
+        assert_eq!(outline[0].0[1], -0.02);
+        assert_eq!(outline[1].0[1], -0.02);
+        let [x, y] = contour.segments()[2].through.as_ref().unwrap();
+        assert_eq!(x.metres(), 0.039);
+        assert_eq!(y.metres(), 0.021);
+        assert_eq!(y.expression(), "arc_height");
+        assert!(draft.move_point(polygon, [-0.08, 0.02]).is_err());
+        assert!(draft.move_point(arc, [-0.045, 0.021]).is_err());
+        assert_eq!(draft.authored(saved.plane).unwrap(), moved);
+    }
 
     #[test]
     fn centered_boundaries_move_independently_and_retain_shared_dimensions() {

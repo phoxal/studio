@@ -8,6 +8,13 @@ use std::collections::BTreeMap;
 
 const MAX_METRES: f64 = 1_000.;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Point {
+    Vertex(usize),
+    Arc(usize),
+    Center,
+}
+
 pub(super) fn fits(position: [f64; 2]) -> bool {
     position
         .iter()

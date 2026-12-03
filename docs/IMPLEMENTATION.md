@@ -1896,8 +1896,8 @@ The native Library created and opened an editable Phoxal Robot V1 Project with a
 The macOS packaging script now fetches the Library by tag and commit, and Studio can use the bundle to resolve the exact pin with an empty user cache.
 A Studio-only checkout built and packaged the candidate without an adjacent Library or Examples checkout. [Bundled Library review](DESIGN_REVIEW_EVIDENCE.md#bundled-library-from-a-standalone-studio-checkout)
 The macOS bundle now builds and includes the CAD worker and its Open Cascade libraries from verified source inputs.
-The [Studio release workflow](DISTRIBUTION.md) verifies the bundle before and after archive extraction, preserves the signed launcher’s tool receipt, and stages the notarized ZIP as a GitHub release draft for native qualification.
-The first public download still requires a public Library release and Developer ID signing credentials.
+The [Studio alpha release workflow](DISTRIBUTION.md) verifies the ad hoc signed bundle before and after archive extraction, preserves the signed launcher’s tool receipt, and stages the ZIP as a GitHub release draft for native qualification.
+The first public download requires the public Library release and a successful manual first launch, CAD export and managed Scenario from the draft archive.
 The Studio workspace test targets compile from a standalone checkout.
 Tests that exercise the exact Library and Examples sources now use a separate input directory, and the standalone Cargo boundary audit inspects Studio packages and the resolved SDK.
 The standalone Library's snapshot checks passed locally, and GitHub reported that its private CI job could not start because of the account's payments or spending limit.
@@ -2503,7 +2503,7 @@ Use the [requested evidence list](DESIGN_REVIEW_EVIDENCE.md#follow-up-evidence-r
 
 | Item | Required outcome and remaining work |
 | --- | --- |
-| NEW-01 | Interior and exterior geometry share viewport selection, highlights, multi-selection and dependency-aware deletion. Supported interior and exterior dimensions share the viewport editor. Circle and rectangle centers, including cutouts, use the same validated point drag as exterior contour vertices and guides. |
+| NEW-01 | Interior and exterior geometry share viewport selection, highlights, multi-selection and dependency-aware deletion. Supported interior and exterior dimensions share the viewport editor. Circle and rectangle centers, polygon vertices, and contour vertices and arc control points use the same validated point drag on exterior and interior boundaries. |
 | NEW-02 | A new inner boundary becomes a cutout in one eligible unused profile. A linked or ambiguous enclosure keeps the inner profile separate. Studio highlights the innermost region and offers explicit conversion in both directions. The original extrusion reference survives a separate Cut on its own inner profile. |
 | NEW-03 | Display shows persistent geometry-anchored dimensions with linear extensions and arc or circle leaders. Solid lines distinguish driving dimensions from dashed measurements, and both use the same editor where available. |
 | NEW-04 | Extrude, Revolve, Hole, Fillet, Chamfer, Shell, Pattern and Mirror share a docked Task Panel with fixed confirmation and Cancel actions. Save and Try return after the transaction closes, and Sketch Editing retains Finish Sketch above the viewport. |
