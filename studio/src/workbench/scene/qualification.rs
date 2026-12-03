@@ -129,6 +129,18 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
     let labels = draw(&ctx, &mut editor, size);
     assert!(labels.contains_key(robot));
     assert!(!labels.contains_key(charger));
+    for viewport in [egui::vec2(1440., 900.), egui::vec2(1024., 640.)] {
+        draw(&ctx, &mut editor, viewport);
+        let bounds = |id| {
+            egui::AreaState::load(&ctx, egui::Id::new(id))
+                .unwrap()
+                .rect()
+        };
+        let browser = bounds("scene-browser-overlay");
+        let quick_view = bounds("run-quick-view");
+        assert!(editor.canvas.contains_rect(quick_view));
+        assert!(quick_view.left() > browser.right());
+    }
     click(&ctx, &mut editor, size, "View");
     click(&ctx, &mut editor, size, "Show All Names");
     assert!(editor.view.all_scene_names);

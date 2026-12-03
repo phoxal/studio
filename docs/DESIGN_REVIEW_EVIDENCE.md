@@ -2639,6 +2639,27 @@ Studio saved the Scenario, returned to **Ready to play**, and closed after revie
 The CLI reopened the saved Scenario, completed 40 steps with no Host faults, and reported two authored Solids joined as one rigid solver body.
 The CLI help now shows the required `--definition` argument and how to repeat it for multiple targets.
 
+### Powered simulation from a fresh Project
+
+The bundled CLI created and validated a Project from Phoxal Robot V1 in Library `v0.1.0`.
+In Studio, **Open Simulation** opened the temporary setup, and **Place on Ground** cleared the initial ground intersection before **Play**.
+With an empty build environment, the first run reported download and application preparation stages before the rover started.
+The first full-window review found that the idle download notice did not identify what would start it, and that Quick View covered the lower rows of Structure during playback.
+
+The updated preview says **Play downloads 617 MB** before the transfer on a clean profile.
+Quick View sits beside Structure at the bottom of the clear viewport.
+During the powered run, the selected rover, its Structure rows, its power and execution status, and the playback controls stayed visible together at 1440 × 932 and 1024 × 672, including the title bar.
+
+![Fresh Studio preview showing the first Play download size](images/design-review-2026-12-03-powered-simulation/first-play.jpg)
+
+![Full desktop window showing the running rover and Quick View beside Structure](images/design-review-2026-12-03-powered-simulation/running-desktop.jpg)
+
+![Compact full window showing the paused rover and unobstructed Structure](images/design-review-2026-12-03-powered-simulation/paused-compact.jpg)
+
+The clock advanced during playback and stayed at 18.100 seconds while paused.
+Stop returned the transport to **Ready to play**, and **Return to source** reopened Design with a valid System whose checksum matched the original.
+Studio closed after the rehearsal.
+
 ### Robot V1 measured drive
 
 The [Measured drive Scenario](https://github.com/phoxal/library/blob/741c491df9feb9c0f8b9f60ce78bc9318c3ec76e/systems/robots/robot-v1/drive_distance.scenario.xml) uses the saved four-wheel Robot V1, its two DDSM115 Drivers and the shared Library odometry Behavior.

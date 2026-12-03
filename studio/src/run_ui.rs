@@ -461,7 +461,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             .last()
             .map_or(doc.header().name.as_str(), |id| id.as_str())
     });
-    let bounds = editor.canvas.shrink(8.);
+    let bounds = crate::workbench::design_overlay::frame_rect(editor).shrink(8.);
     if !bounds.is_positive() {
         return;
     }
@@ -547,7 +547,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         .id(egui::Id::new("run-quick-view"))
         .title_bar(false)
         .pivot(egui::Align2::LEFT_BOTTOM)
-        .fixed_pos(bounds.left_bottom() - egui::vec2(0., if compact { 4. } else { 100. }))
+        .fixed_pos(bounds.left_bottom())
         .constrain_to(bounds)
         .min_width(width)
         .max_width(width)

@@ -517,7 +517,8 @@ Simulation keeps running or stays paused when switching to another workspace.
 It retains its captured candidate while the user edits source.
 Test indicates when current source requires a new capture.
 Use Play, Pause, Resume, Step, Reset and Stop to control free simulation.
-Select a captured occurrence to inspect it in Quick View or open **View run data** for detailed observations.
+When a run needs build files, the transport shows the download size before Play and the viewport reports progress after Play.
+Select a captured occurrence to inspect it in Quick View beside Structure, or open **View run data** for detailed observations.
 In the Test Run inspector, select an independent System to see its estimated draw for the last completed interval and energy consumed in the current Run generation.
 Select the Battery to inspect its charge and storage telemetry where a modeled Battery is present.
 Use **Grab** to apply bounded force to a captured Solid, including a spring-loaded plunger.

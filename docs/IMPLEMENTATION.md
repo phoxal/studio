@@ -2641,7 +2641,9 @@ The [first-use hardware review](DESIGN_REVIEW_EVIDENCE.md#first-use-hardware-can
 Build, Run and Test select the managed environment from the authored Host.
 Studio removes the execution picker and the CLI removes both transport flags.
 First-use Play, Scenario tests and CLI simulation Build, Run, and Test prepare the required environment inside the requested operation.
-Studio displays the download size and transfer progress in its standard preparation view, and the CLI reports the same stages on standard error.
+Studio identifies the Play or Run action that starts a required download and shows progress in its preparation view.
+The CLI reports the same stages on standard error.
+The [powered simulation rehearsal](DESIGN_REVIEW_EVIDENCE.md#powered-simulation-from-a-fresh-project) used a new CLI-created Project and verified clean-profile setup, playback, and Quick View beside Structure on Apple silicon.
 Raspberry Pi compile-only export prepares the cross-builder and shared Cargo resolution environment, and Run and Test also prepare the target-compatible runtime.
 The [first-use preparation review](DESIGN_REVIEW_EVIDENCE.md#first-use-simulation-preparation) covers a cold Button Indicator environment, compact Scenario cancellation, and CLI Build, Run and Test on Apple silicon.
 An incomplete managed installation now enters the same preparation flow as a first run.

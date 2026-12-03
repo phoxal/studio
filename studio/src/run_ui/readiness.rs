@@ -187,9 +187,15 @@ impl Setup {
                 ui.weak("Checking setup…");
             } else if let Ok(LinuxReadiness::Setup(plan)) = self.linux {
                 let download_mb = plan.download_size() as f64 / 1e6;
-                let label = format!("Build setup · {download_mb:.0} MB download");
-                ui.add(egui::Label::new(egui::RichText::new(label).weak()).extend())
-                    .on_hover_text(plan.download_notice());
+                let action = if self.scenario_test { "Run" } else { "Play" };
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{action} downloads {download_mb:.0} MB"))
+                            .color(theme::SECONDARY.color()),
+                    )
+                    .extend(),
+                )
+                .on_hover_text(plan.download_notice());
             } else if let Some(ready) = ready {
                 ui.colored_label(theme::SUCCESS.color(), ready).on_hover_text(
                     "Authored setup checks passed. Starting still checks files and builds Rust code.",
