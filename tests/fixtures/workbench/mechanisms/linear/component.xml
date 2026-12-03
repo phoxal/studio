@@ -1,0 +1,7 @@
+<component schema="1" version="0.1.0" uid="uid://glgoqp32lzxmwp3ok3wckdbml4" name="linear mechanism">
+  <physical_material id="surface" name="Physical material" density="700" friction="0.7" restitution="0"/>
+  <solid id="base" geometry="box" size="0.1 0.1 0.1" collider="exact" physical_material="surface"/>
+  <solid id="moving" geometry="box" size="0.05 0.05 0.05" collider="exact" physical_material="surface"/>
+  <joint id="connection" kind="linear" a="base" b="moving" frame_a="0 0 0" frame_b="0 0 0" min="-0.1" max="0.1" initial="0" axis="1 0 0"/>
+  <primary body="base"/>
+</component>

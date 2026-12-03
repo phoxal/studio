@@ -1,0 +1,642 @@
+//! Choose a declared Project Scene or Scenario without leaving the authoring session.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+use phoxal::model::identity::SourceDigest;
+
+use super::*;
+use crate::preparation::Job;
+
+const LANDING_WIDTH: f32 = 520.;
+const MENU_WIDTH: f32 = 384.;
+const MAX_UNSCROLLED: usize = 8;
+const SCROLLED_HEIGHT: f32 = 288.;
+
+pub(super) struct Targets {
+    manifest: PathBuf,
+    revision: Option<SourceDigest>,
+    job: Option<Job<Vec<Target>>>,
+    result: Result<Vec<Target>, String>,
+}
+
+struct Target {
+    path: PathBuf,
+    kind: Kind,
+    name: String,
+}
+
+fn can_choose(editor: &Editor) -> bool {
+    editor.design_draft.is_none()
+        && !editor.edit_in_progress_except_occurrence_inspection()
+        && !crate::scenario_ui::has_draft(editor)
+        && editor.recovery.is_none()
+}
+
+pub(super) fn landing(ui: &mut egui::Ui, editor: &mut Editor, only_scenarios: bool) {
+    let Some(manifest) = super::activity::project_manifest(editor).map(Path::to_owned) else {
+        return;
+    };
+    let enabled = can_choose(editor);
+    let chosen = ui.vertical(|ui| {
+        ui.set_max_width(LANDING_WIDTH);
+        let heading = if only_scenarios {
+            "Saved Scenarios"
+        } else {
+            "Scenes and Scenarios"
+        };
+        ui.label(egui::RichText::new(heading).font(ui::typography::semibold(20.)));
+        ui.weak(if only_scenarios {
+            "Open a Scenario to run its automated checks."
+        } else {
+            "Open a saved Scene or Scenario."
+        });
+        if !enabled {
+            ui.weak("Resolve the current edit or recovery before choosing a test target.");
+        }
+        ui.add_space(theme::GAP * 2.);
+        choices(
+            ui,
+            editor,
+            &manifest,
+            enabled,
+            false,
+            only_scenarios.then_some(Kind::Scenario),
+        )
+    });
+    if let Some(path) = chosen.inner {
+        open(editor, &path);
+    }
+}
+
+pub(super) fn menu_contents(ui: &mut egui::Ui, editor: &mut Editor) -> Option<PathBuf> {
+    let manifest = super::activity::project_manifest(editor)?.to_owned();
+    let enabled = can_choose(editor);
+    ui.set_width(MENU_WIDTH.min(ui.ctx().viewport_rect().width() - 40.));
+    widgets::submenu::section(ui, "Project test targets");
+    choices(ui, editor, &manifest, enabled, true, None)
+}
+
+pub(super) fn scenes(ui: &mut egui::Ui, editor: &mut Editor) -> Option<PathBuf> {
+    let manifest = super::activity::project_manifest(editor)?.to_owned();
+    choices(ui, editor, &manifest, true, true, Some(Kind::Scene))
+}
+
+fn open(editor: &mut Editor, path: &Path) {
+    if let Err(error) = super::activity::open_test_target(editor, path) {
+        editor.fail(error);
+    }
+}
+
+fn choices(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    manifest: &Path,
+    enabled: bool,
+    menu: bool,
+    kind: Option<Kind>,
+) -> Option<PathBuf> {
+    let revision = editor
+        .resolved
+        .as_ref()
+        .and_then(|root| root.project_manifests.get(manifest).copied());
+    let slot = &mut editor.activity.test_targets;
+    if slot
+        .as_ref()
+        .is_none_or(|saved| saved.manifest != manifest || saved.revision != revision)
+    {
+        *slot = Some(Targets::load(manifest, revision));
+    }
+    let targets = slot.as_mut().expect("Project Test targets initialized");
+    if let Some(job) = &mut targets.job {
+        let Some(result) = job.poll() else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Loading Scenes and Scenarios…");
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+            return None;
+        };
+        targets.result = result;
+        targets.job = None;
+    }
+    let list = match &targets.result {
+        Ok(items) if items.is_empty() => {
+            ui.weak(if kind == Some(Kind::Scenario) {
+                "This Project has no saved Scenarios."
+            } else {
+                "This Project has no declared Scenes or Scenarios."
+            });
+            return None;
+        }
+        Ok(items) => items,
+        Err(error) => {
+            ui.colored_label(
+                theme::ERROR.color(),
+                "Could not read the Project's test targets.",
+            );
+            widgets::diagnostics::disclosure(ui, "Details", error);
+            if ui.button("Retry").clicked() {
+                *targets = Targets::load(manifest, revision);
+            }
+            return None;
+        }
+    };
+
+    let folder = manifest.parent().expect("Project directory");
+    let current = editor.active.as_deref();
+    let rows: Vec<_> = list
+        .iter()
+        .filter(|target| kind.is_none_or(|kind| target.kind == kind))
+        .map(|target| {
+            let name = editor
+                .session
+                .as_ref()
+                .and_then(|session| session.files().get(&target.path))
+                .map_or(target.name.as_str(), |state| {
+                    state.document.header().name.as_str()
+                });
+            (target, name)
+        })
+        .collect();
+    if kind == Some(Kind::Scene) && !rows.is_empty() {
+        widgets::submenu::section(ui, "Project Scenes");
+    } else if kind == Some(Kind::Scenario) && rows.is_empty() {
+        ui.weak("This Project has no saved Scenarios.");
+    }
+    let mut counts = BTreeMap::new();
+    for (target, name) in &rows {
+        *counts.entry((target.kind.label(), *name)).or_insert(0) += 1;
+    }
+    let scrolled = rows.len() > MAX_UNSCROLLED;
+    let render = |ui: &mut egui::Ui| {
+        for (target, name) in rows {
+            let kind = target.kind.label();
+            let path = target.path.strip_prefix(folder).unwrap_or(&target.path);
+            let duplicate_path = (counts[&(kind, name)] > 1).then(|| path.display().to_string());
+            let label = if let Some(path) = &duplicate_path {
+                format!("{kind} · {name} · {path}")
+            } else {
+                format!("{kind} · {name}")
+            };
+            let response = if menu {
+                let selected = current == Some(target.path.as_path());
+                let item = egui::Button::new(&label)
+                    .frame_when_inactive(false)
+                    .min_size(egui::vec2(
+                        ui.available_width(),
+                        theme::COMPACT_CONTROL_HEIGHT,
+                    ))
+                    .wrap();
+                let item = if selected {
+                    item.right_text(egui::RichText::new("Current").color(theme::ACCENT.color()))
+                } else {
+                    item
+                };
+                let response = ui.add_enabled(enabled, item);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::RadioButton,
+                        enabled,
+                        selected,
+                        &label,
+                    )
+                });
+                widgets::submenu::register_item(
+                    ui,
+                    &response,
+                    egui::accesskit::Role::MenuItemRadio,
+                );
+                response.on_hover_text(path.display().to_string())
+            } else {
+                ui.push_id(&target.path, |ui| {
+                    landing_row(
+                        ui,
+                        target.kind,
+                        name,
+                        duplicate_path.as_deref(),
+                        &label,
+                        enabled,
+                    )
+                })
+                .inner
+                .on_hover_text(format!("{name}\n{}", path.display()))
+            }
+            .on_disabled_hover_text(
+                "Resolve the current edit or recovery before choosing a test target.",
+            );
+            if response.clicked() {
+                return Some(target.path.clone());
+            }
+        }
+        None
+    };
+    if scrolled {
+        // The popup can have the measured height of its loading label on the first ready frame.
+        // Reserve the scroll viewport explicitly so that previous size cannot clip the list.
+        let height = SCROLLED_HEIGHT.min(ui.ctx().viewport_rect().height() * 0.45);
+        egui::ScrollArea::vertical()
+            .max_height(height)
+            .min_scrolled_height(height)
+            .show(ui, render)
+            .inner
+    } else {
+        render(ui)
+    }
+}
+
+fn landing_row(
+    ui: &mut egui::Ui,
+    kind: Kind,
+    name: &str,
+    duplicate_path: Option<&str>,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    let height = if duplicate_path.is_some() { 48. } else { 40. };
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new("")
+            .min_size(egui::vec2(ui.available_width(), height))
+            .fill(egui::Color32::TRANSPARENT)
+            .stroke(egui::Stroke::NONE),
+    );
+    let enabled = response.enabled();
+    let hovered = enabled && response.hovered();
+    let rect = response.rect;
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let ink = if enabled {
+        theme::TEXT
+    } else {
+        theme::DISABLED
+    }
+    .color();
+    let detail = if enabled {
+        theme::SECONDARY
+    } else {
+        theme::DISABLED
+    }
+    .color();
+    painter.rect(
+        rect,
+        theme::BUTTON_RADIUS,
+        if hovered {
+            theme::HOVER
+        } else {
+            theme::SURFACE
+        }
+        .color(),
+        egui::Stroke::new(
+            1.,
+            if hovered {
+                theme::BORDER
+            } else {
+                theme::DIVIDER
+            }
+            .color(),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    ui::icons::paint_sized(
+        &painter,
+        rect.left_center() + egui::vec2(21., 0.),
+        Icon::definition(kind),
+        detail,
+        18.,
+    );
+    let arrow = rect.right_center() - egui::vec2(17., 0.);
+    painter.line(
+        vec![
+            arrow + egui::vec2(-2., -4.),
+            arrow + egui::vec2(2., 0.),
+            arrow + egui::vec2(-2., 4.),
+        ],
+        egui::Stroke::new(1.5, detail),
+    );
+    let kind_galley =
+        painter.layout_no_wrap(kind.label().into(), egui::FontId::proportional(12.), detail);
+    let kind_left = arrow.x - 14. - kind_galley.size().x;
+    let kind_top = rect.center().y - kind_galley.size().y / 2.;
+    painter.galley(egui::pos2(kind_left, kind_top), kind_galley, detail);
+
+    let left = rect.left() + 38.;
+    let width = (kind_left - left - 12.).max(1.);
+    let paint_label = |text: &str, font, color, center_y| {
+        let mut job = egui::text::LayoutJob::simple(text.into(), font, color, width);
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('…');
+        let galley = painter.layout_job(job);
+        let top = center_y - galley.size().y / 2.;
+        painter.galley(egui::pos2(left, top), galley, color);
+    };
+    let name_y = rect.center().y - if duplicate_path.is_some() { 8. } else { 0. };
+    paint_label(
+        name,
+        ui::typography::semibold(ui::typography::ITEM_TITLE),
+        ink,
+        name_y,
+    );
+    if let Some(path) = duplicate_path {
+        paint_label(
+            path,
+            egui::FontId::proportional(12.),
+            detail,
+            rect.center().y + 9.,
+        );
+    }
+
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    theme::focus(ui, &response);
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+impl Targets {
+    fn load(manifest: &Path, revision: Option<SourceDigest>) -> Self {
+        let source = manifest.to_owned();
+        Self {
+            manifest: source.clone(),
+            revision,
+            job: Some(Job::spawn(move |cancel| read_targets(&source, &cancel))),
+            result: Ok(Vec::new()),
+        }
+    }
+}
+
+fn read_targets(manifest: &Path, cancel: &AtomicBool) -> Result<Vec<Target>, String> {
+    let project = phoxal_tooling::project::Project::open(manifest)?;
+    let mut targets = Vec::new();
+    for path in project.definitions {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Test target loading cancelled.".into());
+        }
+        let document = crate::resolution::read_source(&path)?;
+        if document.kind().is_world() {
+            targets.push(Target {
+                path,
+                kind: document.kind(),
+                name: document.header().name.clone(),
+            });
+        }
+    }
+    targets.sort_by(|a, b| {
+        (a.kind != Kind::Scene, &a.name, &a.path).cmp(&(b.kind != Kind::Scene, &b.name, &b.path))
+    });
+    Ok(targets)
+}
+
+#[cfg(test)]
+mod qualification {
+    use super::*;
+    use crate::ui_qualification::{click, context, frame};
+
+    fn project(reusable_only: bool) -> (tempfile::TempDir, Editor) {
+        let folder = crate::scenario::qualification::fixture();
+        let manifest = folder.path().join("project.xml");
+        let entry = if reusable_only {
+            "components/cube/component.xml"
+        } else {
+            "system.xml"
+        };
+        let mut source = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("entry=\"scene.xml\"", &format!("entry=\"{entry}\""));
+        if reusable_only {
+            source = source
+                .lines()
+                .filter(|line| {
+                    !["scene.xml", "scenario.xml", "system.xml"]
+                        .iter()
+                        .any(|name| line.contains(name))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        std::fs::write(manifest, source).unwrap();
+        let session = crate::documents::DocumentSession::open(folder.path().join(entry)).unwrap();
+        (folder, Editor::testing(session))
+    }
+
+    fn until_label(
+        ctx: &egui::Context,
+        editor: &mut Editor,
+        title: &str,
+    ) -> BTreeMap<String, egui::Pos2> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let labels = frame(ctx, editor, vec![]);
+            if labels.contains_key(title) {
+                return labels;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Expected {title:?}: {labels:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn test_landing_and_menu_open_declared_targets_in_the_same_project() {
+        let (_folder, mut editor) = project(false);
+        let ctx = context();
+        let owner = editor.session.as_ref().unwrap().recovery_key().to_owned();
+        click(&ctx, &mut editor, "Test");
+        let scenario = "Scenario · Scenario basics";
+        let scene = "Scene · Cube drop world · scene.xml";
+        let environment = "Scene · Cube drop world · environment.scene.xml";
+        let labels = until_label(&ctx, &mut editor, scenario);
+        assert!(!labels.contains_key(scene) && !labels.contains_key(environment));
+        assert!(labels.contains_key("Set up simulation") && labels.contains_key("Create Scenario"));
+        assert!(labels.contains_key("Default ground"));
+        assert!(!labels.contains_key("Open Simulation"));
+        let subject = labels["System under test"];
+        assert!(subject.y < labels["Free simulation"].y);
+        let row_centers =
+            ["Scenario · Passive runtime occurrences", scenario].map(|label| labels[label]);
+        for center in row_centers {
+            assert!(
+                (330. ..=390.).contains(&center.x),
+                "unbounded target row: {center:?}"
+            );
+        }
+        for pair in row_centers.windows(2) {
+            assert!(
+                (44. ..=56.).contains(&(pair[1].y - pair[0].y)),
+                "crowded target rows: {pair:?}"
+            );
+        }
+        assert_eq!(editor.document().unwrap().kind(), Kind::System);
+        click(&ctx, &mut editor, scenario);
+        assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
+        assert!(editor.scenarios.snapshot.is_none());
+
+        let context = frame(&ctx, &mut editor, vec![]);
+        assert!(context.contains_key("Scenario Basics"));
+        assert!(!context.contains_key("Scenario basics"));
+        click(&ctx, &mut editor, "Scenario");
+        assert!(until_label(&ctx, &mut editor, scene).contains_key(environment));
+        click(&ctx, &mut editor, scene);
+        let session = editor.session.as_ref().unwrap();
+        assert_eq!(session.entry, owner.with_file_name("scene.xml"));
+        assert_eq!(session.recovery_key(), &owner);
+        assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
+    }
+
+    #[test]
+    fn test_landing_reports_an_empty_project_without_scanning_unowned_files() {
+        let (_folder, mut editor) = project(true);
+        let ctx = context();
+        click(&ctx, &mut editor, "Test");
+        let labels = until_label(&ctx, &mut editor, "This Project has no saved Scenarios.");
+        assert!(!labels.contains_key("Scenario · Scenario basics"));
+        assert_eq!(editor.document().unwrap().kind(), Kind::Component);
+    }
+
+    #[test]
+    fn test_scene_chooser_opens_a_temporary_setup_from_the_current_system() {
+        let (_folder, mut editor) = project(false);
+        let ctx = context();
+        let system = editor.active.clone().unwrap();
+        click(&ctx, &mut editor, "Test");
+        click(&ctx, &mut editor, "Default ground");
+        let scene = "Scene · Cube drop world · environment.scene.xml";
+        until_label(&ctx, &mut editor, scene);
+        click(&ctx, &mut editor, scene);
+        assert_eq!(editor.active.as_ref(), Some(&system));
+        click(&ctx, &mut editor, "Set up simulation");
+        assert!(crate::try_system::free_simulation(&editor));
+        assert_eq!(editor.document().unwrap().kind(), Kind::Scene);
+        assert!(editor.scenarios.snapshot.is_none());
+        let labels = frame(&ctx, &mut editor, vec![]);
+        assert!(labels.contains_key("Cube drop world"));
+        assert!(labels.contains_key("Save as Scenario…"));
+        click(&ctx, &mut editor, "Position System");
+        assert!(editor.spatial.transform_enabled);
+        editor.execute(Intent::ClosePreview).unwrap();
+        assert_eq!(editor.active.as_ref(), Some(&system));
+        assert_eq!(
+            super::super::activity::Activity::current(&editor),
+            super::super::activity::Activity::Test
+        );
+    }
+
+    #[test]
+    fn test_target_menu_fits_the_supported_minimum_window() {
+        let (_folder, mut editor) = project(false);
+        let ctx = context();
+        click(&ctx, &mut editor, "Test");
+        let scenario = "Scenario · Scenario basics";
+        until_label(&ctx, &mut editor, scenario);
+        click(&ctx, &mut editor, scenario);
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024., 640.));
+        let mut render = |events: Vec<egui::Event>| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| crate::workbench::show(ui.ctx(), &mut editor, &mut Default::default()),
+            );
+            let labels: BTreeMap<_, _> = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    Some((
+                        node.label()?.to_owned(),
+                        egui::Rect::from_min_max(
+                            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                        ),
+                    ))
+                })
+                .collect();
+            let visible: BTreeMap<_, _> = output
+                .shapes
+                .iter()
+                .filter_map(|paint| {
+                    let egui::Shape::Text(shape) = &paint.shape else {
+                        return None;
+                    };
+                    let bounds = shape.visual_bounding_rect();
+                    Some((
+                        shape.galley.text().to_owned(),
+                        paint.clip_rect.expand(0.5).contains_rect(bounds) && !shape.galley.elided,
+                    ))
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            (labels, visible)
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(vec![]);
+        let menu = render(vec![]).0["Scenario"];
+        assert!(screen.contains_rect(menu));
+        let point = menu.center();
+        render(vec![egui::Event::PointerMoved(point)]);
+        render(vec![press(point, true), press(point, false)]);
+        let scene = "Scene · Cube drop world · scene.xml";
+        let environment = "Scene · Cube drop world · environment.scene.xml";
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let (labels, visible) = loop {
+            let (labels, _) = render(vec![]);
+            if labels.contains_key(environment) {
+                break render(vec![]);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Menu missing: {labels:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        for label in [
+            scene,
+            environment,
+            scenario,
+            "Scenario · Passive runtime occurrences",
+        ] {
+            assert!(
+                screen.contains_rect(labels[label]),
+                "{label}: {:?}",
+                labels[label]
+            );
+            assert_eq!(
+                visible.get(label),
+                Some(&true),
+                "Painted text is missing or clipped: {label}"
+            );
+        }
+        assert_eq!(visible.get("Current"), Some(&true));
+        let point = labels[environment].center();
+        render(vec![egui::Event::PointerMoved(point)]);
+        render(vec![press(point, true), press(point, false)]);
+        assert!(
+            editor
+                .session
+                .as_ref()
+                .unwrap()
+                .entry
+                .ends_with("environment.scene.xml")
+        );
+    }
+}

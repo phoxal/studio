@@ -1,0 +1,12 @@
+[Unit]
+Description=Phoxal test fixture: guest without network or host shares
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pxvm-no-network
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

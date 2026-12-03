@@ -1,0 +1,4 @@
+<scene schema="1" version="0.1.0" uid="uid://gghnvs55xzcqvco4zdrkwlmype" name="Capability inspection">
+<environment gravity="0 0 0" ground="false"/>
+<include id="dock" label="Finite dock" ownership="owned" path="source.xml" placement="fixed"><anchor endpoint="primary"/></include>
+<include id="receiver" label="Linear mechanism" ownership="owned" path="system.xml" position="0 0 0.12" placement="fixed"><anchor endpoint="primary"/></include></scene>

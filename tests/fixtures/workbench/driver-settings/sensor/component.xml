@@ -1,0 +1,12 @@
+<component schema="1" version="0.1.0" uid="uid://a2hwr74wpvm55bunblfhh3x2hq" name="Configured sensor">
+  <interface id="signal" kind="gpio"/>
+  <driver manifest="driver/Cargo.toml" tick_ns="10000000" memory_bytes="65536" fuel_per_callback="1000000">
+    <hardware_requirement id="input" interface="signal" kind="gpio"/>
+    <configuration type="phoxal_driver_settings_fixture::Settings">
+      <value name="timeout" si="0.7" unit="s"/>
+    </configuration>
+  </driver>
+  <simulation>
+    <custom_port port="reading"/>
+  </simulation>
+</component>

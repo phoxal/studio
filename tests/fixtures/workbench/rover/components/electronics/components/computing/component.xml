@@ -1,0 +1,5 @@
+<component schema="1" version="0.1.0" uid="uid://6a2vgkvo77x2ecikc3uszp6akm" name="Computing">
+  <solid id="board" geometry="box" size="0.06 0.04 0.01" collider="exact"/>
+  <primary body="board"/>
+  <computing id="computer" body="board" profile="phoxal.virtual.v1"/>
+</component>

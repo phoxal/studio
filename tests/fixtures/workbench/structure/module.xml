@@ -1,0 +1,4 @@
+<component schema="1" version="0.1.0" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Sensor module">
+  <solid id="case" label="Sensor case" geometry="box" size="0.07 0.07 0.04"/>
+  <primary body="case"/>
+</component>

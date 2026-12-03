@@ -1,0 +1,12 @@
+[Unit]
+Description=Stage the captured Phoxal Host executable
+Requires=dev-disk-by\x2did-virtio\x2dphoxal\x2dapplication.device
+After=dev-disk-by\x2did-virtio\x2dphoxal\x2dapplication.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StateDirectory=phoxal-host
+StateDirectoryMode=0755
+ExecStart=/usr/bin/cp /dev/disk/by-id/virtio-phoxal-application /var/lib/phoxal-host/application
+ExecStart=/usr/bin/chmod 0555 /var/lib/phoxal-host/application

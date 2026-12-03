@@ -1,0 +1,16 @@
+<system schema="1" version="0.1.0" uid="uid://6pbigmwcj5jvhgb3gwjkt6ulsu" name="Driver settings bench">
+  <include id="computer" path="computer/component.xml" ownership="owned"/>
+  <include id="left" path="sensor/component.xml" ownership="owned"/>
+  <include id="right" path="sensor/component.xml" ownership="owned"/>
+  <primary child="computer"/>
+  <host component="computer" computing="cpu"/>
+  <wire id="read_left" from="computer.gpio_left" to="left.signal"/>
+  <wire id="read_right" from="computer.gpio_right" to="right.signal"/>
+  <driver_configuration component="right" type="phoxal_driver_settings_fixture::Settings">
+    <value name="delay" si="0.25" unit="s"/>
+  </driver_configuration>
+  <controller>
+    <export_port port="left" target="left.reading"/>
+    <export_port port="right" target="right.reading"/>
+  </controller>
+</system>

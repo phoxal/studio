@@ -1,0 +1,11 @@
+<scenario schema="1" version="0.1.0" uid="uid://ldw64xna7vbnrk6ppws3hom3s4" name="Lift feedback interruption">
+  <template path="fixtures/transfer.scene.xml" uid="uid://zt3vxvo67nhlpai4jhr5dq3kn4"/>
+  <include id="robot" label="Mobile collector" path="system.xml" ownership="owned" uid="uid://phnrkn5cqzfpdoqbgqqilbgx7m" position="0 0 0.09" placement="free"/>
+  <program id="feedback_outage" manifest="tests/feedback-outage/Cargo.toml" timeout_ns="10000000000"/>
+  <connection id="collect" from="scenario.collect" to="robot.collect"/>
+  <connection id="collection_status" from="robot.collection_status" to="scenario.status"/>
+  <connection id="vacuum_state" from="robot.vacuum.grip" to="scenario.grip"/>
+  <connection id="interrupt" from="scenario.interrupt" to="robot.interrupt_lift_feedback"/>
+  <connection id="lift_source" from="robot.lift_source" to="scenario.lift_source"/>
+  <connection id="lift_feedback" from="robot.lift_feedback" to="scenario.lift_feedback"/>
+</scenario>

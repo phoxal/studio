@@ -1,0 +1,12 @@
+<system schema="1" version="0.1.0" uid="uid://7ta7xxryip76yz3q62afeq6yom" name="Port backpressure">
+  <include id="emitters" label="Emitter strip" path="emitter/component.xml" ownership="owned"/>
+  <primary child="emitters"/>
+  <host component="emitters" computing="controller"/>
+  <behavior id="source" path="behaviors/source/behavior.xml"/>
+  <behavior id="sink" path="behaviors/sink/behavior.xml"/>
+  <connection id="events_fast" from="source.events" to="sink.fast"/>
+  <connection id="events_slow" from="source.events" to="sink.slow"/>
+  <connection id="blocked" from="source.blocked" to="sink.blocked"/>
+  <connection id="command" from="source.light" to="sink.light"/>
+  <connection id="indicator" from="sink.indicator.set" to="emitters.light.set"/>
+</system>

@@ -1,0 +1,361 @@
+//! Freeze authored source and prepared assets before the simulation thread admits a Run.
+use phoxal::model::identity::{ConfigurationDigest, InstanceId};
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
+
+use crate::assembly::{Address, Graph};
+use crate::assets;
+use crate::file_io;
+use crate::imported;
+use crate::linux_setup;
+use crate::mechanics;
+use crate::powered::{HostMode, build::LinuxHosts};
+use crate::resolution::{self, ResolvedRoot};
+use crate::source::{Collider, Environment, Kind, Placement, Pose, ResolvedMaterial};
+
+use super::{charging, occurrence, vacuum};
+
+/// Execution identity excludes desktop presentation and authoring session state.
+pub(crate) const EXECUTOR_REVISION: [u8; 32] =
+    include!(concat!(env!("OUT_DIR"), "/executor_identity.rs"));
+
+#[derive(Clone, Copy)]
+pub(crate) enum PreparationStage {
+    Source,
+    Environment(linux_setup::Stage),
+    Application,
+    Geometry,
+    TestProgram,
+    Simulation,
+}
+
+impl PreparationStage {
+    pub(crate) fn label(self) -> Cow<'static, str> {
+        match self {
+            Self::Source => "Checking saved source and resolving references…",
+            Self::Environment(stage) => return stage.label(),
+            Self::Application => "Preparing simulation applications…",
+            Self::Geometry => "Preparing physics geometry…",
+            Self::TestProgram => "Preparing the Rust test program…",
+            Self::Simulation => "Initializing the world and Driver Hosts…",
+        }
+        .into()
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct WorldAnchor {
+    pub(super) support: Address,
+    pub(super) local: Pose,
+    pub(super) world: Pose,
+    pub(super) lone_solid: bool,
+}
+
+fn world_anchors(root: &ResolvedRoot, graph: &Graph) -> Result<Vec<WorldAnchor>, String> {
+    let mut anchors = Vec::new();
+    for occurrence in &root.occurrences {
+        if let Placement::Fixed(anchor) = &occurrence.placement {
+            let scope = &occurrence.path.instances;
+            let interface = graph.anchor(scope, &anchor.endpoint)?;
+            let world_pose = graph.world(&interface)?;
+            let local = mechanics::compose(interface.frame, anchor.pose);
+            let world_frame = mechanics::compose(world_pose, anchor.pose);
+            let lone_solid = graph
+                .bodies
+                .keys()
+                .filter(|address| address.scope.starts_with(scope))
+                .nth(1)
+                .is_none();
+            anchors.push(WorldAnchor {
+                support: interface.body,
+                local,
+                world: world_frame,
+                lone_solid,
+            });
+        }
+    }
+    Ok(anchors)
+}
+#[derive(Clone)]
+pub struct Prepared {
+    pub root: ResolvedRoot,
+    pub graph: Graph,
+    pub assets: assets::Prepared,
+    pub asset_bindings: BTreeMap<Address, assets::Key>,
+    pub(super) spawn_templates: BTreeMap<InstanceId, occurrence::Template>,
+    pub environment: Environment,
+    pub ground_material: ResolvedMaterial,
+    pub configuration: ConfigurationDigest,
+    pub(crate) host_mode: HostMode,
+    pub powered: crate::powered::Prepared,
+    pub(crate) setup_warnings: Vec<String>,
+    pub(super) anchors: Vec<WorldAnchor>,
+    pub(super) charging: Vec<charging::Port>,
+    pub(super) vacuums: Vec<vacuum::Model>,
+}
+impl Prepared {
+    pub fn object_name(&self, id: &Address) -> String {
+        if id.scope.is_empty() {
+            return self.root.root().object_name(&id.object);
+        }
+        self.root
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.path.instances == id.scope)
+            .and_then(|occurrence| self.root.definitions.get(&occurrence.source))
+            .map(|source| source.document.object_name(&id.object))
+            .unwrap_or_else(|| "Unavailable object".into())
+    }
+
+    pub(crate) fn spawned_body(&self, body: &super::RuntimeBody) -> Option<&crate::assembly::Body> {
+        self.spawn_templates
+            .get(&body.captured.scope[0])?
+            .graph
+            .bodies
+            .get(&body.captured)
+    }
+
+    pub(crate) fn spawned_body_name(&self, body: &super::RuntimeBody) -> String {
+        self.spawned_body(body)
+            .map(|body| {
+                self.root.definitions[&body.source]
+                    .document
+                    .object_name(&body.address.object)
+            })
+            .unwrap_or_else(|| "Unavailable body".into())
+    }
+
+    #[cfg(test)]
+    pub fn capture(path: &Path, cancel: &AtomicBool) -> Result<Arc<Self>, String> {
+        Self::capture_for_play(path, cancel, None, HostMode::LinuxVm, |_| {})
+    }
+
+    pub(crate) fn capture_for_play(
+        path: &Path,
+        cancel: &AtomicBool,
+        report: Option<&SyncSender<crate::powered::PreparationUpdate>>,
+        host_mode: HostMode,
+        progress: impl Fn(PreparationStage),
+    ) -> Result<Arc<Self>, String> {
+        Self::capture_world(path, cancel, report, false, host_mode, progress)
+    }
+
+    pub(crate) fn capture_scenario_test(
+        path: &Path,
+        cancel: &AtomicBool,
+        progress: impl Fn(PreparationStage),
+    ) -> Result<Arc<Self>, String> {
+        Self::capture_world(path, cancel, None, true, HostMode::LinuxVm, progress)
+    }
+
+    fn capture_world(
+        path: &Path,
+        cancel: &AtomicBool,
+        report: Option<&SyncSender<crate::powered::PreparationUpdate>>,
+        scenario_test: bool,
+        host_mode: HostMode,
+        progress: impl Fn(PreparationStage),
+    ) -> Result<Arc<Self>, String> {
+        let root = resolution::resolve(path)?;
+        root.require_valid()?;
+        let Some(scene) = &root.world else {
+            return Err("Open a Scene or Scenario world to run physics".into());
+        };
+        let environment = scene.environment.clone();
+        let ground_material = environment
+            .ground_material
+            .resolve(
+                root.definitions[&scene.environment_source]
+                    .document
+                    .materials(),
+            )
+            .ok_or("Ground references a missing physical material")?;
+        if !Environment::STEP_NS_RANGE.contains(&environment.step_ns) {
+            return Err("Physics step must be 0.1 to 100 ms".into());
+        }
+        let mount_frames = assets::mount_frames::prepare(&root, cancel)?;
+        let mut graph = Graph::build_with_mount_frames(&root, &mount_frames);
+        graph.require_valid()?;
+        graph.constraints.sort_by(|a, b| a.address.cmp(&b.address));
+        if graph.bodies.len() > 4096 || graph.constraints.len() > 16384 {
+            return Err("Scene exceeds 4096 bodies / 16384 constraints".into());
+        }
+        let anchors = world_anchors(&root, &graph)?;
+        let fixed = anchors
+            .iter()
+            .filter(|anchor| anchor.lone_solid)
+            .map(|anchor| &anchor.support)
+            .collect::<std::collections::BTreeSet<_>>();
+        for body in graph.bodies.values() {
+            if body.solid.collider == Collider::StaticMesh && !fixed.contains(&body.address) {
+                return Err(format!(
+                    "{}: a fixed triangle mesh must be the only Solid in a fixed world placement",
+                    body.address
+                ));
+            }
+        }
+        let vacuums = vacuum::capture(&root, &graph)?;
+        let mut plan = crate::resources::Plan::resolve(&root, environment.step_ns);
+        if scenario_test {
+            plan.allow_unassigned_drivers();
+        }
+        plan.require_valid()?;
+        if host_mode == HostMode::LinuxVm {
+            let hosts = LinuxHosts::from_plan(&plan)?;
+            let hosts = if scenario_test {
+                hosts.with_scenario()
+            } else {
+                hosts
+            };
+            hosts.readiness()?.prepare(cancel, |stage| {
+                progress(PreparationStage::Environment(stage))
+            })?;
+        }
+        if !plan.drivers.is_empty() {
+            progress(PreparationStage::Application);
+        }
+        let powered = crate::powered::build::prepare(
+            &root,
+            &graph,
+            plan,
+            environment.step_ns,
+            cancel,
+            report,
+        )?;
+        progress(PreparationStage::Geometry);
+        let charging = charging::capture(&root, &graph, &powered.plan)?;
+        let (assets, errors) = assets::prepare(assets::requests(&root), cancel)?;
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        let spawn_templates = occurrence::capture_templates(&root, &assets, &mount_frames)?;
+        let mut collider_parts = usize::from(environment.ground);
+        let mut terrain_triangles = 0;
+        for body in graph.bodies.values() {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Preparation cancelled".into());
+            }
+            if body.solid.collider == Collider::StaticMesh {
+                let asset = assets::key(&body.source, &body.solid.geometry)
+                    .and_then(|key| assets.get(&key))
+                    .ok_or("Fixed triangle mesh is not prepared")?;
+                let triangles = mechanics::terrain_triangle_count(asset);
+                if triangles > mechanics::MAX_TERRAIN_TRIANGLES {
+                    return Err(format!(
+                        "{}: fixed triangle mesh exceeds {} triangles",
+                        body.address,
+                        mechanics::MAX_TERRAIN_TRIANGLES
+                    ));
+                }
+                terrain_triangles += triangles;
+                if terrain_triangles > 1_000_000 {
+                    return Err("Scene exceeds one million fixed terrain triangles".into());
+                }
+            }
+            collider_parts += if body.solid.collider == Collider::Cylinders {
+                body.solid.regions.len()
+            } else if body.solid.geometry.requires_preparation()
+                && body.solid.collider == Collider::Compound
+            {
+                let asset = assets::key(&body.source, &body.solid.geometry)
+                    .and_then(|key| assets.get(&key))
+                    .ok_or("Compound asset is not prepared")?;
+                asset.volumes.as_ref().map_err(Clone::clone)?.len()
+            } else {
+                1
+            };
+            if collider_parts > 16384 {
+                return Err("Scene exceeds 16384 collider parts; reduce compound parts or Scene occurrences before preparing a Run".into());
+            }
+        }
+        let mut setup_warnings = assets::setup_warnings(&graph, &assets).collect::<Vec<_>>();
+        for occurrence in &root.occurrences {
+            let scope = &occurrence.path.instances;
+            if powered.plan.external_power.contains(scope)
+                && root.definitions[&occurrence.source].document.kind() == Kind::System
+            {
+                setup_warnings.push(format!(
+                    "{} uses unmodeled external simulation power. Battery telemetry is unavailable.",
+                    graph.scope_name(scope)
+                ));
+            }
+        }
+        for (id, template) in &spawn_templates {
+            setup_warnings.extend(
+                assets::setup_warnings(&template.graph, &assets)
+                    .map(|warning| format!("Spawn template {id} · {warning}")),
+            );
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"phoxal.schema1.world.rapier-f64-0.36.1.material-defaults-v1.compounds\0");
+        hash.update(std::env::consts::OS);
+        hash.update(std::env::consts::ARCH);
+        hash.update(host_mode.transport().as_bytes());
+        hash.update([0]);
+        hash.update(phoxal::SOURCE_REVISION);
+        hash.update(EXECUTOR_REVISION);
+        for artifact in powered.hosts.values() {
+            hash.update(artifact.source_revision);
+            hash.update(artifact.executable_digest);
+        }
+        for source in root.definitions.values() {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Preparation cancelled".into());
+            }
+            let current = resolution::read_source(&source.path)?;
+            if current.digest() != source.document.digest() {
+                return Err("Source changed during capture; retry preparation".into());
+            }
+            hash.update(source.document.header().uid.as_ref().unwrap().as_str());
+            hash.update(source.document.digest().as_bytes());
+        }
+        for (path, revision) in &root.project_manifests {
+            if phoxal_tooling::project::revision(path)? != *revision {
+                return Err(
+                    "Project dependencies changed during capture; retry preparation".into(),
+                );
+            }
+            hash.update(revision.as_bytes());
+        }
+        for (key, asset) in &assets {
+            if let Some(path) = key.input_path() {
+                let check =
+                    file_io::read(path, imported::MAX_SOURCE_BYTES).map_err(|e| e.to_string())?;
+                if <[u8; 32]>::from(Sha256::digest(check)) != asset.input_digest() {
+                    return Err("Asset changed during capture; retry preparation".into());
+                }
+            }
+            hash.update(asset.cache_key);
+            hash.update(asset.settings.unit_scale.to_le_bytes());
+        }
+        let configuration = ConfigurationDigest::capture(&hash.finalize());
+        let asset_bindings = graph
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                Some((id.clone(), assets::key(&body.source, &body.solid.geometry)?))
+            })
+            .collect();
+        Ok(Arc::new(Self {
+            root,
+            graph,
+            assets,
+            asset_bindings,
+            spawn_templates,
+            environment,
+            ground_material,
+            configuration,
+            host_mode,
+            powered,
+            setup_warnings,
+            anchors,
+            charging,
+            vacuums,
+        }))
+    }
+}

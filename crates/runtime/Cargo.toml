@@ -1,0 +1,22 @@
+[package]
+name = "phoxal-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+description = "Bounded native application runtime for Studio"
+
+[[test]]
+name = "native_host"
+harness = false
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+nix = { version = "=0.31.3", default-features = false, features = ["signal", "process"] }
+phoxal = { workspace = true, features = ["std"] }
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+disallowed_macros = "deny"

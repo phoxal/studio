@@ -1,0 +1,126 @@
+//! Register a standalone Component in an existing Project.
+
+use crate::{DocumentSession, catalog, save};
+use phoxal_tooling::{
+    format::MAX_BYTES,
+    model::identity::{DefinitionUid, SourceDigest},
+    project::{MANIFEST, Project},
+    resolution::{read_source, read_text},
+    source::Kind,
+};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+};
+
+/// Save a new Component and its Project declaration without placing an occurrence.
+pub fn create_owned_component(
+    project: &mut Project,
+    folder: &str,
+    uid: DefinitionUid,
+    name: &str,
+) -> Result<PathBuf, String> {
+    if !matches!(Path::new(folder).components().next(), Some(Component::Normal(part)) if part == folder)
+        || folder.chars().any(|ch| ch.is_control() || ch == '\\')
+    {
+        return Err("Use one ordinary Component folder name.".into());
+    }
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err("Enter a Component name without control characters.".into());
+    }
+    let manifest = &project.manifest;
+    let owner = manifest.parent().ok_or("The Project has no directory.")?;
+    if manifest.file_name().is_none_or(|file| file != MANIFEST) || !ordinary_file(manifest) {
+        return Err("Choose a Project with an ordinary local project.xml file.".into());
+    }
+    if catalog::catalog_source(manifest) {
+        return Err("Library Projects are read-only.".into());
+    }
+    if save::pending(owner) {
+        return Err("Recover the unfinished Project save before creating a Component.".into());
+    }
+    let before = read_text(manifest, MAX_BYTES)?;
+    if SourceDigest::capture(before.as_bytes()) != project.revision {
+        return Err("The Project manifest changed. Reopen Project Settings and try again.".into());
+    }
+    if uid == project.uid
+        || project
+            .library
+            .as_ref()
+            .is_some_and(|library| library.definitions.values().any(|pinned| pinned == &uid))
+    {
+        return Err("The Component needs a fresh definition UID.".into());
+    }
+    for entry in &project.definitions {
+        if read_source(entry)?.header().uid.as_ref() == Some(&uid) {
+            return Err("The Component UID already belongs to a Project definition.".into());
+        }
+    }
+
+    let components = owner.join("components");
+    let directory = components.join(folder);
+    let mut created = Vec::new();
+    let mut acquired_journal = false;
+    let saved: Result<_, String> = (|| {
+        match components.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() && canonical(&components) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                save::reserve_directory(&components, &mut created)?;
+            }
+            _ => return Err("Use an ordinary components directory in the Project.".into()),
+        }
+        save::reserve_directory(&directory, &mut created)?;
+        let draft = DocumentSession::create(&directory, Kind::Component, uid, name)?;
+        let entry = &draft.entry;
+        let (updated, after) = project.with_component(&before, entry, draft.root())?;
+        save::transaction_checked(
+            owner,
+            &[
+                save::FileChange {
+                    path: entry.clone(),
+                    before: None,
+                    after: draft.root().write().into_bytes(),
+                },
+                save::FileChange {
+                    path: manifest.clone(),
+                    before: Some(before),
+                    after: after.into_bytes(),
+                },
+            ],
+            || {
+                acquired_journal = true;
+                if !ordinary_file(manifest) || !canonical(&directory) {
+                    return Err(
+                        "The Project paths changed. Reopen Project Settings and try again.".into(),
+                    );
+                }
+                match entry.symlink_metadata() {
+                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(format!("{}: {error}", entry.display())),
+                    Ok(_) => Err(format!("A source already exists at {}.", entry.display())),
+                }
+            },
+        )?;
+        Ok((updated, draft.entry))
+    })();
+    if saved.is_err() && (!acquired_journal || !save::pending(owner)) {
+        for path in created.iter().rev().filter(|path| canonical(path)) {
+            let _ = fs::remove_dir(path);
+        }
+    }
+    let (updated, entry) = saved?;
+    *project = updated;
+    Ok(entry)
+}
+
+fn canonical(path: &Path) -> bool {
+    path.canonicalize().ok().as_deref() == Some(path)
+}
+
+fn ordinary_file(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file())
+        && canonical(path)
+}

@@ -1,0 +1,12 @@
+Absolute-deadline 30 Hz run, four Ubuntu ARM64 guests, separate Zenoh TCP camera and command/management paths.
+Four lanes each acknowledged 360 of 360 RGB8 and Depth16 1080p frame pairs.
+Worst per-lane p95 milliseconds: frame 10.031, command 1.215, management 1.272.
+Camera TCP uses at most one outstanding frame per guest. Accordingly, overload throttles the producer.
+An intentionally undrained 64-item state subscription blocked its application connection while camera traffic continued.
+Shared application/management path answered 31 of 43 management pings (12 timed out).
+Dedicated management TCP path answered 150 of 150 management pings with p95 2.067 ms.
+The application answered 69 of 82 commands in both stalled runs. Separate management did not unblock the application subscriber.
+After SIGKILL of one Zenoh worker and restart on the same endpoint, eight outage publishes timed out.
+The first fresh epoch-2 acknowledgment came at elapsed 5.393 s, following roughly 2 s deliberate downtime plus reconnect/backoff.
+All 18 epoch-1 probes after reconnect were delivered to the fixture and rejected by its application-level generation guard.
+A four-edge guest-to-guest Zenoh ring needed a Mac TCP relay because the guests could not directly reach each other on the tested VZ NAT.

@@ -1,0 +1,4 @@
+<component schema="1" uid="uid://iy5uk3umwfcfrmayxp2yrrsvne" name="Chassis">
+<solid id="chassis" label="Chassis" geometry="box" size="0.60 0.20 0.02"/>
+<primary body="chassis"/>
+</component>

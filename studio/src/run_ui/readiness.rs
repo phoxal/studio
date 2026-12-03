@@ -1,0 +1,315 @@
+//! Non-executing setup checks over the current resolved world and resource plan.
+use super::*;
+use crate::integration_ui::{self, timing};
+use crate::powered::{
+    HostMode,
+    build::{LinuxHosts, LinuxReadiness},
+};
+use crate::resources::{Issue, IssueKind, Plan, SamplingTarget, Scope};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct Checks {
+    entry: PathBuf,
+    revision: u64,
+    host_mode: HostMode,
+    linux_hosts: Result<LinuxHosts, String>,
+    issues: Arc<[Issue]>,
+}
+
+fn repair_label(kind: &IssueKind) -> &'static str {
+    match kind {
+        IssueKind::Execution => "Review Component…",
+        IssueKind::RequiredExecution => "Choose System Host…",
+        IssueKind::DriverPeriod => "Review callback period…",
+        IssueKind::ComputingCapacity(_) => "Review Computing limits…",
+        IssueKind::PerceptionBudget(_) => "Review sensor…",
+        IssueKind::ComputingPower(_) | IssueKind::PhysicalPower | IssueKind::PowerSelection => {
+            "Review power supply…"
+        }
+        _ => "Review setup…",
+    }
+}
+
+pub(crate) struct Setup {
+    issues: Arc<[Issue]>,
+    source_issues: usize,
+    mechanical_issues: usize,
+    asset_issues: usize,
+    checking_assets: bool,
+    scenario_test: bool,
+    test_source_error: Option<String>,
+    linux: Result<LinuxReadiness, String>,
+}
+
+pub(crate) fn inspect(ctx: &egui::Context, editor: &Editor) -> Option<Setup> {
+    inspect_world(Some(ctx), editor, false)
+}
+
+pub(crate) fn inspect_test(ctx: &egui::Context, editor: &Editor) -> Option<Setup> {
+    inspect_world(Some(ctx), editor, true)
+}
+
+#[cfg(unix)]
+pub(super) fn inspect_command(editor: &Editor) -> Option<Setup> {
+    inspect_world(None, editor, false)
+}
+
+fn inspect_world(
+    ctx: Option<&egui::Context>,
+    editor: &Editor,
+    scenario_test: bool,
+) -> Option<Setup> {
+    let root = editor.resolved.as_ref()?;
+    let world = root.world.as_ref()?;
+    let host_mode = if scenario_test {
+        HostMode::LinuxVm
+    } else {
+        editor.run.host_mode()
+    };
+    let key = egui::Id::new("world-setup-checks");
+    let cached = ctx.and_then(|ctx| ctx.data(|data| data.get_temp::<Checks>(key)));
+    let checks = cached
+        .filter(|checks| {
+            checks.entry == root.entry
+                && checks.revision == editor.revision
+                && checks.host_mode == host_mode
+        })
+        .unwrap_or_else(|| {
+            let step_ns = world.environment.step_ns;
+            let plan = Plan::resolve(root, step_ns);
+            let linux_hosts = if host_mode == HostMode::LinuxVm {
+                LinuxHosts::from_plan(&plan)
+            } else {
+                Ok(LinuxHosts::default())
+            };
+            let issues = plan.issues;
+            let checks = Checks {
+                entry: root.entry.clone(),
+                revision: editor.revision,
+                host_mode,
+                linux_hosts,
+                issues: issues.into(),
+            };
+            if let Some(ctx) = ctx {
+                ctx.data_mut(|data| data.insert_temp(key, checks.clone()));
+            }
+            checks
+        });
+    let test_source_error = if scenario_test
+        && let crate::source::Definition::Scenario(scenario) = root.root().definition()
+        && let Some(program) = &scenario.program
+    {
+        crate::scenario::program_manifest(root, program).err()
+    } else {
+        None
+    };
+    let linux = if test_source_error.is_some() {
+        Ok(LinuxReadiness::Ready)
+    } else {
+        checks.linux_hosts.and_then(|hosts| {
+            if scenario_test {
+                hosts.with_scenario().readiness()
+            } else {
+                hosts.readiness()
+            }
+        })
+    };
+    Some(Setup {
+        issues: checks.issues,
+        source_issues: root.diagnostics.len(),
+        mechanical_issues: editor.graph.as_ref().map_or(0, |graph| graph.issues.len()),
+        asset_issues: editor.assets.errors.len(),
+        checking_assets: editor.assets.is_loading(),
+        scenario_test,
+        test_source_error,
+        linux,
+    })
+}
+
+pub(crate) fn show(ui: &mut egui::Ui, editor: &mut Editor, ready: Option<&str>) {
+    if let Some(setup) = inspect_test(ui.ctx(), editor) {
+        setup.show(ui, editor, ready, None);
+    }
+}
+
+impl Setup {
+    #[cfg(unix)]
+    pub(super) fn require_playable(&self) -> Result<(), String> {
+        if self.source_blocked() {
+            return Err(self.issues.first().map_or_else(
+                || "Review the Scene's source, mechanical or model issues in Studio.".into(),
+                |issue| issue.message.clone(),
+            ));
+        }
+        self.linux.as_ref().map(|_| ()).map_err(Clone::clone)
+    }
+
+    pub(crate) fn blocked(&self) -> bool {
+        self.source_blocked() || self.linux.is_err()
+    }
+
+    pub(crate) fn test_source_error(&self) -> Option<&str> {
+        self.test_source_error.as_deref()
+    }
+
+    fn source_blocked(&self) -> bool {
+        self.test_source_error.is_some()
+            || self
+                .issues
+                .iter()
+                .any(|issue| !self.scenario_test || !issue.warning_in_scenario())
+            || self.source_issues + self.mechanical_issues + self.asset_issues > 0
+    }
+
+    pub(super) fn show(
+        self,
+        ui: &mut egui::Ui,
+        editor: &mut Editor,
+        ready: Option<&str>,
+        invoker: Option<egui::Id>,
+    ) {
+        if let Some(anchor) = self.status(ui, ready) {
+            self.repair_menu(&anchor, editor, invoker);
+        }
+    }
+
+    pub(crate) fn status(&self, ui: &mut egui::Ui, ready: Option<&str>) -> Option<egui::Response> {
+        if !self.blocked() && !self.issues.is_empty() {
+            return Some(
+                ui.button(egui::RichText::new("Setup warnings").color(theme::WARNING.color())),
+            );
+        }
+        if !self.blocked() {
+            if self.checking_assets {
+                ui.weak("Checking setup…");
+            } else if let Ok(LinuxReadiness::Setup(plan)) = self.linux {
+                let label = if plan.standard && !plan.pi_builder && !plan.pi_runtime {
+                    "First run · 617 MB download"
+                } else {
+                    "First run needs a download"
+                };
+                ui.add(egui::Label::new(egui::RichText::new(label).weak()).extend())
+                    .on_hover_text(plan.download_notice());
+            } else if let Some(ready) = ready {
+                ui.colored_label(theme::SUCCESS.color(), ready).on_hover_text(
+                    "Authored setup checks passed. Starting still checks files and builds Rust code.",
+                );
+            }
+            return None;
+        }
+        let label = if self.test_source_error.is_some() {
+            "Test source unavailable"
+        } else if self.linux.is_err() && !self.source_blocked() {
+            "Build unavailable"
+        } else {
+            "Setup needed"
+        };
+        Some(ui.button(egui::RichText::new(label).color(theme::WARNING.color())))
+    }
+
+    pub(crate) fn repair_menu(
+        self,
+        anchor: &egui::Response,
+        editor: &mut Editor,
+        invoker: Option<egui::Id>,
+    ) {
+        let Self {
+            issues,
+            source_issues,
+            mechanical_issues,
+            asset_issues,
+            scenario_test,
+            test_source_error,
+            linux,
+            ..
+        } = self;
+        let mut repair = None;
+        let align = if anchor.rect.center().y > anchor.ctx.viewport_rect().center().y {
+            egui::RectAlign::TOP_START
+        } else {
+            egui::RectAlign::BOTTOM_START
+        };
+        widgets::submenu::popup_invoked(anchor, invoker, align, |ui| {
+            ui.set_width(360_f32.min(ui.ctx().viewport_rect().width() - 32.));
+            egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                if let Some(error) = &test_source_error {
+                    ui.label(error);
+                    ui.weak("Restore the manifest or choose another one in Configure test.");
+                }
+                if scenario_test && issues.iter().any(Issue::warning_in_scenario) {
+                    ui.weak("Drivers without a Computing Host stay inactive during the test.");
+                }
+                if source_issues + mechanical_issues + asset_issues > 0 {
+                    ui.label(format!(
+                    "{source_issues} source, {mechanical_issues} mechanical and {asset_issues} model issues."
+                ));
+                    let console = ui.button("Open Console");
+                    widgets::submenu::register_item(ui, &console, egui::accesskit::Role::MenuItem);
+                    if console.clicked() {
+                        crate::workbench::open_console(editor);
+                        crate::scenario_ui::cancel_native_task(editor, false);
+                        crate::scenario_ui::dismiss_results(editor);
+                        ui.close();
+                    }
+                }
+                if issues.iter().any(|issue| matches!(issue.kind, IssueKind::Sampling(..))) {
+                    ui.weak(timing::Context::for_editor(editor).rule());
+                }
+                let mut groups = BTreeMap::<&Scope, Vec<&Issue>>::new();
+                for issue in issues.iter() {
+                    groups.entry(&issue.scope).or_default().push(issue);
+                }
+                for (scope, issues) in groups {
+                    ui.add_space(4.);
+                    ui.strong(integration_ui::scope_name(editor, scope));
+                    for (index, issue) in issues.into_iter().enumerate() {
+                        let row = ui.push_id((scope, index), |ui| issue_row(ui, editor, issue)).inner;
+                        widgets::submenu::register_item(ui, &row, egui::accesskit::Role::MenuItem);
+                        if row.clicked() {
+                            repair = Some(issue.clone());
+                            ui.close();
+                        }
+                    }
+                }
+                if let Err(error) = &linux {
+                    ui.label(error);
+                }
+            });
+        });
+        if let Some(issue) = repair {
+            crate::scenario_ui::review_setup(editor);
+            crate::scenario_ui::dismiss_results(editor);
+            crate::integration_ui::open_issue(editor, &issue);
+        }
+    }
+}
+
+fn issue_row(ui: &mut egui::Ui, editor: &Editor, issue: &Issue) -> egui::Response {
+    if let IssueKind::Sampling(target, sampling) = &issue.kind {
+        let capability = integration_ui::sampling_name(editor, issue, target);
+        let detail = timing::mismatch_summary(**sampling);
+        let label = format!("{capability} · {detail}");
+        let button = egui::Button::new(&label)
+            .shortcut_text("›")
+            .wrap()
+            .min_size(egui::vec2(ui.available_width(), 32.));
+        let response = ui.add(button);
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_label(label.as_str()));
+        theme::focus(ui, &response);
+        response.on_hover_text("Review timing in Properties")
+    } else {
+        if let IssueKind::PerceptionBudget(id) = &issue.kind {
+            ui.strong(integration_ui::sampling_name(
+                editor,
+                issue,
+                &SamplingTarget::Capability(id.clone()),
+            ));
+        }
+        ui.label(&issue.message);
+        ui.button(repair_label(&issue.kind))
+    }
+}

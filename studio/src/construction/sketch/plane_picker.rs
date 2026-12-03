@@ -1,0 +1,624 @@
+//! Select the initial Sketch plane before entering the drawing tools.
+
+use super::{Task, viewport_plane};
+use crate::{
+    app::Editor,
+    assets::PlanarFace,
+    camera,
+    preparation::Job,
+    source::{CadPlane, CadSketchPlane, Pose},
+    ui::{theme, widgets},
+    viewport::{self, PlanarFacePick, PlanarTarget, modeling_context},
+};
+use bevy_egui::egui;
+use phoxal::model::identity::SourceDigest;
+use std::time::Duration;
+
+pub(super) enum State {
+    Ready,
+    Origin,
+    Face(FaceHover),
+    Checking(FaceCapture),
+}
+
+impl State {
+    pub(super) fn ready(&self) -> bool {
+        matches!(self, Self::Ready)
+    }
+
+    pub(super) fn checking(&self) -> bool {
+        matches!(self, Self::Checking(_))
+    }
+
+    pub(super) fn capture(pick: PlanarFacePick) -> Self {
+        Self::Checking(FaceCapture {
+            revision: pick.revision,
+            target: pick.target.clone(),
+            job: pick.start(),
+        })
+    }
+
+    fn face() -> Self {
+        Self::Face(FaceHover::default())
+    }
+}
+
+pub(super) struct FaceCapture {
+    revision: SourceDigest,
+    target: PlanarTarget,
+    job: Job<PlanarFace>,
+}
+
+#[derive(Default)]
+pub(super) enum FaceHover {
+    #[default]
+    Empty,
+    Unavailable(String),
+    Candidate(Box<FaceSample>),
+}
+
+pub(super) struct FaceSample {
+    pick: PlanarFacePick,
+    check: FaceCheck,
+}
+
+enum FaceCheck {
+    Waiting(f64),
+    Checking(Job<PlanarFace>),
+    Resolved(Result<PlanarFace, String>),
+}
+
+impl FaceHover {
+    fn update(
+        &mut self,
+        next: Result<Option<PlanarFacePick>, String>,
+        ctx: &egui::Context,
+    ) -> bool {
+        let now = ctx.input(|input| input.time);
+        let changed = match (&*self, next) {
+            (Self::Empty, Ok(None)) => false,
+            (Self::Unavailable(before), Err(reason)) if *before == reason => false,
+            (Self::Candidate(sample), Ok(Some(pick))) if sample.pick.same_sample(&pick) => false,
+            (_, next) => {
+                *self = match next {
+                    Ok(None) => Self::Empty,
+                    Err(reason) => Self::Unavailable(reason),
+                    Ok(Some(pick)) => Self::Candidate(Box::new(FaceSample {
+                        pick,
+                        check: FaceCheck::Waiting(now + 0.12),
+                    })),
+                };
+                ctx.request_repaint();
+                true
+            }
+        };
+        if let Self::Candidate(sample) = self
+            && let FaceCheck::Waiting(deadline) = sample.check
+        {
+            if now >= deadline {
+                sample.check = FaceCheck::Checking(sample.pick.clone().start());
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64(deadline - now));
+            }
+        }
+        changed
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        if let Self::Candidate(sample) = self
+            && let FaceCheck::Checking(job) = &mut sample.check
+            && let Some(result) = job.poll()
+        {
+            sample.check = FaceCheck::Resolved(result);
+            ctx.request_repaint();
+        }
+    }
+
+    fn result(&self) -> Option<&Result<PlanarFace, String>> {
+        let Self::Candidate(sample) = self else {
+            return None;
+        };
+        match &sample.check {
+            FaceCheck::Resolved(result) => Some(result),
+            _ => None,
+        }
+    }
+
+    fn message(&self) -> (&str, egui::Color32) {
+        match (self, self.result()) {
+            (Self::Unavailable(reason), _) | (_, Some(Err(reason))) => {
+                (reason, theme::WARNING.color())
+            }
+            (_, Some(Ok(_))) => (
+                "Flat face available. Click to place the Sketch.",
+                theme::ACCENT.color(),
+            ),
+            (Self::Candidate(sample), _) if matches!(sample.check, FaceCheck::Checking(_)) => {
+                ("Checking the face…", theme::SECONDARY.color())
+            }
+            _ => (
+                "Choose a flat face on a Solid or modeling reference.",
+                theme::SECONDARY.color(),
+            ),
+        }
+    }
+}
+
+pub(super) fn hovered_face_segments(task: &Task) -> impl Iterator<Item = [[f64; 3]; 2]> + '_ {
+    let face = match &task.plane_choice {
+        State::Face(hover) => hover.result().and_then(|result| result.as_ref().ok()),
+        _ => None,
+    };
+    face.into_iter()
+        .flat_map(|face| &face.boundary)
+        .flat_map(|edge| edge.windows(2))
+        .map(|pair| [pair[0], pair[1]])
+}
+
+const ORIGIN_PLANES: [(CadPlane, &str, [f64; 2]); 3] = [
+    (CadPlane::Xy, "XY", [1., -1.]),
+    (CadPlane::Xz, "XZ", [1., 1.]),
+    (CadPlane::Yz, "YZ", [-1., 1.]),
+];
+
+pub(super) fn frame_origin(editor: &mut Editor) {
+    viewport_plane::orient_preview(&mut editor.view, Pose::default());
+    editor.view.pivot = [0.; 3];
+}
+
+pub(super) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
+    let has_faces = !viewport::bodies(editor).is_empty()
+        || modeling_context::visible(editor)
+        || modeling_context::temporary_info(editor).next().is_some();
+    let Some(mut task) = editor.construction.sketch.take() else {
+        return;
+    };
+    let checking = task.plane_choice.checking();
+    let face = matches!(&task.plane_choice, State::Face(_) | State::Checking(_));
+    let (_, cancel) = egui::containers::Sides::new().height(34.).show(
+        ui,
+        |ui| {
+            ui.strong("Choose Sketch Plane");
+            ui.separator();
+            if checking {
+                super::task_progress(ui, "Checking planar face…");
+                return;
+            }
+            if face {
+                if widgets::button::action(ui, "Origin planes", widgets::Action::Ordinary, true)
+                    .clicked()
+                {
+                    task.plane_choice = State::Origin;
+                    task.error = None;
+                    frame_origin(editor);
+                }
+                if widgets::button::action(
+                    ui,
+                    "Frame geometry",
+                    widgets::Action::Ordinary,
+                    has_faces,
+                )
+                .clicked()
+                {
+                    frame_face_candidates(editor);
+                }
+            } else {
+                for (plane, label, _) in ORIGIN_PLANES {
+                    if widgets::button::action(ui, label, widgets::Action::Ordinary, true)
+                        .on_hover_text(format!("Sketch on the Component’s {label} plane"))
+                        .clicked()
+                    {
+                        choose(&mut task, CadSketchPlane::Principal(plane));
+                    }
+                }
+                if widgets::button::action(ui, "Planar face", widgets::Action::Ordinary, has_faces)
+                    .on_disabled_hover_text("A visible Solid or modeling reference is required.")
+                    .clicked()
+                {
+                    task.plane_choice = State::face();
+                    task.error = None;
+                    editor.view = task.previous_view.clone();
+                    frame_face_candidates(editor);
+                }
+            }
+        },
+        |ui| widgets::button::action(ui, "Cancel", widgets::Action::Ordinary, true).clicked(),
+    );
+    if cancel {
+        task.restore_view(editor);
+        ui.ctx().request_repaint();
+        return;
+    }
+    match task.error.as_deref() {
+        Some(error) => {
+            ui.colored_label(theme::ERROR.color(), error);
+        }
+        None if matches!(task.plane_choice, State::Origin) => {
+            ui.weak("Select an origin plane in the viewport or use XY, XZ or YZ above.");
+        }
+        None => {
+            if let State::Face(hover) = &task.plane_choice {
+                let (message, color) = hover.message();
+                ui.colored_label(color, message);
+            }
+        }
+    }
+    editor.construction.sketch = Some(task);
+}
+
+fn frame_face_candidates(editor: &mut Editor) {
+    if !viewport::bodies(editor).is_empty() {
+        viewport::fit(editor);
+    } else {
+        viewport::fit_assembly_reference(editor);
+        viewport::fit_temporary_references(editor);
+    }
+}
+
+pub(super) fn canvas(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    response: &egui::Response,
+    input_allowed: bool,
+    task: &mut Task,
+) {
+    let orientation = widgets::orientation::show(ui, &mut editor.view, editor.canvas);
+    let allowed = input_allowed && !orientation && !task.plane_choice.checking();
+    crate::workbench::navigate_preview(ui, editor, response, allowed);
+    let pointer = (allowed && !response.dragged())
+        .then(|| response.hover_pos().or(response.interact_pointer_pos()))
+        .flatten()
+        .filter(|&point| editor.canvas.contains(point));
+    let painter = ui.painter_at(editor.canvas);
+    match &mut task.plane_choice {
+        State::Origin => {
+            let patches = origin_patches(editor);
+            let mut hits = patches
+                .iter()
+                .filter(|patch| pointer.is_some_and(|point| patch.contains(point)));
+            let hovered = hits.next().filter(|_| hits.next().is_none());
+            for patch in &patches {
+                patch.paint(
+                    &painter,
+                    hovered.is_some_and(|other| other.plane == patch.plane),
+                );
+            }
+            if let Some(patch) = hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    choose(task, CadSketchPlane::Principal(patch.plane));
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        State::Face(hover) => {
+            let next = pointer
+                .map(|point| viewport::planar_face_at(editor, point))
+                .transpose()
+                .map(Option::flatten);
+            if pointer.is_some() && response.clicked() {
+                match next {
+                    Ok(Some(pick)) => {
+                        let settled = match &*hover {
+                            FaceHover::Candidate(sample) if sample.pick.same_sample(&pick) => {
+                                hover.result().map(|result| {
+                                    result.as_ref().map(|face| face.plane).map_err(Clone::clone)
+                                })
+                            }
+                            _ => None,
+                        };
+                        match settled {
+                            Some(Ok(plane)) => choose(task, CadSketchPlane::Custom(plane)),
+                            Some(Err(error)) => task.error = Some(error),
+                            None => {
+                                task.error = None;
+                                task.plane_choice = State::capture(pick);
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        task.error = Some("Choose a visible flat face or an origin plane.".into())
+                    }
+                    Err(error) => task.error = Some(error),
+                }
+                ui.ctx().request_repaint();
+            } else {
+                if hover.update(next, ui.ctx()) {
+                    task.error = None;
+                }
+                if let Some(point) = pointer
+                    && !matches!(hover, FaceHover::Empty)
+                {
+                    let (_, color) = hover.message();
+                    let icon = if matches!(hover, FaceHover::Unavailable(_))
+                        || matches!(hover.result(), Some(Err(_)))
+                    {
+                        egui::CursorIcon::NotAllowed
+                    } else {
+                        egui::CursorIcon::Crosshair
+                    };
+                    ui.ctx().set_cursor_icon(icon);
+                    painter.circle_stroke(point, 8., egui::Stroke::new(4., theme::CHROME.color()));
+                    painter.circle_stroke(point, 8., egui::Stroke::new(1.5, color));
+                }
+            }
+        }
+        State::Checking(_) | State::Ready => {}
+    }
+}
+
+pub(super) fn poll(task: &mut Task, editor: &Editor, ctx: &egui::Context) {
+    if let State::Face(hover) = &mut task.plane_choice {
+        hover.poll(ctx);
+        return;
+    }
+    let State::Checking(capture) = &mut task.plane_choice else {
+        return;
+    };
+    let Some(result) = capture.job.poll() else {
+        return;
+    };
+    let target_current = match &capture.target {
+        PlanarTarget::Solid(_) => true,
+        PlanarTarget::Reference(target) => modeling_context::has_target(editor, target),
+    };
+    let current = target_current
+        && editor
+            .authoring_digest()
+            .is_ok_and(|digest| digest == capture.revision);
+    if current {
+        match result {
+            Ok(face) => choose(task, CadSketchPlane::Custom(face.plane)),
+            Err(error) => {
+                task.plane_choice = State::face();
+                task.error = Some(error);
+            }
+        }
+    } else {
+        task.plane_choice = State::face();
+        task.error = Some("Reference geometry changed. Choose the face again.".into());
+    }
+    ctx.request_repaint();
+}
+
+fn choose(task: &mut Task, plane: CadSketchPlane) {
+    task.plane = plane;
+    task.plane_choice = State::Ready;
+    task.error = None;
+}
+
+struct Patch {
+    plane: CadPlane,
+    label: &'static str,
+    corners: [egui::Pos2; 4],
+    anchor: egui::Pos2,
+}
+
+fn origin_patches(editor: &Editor) -> Vec<Patch> {
+    let span = f64::from(
+        editor.view.distance
+            * camera::VERTICAL_FACTOR
+            * 0.43
+            * (editor.canvas.width() / editor.canvas.height()).min(1.),
+    );
+    ORIGIN_PLANES
+        .into_iter()
+        .filter_map(|(plane, label, [x, y])| {
+            let frame = CadSketchPlane::Principal(plane).frame();
+            let project = |x_offset, y_offset| {
+                viewport_plane::project(editor, frame, [x * span * x_offset, y * span * y_offset])
+            };
+            let corners = [
+                project(0.20, 0.20)?,
+                project(0.82, 0.20)?,
+                project(0.82, 0.82)?,
+                project(0.20, 0.82)?,
+            ];
+            let anchor = project(0.51, 0.51)?;
+            let area = (corners[1] - corners[0])
+                .rot90()
+                .dot(corners[3] - corners[0])
+                .abs();
+            (editor.canvas.contains(anchor) && area >= 500.).then_some(Patch {
+                plane,
+                label,
+                corners,
+                anchor,
+            })
+        })
+        .collect()
+}
+
+impl Patch {
+    fn contains(&self, point: egui::Pos2) -> bool {
+        let [a, b, c, d] = self.corners;
+        let winding = (b - a).rot90().dot(c - a).signum();
+        [(a, b), (b, c), (c, d), (d, a)]
+            .into_iter()
+            .all(|(start, end)| winding * (end - start).rot90().dot(point - start) >= 0.)
+    }
+
+    fn paint(&self, painter: &egui::Painter, hovered: bool) {
+        let accent = theme::ACCENT.color();
+        painter.add(egui::Shape::convex_polygon(
+            self.corners.to_vec(),
+            accent.gamma_multiply(if hovered { 0.28 } else { 0.12 }),
+            egui::Stroke::new(if hovered { 2. } else { 1. }, accent),
+        ));
+        let label = egui::Rect::from_center_size(self.anchor, egui::vec2(34., 23.));
+        painter.rect(
+            label,
+            4.,
+            theme::CHROME.color(),
+            egui::Stroke::new(1., accent),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            self.anchor,
+            egui::Align2::CENTER_CENTER,
+            self.label,
+            crate::ui::typography::semibold(13.),
+            theme::TEXT.color(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{construction::sketch, documents::DocumentSession, ui_qualification};
+
+    #[test]
+    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
+    fn planar_hover_distinguishes_curved_walls_and_reuses_the_visible_face_on_click() {
+        use bevy::math::DVec3;
+
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("component.xml");
+        std::fs::write(
+            &source,
+            r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Face hover">
+  <solid id="plate" geometry="box" size="0.08 0.06 0.06" position="0 -0.07 0"/>
+  <solid id="roller" geometry="cylinder" radius="0.034" length="0.06" position="0 0.07 0"/>
+  <primary body="plate"/>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
+        let context = ui_qualification::context();
+        let revision = editor.document().unwrap().digest();
+        ui_qualification::click(&context, &mut editor, "Sketch");
+        ui_qualification::click(&context, &mut editor, "Planar face");
+        editor.view.axis(0, 1.);
+        editor.view.distance = 0.55;
+        editor.view.pivot = [0.; 3];
+        ui_qualification::frame(&context, &mut editor, Vec::new());
+        let project = |editor: &Editor, point| {
+            crate::workbench::spatial::project(editor, DVec3::from_array(point)).unwrap()
+        };
+        let wall = project(&editor, [0.034, 0.07, 0.]);
+        let plate = project(&editor, [0.04, -0.07, 0.]);
+        let hover = |editor: &mut Editor, point, expected| {
+            ui_qualification::frame(&context, editor, vec![egui::Event::PointerMoved(point)]);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                sketch::advance(&context, editor);
+                let labels = ui_qualification::frame(&context, editor, Vec::new());
+                if labels.contains_key(expected) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{expected}: {labels:?}"
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+        hover(
+            &mut editor,
+            plate,
+            "Flat face available. Click to place the Sketch.",
+        );
+        assert_eq!(sketch::hovered_face_segments(&editor).count(), 4);
+        ui_qualification::frame(&context, &mut editor, vec![egui::Event::PointerMoved(wall)]);
+        assert_eq!(sketch::hovered_face_segments(&editor).count(), 0);
+        hover(
+            &mut editor,
+            wall,
+            "Choose the interior of a visible flat face.",
+        );
+        assert_eq!(sketch::hovered_face_segments(&editor).count(), 0);
+        hover(
+            &mut editor,
+            plate,
+            "Flat face available. Click to place the Sketch.",
+        );
+        for pressed in [true, false] {
+            ui_qualification::frame(
+                &context,
+                &mut editor,
+                vec![egui::Event::PointerButton {
+                    pos: plate,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert!(
+            editor
+                .construction
+                .sketch
+                .as_ref()
+                .unwrap()
+                .plane_choice
+                .ready()
+        );
+        assert!(matches!(
+            editor.construction.sketch.as_ref().unwrap().plane,
+            CadSketchPlane::Custom(_)
+        ));
+        assert_eq!(editor.document().unwrap().digest(), revision);
+    }
+
+    #[test]
+    fn viewport_plane_can_be_picked_and_cancellation_restores_the_model_view() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("component.xml");
+        std::fs::write(
+            &source,
+            r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Plane picker"/>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
+        let context = ui_qualification::context();
+        ui_qualification::frame(&context, &mut editor, Vec::new());
+        let view = editor.view.clone();
+        let revision = editor.document().unwrap().digest();
+
+        ui_qualification::click(&context, &mut editor, "Sketch");
+        let labels = ui_qualification::frame(&context, &mut editor, Vec::new());
+        assert!(labels.contains_key("Choose Sketch Plane"));
+        assert!(!labels.contains_key("Finish Sketch"));
+        assert!(!editor.has_unapplied_editor_draft());
+        let patches = origin_patches(&editor);
+        assert_eq!(patches.len(), 3);
+        let picked = patches
+            .iter()
+            .find(|patch| patch.plane == CadPlane::Yz)
+            .unwrap();
+        let point = picked.anchor;
+        assert_eq!(
+            patches.iter().filter(|patch| patch.contains(point)).count(),
+            1
+        );
+        for pressed in [true, false] {
+            ui_qualification::frame(
+                &context,
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let labels = ui_qualification::frame(&context, &mut editor, Vec::new());
+        assert!(labels.contains_key("Finish Sketch"));
+        assert_eq!(
+            editor.construction.sketch.as_ref().unwrap().plane,
+            CadSketchPlane::Principal(CadPlane::Yz)
+        );
+        ui_qualification::click(&context, &mut editor, "Cancel Sketch");
+        assert!(!sketch::active(&editor));
+        assert_eq!(editor.document().unwrap().digest(), revision);
+        assert!(
+            editor.view == view,
+            "Cancel should restore the starting view"
+        );
+    }
+}

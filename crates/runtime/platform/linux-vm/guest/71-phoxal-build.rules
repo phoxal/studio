@@ -1,0 +1,2 @@
+SUBSYSTEM=="block", ENV{ID_SERIAL}=="phoxal-build", TAG+="systemd", ENV{SYSTEMD_WANTS}+="phoxal-build.socket"
+SUBSYSTEM=="block", ENV{ID_SERIAL}=="phoxal-acquire", TAG+="systemd", ENV{SYSTEMD_WANTS}+="phoxal-build.socket"

@@ -1,0 +1,442 @@
+// Query exact, transient selection witnesses from one posed B-rep.
+#pragma once
+
+#include "cad_references.hxx"
+
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepLProp_SLProps.hxx>
+#include <BRep_Tool.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <TopAbs_State.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Lin.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
+#include <ostream>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace phoxal::cad {
+struct PickRay {
+    gp_Lin line;
+    double distance;
+    double tolerance;
+};
+
+inline void pick_point(std::ostream& output, const gp_Pnt& point) {
+    output << '[' << point.X() / 1000. << ',' << point.Y() / 1000. << ',' << point.Z() / 1000. << ']';
+}
+
+inline void pick_direction(std::ostream& output, const gp_Dir& direction) {
+    output << '[' << direction.X() << ',' << direction.Y() << ',' << direction.Z() << ']';
+}
+
+inline std::optional<gp_Dir> face_normal(const TopoDS_Face& face, const BRepAdaptor_Surface& surface,
+                                         double u, double v, double tolerance) {
+    BRepLProp_SLProps properties(surface, u, v, 1, tolerance);
+    if (!properties.IsNormalDefined()) {
+        return std::nullopt;
+    }
+    auto normal = properties.Normal();
+    if (face.Orientation() == TopAbs_REVERSED) {
+        normal.Reverse();
+    }
+    return normal;
+}
+
+inline const char* surface_name(GeomAbs_SurfaceType surface) {
+    switch (surface) {
+    case GeomAbs_Plane: return "plane";
+    case GeomAbs_Cylinder: return "cylinder";
+    case GeomAbs_Cone: return "cone";
+    case GeomAbs_Sphere: return "sphere";
+    case GeomAbs_Torus: return "torus";
+    default: return "other";
+    }
+}
+
+inline void pick_face_boundary(std::ostream& output, const TopoDS_Face& face);
+
+inline void pick_face(std::ostream& output, const IntCurvesFace_ShapeIntersector& hits, int first,
+                       double tolerance, bool with_boundary) {
+    const auto& face = hits.Face(first);
+    const BRepAdaptor_Surface surface(face);
+    const auto normal = face_normal(face, surface, hits.UParameter(first), hits.VParameter(first), tolerance);
+    output << "{\"kind\":\"face\",\"surface\":\"" << surface_name(surface.GetType())
+           << "\",\"distance_m\":" << hits.WParameter(first) / 1000. << ",\"point_m\":";
+    pick_point(output, hits.Pnt(first));
+    output << ",\"normal\":";
+    if (normal) {
+        pick_direction(output, *normal);
+    } else {
+        output << "null";
+    }
+    if (with_boundary) {
+        output << ",\"boundary_m\":";
+        pick_face_boundary(output, face);
+    }
+    output << '}';
+}
+
+inline bool planar_interior(const IntCurvesFace_ShapeIntersector& hits, int first) {
+    return hits.State(first) == TopAbs_IN &&
+        BRepAdaptor_Surface(hits.Face(first)).GetType() == GeomAbs_Plane;
+}
+
+inline bool unique_nearest_face(const IntCurvesFace_ShapeIntersector& hits, int first,
+                                double tolerance) {
+    const auto& face = hits.Face(first);
+    const auto distance = hits.WParameter(first);
+    for (int i = 1; i <= hits.NbPnt(); ++i) {
+        if (std::abs(hits.WParameter(i) - distance) <= tolerance && !hits.Face(i).IsEqual(face)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool unique_planar_interior(const IntCurvesFace_ShapeIntersector& hits, int first,
+                                   double tolerance) {
+    return planar_interior(hits, first) && unique_nearest_face(hits, first, tolerance);
+}
+
+struct EdgeHit {
+    TopoDS_Edge edge;
+    gp_Pnt witness;
+    double distance;
+};
+
+inline std::optional<EdgeHit> nearest_edge(const IntCurvesFace_ShapeIntersector& hits, int first,
+                                          const PickRay& ray, double tolerance) {
+    const double distance = hits.WParameter(first);
+    const auto vertex = BRepBuilderAPI_MakeVertex(hits.Pnt(first)).Vertex();
+    TopTools_IndexedMapOfShape examined;
+    double nearest = std::numeric_limits<double>::infinity();
+    double next = nearest;
+    std::optional<EdgeHit> selected;
+    for (int i = 1; i <= hits.NbPnt(); ++i) {
+        if (std::abs(hits.WParameter(i) - distance) > tolerance) {
+            continue;
+        }
+        const auto& face = hits.Face(i);
+        for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+            const auto edge = TopoDS::Edge(edges.Current());
+            if (BRep_Tool::Degenerated(edge) || BRep_Tool::IsClosed(edge, face) || examined.Contains(edge)) {
+                continue;
+            }
+            examined.Add(edge);
+            const BRepExtrema_DistShapeShape proximity(vertex, edge);
+            if (!proximity.IsDone() || proximity.NbSolution() < 1 || proximity.Value() > ray.tolerance) {
+                continue;
+            }
+            const auto offset = proximity.Value();
+            if (offset < nearest) {
+                next = nearest;
+                nearest = offset;
+                selected = EdgeHit{edge, proximity.PointOnShape2(1), distance};
+            } else {
+                next = std::min(next, offset);
+            }
+        }
+    }
+    if (!selected || next - nearest <= tolerance) {
+        return std::nullopt;
+    }
+    return selected;
+}
+
+inline void pick_edge(std::ostream& output, const IntCurvesFace_ShapeIntersector& hits, int first,
+                       const PickRay& ray, double tolerance) {
+    const auto hit = nearest_edge(hits, first, ray, tolerance);
+    if (!hit) {
+        output << "null";
+        return;
+    }
+    const auto type = BRepAdaptor_Curve(hit->edge).GetType();
+    const auto curve_name = type == GeomAbs_Line ? "line" : type == GeomAbs_Circle ? "circle" : "other";
+    output << "{\"kind\":\"edge\",\"curve\":\"" << curve_name
+           << "\",\"distance_m\":" << hit->distance / 1000. << ",\"point_m\":";
+    pick_point(output, hit->witness);
+    output << '}';
+}
+
+struct BoreOpening {
+    gp_Pnt center;
+    gp_Dir outward;
+    double radius;
+    double span;
+    double distance;
+    double from_center;
+};
+
+inline bool is_bore_wall(const TopoDS_Face& face, const gp_Circ& rim, const gp_Dir& outward,
+                          double tolerance) {
+    const BRepAdaptor_Surface surface(face);
+    if (surface.GetType() != GeomAbs_Cylinder) {
+        return false;
+    }
+    const auto cylinder = surface.Cylinder();
+    if (std::abs(cylinder.Radius() - rim.Radius()) > tolerance ||
+        gp_Vec(cylinder.Axis().Direction()).CrossMagnitude(gp_Vec(outward)) > 1e-8 ||
+        gp_Lin(cylinder.Axis()).Distance(rim.Location()) > tolerance) {
+        return false;
+    }
+    const double u = (surface.FirstUParameter() + surface.LastUParameter()) / 2.;
+    const double v = (surface.FirstVParameter() + surface.LastVParameter()) / 2.;
+    const auto middle = cylinder.Axis().Location().Translated(gp_Vec(cylinder.Axis().Direction()) * v);
+    // A blind-hole floor faces toward the wall instead of away from it.
+    if (gp_Vec(rim.Location(), middle).Dot(gp_Vec(outward)) >= -tolerance) {
+        return false;
+    }
+    const auto normal = face_normal(face, surface, u, v, tolerance);
+    return normal && gp_Vec(*normal).Dot(gp_Vec(middle, surface.Value(u, v))) < 0.;
+}
+
+inline void pick_bore(std::ostream& output, const TopoDS_Shape& shape, const PickRay& ray,
+                       double visible_distance, double tolerance) {
+    TopTools_IndexedDataMapOfShapeListOfShape adjacent;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, adjacent);
+    std::vector<BoreOpening> candidates;
+    for (int i = 1; i <= adjacent.Extent(); ++i) {
+        const auto edge = TopoDS::Edge(adjacent.FindKey(i));
+        if (BRep_Tool::Degenerated(edge)) {
+            continue;
+        }
+        const BRepAdaptor_Curve curve(edge);
+        if (curve.GetType() != GeomAbs_Circle) {
+            continue;
+        }
+        const auto rim = curve.Circle();
+        const auto center = rim.Location();
+        const auto axis = rim.Axis().Direction();
+        for (const auto& entry : adjacent(i)) {
+            const auto planar = TopoDS::Face(entry);
+            const BRepAdaptor_Surface surface(planar);
+            if (surface.GetType() != GeomAbs_Plane) {
+                continue;
+            }
+            auto outward = surface.Plane().Axis().Direction();
+            if (planar.Orientation() == TopAbs_REVERSED) {
+                outward.Reverse();
+            }
+            const auto approach = ray.line.Direction().Dot(outward);
+            if (approach >= -1e-10 || gp_Vec(axis).CrossMagnitude(gp_Vec(outward)) > 1e-8) {
+                continue;
+            }
+            const auto distance = gp_Vec(ray.line.Location(), center).Dot(gp_Vec(outward)) / approach;
+            if (distance < 0. || distance > visible_distance + tolerance || distance > ray.distance) {
+                continue;
+            }
+            const auto witness = ray.line.Location().Translated(gp_Vec(ray.line.Direction()) * distance);
+            const auto radial = witness.Distance(center);
+            if (radial > rim.Radius() + ray.tolerance) {
+                continue;
+            }
+            bool inward = false;
+            for (const auto& other : adjacent(i)) {
+                if (is_bore_wall(TopoDS::Face(other), rim, outward, tolerance)) {
+                    inward = true;
+                    break;
+                }
+            }
+            if (!inward) {
+                continue;
+            }
+            const double span = curve.LastParameter() - curve.FirstParameter();
+            auto existing = std::find_if(candidates.begin(), candidates.end(), [&](const auto& candidate) {
+                return candidate.center.Distance(center) <= tolerance &&
+                       std::abs(candidate.radius - rim.Radius()) <= tolerance && candidate.outward.Dot(outward) > 1. - 1e-10;
+            });
+            if (existing == candidates.end()) {
+                candidates.push_back({center, outward, rim.Radius(), span, distance, radial});
+            } else {
+                existing->span += span;
+            }
+            break;
+        }
+    }
+    const BoreOpening* selected = nullptr;
+    bool ambiguous = false;
+    for (const auto& candidate : candidates) {
+        if (std::abs(candidate.span - 2. * std::acos(-1.)) > 1e-6) {
+            continue;
+        }
+        if (!selected || candidate.distance < selected->distance - tolerance ||
+            (std::abs(candidate.distance - selected->distance) <= tolerance &&
+             candidate.from_center < selected->from_center - tolerance)) {
+            selected = &candidate;
+            ambiguous = false;
+        } else if (std::abs(candidate.distance - selected->distance) <= tolerance &&
+                   std::abs(candidate.from_center - selected->from_center) <= tolerance) {
+            ambiguous = true;
+        }
+    }
+    if (!selected || ambiguous) {
+        output << "null";
+        return;
+    }
+    output << "{\"kind\":\"bore\",\"radius_m\":" << selected->radius / 1000.
+           << ",\"distance_m\":" << selected->distance / 1000. << ",\"center_m\":";
+    pick_point(output, selected->center);
+    output << ",\"normal\":";
+    pick_direction(output, selected->outward);
+    output << '}';
+}
+
+inline int first_visible_hit(IntCurvesFace_ShapeIntersector& hits, const TopoDS_Shape& shape,
+                             const PickRay& ray, double tolerance) {
+    hits.Load(shape, tolerance);
+    hits.Perform(ray.line, 0., ray.distance);
+    if (!hits.IsDone()) {
+        throw std::runtime_error("Could not intersect the exact CAD shape");
+    }
+    int first = 0;
+    double distance = ray.distance;
+    for (int i = 1; i <= hits.NbPnt(); ++i) {
+        const auto at = hits.WParameter(i);
+        if (at >= 0. && at <= distance) {
+            first = i;
+            distance = at;
+        }
+    }
+    return first;
+}
+
+inline void pick(std::ostream& output, const TopoDS_Shape& shape, const PickRay& ray,
+                 const std::string& mode, double tolerance) {
+    IntCurvesFace_ShapeIntersector hits;
+    const int first = first_visible_hit(hits, shape, ray, tolerance);
+    output << "{\"version\":1,\"hit\":";
+    if (mode == "bore") {
+        const double distance = first == 0 ? ray.distance : hits.WParameter(first);
+        pick_bore(output, shape, ray, distance, tolerance);
+    } else if (first == 0 || (mode == "plane" && !unique_planar_interior(hits, first, tolerance))) {
+        output << "null";
+    } else if (mode == "edge") {
+        pick_edge(output, hits, first, ray, tolerance);
+    } else {
+        pick_face(output, hits, first, tolerance, mode == "plane");
+    }
+    output << "}\n";
+}
+
+inline void pick_stock_edge(std::ostream& output, const TopoDS_Shape& shape,
+                            const StockReferences& references, const PickRay& ray, double tolerance) {
+    IntCurvesFace_ShapeIntersector hits;
+    const int first = first_visible_hit(hits, shape, ray, tolerance);
+    const auto hit = first == 0 ? std::nullopt : nearest_edge(hits, first, ray, tolerance);
+    // Classify the visible winner only. A generated edge can occlude a stock edge.
+    const auto reference = hit ? references.identify(hit->edge, hit->witness) : std::nullopt;
+    if (!reference) {
+        output << "{\"version\":2,\"hit\":null}\n";
+        return;
+    }
+    const auto& [a, b] = reference->planes;
+    const BRepAdaptor_Curve curve(hit->edge);
+    auto start = curve.Value(curve.FirstParameter());
+    auto end = curve.Value(curve.LastParameter());
+    const int coordinate = free_axis(reference->planes) + 1;
+    if (start.Coord(coordinate) > end.Coord(coordinate)) {
+        std::swap(start, end);
+    }
+    output << "{\"version\":2,\"hit\":{\"planes\":[\"" << side_name(a) << "\",\"" << side_name(b)
+           << "\"],\"at_m\":" << reference->at_m << ",\"point_m\":";
+    pick_point(output, hit->witness);
+    output << ",\"endpoints_m\":[";
+    pick_point(output, start);
+    output << ',';
+    pick_point(output, end);
+    output << "],\"distance_m\":" << hit->distance / 1000. << "}}\n";
+}
+
+inline void pick_face_boundary(std::ostream& output, const TopoDS_Face& face) {
+    TopTools_IndexedMapOfShape edges;
+    TopExp::MapShapes(face, TopAbs_EDGE, edges);
+    std::ostringstream boundary;
+    boundary.imbue(std::locale::classic());
+    boundary << std::setprecision(17);
+    bool first_edge = true;
+    if (edges.Extent() <= 64) {
+        try {
+            for (int i = 1; i <= edges.Extent(); ++i) {
+                const auto edge = TopoDS::Edge(edges(i));
+                if (BRep_Tool::Degenerated(edge)) {
+                    continue;
+                }
+                const BRepAdaptor_Curve curve(edge);
+                const double start = curve.FirstParameter();
+                const double end = curve.LastParameter();
+                if (!std::isfinite(start) || !std::isfinite(end) || end <= start) {
+                    output << "[]";
+                    return;
+                }
+                if (!first_edge) {
+                    boundary << ',';
+                }
+                first_edge = false;
+                boundary << '[';
+                const int segments = curve.GetType() == GeomAbs_Line ? 1 : 24;
+                for (int segment = 0; segment <= segments; ++segment) {
+                    if (segment != 0) {
+                        boundary << ',';
+                    }
+                    const double parameter = segment == segments ? end : start + (end - start) * segment / segments;
+                    pick_point(boundary, curve.Value(parameter));
+                }
+                boundary << ']';
+            }
+        } catch (const Standard_Failure&) {
+            output << "[]";
+            return;
+        }
+    }
+    output << '[' << boundary.str() << ']';
+}
+
+inline void pick_stock_face(std::ostream& output, const TopoDS_Shape& shape,
+                            const StockReferences& references, const std::string& base,
+                            const PickRay& ray, double tolerance) {
+    IntCurvesFace_ShapeIntersector hits;
+    const int first = first_visible_hit(hits, shape, ray, tolerance);
+    const auto reject = [&](const char* reason) {
+        output << "{\"version\":1,\"hit\":null,\"reason\":\"" << reason << "\"}\n";
+    };
+    if (first == 0) {
+        return reject("no_hit");
+    }
+    if (!unique_nearest_face(hits, first, tolerance)) {
+        return reject("ambiguous_nearest_face");
+    }
+    if (!planar_interior(hits, first)) {
+        return reject("not_planar_interior");
+    }
+    // The visible winner must carry base-face history. Never search behind it.
+    const auto reference = references.identify(hits.Face(first));
+    if (reference.ambiguous) {
+        return reject("ambiguous_stock_face");
+    }
+    if (!reference.side) {
+        return reject("untracked_face");
+    }
+    output << "{\"version\":1,\"hit\":{\"base_feature\":\"" << base
+           << "\",\"side\":\"" << side_name(*reference.side) << "\",\"point_m\":";
+    pick_point(output, hits.Pnt(first));
+    output << ",\"boundary_m\":";
+    pick_face_boundary(output, hits.Face(first));
+    output << ",\"distance_m\":" << hits.WParameter(first) / 1000. << "},\"reason\":null}\n";
+}
+} // namespace phoxal::cad

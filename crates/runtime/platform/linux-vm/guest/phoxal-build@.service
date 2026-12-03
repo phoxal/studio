@@ -1,0 +1,13 @@
+[Unit]
+Description=Build a captured Phoxal application in Linux
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-build
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-acquire
+
+[Service]
+ExecStart=/usr/local/libexec/phoxal-build
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal
+RuntimeDirectory=phoxal-build
+PrivateMounts=yes
+PrivateTmp=yes

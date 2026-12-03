@@ -1,0 +1,6 @@
+<component schema="1" version="0.1.0" uid="uid://plu4eplfskaye4fd4uqqwgknlu" name="Electronics">
+  <include id="battery" ownership="owned" path="components/battery/component.xml"/>
+  <include id="computing" ownership="owned" path="components/computing/component.xml" position="0 0 0.03"/>
+  <primary child="battery"/>
+  <attachment id="board_to_battery" a="battery.solid:case" b="computing.solid:board" frame_a="0 0 0.02" frame_b="0 0 -0.01" collide="false"/>
+</component>

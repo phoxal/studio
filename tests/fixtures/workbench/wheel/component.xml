@@ -1,0 +1,5 @@
+<component schema="1" version="0.1.0" uid="uid://rcnaqmrkielpkynrjpirj4yyhe" name="Wheel">
+  <physical_material id="surface" name="Physical material" density="700" friction="0.7" restitution="0"/>
+  <solid id="body" geometry="cylinder" radius="0.05" length="0.03" collider="exact" physical_material="surface"/>
+  <primary body="body"/>
+</component>

@@ -1,0 +1,5 @@
+<scene schema="1" version="0.1.0" uid="uid://cqvpup2xwiemv7h2pec4nbbxn4" name="Free Scene">
+  <environment gravity="0 0 -9.80665" step_ns="2000000" seed="1" ground="true"/>
+  <include id="rover" ownership="external" path="../rover/system.xml" position="0 0 0.15" placement="free"/>
+  <include id="cube" ownership="external" path="../primitive/component.xml" position="1 0 0.5" placement="free"/>
+</scene>

@@ -1,0 +1,693 @@
+//! Select a physical parent and save it in the same transaction as the placed group.
+mod step;
+
+use super::{Named, attachment_endpoint_name, body_endpoint};
+use crate::{
+    app::Editor,
+    assembly::{Address, Graph},
+    assets::Prepared,
+    mechanics,
+    preparation::Job,
+    source::{Attachment, AttachmentMethod, Collider, Edit, Endpoint, Geometry, Pose},
+};
+use bevy::math::DVec3;
+use phoxal::model::identity::{InstanceId, SourceDigest};
+use phoxal_geometry::contact;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+pub(crate) struct Bodies {
+    scope: Vec<InstanceId>,
+    moving: BTreeSet<Address>,
+    connected: BTreeSet<Address>,
+}
+
+impl Bodies {
+    pub(crate) fn new(editor: &Editor, moving: &BTreeSet<Address>) -> Option<Self> {
+        let document = editor.document()?;
+        if !document.kind().is_assembly() || document.definition().children().is_empty() {
+            return None;
+        }
+        let graph = editor.graph.as_ref()?;
+        let scope = &editor.occurrence;
+        let primary = graph.primary(scope).ok()?.body;
+        let mut groups = graph.assembly_groups(scope);
+        let connected = groups.swap_remove(groups.iter().position(|g| g.contains(&primary))?);
+        // A single attachment must connect the entire selected group to the primary body.
+        groups.iter().any(|group| group == moving).then(|| Self {
+            scope: scope.clone(),
+            moving: moving.clone(),
+            connected,
+        })
+    }
+
+    pub(crate) fn contact(
+        &self,
+        graph: &Graph,
+        assets: &Prepared,
+    ) -> Result<(&Address, &Address, AttachmentMethod), &'static str> {
+        let mut contact = None;
+        for (parent, fixed) in &graph.bodies {
+            if !parent.scope.starts_with(&self.scope) || self.moving.contains(parent) {
+                continue;
+            }
+            for moving in &self.moving {
+                if let Some(method) = attachment_method(fixed, &graph.bodies[moving], assets) {
+                    if contact.is_some() {
+                        return Err(
+                            "More than one body pair is in contact. Choose the attachment bodies.",
+                        );
+                    }
+                    contact = Some((parent, moving, method));
+                }
+            }
+        }
+        let (parent, moving, method) = contact.ok_or(
+            "No clear face contact or shaft fit was found. Choose a parent to keep this placement.",
+        )?;
+        let parent = self
+            .connected
+            .get(parent)
+            .ok_or("The contact has no path to the primary body. Choose a connected parent.")?;
+        Ok((parent, moving, method))
+    }
+
+    pub(crate) fn seating_offset(&self, graph: &Graph, limit: f64) -> Option<DVec3> {
+        let mut correction = None;
+        for (parent, fixed) in &graph.bodies {
+            if !parent.scope.starts_with(&self.scope) || self.moving.contains(parent) {
+                continue;
+            }
+            for moving in &self.moving {
+                for offset in phoxal_geometry::contact::planar_seating_offsets(
+                    fixed,
+                    &graph.bodies[moving],
+                    limit,
+                ) {
+                    if !self.connected.contains(parent) || correction.replace(offset).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        correction.filter(|offset| offset.length_squared() > 1e-18)
+    }
+}
+
+fn attachment_method(
+    a: &crate::assembly::Body,
+    b: &crate::assembly::Body,
+    assets: &Prepared,
+) -> Option<AttachmentMethod> {
+    for (shaft, bore) in [(a, b), (b, a)] {
+        if matches!(shaft.solid.geometry, Geometry::Cylinder { .. })
+            && bore.solid.collider == Collider::Compound
+            && let Some(asset) = crate::assets::key(&bore.source, &bore.solid.geometry)
+                .and_then(|key| assets.get(&key))
+            && contact::shaft_fits_bore(shaft, bore, asset)
+        {
+            return Some(AttachmentMethod::ShaftBore);
+        }
+    }
+    contact::planar_contact(a, b).then_some(AttachmentMethod::Contact)
+}
+
+pub(super) struct Draft {
+    source: PathBuf,
+    revision: SourceDigest,
+    scope: Vec<InstanceId>,
+    edits: Vec<Edit>,
+    pub(super) graph: Graph,
+    pub(super) reason: &'static str,
+    pub(super) parents: Vec<(String, Endpoint)>,
+    pub(super) children: Vec<(String, Endpoint)>,
+    inspection: Option<Job<step::Fit>>,
+    connected: BTreeSet<Address>,
+    fallback: Option<(Endpoint, Endpoint, AttachmentMethod)>,
+}
+
+impl Draft {
+    pub(super) fn checking_fasteners(&self) -> bool {
+        self.inspection.is_some()
+    }
+
+    pub(super) fn commit(
+        &self,
+        editor: &mut Editor,
+        a: Endpoint,
+        b: Endpoint,
+        method: AttachmentMethod,
+    ) -> Result<(), String> {
+        if editor.active.as_ref() != Some(&self.source)
+            || editor.occurrence != self.scope
+            || editor.authoring_digest()? != self.revision
+        {
+            return Err("Source or geometry changed. Cancel and start the placement again.".into());
+        }
+        let parent = self.graph.endpoint(&self.scope, &a)?;
+        let moving = self.graph.endpoint(&self.scope, &b)?;
+        let mut attachment = Attachment {
+            id: crate::construction::id("attachment"),
+            a,
+            b,
+            frame_a: mechanics::relative(self.graph.world(&parent)?, self.graph.world(&moving)?),
+            frame_b: Pose::default(),
+            collide: false,
+            method,
+            geometry_a: None,
+            geometry_b: None,
+        };
+        crate::assets::acknowledge_attachment(
+            &self.graph,
+            &editor.assets.ready,
+            &self.scope,
+            &mut attachment,
+        )?;
+        let mut edits = self.edits.clone();
+        edits.push(Edit::AddAttachment(attachment));
+        editor.apply(&edits)
+    }
+}
+
+pub(crate) fn place(
+    editor: &mut Editor,
+    bodies: &Bodies,
+    graph: Graph,
+    edits: Vec<Edit>,
+) -> Result<(), String> {
+    let choices = |addresses: &BTreeSet<Address>| {
+        addresses
+            .iter()
+            .filter_map(|address| {
+                let endpoint = body_endpoint(&editor.occurrence, address)?;
+                Some((attachment_endpoint_name(editor, &endpoint), endpoint))
+            })
+            .collect::<Vec<_>>()
+    };
+    let contact = bodies
+        .contact(&graph, &editor.assets.ready)
+        .map(|(parent, moving, method)| {
+            (
+                body_endpoint(&editor.occurrence, parent).unwrap(),
+                body_endpoint(&editor.occurrence, moving).unwrap(),
+                method,
+            )
+        });
+    let mut draft = Draft {
+        source: editor.active.clone().ok_or("The authoring source closed")?,
+        revision: editor.authoring_digest()?,
+        scope: editor.occurrence.clone(),
+        edits,
+        graph,
+        reason: contact.as_ref().err().copied().unwrap_or_default(),
+        parents: choices(&bodies.connected),
+        children: choices(&bodies.moving),
+        connected: bodies.connected.clone(),
+        inspection: None,
+        fallback: contact.ok(),
+    };
+    match step::start(bodies, &draft.graph, &editor.assets.ready) {
+        Ok(None) => {
+            if let Some((parent, moving, method)) = draft.fallback.take() {
+                return draft.commit(editor, parent, moving, method);
+            }
+        }
+        Ok(Some(job)) => draft.inspection = Some(job),
+        Err(error) => draft.reason = error.message(),
+    }
+    editor.assembly.named = Some(Named {
+        a: usize::MAX,
+        b: if draft.children.len() == 1 {
+            0
+        } else {
+            usize::MAX
+        },
+        placement: Some(draft),
+        mounts: None,
+        error: None,
+    });
+    editor.revision = editor.revision.wrapping_add(1);
+    Ok(())
+}
+
+pub(super) fn poll(editor: &mut Editor) {
+    let Some(result) = editor
+        .assembly
+        .named
+        .as_mut()
+        .and_then(|form| form.placement.as_mut())
+        .and_then(|draft| draft.inspection.as_mut())
+        .and_then(Job::poll)
+    else {
+        return;
+    };
+    let mut form = editor.assembly.named.take().unwrap();
+    let draft = form.placement.as_mut().unwrap();
+    draft.inspection = None;
+    let result = result.unwrap_or(Err(step::FitError::Unavailable));
+    let attachment = match result {
+        Ok(Some((parent, child))) if draft.connected.contains(&parent) => {
+            let endpoints =
+                body_endpoint(&draft.scope, &parent).zip(body_endpoint(&draft.scope, &child));
+            if draft.fallback.as_ref().is_some_and(|(a, b, _)| {
+                endpoints
+                    .as_ref()
+                    .is_some_and(|(parent, child)| a != parent || b != child)
+            }) {
+                draft.reason = "The fasteners and surface contact identify different bodies. Choose the attachment bodies.";
+                None
+            } else {
+                endpoints.map(|(parent, child)| (parent, child, AttachmentMethod::Fastener))
+            }
+        }
+        Ok(Some(_)) => {
+            draft.reason =
+                "The fastened body has no path to the primary body. Choose a connected parent.";
+            None
+        }
+        Ok(None) => draft.fallback.take(),
+        Err(error) => {
+            draft.reason = error.message();
+            None
+        }
+    };
+    if let Some((parent, child, method)) = attachment {
+        match draft.commit(editor, parent, child, method) {
+            Ok(()) => {
+                editor.revision = editor.revision.wrapping_add(1);
+                return;
+            }
+            Err(error) => form.error = Some(error),
+        }
+    }
+    if draft.reason.is_empty() {
+        draft.reason = "Review this placement and choose the attachment bodies.";
+    }
+    editor.assembly.named = Some(form);
+    editor.revision = editor.revision.wrapping_add(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly_ui::cancel;
+    use crate::documents::DocumentSession;
+    use bevy::math::DQuat;
+    use phoxal::model::identity::{DefinitionUid, ObjectId};
+
+    fn address(name: &str) -> Address {
+        Address {
+            scope: vec![name.parse().unwrap()],
+            object: name.parse().unwrap(),
+        }
+    }
+
+    fn component(package: &std::path::Path, name: &str, uid: u8, geometry: &str) {
+        let uid = DefinitionUid::from_bytes([uid; 16]).unwrap();
+        std::fs::write(
+            package.join(format!("{name}.xml")),
+            format!(r#"<component schema="1" uid="{uid}" name="{name}"><solid id="{name}" {geometry}/><primary body="{name}"/></component>"#),
+        ).unwrap();
+    }
+
+    fn editor(clamp: bool) -> (tempfile::TempDir, Editor) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("system.xml");
+        std::fs::write(dir.path().join("motor.xml"), r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Motor"><solid id="housing" geometry="cylinder" radius="0.04" length="0.1"/><primary body="housing"/></component>"#).unwrap();
+        let box_geometry = r#"geometry="box" size="0.2 0.2 0.02""#;
+        component(dir.path(), "chassis", 228, box_geometry);
+        let secondary = if clamp {
+            component(dir.path(), "clamp", 229, box_geometry);
+            r#"<include id="clamp" ownership="owned" path="clamp.xml" position="0 0 0.12"/>
+<attachment id="clamp-base" a="chassis.solid:chassis" b="clamp.solid:clamp" frame_a="0 0 0.12"/>"#
+        } else {
+            ""
+        };
+        std::fs::write(
+            &path,
+            format!(
+                r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Assembly">
+<include id="chassis" ownership="owned" path="chassis.xml"/>
+<primary child="chassis"/>
+<include id="motor" ownership="owned" path="motor.xml" position="0 0 0.20"/>
+{secondary}
+</system>"#
+            ),
+        )
+        .unwrap();
+        let editor = Editor::testing(DocumentSession::open(path).unwrap());
+        (dir, editor)
+    }
+
+    fn motor() -> Address {
+        Address {
+            scope: vec![InstanceId::new("motor").unwrap()],
+            object: ObjectId::new("housing").unwrap(),
+        }
+    }
+
+    fn placement(editor: &mut Editor, position: [f64; 3], rotation: DQuat) {
+        let edits = vec![Edit::SetPose {
+            id: ObjectId::new("motor").unwrap(),
+            pose: Pose {
+                position,
+                rotation: rotation.to_array(),
+            },
+        }];
+        let preview = crate::mechanism_edit::preview_graph(editor, &edits).unwrap();
+        let groups = Bodies::new(editor, &BTreeSet::from([motor()])).unwrap();
+        place(editor, &groups, preview, edits).unwrap();
+    }
+
+    #[test]
+    fn cylinder_end_on_chassis_saves_exact_nested_body_and_pose_in_one_undo() {
+        let (dir, mut editor) = editor(false);
+        let before = editor.document().unwrap().digest();
+        let motor_source = std::fs::read(dir.path().join("motor.xml")).unwrap();
+        placement(&mut editor, [0., 0., 0.06], DQuat::from_rotation_z(0.27));
+        let doc = editor.document().unwrap();
+        let attachment = &doc.definition().integration().unwrap().attachments[0];
+        assert_eq!(
+            attachment.a,
+            body_endpoint(&[], &address("chassis")).unwrap()
+        );
+        assert_eq!(attachment.b, body_endpoint(&[], &motor()).unwrap());
+        assert_eq!(attachment.method, AttachmentMethod::Contact);
+        assert!(doc.source().contains("method=\"contact\""));
+        assert!(editor.assembly.named.is_none());
+        let graph = editor.graph.as_ref().unwrap();
+        assert_eq!(graph.bodies[&motor()].pose.position, [0., 0., 0.06]);
+        assert!(graph.disconnected.is_empty(), "{:?}", graph.issues);
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(editor.document().unwrap().digest(), before);
+        assert!(!editor.session.as_mut().unwrap().undo().unwrap());
+        assert_eq!(
+            std::fs::read(dir.path().join("motor.xml")).unwrap(),
+            motor_source
+        );
+    }
+
+    #[test]
+    fn no_clear_contact_keeps_draft_inert_until_parent_choice() {
+        for (position, rotation) in [
+            ([0., 0., 0.065], DQuat::IDENTITY),  // visible gap
+            ([0.14, 0., 0.06], DQuat::IDENTITY), // tangent disk and plate edge
+            ([0., 0., 0.055], DQuat::IDENTITY),  // interference
+            (
+                [0., 0., 0.05],
+                DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+            ), // curved contact
+        ] {
+            let (_dir, mut editor) = editor(false);
+            let before = editor.document().unwrap().digest();
+            placement(&mut editor, position, rotation);
+            let form = editor.assembly.named.as_ref().unwrap();
+            assert_eq!(form.a, usize::MAX);
+            let draft = form.placement.as_ref().unwrap();
+            assert!(draft.reason.contains("No clear face contact"));
+            assert_eq!(draft.graph.bodies[&motor()].pose.position, position);
+            assert_eq!(editor.document().unwrap().digest(), before);
+            assert!(cancel(&mut editor));
+            assert_eq!(editor.document().unwrap().digest(), before);
+            placement(&mut editor, position, rotation);
+            let draft = editor.assembly.named.take().unwrap().placement.unwrap();
+            draft
+                .commit(
+                    &mut editor,
+                    draft.parents[0].1.clone(),
+                    draft.children[0].1.clone(),
+                    AttachmentMethod::Explicit,
+                )
+                .unwrap();
+            let doc = editor.document().unwrap();
+            assert_eq!(
+                doc.definition().integration().unwrap().attachments[0].method,
+                AttachmentMethod::Explicit
+            );
+            assert_eq!(
+                editor.graph.as_ref().unwrap().bodies[&motor()]
+                    .pose
+                    .position,
+                position
+            );
+        }
+    }
+
+    #[test]
+    fn a_wheel_bore_attaches_to_the_nested_shaft_and_keeps_the_motor_joint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("system.xml");
+        std::fs::write(dir.path().join("motor.xml"), r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Motor">
+<solid id="housing" label="Housing" geometry="cylinder" radius="0.019" length="0.045"/>
+<solid id="shaft" label="Output shaft" geometry="cylinder" radius="0.006" length="0.017" position="0 0 0.031"/>
+<joint id="shaft_joint" kind="rotational" a="housing" b="shaft" frame_a="0 0 0.031" axis="0 0 1"/>
+<primary body="housing"/></component>"#).unwrap();
+        std::fs::write(
+            dir.path().join("wheel.glb"),
+            crate::run::glb_fixture::wheel_glb(0.00612),
+        )
+        .unwrap();
+        component(
+            dir.path(),
+            "wheel",
+            228,
+            r#"geometry="glb" asset="wheel.glb" scale="1" up="+Z" forward="+X" collider="compound""#,
+        );
+        std::fs::write(
+            &path,
+            r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Wheel Mount">
+<include id="motor" ownership="owned" path="motor.xml"/>
+<primary child="motor"/>
+<include id="wheel" ownership="owned" path="wheel.xml" position="0 0 0.065"/>
+</system>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
+        let requests = crate::assets::requests(editor.resolved.as_ref().unwrap());
+        let (assets, errors) =
+            crate::assets::prepare(requests, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        editor.assets.ready = assets;
+        let original = editor.document().unwrap().digest();
+        let wheel = address("wheel");
+        let bodies = Bodies::new(&editor, &BTreeSet::from([wheel.clone()])).unwrap();
+        let edits = vec![Edit::SetPose {
+            id: wheel.object.clone(),
+            pose: Pose {
+                position: [0., 0., 0.031],
+                ..Default::default()
+            },
+        }];
+        let candidate = crate::mechanism_edit::preview_graph(&editor, &edits).unwrap();
+        place(&mut editor, &bodies, candidate, edits).unwrap();
+        let doc = editor.document().unwrap();
+        let attachment = &doc.definition().integration().unwrap().attachments[0];
+        assert_eq!(attachment.method, AttachmentMethod::ShaftBore);
+        assert_eq!(
+            attachment.a,
+            Endpoint::Body {
+                path: vec![InstanceId::new("motor").unwrap()],
+                solid: ObjectId::new("shaft").unwrap()
+            }
+        );
+        assert_eq!(attachment.b, body_endpoint(&[], &wheel).unwrap());
+        assert!(attachment.geometry_b.is_some());
+        assert!(doc.source().contains("method=\"shaft_bore\""));
+        let graph = editor.graph.as_ref().unwrap();
+        assert!(graph.issues.is_empty(), "{:?}", graph.issues);
+        assert_eq!(
+            graph
+                .constraints
+                .iter()
+                .filter(|link| link.joint.is_some())
+                .count(),
+            1
+        );
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(editor.document().unwrap().digest(), original);
+    }
+
+    #[test]
+    fn equal_contacts_require_a_parent_selection() {
+        let (_dir, mut editor) = editor(true);
+        placement(&mut editor, [0., 0., 0.06], DQuat::IDENTITY);
+        let draft = editor
+            .assembly
+            .named
+            .as_ref()
+            .unwrap()
+            .placement
+            .as_ref()
+            .unwrap();
+        assert!(draft.reason.contains("More than one body pair"));
+        assert_eq!(draft.parents.len(), 2);
+        assert!(
+            Bodies::new(
+                &editor,
+                &BTreeSet::from([address("chassis"), address("clamp")])
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the Open Cascade STEP importer and fixture generator"]
+    fn step_placement_commits_a_unique_fastener_pair_and_defers_uncertain_pairs() {
+        use std::{
+            fmt::Write as _,
+            process::{Command, Stdio},
+            sync::atomic::AtomicBool,
+            time::{Duration, Instant},
+        };
+
+        let fixtures = tempfile::tempdir().unwrap();
+        let generator = std::env::var_os("PHOXAL_STEP_FIXTURES").unwrap();
+        assert!(
+            Command::new(generator)
+                .arg(fixtures.path())
+                .stdout(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        );
+        for (camera, bracket, extras, manual_reason) in [
+            ("camera", "bracket", &["left", "right"][..], None),
+            ("camera-with-screws", "bracket", &[][..], None),
+            ("camera", "bracket-with-screws", &[][..], None),
+            (
+                "camera",
+                "bracket",
+                &["left"][..],
+                Some("One seated STEP fastener"),
+            ),
+            (
+                "camera-with-raised-screw",
+                "bracket",
+                &[][..],
+                Some("One seated STEP fastener"),
+            ),
+            (
+                "camera",
+                "bracket",
+                &["left", "right", "competing"][..],
+                Some("more than one body pair"),
+            ),
+        ] {
+            let package = tempfile::tempdir().unwrap();
+            let mut xml =
+                r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Camera mount">"#
+                    .to_owned();
+            let parts = [("camera", camera), ("bracket", bracket)]
+                .into_iter()
+                .chain(
+                    extras
+                        .iter()
+                        .copied()
+                        .map(|part| (part, if part == "competing" { "bracket" } else { part })),
+                );
+            for (index, (part, model)) in parts.enumerate() {
+                let pose = if part == "camera" {
+                    "0 0 0.001"
+                } else {
+                    "0 0 0"
+                };
+                std::fs::copy(
+                    fixtures.path().join(format!("{model}.step")),
+                    package.path().join(format!("{part}.step")),
+                )
+                .unwrap();
+                component(
+                    package.path(),
+                    part,
+                    229 + index as u8,
+                    &format!(r#"geometry="step" asset="{part}.step""#),
+                );
+                writeln!(
+                    xml,
+                    r#"<include id="{part}" ownership="owned" path="{part}.xml" position="{pose}"/>"#
+                )
+                .unwrap();
+                if part != "bracket" && part != "camera" {
+                    writeln!(
+                        xml,
+                        r#"<attachment id="seat-{part}" a="bracket.solid:bracket" b="{part}.solid:{part}"/>"#
+                    )
+                    .unwrap();
+                }
+            }
+            xml.push_str(r#"<primary child="bracket"/></system>"#);
+            let path = package.path().join("system.xml");
+            std::fs::write(&path, xml).unwrap();
+            let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
+            let requests = crate::assets::requests(editor.resolved.as_ref().unwrap());
+            let (assets, errors) =
+                crate::assets::prepare(requests, &AtomicBool::new(false)).unwrap();
+            assert!(errors.is_empty(), "{errors:?}");
+            editor.assets.ready = assets;
+            let before = editor.document().unwrap().digest();
+            let groups = Bodies::new(&editor, &BTreeSet::from([address("camera")])).unwrap();
+            let edits = vec![Edit::SetPose {
+                id: address("camera").object,
+                pose: Pose::default(),
+            }];
+            let staged = crate::mechanism_edit::preview_graph(&editor, &edits).unwrap();
+            place(&mut editor, &groups, staged, edits).unwrap();
+            assert_eq!(editor.document().unwrap().digest(), before);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while editor
+                .assembly
+                .named
+                .as_ref()
+                .and_then(|form| form.placement.as_ref())
+                .is_some_and(Draft::checking_fasteners)
+            {
+                assert!(Instant::now() < deadline, "STEP inspection did not settle");
+                poll(&mut editor);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Some(reason) = manual_reason {
+                let draft = editor
+                    .assembly
+                    .named
+                    .as_ref()
+                    .unwrap()
+                    .placement
+                    .as_ref()
+                    .unwrap();
+                assert!(draft.reason.contains(reason), "{}", draft.reason);
+                assert_eq!(editor.document().unwrap().digest(), before);
+                assert!(cancel(&mut editor));
+                continue;
+            }
+            assert!(editor.assembly.named.is_none());
+            let doc = editor.document().unwrap();
+            assert!(doc.source().contains("method=\"fastener\""));
+            let integration = doc.definition().integration().unwrap();
+            assert_eq!(integration.attachments.len(), extras.len() + 1);
+            assert_eq!(
+                editor.graph.as_ref().unwrap().bodies.len(),
+                extras.len() + 2
+            );
+            let attachment = integration.attachments.last().unwrap();
+            assert_eq!(
+                attachment.a,
+                body_endpoint(&[], &address("bracket")).unwrap()
+            );
+            assert_eq!(
+                attachment.b,
+                body_endpoint(&[], &address("camera")).unwrap()
+            );
+            assert!(attachment.geometry_a.is_some() && attachment.geometry_b.is_some());
+            assert_eq!(attachment.method, AttachmentMethod::Fastener);
+            assert_eq!(
+                editor.graph.as_ref().unwrap().bodies[&address("camera")].pose,
+                Pose::default()
+            );
+            assert!(editor.session.as_mut().unwrap().undo().unwrap());
+            editor.refresh().unwrap();
+            assert_eq!(editor.document().unwrap().digest(), before);
+        }
+    }
+}

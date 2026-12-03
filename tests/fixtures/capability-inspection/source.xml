@@ -1,0 +1,4 @@
+<component schema="1" version="0.1.0" uid="uid://oisvskgjyncftnqj5p6k52nf2i" name="Finite dock">
+<solid id="body" geometry="box" size="0.01 0.01 0.01"/><primary body="body"/>
+<battery id="cell" body="body" capacity_j="1000" initial_j="1000" max_w="5" voltage="12"/>
+<charge_port id="dock" body="body" battery="cell" role="source" max_w="4" reach="0.03" alignment="0.1" max_speed="0.02" position="0 0 0.05"/></component>

@@ -1,0 +1,6 @@
+<component schema="1" version="0.1.0" uid="uid://ob7kwdbd5s7w4u4cxjq2grv4oy" name="Button">
+  <solid id="housing" geometry="box" size="0.06 0.06 0.02" collider="exact"/>
+  <solid id="plunger" geometry="box" size="0.03 0.03 0.01" collider="exact"/>
+  <joint id="press" kind="linear" a="housing" b="plunger" frame_a="0 0 0.015" frame_b="0 0 0.015" axis="0 0 1" min="-0.005" max="0" initial="0"/>
+  <primary body="housing"/>
+</component>

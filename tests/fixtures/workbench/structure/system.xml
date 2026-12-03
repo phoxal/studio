@@ -1,0 +1,6 @@
+<system schema="1" version="0.1.0" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Structure review">
+  <include id="mechanism" ownership="owned" path="mechanism.xml"/>
+  <primary child="mechanism"/>
+  <include id="sensor" label="Sensor module" ownership="owned" path="module.xml" position="0 -0.25 0"/>
+  <attachment id="sensor_attachment" label="Sensor attachment" a="mechanism.solid:housing" b="sensor.solid:case" frame_a="0 -0.25 0" collide="false"/>
+</system>

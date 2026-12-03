@@ -1,0 +1,30 @@
+[package]
+name = "phoxal-geometry"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+description = "Studio mechanical assemblies, mesh decoding and collision geometry"
+
+[dependencies]
+phoxal.workspace = true
+phoxal-tooling = { path = "../tooling" }
+bevy_mikktspace = { version = "=1.0.0", features = ["corrected-edge-sorting", "corrected-vertex-welding"] }
+glam = "=0.33.12"
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+rapier3d = { version = "=0.36.1", package = "rapier3d-f64" }
+serde_json = "1"
+sha2 = "=0.10.9"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "=0.31.3", default-features = false, features = ["signal", "process", "resource"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+disallowed_macros = "deny"

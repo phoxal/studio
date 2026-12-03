@@ -1,0 +1,13 @@
+<component schema="1" version="0.1.0" uid="uid://tuwrfcs44nbenjtlkrexytsmdy" name="Structure mechanism">
+  <solid id="housing" label="Housing" geometry="box" size="0.3 0.2 0.2" color="0.66 0.7 0.73 1"/>
+  <solid id="arm" label="Arm" geometry="box" size="0.3 0.08 0.08" position="0.3 0 0" color="0.57 0.63 0.69 1"/>
+  <joint id="hinge" label="Hinge" kind="rotational" a="housing" b="arm" frame_a="0.15 0 0" frame_b="-0.15 0 0" axis="0 0 1">
+    <actuation max_torque="2" max_speed="20" idle_w="0.1" max_w="20"/>
+    <encoder period_ns="10000000" freshness_ns="30000000" resolution="0.001" power_w="0.1"/>
+    <brake damping="0.05" max_torque="1"/>
+  </joint>
+  <primary body="housing"/>
+  <battery id="cell" body="housing" capacity_j="72000" initial_j="54000" max_w="60" voltage="12"/>
+  <computing id="controller" body="housing" profile="phoxal.virtual.v1"/>
+  <light model="indicator" id="status_light" body="arm" color="0.1 1 0.2" power_w="0.02"/>
+</component>

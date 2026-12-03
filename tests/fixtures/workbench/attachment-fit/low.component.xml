@@ -1,0 +1,4 @@
+<component schema="1" uid="uid://zj7qglcq5nblxdcp34rvpzmuqq" name="Recessed bracket">
+<solid id="low" label="Recessed bracket" geometry="box" size="0.10 0.10 0.10" position="0.20 0 0.05"/>
+<primary body="low"/>
+</component>

@@ -1,0 +1,7 @@
+disallowed-macros = [
+    { path = "std::print", reason = "Use tracing for diagnostics; write protocol data explicitly to its owned output stream." },
+    { path = "std::println", reason = "Use tracing for diagnostics; write protocol data explicitly to its owned output stream." },
+    { path = "std::eprint", reason = "Use tracing so terminal, file and Studio Console share diagnostics." },
+    { path = "std::eprintln", reason = "Use tracing so terminal, file and Studio Console share diagnostics." },
+    { path = "std::dbg", reason = "Use structured tracing debug or trace events." },
+]

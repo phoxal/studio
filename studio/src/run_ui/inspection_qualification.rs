@@ -1,0 +1,928 @@
+//! Captured execution inspection uses the actual worker and ordinary Cargo Drivers.
+use super::*;
+use crate::resources::Scope;
+use crate::run::qualification_support::{editor, step_editor, sync_editor};
+use crate::ui_qualification::{click, context, frame, frame_size};
+use phoxal::model::identity::InstanceId;
+use std::sync::{Arc, atomic::AtomicBool};
+
+fn fixture() -> (tempfile::TempDir, Arc<crate::run::Prepared>) {
+    fixture_with_brake(false)
+}
+fn fixture_with_brake(brake: bool) -> (tempfile::TempDir, Arc<crate::run::Prepared>) {
+    let folder = tempfile::tempdir().unwrap();
+    let rover = crate::run::testing::copy_rover(folder.path());
+    let path = rover.join("robot/components/drive/driver/simulation/src/lib.rs");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let signature = "fn tick(&mut self, context: &mut Context<'_>) -> Result<(), Error> {";
+    assert!(source.contains(signature));
+    let mut source = source.replace(
+        signature,
+        &format!(
+            "{signature}\ncontext.log(phoxal::driver::Level::Info,\"wheel observation record\")?;"
+        ),
+    );
+    if brake {
+        let path = rover.join("robot/components/drive/component.xml");
+        let component = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            component.replace(
+                "</joint>",
+                "<brake damping=\"0.2\" max_torque=\"1\"/></joint>",
+            ),
+        )
+        .unwrap();
+
+        let idle = "return self.clear(context);";
+        assert!(source.contains(idle));
+        source = source.replacen(
+            idle,
+            "return RotationalActuation::binding(\"axle\").request(context, Torque(1.5));",
+            1,
+        );
+    }
+    std::fs::write(path, source).unwrap();
+    let prepared =
+        crate::run::Prepared::capture(&rover.join("scene.xml"), &AtomicBool::new(false)).unwrap();
+    (folder, prepared)
+}
+
+#[test]
+#[ignore = "requires a provisioned managed build and runtime environment"]
+fn runtime_connections_follow_components_and_reveal_the_exact_occurrence() {
+    let folder = tempfile::tempdir().unwrap();
+    const TWIN_ARMS: &str = "examples/robotics/twin-arm";
+    crate::run::testing::copy_repository_paths(
+        folder.path(),
+        &[
+            TWIN_ARMS,
+            "examples/hardware-benches/tt-flywheel-bench/behaviors/spin",
+            "library/components/motion-and-mechanics/tt-gearmotor",
+        ],
+    );
+    let scene = folder.path().join(TWIN_ARMS).join("scene.xml");
+    let prepared = crate::run::Prepared::capture(&scene, &AtomicBool::new(false)).unwrap();
+    let mut editor = editor(prepared);
+    let ctx = context();
+
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels["Right arm"].y < labels["Connections"].y);
+    assert!(!labels.contains_key("right_mount"));
+    click(&ctx, &mut editor, "Connections");
+    click(&ctx, &mut editor, "right_mount");
+    let selected = editor.run.inspector.selection.clone().unwrap();
+    assert!(matches!(&selected, Selection::Joint(address)
+        if address.scope.iter().map(InstanceId::as_str).eq(["rig"])
+            && address.object.as_str() == "right_mount"));
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels.contains_key("right_mount · Attachment"));
+    assert!(labels.contains_key("Frame from mounting side"));
+    click(&ctx, &mut editor, "Connections");
+    assert!(!frame(&ctx, &mut editor, vec![]).contains_key("right_mount"));
+    assert_eq!(editor.run.inspector.selection, Some(selected));
+
+    let nested = crate::assembly::Address {
+        scope: ["rig", "right_arm"]
+            .map(|id| InstanceId::new(id).unwrap())
+            .to_vec(),
+        object: phoxal::model::identity::ObjectId::new("link_mount").unwrap(),
+    };
+    editor.run.inspector.selection = Some(Selection::Joint(nested.clone()));
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels["link_mount"].y > labels["Right arm"].y);
+    assert!(!labels.contains_key("right_mount"));
+    click(&ctx, &mut editor, "link_mount");
+    assert_eq!(
+        editor.run.inspector.selection,
+        Some(Selection::Joint(nested))
+    );
+    assert!(!editor.source_dirty());
+}
+
+#[test]
+#[ignore = "requires a provisioned managed build and runtime environment"]
+fn grab_keeps_the_selected_robot_but_removes_its_quick_view_from_the_canvas() {
+    let (_folder, prepared) = fixture();
+    let mut editor = editor(prepared);
+    let robot = phoxal::model::identity::ObjectId::new("rover").unwrap();
+    editor.select(robot.clone());
+    let ctx = context();
+    let labels = frame(&ctx, &mut editor, vec![]);
+    let quick_view = |labels: &std::collections::BTreeMap<String, egui::Pos2>| {
+        labels.keys().any(|label| label.contains("execution ready"))
+    };
+    assert!(quick_view(&labels));
+
+    click(&ctx, &mut editor, "Grab · physical force");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(!quick_view(&labels));
+    assert!(labels.contains_key("Drag a body · Step or Resume to apply"));
+    assert_eq!(editor.selected(), Some(&robot));
+
+    let captured = editor.run.state.observation.as_ref().unwrap();
+    let chassis = captured
+        .poses
+        .keys()
+        .find(|address| {
+            address
+                .scope
+                .iter()
+                .map(InstanceId::as_str)
+                .eq(["rover", "chassis"])
+                && address.object.as_str() == "body"
+        })
+        .unwrap();
+    editor.view.pivot = captured.poses[chassis].position;
+    editor.view.distance = 1.5;
+    let press = editor.canvas.center();
+    let target = press + egui::vec2(-90., 25.);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(press), button(press, true)],
+    );
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels.contains_key("Body held · Drag to apply force"));
+
+    frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(target)]);
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels.contains_key("Grab queued · Step or Resume"));
+
+    frame(&ctx, &mut editor, vec![button(target, false)]);
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels.contains_key("Drag a body · Step or Resume to apply"));
+
+    click(&ctx, &mut editor, "Select physical occurrence");
+    assert!(quick_view(&frame(&ctx, &mut editor, vec![])));
+    assert_eq!(editor.selected(), Some(&robot));
+}
+
+#[test]
+#[ignore = "requires a provisioned managed build and runtime environment"]
+fn captured_driver_and_host_inspection_preserves_ownership_scope_and_execution() {
+    let (_folder, prepared) = fixture();
+    let scope: Scope = ["rover", "left"]
+        .map(|id| InstanceId::new(id).unwrap())
+        .to_vec();
+    let mut editor = editor(prepared);
+    editor.run.inspector.open = true;
+    editor.run.inspector.selection = Some(Selection::Occurrence(scope[..1].to_vec()));
+    for _ in 0..20 {
+        step_editor(&mut editor);
+    }
+    let source = editor.document().unwrap().digest();
+    let observation = editor.run.state.observation.clone().unwrap();
+    let captured = editor.run.state.prepared.clone().unwrap();
+    let ctx = context();
+    frame(&ctx, &mut editor, vec![]);
+    click(&ctx, &mut editor, "Toggle left inspection");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(
+        labels.contains_key("Driver"),
+        "the captured wheel needs its own Component-owned Driver entry"
+    );
+    click(&ctx, &mut editor, "Driver");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    let title = format!("{} · Driver", captured.graph.scope_name(&scope));
+    assert!(labels.contains_key(&title));
+    assert!(labels.contains_key("Callback period"));
+    assert!(
+        !labels
+            .keys()
+            .any(|s| s.contains("wheel observation record"))
+    );
+    click(&ctx, &mut editor, "Driver logs");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(
+        labels
+            .keys()
+            .any(|s| s.contains("wheel observation record"))
+    );
+    assert_eq!(
+        editor.run.inspector.selection,
+        Some(Selection::Driver(scope.clone()))
+    );
+    let origin = captured.powered.plan.execution[&scope].clone();
+    let body = crate::assembly::Address {
+        scope: origin.scope.clone(),
+        object: captured.powered.plan.computing[&origin]
+            .body
+            .clone()
+            .unwrap(),
+    };
+    assert!(
+        !scope.starts_with(&origin.scope),
+        "the wheel Driver runs outside its Host's physical subtree"
+    );
+    click(&ctx, &mut editor, "Toggle electronics inspection");
+    click(&ctx, &mut editor, "Toggle computing inspection");
+    click(&ctx, &mut editor, "Toggle board capabilities");
+    click(&ctx, &mut editor, "Computer");
+    let selected_host = Selection::Host(origin.clone());
+    assert_eq!(editor.run.inspector.selection, Some(selected_host.clone()));
+    let host_logs = frame(&ctx, &mut editor, vec![]);
+    assert!(
+        host_logs
+            .keys()
+            .any(|s| s.contains("wheel observation record"))
+    );
+    for wheel in ["left", "right"] {
+        assert!(observation.powered.logs.iter().any(|log| {
+            log.scope
+                .iter()
+                .map(InstanceId::as_str)
+                .eq(["rover", wheel])
+                && log.message == "wheel observation record"
+        }));
+    }
+    click(&ctx, &mut editor, "Signals");
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("Computer · Virtual Host"));
+    assert!(labels.contains_key("phoxal.virtual.v1"));
+    assert!(labels.contains_key("Program slots"));
+    assert!(labels.contains_key("Memory reserved"));
+    assert!(labels.contains_key("Available · Paused"));
+    assert_eq!(captured.powered.hosts[&origin].slots.len(), 4);
+    editor.preferences.inspection_height = 640.;
+    let tall_ctx = context();
+    let tall = egui::vec2(1440., 1800.);
+    frame_size(&tall_ctx, &mut editor, vec![], tall);
+    let labels = frame_size(&tall_ctx, &mut editor, vec![], tall);
+    let at = labels["Assigned programs"];
+    for pressed in [true, false] {
+        frame_size(
+            &tall_ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            tall,
+        );
+    }
+    let assignments = frame_size(&tall_ctx, &mut editor, vec![], tall);
+    for path in ["rover/left", "rover/right"] {
+        assert!(
+            assignments
+                .keys()
+                .any(|s| s.starts_with(&format!("{path} · slot "))),
+            "reused Driver definitions need their actual occurrence identity: {path}"
+        );
+    }
+    frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    for address in captured.graph.bodies.keys() {
+        assert_eq!(
+            physical_selection(&captured.graph, &selected_host, address),
+            address == &body,
+            "Computing selection highlights its physical target only"
+        );
+    }
+    assert!(
+        editor.canvas.width() >= 400.,
+        "the supported narrow layout retains at least 400 points: {:?}; inspector {}",
+        editor.canvas,
+        editor.preferences.inspection_height
+    );
+    assert!(editor.canvas.height() >= 220.);
+    assert_eq!(editor.document().unwrap().digest(), source);
+    assert!(Arc::ptr_eq(
+        &captured,
+        editor.run.state.prepared.as_ref().unwrap()
+    ));
+    let current = editor.run.state.observation.as_ref().unwrap();
+    assert_eq!(current.identity, observation.identity);
+    assert_eq!(current.tick, observation.tick);
+    assert_eq!(current.last_input_sequence, observation.last_input_sequence);
+    assert_eq!(current.poses, observation.poses);
+    assert_eq!(current.powered.batteries, observation.powered.batteries);
+    assert_eq!(current.powered.logs, observation.powered.logs);
+    editor.run.stop().unwrap();
+    sync_editor(&mut editor);
+    assert_eq!(editor.run.state.mode, Mode::Stopped);
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("Finished Run"));
+    click(&ctx, &mut editor, "Driver logs");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(
+        labels
+            .keys()
+            .any(|s| s.contains("wheel observation record"))
+    );
+    let inspected_width = editor.canvas.width();
+    let inspected_height = editor.canvas.height();
+    click(&ctx, &mut editor, "Close analysis");
+    let closed = frame(&ctx, &mut editor, vec![]);
+    assert!(closed.contains_key("Environment"));
+    assert!(!closed.contains_key("Driver logs"));
+    assert!(editor.canvas.width() > inspected_width);
+    assert!(editor.canvas.height() >= inspected_height);
+    click(&ctx, &mut editor, "Run options");
+    click(&ctx, &mut editor, "View run data");
+    let reopened = frame(&ctx, &mut editor, vec![]);
+    assert!(reopened.contains_key("Computer · Virtual Host"));
+    assert_eq!(editor.run.inspector.selection, Some(selected_host));
+}
+
+#[test]
+fn run_data_and_console_can_open_together_in_either_order() {
+    let (_folder, prepared) = crate::run::testing::switch_fixture();
+    let mut editor = editor(prepared);
+    let ctx = context();
+    let select = Selection::Occurrence(vec![InstanceId::new("robot").unwrap()]);
+    editor.run.inspector.selection = Some(select.clone());
+    let observation = editor.run.state.observation.clone().unwrap();
+    let open_run_data = |editor: &mut crate::app::Editor| {
+        click(&ctx, editor, "Run options");
+        click(&ctx, editor, "View run data");
+    };
+    let both_visible = |editor: &mut crate::app::Editor| {
+        let labels = frame(&ctx, editor, vec![]);
+        assert!(
+            labels.contains_key("Run data"),
+            "the attached Console hid Run data"
+        );
+        assert!(
+            labels.contains_key("Filter messages"),
+            "opening Run data hid the active Logs tray"
+        );
+        assert!(labels.contains_key("Logs"));
+        assert!(labels["Run data"].x >= editor.canvas.right());
+        assert!(labels["Filter messages"].y > editor.canvas.bottom());
+        assert!(
+            egui::containers::panel::PanelState::load(&ctx, egui::Id::new("app-console")).is_none(),
+            "Test Logs must share the bottom tray"
+        );
+    };
+
+    open_run_data(&mut editor);
+    click(&ctx, &mut editor, "Driver logs");
+    assert!(editor.run.inspector.logs);
+    click(&ctx, &mut editor, "Console");
+    both_visible(&mut editor);
+    click(&ctx, &mut editor, "Problems");
+    let problems = frame(&ctx, &mut editor, vec![]);
+    assert!(problems.contains_key("Run data"));
+    assert!(problems.contains_key("No current source or model problems."));
+    assert!(!problems.contains_key("Filter messages"));
+    assert!(editor.run.inspector.logs);
+    click(&ctx, &mut editor, "Logs");
+    both_visible(&mut editor);
+    open_run_data(&mut editor);
+    both_visible(&mut editor);
+    assert!(editor.run.inspector.logs);
+
+    click(&ctx, &mut editor, "Close analysis");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(!labels.contains_key("Run data"));
+    assert!(labels.contains_key("Filter messages"));
+    open_run_data(&mut editor);
+    both_visible(&mut editor);
+    assert!(!editor.run.inspector.logs);
+    click(&ctx, &mut editor, "Console");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels.contains_key("Run data"));
+    assert!(!labels.contains_key("Filter messages"));
+    assert!(labels.contains_key("Expand bottom panel"));
+    assert_eq!(editor.run.inspector.selection, Some(select));
+    let current = editor.run.state.observation.as_ref().unwrap();
+    assert_eq!(current.identity, observation.identity);
+    assert_eq!(current.tick, observation.tick);
+    assert_eq!(editor.run.state.mode, Mode::Paused);
+}
+
+#[test]
+#[ignore = "requires a provisioned managed build and runtime environment"]
+fn analysis_can_resize_open_charts_and_detach_without_losing_the_selection() {
+    let (_folder, prepared) = fixture();
+    let mut editor = editor(prepared);
+    let selection = Selection::Occurrence(vec![InstanceId::new("rover").unwrap()]);
+    editor.run.inspector.open = true;
+    editor.run.inspector.selection = Some(selection.clone());
+    let ctx = context();
+    let panel = |id| {
+        egui::containers::panel::PanelState::load(&ctx, egui::Id::new(id))
+            .unwrap_or_else(|| panic!("{id} was not rendered"))
+            .outer_rect
+    };
+    frame(&ctx, &mut editor, vec![]);
+    let rail = panel("runtime-analysis");
+    let from = rail.left_center();
+    let to = from - egui::vec2(220., 0.);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(from)],
+        vec![button(from, true)],
+        vec![egui::Event::PointerMoved(to)],
+        vec![button(to, false)],
+    ] {
+        frame(&ctx, &mut editor, events);
+    }
+    assert!(panel("runtime-analysis").width() > 480.);
+    assert!(editor.canvas.width() >= 400.);
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 800.));
+    assert!(labels["Frame all"].x < panel("runtime-analysis").left());
+    assert!(labels["Frame selection"].x < panel("runtime-analysis").left());
+    assert!(labels["Run data"].x >= panel("runtime-analysis").left());
+    assert!((labels["Pause"].y - labels["Paused"].y).abs() < 12.);
+    let captured = editor.run.state.observation.as_ref().unwrap().clone();
+    editor.view.distance = crate::camera::MIN_DISTANCE;
+    click(&ctx, &mut editor, "Frame all");
+    for body in crate::viewport::bodies(&editor) {
+        let bounds = crate::viewport::projected_bounds(&editor, &body).unwrap();
+        assert!(editor.canvas.contains_rect(bounds));
+    }
+    assert_eq!(editor.run.inspector.selection, Some(selection.clone()));
+    let current = editor.run.state.observation.as_ref().unwrap();
+    assert_eq!(current.identity, captured.identity);
+    assert_eq!(current.tick, captured.tick);
+    let from = panel("runtime-analysis").left_center();
+    let to = from + egui::vec2(80., 0.);
+    frame(
+        &ctx,
+        &mut editor,
+        vec![
+            button(from, true),
+            egui::Event::PointerMoved(to),
+            button(to, false),
+        ],
+    );
+    assert!((panel("runtime-analysis").left() - to.x).abs() < 2.);
+    let width = panel("runtime-analysis").width();
+    let preferences = serde_json::to_vec(&editor.preferences.panel_layouts).unwrap();
+    editor.preferences.panel_layouts = serde_json::from_slice(&preferences).unwrap();
+    let reopened = context();
+    frame(&reopened, &mut editor, vec![]);
+    let restored =
+        egui::containers::panel::PanelState::load(&reopened, egui::Id::new("runtime-analysis"))
+            .unwrap()
+            .outer_rect;
+    assert!((restored.width() - width).abs() < 2.);
+    click(&ctx, &mut editor, "Show Charts");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    let tray = panel("scenario-results");
+    assert!(tray.top() >= editor.canvas.bottom());
+    assert!(tray.height() > 30.);
+    assert!((panel("runtime-analysis").width() - width).abs() < 2.);
+    assert!(labels["Signals"].x > editor.canvas.right());
+    assert!(labels["Charts"].y > editor.canvas.bottom());
+    let current = editor.run.state.observation.as_ref().unwrap();
+    assert_eq!(current.identity, captured.identity);
+    assert_eq!(current.tick, captured.tick);
+    let docked_width = editor.canvas.width();
+    click(&ctx, &mut editor, "Collapse bottom panel");
+    click(&ctx, &mut editor, "Open in separate window");
+    let dock = frame(&ctx, &mut editor, vec![]);
+    assert!(
+        editor
+            .preferences
+            .panel_layouts
+            .get(crate::analysis_ui::PANEL_ROUTE)
+            .detached
+    );
+    assert!(!dock.contains_key("Signals"));
+    assert!(editor.canvas.width() > docked_width);
+    assert_eq!(editor.run.inspector.selection, Some(selection));
+}
+
+#[test]
+#[ignore = "requires a provisioned managed build and runtime environment"]
+fn captured_battery_is_inspectable_at_its_physical_target() {
+    let (_folder, prepared) = fixture();
+    let mut editor = editor(prepared);
+    editor.run.inspector.open = true;
+    let ctx = context();
+    frame(&ctx, &mut editor, vec![]);
+    click(&ctx, &mut editor, "Toggle electronics inspection");
+    click(&ctx, &mut editor, "Toggle battery inspection");
+    click(&ctx, &mut editor, "Toggle case capabilities");
+    click(&ctx, &mut editor, "Cell");
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("100.0% charge"));
+    assert!(labels.contains_key("Awaiting first energy interval"));
+    assert!(!labels.contains_key("Estimated time left"));
+    let capture = editor.run.state.prepared.clone().unwrap();
+    let origin = capture
+        .powered
+        .plan
+        .batteries
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let selection = Selection::Battery(origin.clone());
+    assert_eq!(editor.run.inspector.selection, Some(selection.clone()));
+    for address in capture.graph.bodies.keys() {
+        assert_eq!(
+            physical_selection(&capture.graph, &selection, address),
+            address.scope == origin.scope
+                && Some(&address.object) == capture.powered.plan.batteries[&origin].body.as_ref()
+        );
+    }
+    for _ in 0..20 {
+        step_editor(&mut editor);
+    }
+    let before = editor.run.state.observation.clone().unwrap();
+    let source = editor.document().unwrap().digest();
+    editor.preferences.inspection_height = 640.;
+    let tall_ctx = context();
+    let tall = egui::vec2(1440., 1800.);
+    frame_size(&tall_ctx, &mut editor, vec![], tall);
+    let labels = frame_size(&tall_ctx, &mut editor, vec![], tall);
+    assert!(labels.contains_key("Power draw"));
+    assert!(labels.contains_key("Estimated time left"));
+    let at = labels["Consumption by System"];
+    for pressed in [true, false] {
+        frame_size(
+            &tall_ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            tall,
+        );
+    }
+    let labels = frame_size(&tall_ctx, &mut editor, vec![], tall);
+    assert!(labels.contains_key("Motors, sensors and lights"));
+    assert!(labels.contains_key("Computing"));
+    click(&ctx, &mut editor, "Driver logs");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(
+        labels
+            .keys()
+            .any(|s| s.contains("wheel observation record")),
+        "Battery consumer logs show the powered wheel Drivers"
+    );
+    for wheel in ["left", "right"] {
+        let scope = ["rover", wheel].map(|id| InstanceId::new(id).unwrap());
+        assert!(selection.includes_driver(&capture, &scope));
+        assert!(labels.contains_key(capture.graph.scope_name(&scope)));
+        assert!(
+            before
+                .powered
+                .logs
+                .iter()
+                .any(|log| { log.scope == scope && log.message == "wheel observation record" })
+        );
+    }
+    frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(editor.canvas.width() >= 400.);
+    assert!(editor.canvas.height() >= 220.);
+    click(&ctx, &mut editor, "Signals");
+    let after = editor.run.state.observation.as_ref().unwrap();
+    assert_eq!(before.tick, after.tick);
+    assert_eq!(before.time_ns, after.time_ns);
+    assert_eq!(before.last_input_sequence, after.last_input_sequence);
+    assert_eq!(before.powered.batteries, after.powered.batteries);
+    assert_eq!(before.powered.battery_steps, after.powered.battery_steps);
+    assert_eq!(source, editor.document().unwrap().digest());
+    assert!(Arc::ptr_eq(
+        &capture,
+        editor.run.state.prepared.as_ref().unwrap()
+    ));
+    editor.run.stop().unwrap();
+    sync_editor(&mut editor);
+    let labels = frame_size(&tall_ctx, &mut editor, vec![], tall);
+    assert!(
+        labels.contains_key("Captured run · Read only"),
+        "{labels:?}"
+    );
+    assert_eq!(
+        before.powered.batteries,
+        editor
+            .run
+            .state
+            .observation
+            .as_ref()
+            .unwrap()
+            .powered
+            .batteries
+    );
+}
+
+#[test]
+#[ignore = "requires a provisioned managed build and runtime environment"]
+fn captured_joint_features_have_distinct_read_only_inspection() {
+    let (_folder, prepared) = fixture_with_brake(true);
+    let mut editor = editor(prepared);
+    editor.run.inspector.open = true;
+    for _ in 0..20 {
+        step_editor(&mut editor);
+    }
+    let before = editor.run.state.observation.clone().unwrap();
+    let capture = editor.run.state.prepared.clone().unwrap();
+    let source = editor.document().unwrap().digest();
+    let ctx = context();
+    editor.run.inspector.selection = Some(Selection::Occurrence(vec![
+        InstanceId::new("rover").unwrap(),
+    ]));
+    frame(&ctx, &mut editor, vec![]);
+    for _ in 0..12 {
+        frame(
+            &ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(1200., 800.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Move,
+                    delta: egui::vec2(0., -100.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    click(&ctx, &mut editor, "Toggle left inspection");
+    click(&ctx, &mut editor, "Toggle axle Joint");
+    click(&ctx, &mut editor, "Actuation");
+    let fresh = frame(&ctx, &mut editor, vec![]);
+    assert!(
+        fresh["axle · Actuation"].x > editor.canvas.right()
+            && (0. ..175.).contains(&(fresh["axle · Actuation"].y - fresh["Signals"].y))
+            && fresh["Applied effort"].y > fresh["axle · Actuation"].y
+            && fresh["Applied effort"].y < editor.canvas.bottom(),
+        "a newly selected feature must open at its own leading observations, not inherit old log scrolling: title {:?}, effort {:?}",
+        fresh["axle · Actuation"],
+        fresh["Applied effort"]
+    );
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("Requested effort"));
+    assert!(labels.contains_key("Applied effort"));
+    assert!(!labels.contains_key("Measured position"));
+    assert!(labels.contains_key("N m"));
+    assert!(labels.contains_key("°/s"));
+    let Some(Selection::Actuation(joint)) = editor.run.inspector.selection.clone() else {
+        panic!("expected actual Actuation selection");
+    };
+    assert_eq!(
+        joint.scope.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+        ["rover", "left"]
+    );
+    assert_eq!(before.actuation[&joint].requested_effort, 1.5);
+    assert!(before.actuation[&joint].applied_effort > 0.);
+    assert!(before.actuation[&joint].applied_effort <= 2.);
+    for address in capture.graph.bodies.keys() {
+        assert_eq!(
+            physical_selection(
+                &capture.graph,
+                &Selection::Actuation(joint.clone()),
+                address
+            ),
+            address.scope == joint.scope,
+            "only the selected Joint's two connected bodies are highlighted"
+        );
+    }
+    click(&ctx, &mut editor, "Brake");
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("Passive · independent of power"));
+    assert!(labels.contains_key("Dissipated work"));
+    assert!(labels.contains_key("N m s/°"));
+    assert_eq!(
+        editor.run.inspector.selection,
+        Some(Selection::Brake(joint.clone()))
+    );
+    assert!(before.brakes[&joint].dissipated_j > 0.);
+    click(&ctx, &mut editor, "Encoder");
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("Measured position"));
+    assert!(labels.contains_key("Measured velocity"));
+    assert!(labels.contains_key("°/s"));
+    assert!(!labels.contains_key("Requested effort"));
+    assert!(!labels.contains_key("Dissipated work"));
+    let after = editor.run.state.observation.as_ref().unwrap();
+    assert_eq!(before.tick, after.tick);
+    assert_eq!(before.poses, after.poses);
+    assert_eq!(before.powered.batteries, after.powered.batteries);
+    assert_eq!(source, editor.document().unwrap().digest());
+    assert!(Arc::ptr_eq(
+        &capture,
+        editor.run.state.prepared.as_ref().unwrap()
+    ));
+}
+
+#[test]
+fn linear_joint_feature_inspection_uses_force_and_linear_damping_units() {
+    use phoxal::model::identity::{DefinitionUid, ObjectId};
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("component.xml"), format!(r#"<component schema="1" uid="{}" name="Linear features">
+<solid id="housing" geometry="box" size="0.1 0.1 0.1"/><solid id="slider" geometry="box" size="0.05 0.05 0.05" position="0.2 0 0"/>
+<joint id="slide" kind="linear" a="housing" b="slider" frame_a="0.2 0 0" axis="1 0 0">
+<actuation max_force="2" max_speed="1" idle_w="0" max_w="4"/><brake damping="0.1" max_force="1"/></joint>
+<primary body="housing"/><battery id="cell" body="housing" capacity_j="10" initial_j="10" max_w="5" voltage="12"/>
+</component>"#, DefinitionUid::from_bytes([192;16]).unwrap())).unwrap();
+    let path = folder.path().join("scene.xml");
+    std::fs::write(&path, format!(r#"<scene schema="1" uid="{}" name="Linear inspection"><environment gravity="0 0 0" ground="false"/>
+<include id="linear" ownership="owned" path="component.xml"/></scene>"#, DefinitionUid::from_bytes([193;16]).unwrap())).unwrap();
+    let prepared = crate::run::Prepared::capture(&path, &AtomicBool::new(false)).unwrap();
+    let id = crate::assembly::Address {
+        scope: vec![InstanceId::new("linear").unwrap()],
+        object: ObjectId::new("slide").unwrap(),
+    };
+    let mut editor = editor(prepared);
+    editor.run.inspector.open = true;
+    step_editor(&mut editor);
+    let ctx = context();
+    editor.run.inspector.selection = Some(Selection::Actuation(id.clone()));
+    frame(&ctx, &mut editor, vec![]);
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("N"));
+    assert!(labels.contains_key("m/s"));
+    assert!(!labels.contains_key("N m"));
+    editor.run.inspector.selection = Some(Selection::Brake(id));
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("N s/m"));
+    assert!(!labels.contains_key("N m s/°"));
+    assert!(!labels.contains_key("Measured position"));
+    assert_eq!(editor.run.state.observation.as_ref().unwrap().tick, 1);
+    assert!(!editor.dirty());
+}
+
+#[test]
+fn charging_battery_inspection_distinguishes_transfers_from_load_consumption() {
+    use phoxal::model::identity::DefinitionUid;
+    let folder = tempfile::tempdir().unwrap();
+    for (name, uid, body) in [
+        (
+            "source",
+            189,
+            r#"<solid id="body" geometry="box" size="0.01 0.01 0.01"/><primary body="body"/>
+<battery id="cell" body="body" capacity_j="20" initial_j="10" max_w="5" voltage="12"/>
+<charge_port id="dock" body="body" battery="cell" role="source" max_w="4" reach="0.03" alignment="0.1" max_speed="0.02" position="0 0 0.05"/>"#,
+        ),
+        (
+            "receiver",
+            190,
+            r#"<solid id="body" geometry="box" size="0.01 0.01 0.01"/><primary body="body"/>
+<battery id="cell" body="body" capacity_j="20" initial_j="0" max_w="5" voltage="12"/>
+<contact_sensor id="touch" body="body" period_ns="2000000" freshness_ns="6000000" power_w="1"/>
+
+<charge_port id="socket" body="body" battery="cell" role="receiver" max_w="3" reach="0.03" alignment="0.1" max_speed="0.02" position="0 0 -0.05" rotation="1 0 0 0"/>"#,
+        ),
+    ] {
+        std::fs::write(
+            folder.path().join(format!("{name}.xml")),
+            format!(
+                "<component schema=\"1\" uid=\"{}\" name=\"{name}\">{body}</component>",
+                DefinitionUid::from_bytes([uid; 16]).unwrap()
+            ),
+        )
+        .unwrap();
+    }
+    let path = folder.path().join("scene.xml");
+    std::fs::write(&path, format!(r#"<scene schema="1" uid="{}" name="Battery inspection"><environment gravity="0 0 0" ground="false"/>
+<include id="source" ownership="owned" path="source.xml"/>
+<include id="receiver" ownership="owned" path="receiver.xml" position="0 0 0.12"/></scene>"#, DefinitionUid::from_bytes([191;16]).unwrap())).unwrap();
+    let prepared = crate::run::Prepared::capture(&path, &AtomicBool::new(false)).unwrap();
+    let receiver = prepared
+        .powered
+        .plan
+        .batteries
+        .keys()
+        .find(|origin| origin.scope[0].as_str() == "receiver")
+        .unwrap()
+        .clone();
+    let mut editor = editor(prepared);
+    editor.run.inspector.open = true;
+    editor.run.inspector.selection = Some(Selection::Battery(receiver.clone()));
+    step_editor(&mut editor);
+    step_editor(&mut editor);
+    let before = editor.run.state.observation.clone().unwrap();
+    let ctx = context();
+    editor.preferences.inspection_height = 640.;
+    let tall = egui::vec2(1440., 1800.);
+    frame_size(&ctx, &mut editor, vec![], tall);
+    let labels = frame_size(&ctx, &mut editor, vec![], tall);
+    assert!(labels.contains_key("Charging"));
+    assert!(!labels.contains_key("Estimated time left"));
+    let at = labels["Physical charging"];
+    for pressed in [true, false] {
+        frame_size(
+            &ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            tall,
+        );
+    }
+    let labels = frame_size(&ctx, &mut editor, vec![], tall);
+    assert!(labels.contains_key("socket · Dock input"));
+    assert!(labels.contains_key("Received by storage"));
+    assert!(labels.contains_key("source/dock"));
+    let step = &before.powered.battery_steps[&receiver];
+    assert!((step.consumed_j - 0.002).abs() < 1e-12);
+    assert!(before.powered.batteries[&receiver] > step.stored_before_j);
+    assert_eq!(
+        before.tick,
+        editor.run.state.observation.as_ref().unwrap().tick
+    );
+    assert!(!editor.dirty());
+}
+
+#[test]
+fn unused_standalone_computing_inspection_does_not_invent_a_host_or_driver() {
+    use phoxal::model::identity::DefinitionUid;
+    let folder = tempfile::tempdir().unwrap();
+    let uid = |n| DefinitionUid::from_bytes([n; 16]).unwrap();
+    std::fs::write(
+        folder.path().join("component.xml"),
+        format!(
+            r#"<component schema="1" uid="{}" name="Standalone board">
+<solid id="board" geometry="box" size="0.1 0.1 0.1"/><primary body="board"/>
+<solid id="other" geometry="box" size="0.1 0.1 0.1" position="0.2 0 0"/>
+<joint id="join" kind="fixed" a="board" b="other" frame_a="0.2 0 0"/>
+<computing id="computer" body="board" profile="phoxal.virtual.v1"/>
+<battery id="cell" body="board" capacity_j="2" initial_j="2" max_w="1" voltage="5"/>
+</component>"#,
+            uid(187)
+        ),
+    )
+    .unwrap();
+    let path = folder.path().join("scene.xml");
+    std::fs::write(&path,format!(r#"<scene schema="1" uid="{}" name="Standalone inspection"><environment gravity="0 0 0" ground="false"/><include id="board" ownership="owned" path="component.xml"/></scene>"#,uid(188))).unwrap();
+    let prepared = crate::run::Prepared::capture(&path, &AtomicBool::new(false)).unwrap();
+    assert!(prepared.powered.hosts.is_empty());
+    assert!(prepared.powered.plan.drivers.is_empty());
+    let mut editor = editor(prepared.clone());
+    editor.select(phoxal::model::identity::ObjectId::new("board").unwrap());
+    editor.run.inspector.open = true;
+    editor.run.inspector.selection = Some(Selection::Occurrence(vec![
+        InstanceId::new("board").unwrap(),
+    ]));
+    let ctx = context();
+    frame(&ctx, &mut editor, vec![]);
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(!labels.contains_key("Driver"));
+    click(&ctx, &mut editor, "Toggle board capabilities");
+    click(&ctx, &mut editor, "Computer");
+    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("No captured application"));
+    assert!(!labels.contains_key("Program slots"));
+    assert!(!labels.contains_key("Available · Paused"));
+    assert_eq!(editor.run.state.observation.as_ref().unwrap().tick, 0);
+    assert!(Arc::ptr_eq(
+        &prepared,
+        editor.run.state.prepared.as_ref().unwrap()
+    ));
+    assert!(!editor.dirty());
+    let selection = editor.run.inspector.selection.clone().unwrap();
+    let origin = prepared
+        .powered
+        .plan
+        .computing
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let mut computing = prepared.powered.plan.computing[&origin].clone();
+    computing.body = Some(phoxal::model::identity::ObjectId::new("other").unwrap());
+    let component = folder.path().join("component.xml");
+    let document =
+        crate::source::SourceDocument::parse(&std::fs::read_to_string(&component).unwrap())
+            .unwrap();
+    let changed = document
+        .apply(&crate::source::Edit::SetComputing(computing))
+        .unwrap();
+    std::fs::write(&component, changed.source()).unwrap();
+    let next = crate::run::Prepared::capture(&path, &AtomicBool::new(false)).unwrap();
+    for address in prepared.graph.bodies.keys() {
+        assert_eq!(
+            physical_selection(&prepared.graph, &selection, address),
+            address.object.as_str() == "board",
+            "the old captured target must not follow authored edits"
+        );
+        assert_eq!(
+            physical_selection(&next.graph, &selection, address),
+            address.object.as_str() == "other",
+            "the next capture must resolve the actual target rather than stale UI data"
+        );
+    }
+}

@@ -1,0 +1,9 @@
+[Unit]
+Description=Phoxal offline Linux Cargo result
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-build
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-acquire
+
+[Socket]
+ListenStream=vsock::7333
+Accept=yes
+MaxConnections=1

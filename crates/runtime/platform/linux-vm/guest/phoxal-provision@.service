@@ -1,0 +1,11 @@
+[Unit]
+Description=Provision build tools or packages for the Phoxal guest
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-provision
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-toolchain
+After=network.target
+
+[Service]
+ExecStart=/usr/local/libexec/phoxal-provision
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal

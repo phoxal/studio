@@ -1,0 +1,5 @@
+<component schema="1" version="0.1.0" uid="uid://nb66egu4yunchb2h65jdmtfnim" name="Chassis">
+  <physical_material id="surface" name="Physical material" density="400" friction="0.7" restitution="0"/>
+  <solid id="body" geometry="box" size="0.6 0.4 0.08" collider="exact" color="0.2 0.3 0.35 1" physical_material="surface"/>
+  <primary body="body"/>
+</component>

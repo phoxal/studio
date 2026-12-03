@@ -1,0 +1,10 @@
+<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Attachment Fit Bench">
+<include id="chassis" path="chassis.component.xml" ownership="owned"/>
+<include id="raised" path="raised.component.xml" ownership="owned"/>
+<include id="low" path="low.component.xml" ownership="owned"/>
+<include id="seated" path="seated.component.xml" ownership="owned"/>
+<primary child="chassis"/>
+<attachment id="raised-link" a="chassis.solid:chassis" b="raised.solid:raised" frame_a="-0.20 0 0.09"/>
+<attachment id="low-link" a="chassis.solid:chassis" b="low.solid:low" frame_a="0.20 0 0.05"/>
+<attachment id="seated-link" a="chassis.solid:chassis" b="seated.solid:seated" frame_a="0 0 0.06"/>
+</system>

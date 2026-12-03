@@ -1,0 +1,274 @@
+//! Searchable actions route to the same owners as the Workbench controls.
+
+use crate::workbench::{activity::Activity, *};
+
+#[derive(Clone, Copy)]
+pub(in crate::workbench) struct Action {
+    pub label: &'static str,
+    pub detail: &'static str,
+    pub icon: Icon,
+    pub shortcut: Option<egui::KeyboardShortcut>,
+    enabled: fn(&Editor) -> bool,
+    run: fn(&mut Editor),
+}
+
+const DESIGN: Action = workspace(
+    "Go to Design",
+    "Open the Design workspace.",
+    Icon::Solid,
+    egui::Key::Num1,
+    |editor| workspace_available(editor, Activity::Design),
+    |editor| Activity::Design.switch_to(editor),
+);
+const DEVELOP: Action = workspace(
+    "Go to Develop",
+    "Open the Develop workspace.",
+    Icon::Driver,
+    egui::Key::Num2,
+    |editor| workspace_available(editor, Activity::Develop),
+    |editor| Activity::Develop.switch_to(editor),
+);
+const TEST: Action = workspace(
+    "Go to Test",
+    "Open the Test workspace.",
+    Icon::Experiment,
+    egui::Key::Num3,
+    |editor| workspace_available(editor, Activity::Test),
+    |editor| Activity::Test.switch_to(editor),
+);
+
+const fn workspace(
+    label: &'static str,
+    detail: &'static str,
+    icon: Icon,
+    key: egui::Key,
+    enabled: fn(&Editor) -> bool,
+    run: fn(&mut Editor),
+) -> Action {
+    Action {
+        label,
+        detail,
+        icon,
+        shortcut: Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key)),
+        enabled,
+        run,
+    }
+}
+
+pub(in crate::workbench) fn workspace_shortcuts(ctx: &egui::Context, editor: &mut Editor) -> bool {
+    if editor.run.grabbed.is_some() {
+        return false;
+    }
+    for action in [DESIGN, DEVELOP, TEST] {
+        if let Some(shortcut) = action.shortcut
+            && ctx.input_mut(|input| input.consume_shortcut(&shortcut))
+        {
+            action.invoke(editor);
+            return true;
+        }
+    }
+    false
+}
+
+pub(in crate::workbench) const NEW_PROJECT: Action = Action {
+    label: "New Project",
+    detail: "Start with a Robot, Component, or Behavior.",
+    icon: Icon::Plus,
+    shortcut: None,
+    enabled: can_open_source,
+    run: Editor::begin_new_project,
+};
+
+pub(in crate::workbench) const OPEN_PROJECT: Action = Action {
+    label: "Open Project",
+    detail: "Open a Project or a standalone definition.",
+    icon: Icon::Folder,
+    shortcut: Some(egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND,
+        egui::Key::O,
+    )),
+    enabled: can_open_source,
+    run: |editor| editor.picker(PickerPurpose::Open),
+};
+
+pub(in crate::workbench) const SAVE: Action = Action {
+    label: "Save",
+    detail: "Write applied source edits to disk.",
+    icon: Icon::Save,
+    shortcut: Some(egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND,
+        egui::Key::S,
+    )),
+    enabled: Editor::can_save_work,
+    run: |editor| {
+        if let Err(error) = editor.save_work() {
+            editor.fail(error);
+        }
+    },
+};
+
+pub(in crate::workbench) const UNDO: Action = Action {
+    label: "Undo",
+    detail: "Undo the last authored change.",
+    icon: Icon::Undo,
+    shortcut: Some(egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND,
+        egui::Key::Z,
+    )),
+    enabled: |editor| history_available(editor, false),
+    run: |editor| history(editor, false),
+};
+
+pub(in crate::workbench) const REDO: Action = Action {
+    label: "Redo",
+    detail: "Redo the last undone change.",
+    icon: Icon::Redo,
+    shortcut: Some(egui::KeyboardShortcut::new(
+        egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::COMMAND
+        },
+        egui::Key::Z,
+    )),
+    enabled: |editor| history_available(editor, true),
+    run: |editor| history(editor, true),
+};
+
+impl Action {
+    pub fn available(&self, editor: &Editor) -> bool {
+        !ui::modal::task_owns_input(editor) && (self.enabled)(editor)
+    }
+
+    pub fn invoke(&self, editor: &mut Editor) {
+        if self.available(editor) {
+            (self.run)(editor);
+        }
+    }
+}
+
+pub(in crate::workbench) const SETTINGS: Action = Action {
+    label: "Settings",
+    detail: "Open application settings.",
+    icon: Icon::Settings,
+    shortcut: if cfg!(target_os = "macos") {
+        Some(egui::KeyboardShortcut::new(
+            egui::Modifiers::COMMAND,
+            egui::Key::Comma,
+        ))
+    } else {
+        None
+    },
+    enabled: |_| true,
+    run: |editor| editor.settings = true,
+};
+
+pub(in crate::workbench) const LIBRARY: Action = Action {
+    label: "Library",
+    detail: "Browse reusable Components, Behaviors and Scenes.",
+    icon: Icon::Tags,
+    shortcut: None,
+    enabled: |editor| editor.design_draft.is_none(),
+    run: |editor| match project_path(editor) {
+        Some(path) => crate::library_ui::open_for_project(editor, &path),
+        None => crate::library_ui::open(editor, crate::library_ui::Mode::Open),
+    },
+};
+
+pub(super) const ACTIONS: &[Action] = &[
+    NEW_PROJECT,
+    OPEN_PROJECT,
+    SAVE,
+    UNDO,
+    REDO,
+    DESIGN,
+    DEVELOP,
+    TEST,
+    Action {
+        label: "Frame Selection",
+        detail: "Fit the viewport to the selection.",
+        icon: Icon::Focus,
+        shortcut: Some(egui::KeyboardShortcut::new(
+            egui::Modifiers::NONE,
+            egui::Key::F,
+        )),
+        enabled: |editor| {
+            has_model_viewport(editor)
+                && (editor.selected().is_some()
+                    || (Activity::current(editor) == Activity::Test
+                        && crate::run_ui::inspector(editor).selection.is_some()))
+        },
+        run: crate::viewport::fit,
+    },
+    Action {
+        label: "Frame All",
+        detail: "Fit the viewport to the displayed model.",
+        icon: Icon::Maximize,
+        shortcut: Some(egui::KeyboardShortcut::new(
+            egui::Modifiers::SHIFT,
+            egui::Key::F,
+        )),
+        enabled: has_model_viewport,
+        run: crate::viewport::fit_all,
+    },
+    Action {
+        label: "Toggle Console",
+        detail: "Show or hide Studio logs.",
+        icon: Icon::Info,
+        shortcut: None,
+        enabled: |editor| editor.session.is_some(),
+        run: toggle_console,
+    },
+    Action {
+        label: "Show Charts",
+        detail: "Inspect signals from the current simulation capture.",
+        icon: Icon::View,
+        shortcut: None,
+        enabled: |editor| {
+            Activity::current(editor) == Activity::Test && crate::run_ui::charts::available(editor)
+        },
+        run: show_test_charts,
+    },
+    LIBRARY,
+    Action {
+        label: "Project Settings",
+        detail: "Review Project resources and dependencies.",
+        icon: Icon::Settings,
+        shortcut: None,
+        enabled: |editor| editor.design_draft.is_none() && project_manifest(editor).is_some(),
+        run: |editor| {
+            if let Some(path) = project_path(editor) {
+                crate::project_settings::open(editor, &path);
+            }
+        },
+    },
+    SETTINGS,
+];
+
+fn can_open_source(editor: &Editor) -> bool {
+    editor.design_draft.is_none() && !crate::scenario_ui::visual_active(editor)
+}
+
+fn workspace_available(editor: &Editor, workspace: Activity) -> bool {
+    editor.session.is_some()
+        && Activity::current(editor) != workspace
+        && editor.design_draft.is_none()
+        && !crate::construction::sketch::active(editor)
+        && !editor.edit_in_progress_except_occurrence_inspection()
+        && !super::super::develop::has_cable_draft(editor)
+        && !crate::scenario_ui::editing(editor)
+}
+
+fn project_manifest(editor: &Editor) -> Option<&std::path::Path> {
+    Some(
+        &editor
+            .project_presentation
+            .as_ref()?
+            .project
+            .as_ref()?
+            .manifest,
+    )
+}
+
+fn project_path(editor: &Editor) -> Option<std::path::PathBuf> {
+    project_manifest(editor).map(std::path::Path::to_owned)
+}

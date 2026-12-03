@@ -1,0 +1,4 @@
+<scene schema="1" version="0.1.0" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Passive cube">
+  <environment gravity="0 0 -9.80665" step_ns="2000000" seed="1" ground="true"/>
+  <include id="cube" ownership="external" path="../primitive/component.xml" position="0 0 0.5" placement="free"/>
+</scene>

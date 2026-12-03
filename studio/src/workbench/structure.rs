@@ -1,0 +1,841 @@
+//! The shared Structure sidebar for authored roots and captured tests.
+use super::*;
+
+const MIN_WIDTH: f32 = 200.;
+const MAX_WIDTH: f32 = 480.;
+const REVEAL_ON_REOPEN: &str = "structure-reveal-on-reopen";
+
+pub(super) fn sidebar(root: &mut egui::Ui, editor: &mut Editor) {
+    use ui::panels::{DOCKED_PROPERTIES_MIN_WORKSPACE, ResizeEdge, dock_grip, dock_resize};
+
+    let available = root.available_width();
+    let mut maximum = (available * 0.45).clamp(MIN_WIDTH, MAX_WIDTH);
+    let docked = super::properties_route(editor)
+        .is_some_and(|route| !ui::panels::layout(root.ctx(), route).detached)
+        || crate::analysis_ui::beside_viewport(root.ctx(), editor);
+    if docked {
+        maximum = maximum.min(
+            (available - DOCKED_PROPERTIES_MIN_WORKSPACE)
+                .floor()
+                .max(MIN_WIDTH),
+        );
+    }
+    let reveal_current = take_reveal(root);
+    let mut width = editor.preferences.structure_width.clamp(MIN_WIDTH, maximum);
+    if let Some(resized) = dock_resize(
+        root,
+        "structure",
+        ResizeEdge::Right,
+        width,
+        MIN_WIDTH..=maximum,
+    ) {
+        width = resized;
+        editor.preferences.structure_width = resized;
+    }
+    let panel = egui::Panel::left("structure")
+        .exact_size(width)
+        .frame(
+            widgets::surface::Surface::Structure
+                .frame()
+                .inner_margin(egui::Margin {
+                    left: 12,
+                    right: 12,
+                    top: 0,
+                    bottom: 8,
+                }),
+        )
+        .show(root, |ui| browser(ui, editor, reveal_current));
+    dock_grip(root, panel.response.rect, ResizeEdge::Right);
+}
+
+pub(super) fn take_reveal(ui: &egui::Ui) -> bool {
+    ui.data_mut(|data| {
+        data.remove_temp::<bool>(egui::Id::new(REVEAL_ON_REOPEN))
+            .unwrap_or(false)
+    })
+}
+
+pub(super) fn browser(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bool) {
+    ui.spacing_mut().item_spacing.y = 2.;
+    ui.spacing_mut().indent = 16.;
+    ui.spacing_mut().scroll.floating_width = 3.;
+    if crate::run_ui::capture_structure(ui, editor, reveal_current) {
+        return;
+    }
+    heading(ui, editor, false);
+    if crate::construction::sketch::active(editor) {
+        ui.disable();
+    }
+    if crate::scenario_ui::visual_active(editor) && editor.displayed_capture().is_some() {
+        crate::scenario_ui::capture_progress(ui, editor);
+    } else if !workspace(editor) {
+        ui.weak("No resolved definition");
+    } else if crate::construction::sketch::drawing_active(editor)
+        || !show(ui, editor, reveal_current)
+    {
+        if scene::active(editor) {
+            scene::structure(ui, editor);
+        } else {
+            system::structure(ui, editor);
+        }
+    }
+}
+
+fn title_for_document(editor: &Editor) -> &'static str {
+    if super::activity::Activity::current(editor) == super::activity::Activity::Design
+        && let Some(document) = editor.document()
+    {
+        match document.kind() {
+            Kind::System => return "Assembly Browser",
+            Kind::Component if document.is_composite_component() => return "Assembly Browser",
+            Kind::Component => return "Component Browser",
+            _ => {}
+        }
+    }
+    "Structure"
+}
+
+pub(crate) fn heading(ui: &mut egui::Ui, editor: &mut Editor, retained: bool) {
+    let sketch_editing = crate::construction::sketch::drawing_active(editor);
+    let title = title_for_document(editor);
+    widgets::panel_header::section(ui, title, |ui| {
+        if !sketch_editing
+            && widgets::button::toolbar_icon(
+                ui,
+                Icon::PanelLeft,
+                &format!("Hide {title}"),
+                "Hide the browser.",
+                None,
+                true,
+            )
+            .clicked()
+        {
+            editor.preferences.structure_collapsed = true;
+            ui.ctx().request_repaint();
+        }
+        if retained {
+            ui.weak("Last run");
+        }
+    });
+}
+
+pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
+    let title = title_for_document(editor);
+    let overlay = &mut editor.activity.design_overlay;
+    let temporarily_hidden = overlay.requested.browser && !overlay.shown.browser;
+    if (editor.preferences.structure_collapsed || temporarily_hidden)
+        && !work_area_maximized(editor)
+        && has_model_viewport(editor)
+        && widgets::button::toolbar_icon(
+            ui,
+            Icon::PanelLeft,
+            &format!("Show {title}"),
+            "Show the browser.",
+            None,
+            true,
+        )
+        .clicked()
+    {
+        editor.preferences.structure_collapsed = false;
+        editor.activity.design_overlay.priority = super::design_overlay::Side::Browser;
+        ui.data_mut(|data| data.insert_temp(egui::Id::new(REVEAL_ON_REOPEN), true));
+        ui.ctx().request_repaint();
+    }
+}
+
+fn divide(ui: &mut egui::Ui) {
+    ui.add_space(8.);
+    ui.separator();
+    ui.add_space(6.);
+}
+
+pub(super) fn collection(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    doc: &crate::source::SourceDocument,
+    title: &str,
+    add: Option<fn(&mut egui::Ui, &mut Editor)>,
+    contents: impl FnOnce(&mut egui::Ui, &mut Editor),
+) {
+    let count = match (title, doc.definition()) {
+        ("Sketches", Definition::Assembly(c)) => Some(c.sketches.len()),
+        ("Solids", Definition::Assembly(c)) => Some(c.solids.len()),
+        ("Materials", _) => Some(doc.materials().len()),
+        ("Joints", Definition::Assembly(c)) => Some(c.joints.len()),
+        ("Mounts", Definition::Assembly(c)) => Some(c.mounts.len() + c.mount_exports.len()),
+        ("Capabilities", Definition::Assembly(c)) => Some(
+            c.computing
+                .iter()
+                .filter(|board| board.body.is_none())
+                .count()
+                + c.batteries
+                    .iter()
+                    .filter(|battery| battery.body.is_none())
+                    .count(),
+        ),
+        ("Components" | "Systems", definition) => Some(definition.children().len()),
+        ("Connections", definition) => definition.integration().map(|i| i.attachments.len()),
+        ("Frames", Definition::Scene(scene)) => Some(scene.frames.len()),
+        _ => None,
+    };
+    let sketch_editing = crate::construction::sketch::drawing_active(editor);
+    let id = ui.make_persistent_id(("structure-group", &editor.active, title, sketch_editing));
+    let default_open = title != "Connections"
+        && (count != Some(0)
+            || (title_for_document(editor) == "Structure" && !scene::active(editor)));
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        id,
+        default_open,
+    );
+    let target = super::object_editor::renaming(editor)
+        .cloned()
+        .or_else(|| reveal(ui, editor));
+    if target.is_some_and(|id| group_contains(doc, title, &id)) {
+        state.set_open(true);
+    }
+    let header = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            let actions = f32::from(u8::from(add.is_some()));
+            let width = ui.available_width() - 34. * actions;
+            if widgets::tree::section_heading(ui, title, count, state.is_open(), width).clicked() {
+                state.toggle(ui);
+            }
+            if let Some(add) = add {
+                let action = widgets::button::toolbar_icon(
+                    ui,
+                    Icon::Plus,
+                    &format!("Add to {title}"),
+                    &format!("Add to {title}"),
+                    None,
+                    editor.editable(),
+                );
+                widgets::submenu::popup(&action, |ui| add(ui, editor));
+            }
+        })
+        .response;
+    let body = state.show_body_indented(&header, ui, |ui| contents(ui, editor));
+    let icon = match title {
+        "Sketches" => Icon::Sketch,
+        "Capabilities" => Icon::Hardware,
+        "Solids" => Icon::Solid,
+        "Joints" => Icon::Joint,
+        "Components" | "Systems" => Icon::System,
+        "Connections" => Icon::Connect,
+        "Tests" => Icon::FileCode,
+        "Frames" | "Scene Frames" | "Mounts" => Icon::Transform,
+        "Resources" | "Materials" => Icon::Settings,
+        _ => Icon::System,
+    };
+    widgets::tree::remember_branch(ui, title, icon, &header, body.map(|b| b.response.rect));
+    ui.add_space(6.);
+}
+
+#[derive(Clone, Default)]
+struct State {
+    query: String,
+    selected: Option<ObjectId>,
+    reveal: Option<ObjectId>,
+}
+fn key(editor: &Editor) -> egui::Id {
+    egui::Id::new(("structure-navigation", &editor.active))
+}
+fn document(editor: &Editor) -> Option<std::sync::Arc<crate::source::SourceDocument>> {
+    if crate::run_ui::scene_visible(editor) && editor.run.state.mode != crate::run::Mode::Stopped {
+        editor
+            .run
+            .state
+            .prepared
+            .as_ref()
+            .map(|p| std::sync::Arc::new(p.root.root().clone()))
+            .or_else(|| editor.document())
+    } else {
+        editor.document()
+    }
+}
+pub(super) fn rows(
+    doc: &crate::source::SourceDocument,
+    root: Option<&crate::resolution::ResolvedRoot>,
+    scope: &[phoxal::model::identity::InstanceId],
+) -> Vec<(ObjectId, String, String, Icon)> {
+    doc.syntax()
+        .elements()
+        .iter()
+        .filter_map(|element| {
+            let id = ObjectId::new(element.attribute("id")?.value()).ok()?;
+            let child = doc
+                .definition()
+                .children()
+                .iter()
+                .find(|child| child.id.as_str() == id.as_str());
+            let (mut context, icon) = if let Some(child) = child {
+                let (kind, description) = system::occurrence_context_in(root, scope, child);
+                let kind = kind.or(match doc.kind() {
+                    Kind::System | Kind::Component => Some(Kind::Component),
+                    Kind::Scenario => Some(Kind::System),
+                    _ => None,
+                });
+                let (kind, icon) = kind
+                    .map(|kind| (kind.label(), Icon::definition(kind)))
+                    .unwrap_or(("Occurrence", Icon::Box));
+                (format!("{kind} · {description}"), icon)
+            } else {
+                let (kind, icon) = match element.name() {
+                    "sketch" if element.parent() == Some(0) => ("Sketch", Icon::Sketch),
+                    "solid" => ("Solid", Icon::Solid),
+                    "physical_material" => ("Physical material", Icon::Settings),
+                    "joint" => ("Joint", Icon::Joint),
+                    "frame" => ("Frame", Icon::Transform),
+                    "mount" => ("Mount", Icon::Transform),
+                    "mount_export" => ("Mount export", Icon::Transform),
+                    "attachment" => ("Attachment", Icon::Connect),
+                    "battery" => ("Battery", Icon::Battery),
+                    "computing" => ("Computing", Icon::Host),
+                    "imu" => ("IMU", Icon::Imu),
+                    "light" => ("Indicator Light", Icon::Light),
+                    "charge_port" => ("Charging port", Icon::ChargePort),
+                    "contact_sensor" => ("Contact sensor", Icon::ContactSensor),
+                    "range_sensor" => ("Range sensor", Icon::ContactSensor),
+                    "camera" => ("Camera", Icon::ContactSensor),
+                    "program" => ("Test program", Icon::FileCode),
+                    "requirement" => ("Requirement", Icon::Connect),
+                    "provider" => ("Provider", Icon::Connect),
+                    "api" => ("API", Icon::FileCode),
+                    _ => return None,
+                };
+                (kind.to_owned(), icon)
+            };
+            if let Some(owner) = element
+                .attribute("body")
+                .or_else(|| element.attribute("joint"))
+                && let Ok(owner) = ObjectId::new(owner.value())
+            {
+                context.push_str(&format!(" · {}", doc.object_name(&owner)));
+            }
+            if element.name() == "joint"
+                && let Definition::Assembly(component) = doc.definition()
+                && let Some(joint) = component.joints.iter().find(|joint| joint.id == id)
+            {
+                context = format!(
+                    "{} Joint · {} ↔ {}",
+                    match joint.kind {
+                        crate::source::JointKind::Fixed => "Fixed",
+                        crate::source::JointKind::Rotational => "Rotational",
+                        crate::source::JointKind::Linear => "Linear",
+                    },
+                    doc.object_name(&joint.a),
+                    doc.object_name(&joint.b)
+                );
+                for (present, feature) in [
+                    (joint.actuation.is_some(), "Actuation"),
+                    (joint.encoder.is_some(), "Encoder"),
+                    (joint.brake.is_some(), "Brake"),
+                ] {
+                    if present {
+                        context.push_str(&format!(" · {feature}"));
+                    }
+                }
+            }
+            if element.name() == "mount_export"
+                && let (Some(child), Some(mount)) =
+                    (element.attribute("child"), element.attribute("mount"))
+            {
+                context.push_str(&format!(" · {} / {}", child.value(), mount.value()));
+            }
+            if let Some(attachment) = doc
+                .definition()
+                .integration()
+                .and_then(|i| i.attachments.iter().find(|a| a.id == id))
+            {
+                context = format!(
+                    "Attachment · {} ↔ {}",
+                    super::relationships::label(doc, root, scope, &attachment.a),
+                    super::relationships::label(doc, root, scope, &attachment.b)
+                );
+            }
+            let name = doc
+                .materials()
+                .get(&id)
+                .map(|material| material.name.clone())
+                .unwrap_or_else(|| ui::object_summary::label(doc, &id));
+            Some((id, name, context, icon))
+        })
+        .collect()
+}
+fn contextual_rows(
+    editor: &Editor,
+    doc: &crate::source::SourceDocument,
+) -> Vec<(ObjectId, String, String, Icon)> {
+    let root = if crate::run_ui::scene_visible(editor)
+        && editor.run.state.mode != crate::run::Mode::Stopped
+    {
+        editor
+            .run
+            .state
+            .prepared
+            .as_ref()
+            .map(|p| &p.root)
+            .or(editor.resolved.as_ref())
+    } else {
+        editor.resolved.as_ref()
+    };
+    rows(doc, root, &editor.occurrence)
+}
+fn matches(query: &str, id: &ObjectId, name: &str, context: &str) -> bool {
+    let haystack = format!("{id} {name} {context}").to_lowercase();
+    query.split_whitespace().all(|term| haystack.contains(term))
+}
+/// Returns true while filtered results replace the hierarchy.
+pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bool) -> bool {
+    let Some(doc) = document(editor) else {
+        return false;
+    };
+    let mut state = ui
+        .ctx()
+        .data_mut(|d| d.get_temp_mut_or_default::<State>(key(editor)).clone());
+    let selected = editor.selected().cloned();
+    if selected != state.selected {
+        state.selected = selected.clone();
+        state.reveal = selected;
+        if !state.query.is_empty()
+            && state.selected.as_ref().is_some_and(|id| {
+                contextual_rows(editor, &doc)
+                    .iter()
+                    .find(|row| &row.0 == id)
+                    .is_none_or(|row| !matches(&state.query.to_lowercase(), &row.0, &row.1, &row.2))
+            })
+        {
+            state.query.clear();
+        }
+    } else if reveal_current {
+        state.reveal = selected;
+    }
+    let was_filtered = !state.query.trim().is_empty();
+    widgets::text_field::search_framed(
+        ui,
+        &mut state.query,
+        &format!("Search {}", title_for_document(editor)),
+        "Search…",
+        egui::Frame::NONE
+            .fill(theme::CANVAS.color())
+            .stroke(egui::Stroke::new(1., theme::DIVIDER.color()))
+            .corner_radius(7)
+            .inner_margin(egui::Margin::symmetric(8, 0)),
+    );
+    if was_filtered && state.query.trim().is_empty() {
+        state.reveal = editor.selected().cloned();
+    }
+    divide(ui);
+    let filtered = !state.query.trim().is_empty();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(key(editor), state.clone()));
+    if !filtered {
+        return false;
+    }
+    let query = state.query.to_lowercase();
+    let results: Vec<_> = contextual_rows(editor, &doc)
+        .into_iter()
+        .filter(|row| matches(&query, &row.0, &row.1, &row.2))
+        .collect();
+    let count = results.len();
+    ui.weak(format!(
+        "{count} {}",
+        if count == 1 { "result" } else { "results" }
+    ));
+    egui::ScrollArea::vertical()
+        .id_salt("structure-search-results")
+        .show(ui, |ui| {
+            if count == 0 {
+                ui.add_space(12.);
+                ui.label("No matches in Structure");
+                ui.weak("Search by name, source, ownership, or type.");
+            }
+            for (id, name, context, icon) in results {
+                if doc.materials().contains_key(&id) {
+                    crate::ui::material::structure_row(ui, editor, &doc, &id);
+                } else if matches!(doc.definition(), Definition::Scenario(scenario) if scenario.program.as_ref().is_some_and(|program| program.id == id)) {
+                    crate::scenario_ui::test_row(ui, editor, &id);
+                } else if scene::active(editor) {
+                    scene::object_row(ui, editor, &doc, &id, icon, &context);
+                } else if let Some(attachment) = doc
+                    .definition()
+                    .integration()
+                    .and_then(|integration| integration.attachments.iter().find(|attachment| attachment.id == id))
+                {
+                    system::attachment_row(ui, editor, &doc, attachment);
+                } else {
+                    system::object_row_named(ui, editor, &id, icon, &context, &name);
+                }
+            }
+        });
+    true
+}
+
+pub(super) fn reveal(ui: &egui::Ui, editor: &Editor) -> Option<ObjectId> {
+    ui.ctx()
+        .data(|d| d.get_temp::<State>(key(editor)))
+        .and_then(|s| s.reveal)
+}
+pub(super) fn row(ui: &egui::Ui, editor: &Editor, id: &ObjectId, response: &egui::Response) {
+    if reveal(ui, editor).as_ref() == Some(id) {
+        response.scroll_to_me(Some(egui::Align::Center));
+        ui.ctx().data_mut(|d| {
+            if let Some(mut state) = d.get_temp::<State>(key(editor)) {
+                state.reveal = None;
+                d.insert_temp(key(editor), state);
+            }
+        });
+    }
+}
+pub(super) fn owns(
+    doc: &crate::source::SourceDocument,
+    owner: &ObjectId,
+    selected: &ObjectId,
+) -> bool {
+    if owner == selected {
+        return true;
+    }
+    let Some(index) = doc.object_element(selected.as_str()) else {
+        return false;
+    };
+    let element = &doc.syntax().elements()[index];
+    if ["body", "joint"].iter().any(|name| {
+        element
+            .attribute(name)
+            .is_some_and(|v| v.value() == owner.as_str())
+    }) {
+        return true;
+    }
+    false
+}
+pub(super) fn group_contains(
+    doc: &crate::source::SourceDocument,
+    title: &str,
+    selected: &ObjectId,
+) -> bool {
+    match (title, doc.definition()) {
+        ("Sketches", Definition::Assembly(component)) => component
+            .sketches
+            .iter()
+            .any(|sketch| &sketch.id == selected),
+        ("Capabilities", Definition::Assembly(component)) => {
+            component
+                .computing
+                .iter()
+                .any(|board| board.body.is_none() && &board.id == selected)
+                || component
+                    .batteries
+                    .iter()
+                    .any(|battery| battery.body.is_none() && &battery.id == selected)
+        }
+        ("Solids", Definition::Assembly(component)) => component
+            .solids
+            .iter()
+            .any(|solid| owns(doc, &solid.id, selected)),
+        ("Joints", Definition::Assembly(component)) => component
+            .joints
+            .iter()
+            .any(|joint| owns(doc, &joint.id, selected)),
+        ("Mounts", Definition::Assembly(component)) => {
+            component.mounts.iter().any(|mount| &mount.id == selected)
+                || component
+                    .mount_exports
+                    .iter()
+                    .any(|mount| &mount.id == selected)
+        }
+        ("Components" | "Systems", definition) => definition
+            .children()
+            .iter()
+            .any(|child| owns(doc, &ObjectId::new(child.id.as_str()).unwrap(), selected)),
+        ("Connections", definition) => definition
+            .integration()
+            .is_some_and(|i| i.attachments.iter().any(|a| &a.id == selected)),
+        ("Materials", _) => doc.materials().contains_key(selected),
+        ("Frames", Definition::Scene(scene)) => {
+            scene.frames.iter().any(|frame| &frame.id == selected)
+        }
+        ("Resources", _) => true,
+        _ => false,
+    }
+}
+#[cfg(test)]
+mod qualification {
+    use super::*;
+    use crate::ui_qualification::{click, context, frame, frame_size};
+
+    fn browser_rect(ctx: &egui::Context) -> egui::Rect {
+        ctx.memory(|memory| memory.area_rect(egui::Id::new("design-browser-overlay")))
+            .expect("the Assembly Browser is visible")
+    }
+
+    #[test]
+    fn structure_selects_and_edits_a_saved_sketch_without_creating_a_solid() {
+        use crate::documents::DocumentSession;
+        use phoxal::model::identity::DefinitionUid;
+
+        let folder = tempfile::tempdir().unwrap();
+        let uid = DefinitionUid::from_bytes([218; 16]).unwrap();
+        let mut session =
+            DocumentSession::create(folder.path(), Kind::Component, uid, "Mount").unwrap();
+        session.save().unwrap();
+        let entry = session.entry.clone();
+        let mut editor = Editor::testing(session);
+        let ctx = context();
+        let start = frame(&ctx, &mut editor, vec![]);
+        assert!(start["Origin"].y < start["Sketches"].y);
+        assert!(start["Sketches"].y < start["Solids"].y);
+        let prior = editor.view.axes_visible(None);
+        click(&ctx, &mut editor, "Origin");
+        assert_ne!(editor.view.axes_visible(None), prior);
+
+        click(&ctx, &mut editor, "Sketch");
+        assert!(crate::construction::sketch::active(&editor));
+        click(&ctx, &mut editor, "XZ");
+        click(&ctx, &mut editor, "Finish Sketch");
+        assert!(!crate::construction::sketch::active(&editor));
+        let contents = frame(&ctx, &mut editor, vec![]);
+        assert!(contents.contains_key("Sketch 1"));
+        assert!(!contents.contains_key("Create your first Sketch"));
+        assert!(!contents.contains_key("CAD Timeline"));
+        editor.save().unwrap();
+        drop(editor);
+
+        let mut editor = Editor::testing(DocumentSession::open(entry).unwrap());
+        let ctx = context();
+        click(&ctx, &mut editor, "Sketch 1");
+        assert!(!crate::construction::sketch::active(&editor));
+        let sketch = editor.selected().unwrap().clone();
+        let doc = editor.document().unwrap();
+        let Definition::Assembly(component) = doc.definition() else {
+            panic!("expected a Component");
+        };
+        assert!(component.solids.is_empty());
+        assert_eq!(component.sketches[0].id, sketch);
+        assert!(component.sketches[0].profiles.is_empty());
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, vec![key(true), key(false)]);
+        assert!(crate::construction::sketch::active(&editor));
+        click(&ctx, &mut editor, "Cancel Sketch");
+        click(&ctx, &mut editor, "Edit Sketch");
+        assert!(crate::construction::sketch::active(&editor));
+        assert!(editor.document().unwrap().digest() == doc.digest());
+    }
+
+    #[test]
+    fn hiding_structure_preserves_the_inspector_and_problems_through_maximize() {
+        let (_folder, mut editor) = Editor::testing_rover();
+        let ctx = context();
+        frame(&ctx, &mut editor, vec![]);
+        click(&ctx, &mut editor, "chassis");
+        super::super::open_problems(&mut editor);
+        let initial = frame(&ctx, &mut editor, vec![]);
+        let selected = editor.selected().cloned().unwrap();
+        let authored = editor.document().unwrap().digest();
+        let before = editor.canvas;
+        let clear_before = super::super::design_overlay::frame_rect(&editor);
+        assert!(initial.contains_key("Name in this assembly"));
+        assert!(initial.contains_key("Search Assembly Browser"));
+        assert!(initial.contains_key("Problems"));
+
+        click(&ctx, &mut editor, "Hide Assembly Browser");
+        let hidden = frame(&ctx, &mut editor, vec![]);
+        assert!(hidden.contains_key("Show Assembly Browser"));
+        assert!(!hidden.contains_key("Search Assembly Browser"));
+        assert!(hidden.contains_key("Name in this assembly"));
+        assert!(hidden.contains_key("Problems"));
+        assert_eq!(editor.canvas, before);
+        assert!(
+            clear_before.left() - super::super::design_overlay::frame_rect(&editor).left() > 240.
+        );
+        assert_eq!(editor.selected(), Some(&selected));
+
+        click(&ctx, &mut editor, "Maximize Work Area");
+        click(&ctx, &mut editor, "Restore Work Area");
+        assert!(editor.preferences.structure_collapsed);
+        click(&ctx, &mut editor, "Show Assembly Browser");
+        let reopened = frame(&ctx, &mut editor, vec![]);
+        assert!(reopened.contains_key("Hide Assembly Browser"));
+        assert!(reopened.contains_key("Search Assembly Browser"));
+        assert!(reopened.contains_key("Name in this assembly"));
+        assert!(reopened.contains_key("Problems"));
+        assert_eq!(editor.selected(), Some(&selected));
+        assert_eq!(editor.document().unwrap().digest(), authored);
+    }
+
+    #[test]
+    fn anchored_browser_resizes_with_the_viewport_and_restores_its_width() {
+        let (_folder, mut editor) = Editor::testing_rover();
+        // Spatial panels adapt to the viewport while Develop keeps its dock preference.
+        editor.preferences.structure_width = 480.;
+        let ctx = context();
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, vec![]);
+        }
+        let rect = browser_rect(&ctx);
+        assert!((rect.width() - 248.).abs() < 1., "{rect:?}");
+        assert!(editor.canvas.contains_rect(rect));
+        click(&ctx, &mut editor, "Hide Assembly Browser");
+        click(&ctx, &mut editor, "Show Assembly Browser");
+        frame(&ctx, &mut editor, vec![]);
+        assert!((browser_rect(&ctx).width() - rect.width()).abs() < 1.);
+
+        click(&ctx, &mut editor, "chassis");
+        let compact = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 640.));
+        let compact_rect = browser_rect(&ctx);
+        assert!((compact_rect.width() - 224.).abs() < 1., "{compact_rect:?}");
+        assert!(editor.canvas.contains_rect(compact_rect));
+        assert!(super::super::design_overlay::frame_rect(&editor).width() >= 360.);
+        assert!(compact.contains_key("Name in this assembly"));
+        assert!(!compact.contains_key("Show viewport"));
+        assert!((editor.preferences.structure_width - 480.).abs() < 1.);
+        frame(&ctx, &mut editor, vec![]);
+        assert!((browser_rect(&ctx).width() - rect.width()).abs() < 1.);
+    }
+
+    #[test]
+    fn reopen_scrolls_the_selected_occurrence_into_the_shorter_browser() {
+        let (_folder, mut editor) = Editor::testing_rover();
+        let ctx = context();
+        ctx.style_mut_of(ctx.theme(), |style| {
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        frame(&ctx, &mut editor, vec![]);
+        click(&ctx, &mut editor, "right");
+        super::super::open_problems(&mut editor);
+        click(&ctx, &mut editor, "Hide Assembly Browser");
+
+        let size = egui::vec2(1024., 640.);
+        let controls = frame_size(&ctx, &mut editor, vec![], size);
+        let pos = controls["Show Assembly Browser"];
+        for pressed in [true, false] {
+            frame_size(
+                &ctx,
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                size,
+            );
+        }
+        for _ in 0..3 {
+            frame_size(&ctx, &mut editor, vec![], size);
+        }
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                super::super::show(
+                    ui.ctx(),
+                    &mut editor,
+                    &mut bevy_egui::EguiClipboard::default(),
+                )
+            },
+        );
+        let row = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some("right")
+                    && node.toggled() == Some(egui::accesskit::Toggled::True))
+                .then(|| node.bounds())
+                .flatten()
+            });
+        output.drop_without_applying_deltas();
+        let row = row.expect("selected occurrence row");
+        let text_bounds = egui::Rect::from_min_max(
+            egui::pos2(row.x0 as f32, row.y0 as f32),
+            egui::pos2(row.x1 as f32, row.y1 as f32),
+        );
+        let sidebar = browser_rect(&ctx);
+        assert!(
+            sidebar.contains_rect(text_bounds),
+            "{text_bounds:?} outside {sidebar:?}"
+        );
+        assert_eq!(editor.selected().unwrap().as_str(), "right");
+    }
+
+    #[test]
+    fn a_viewport_selection_reopens_the_components_group() {
+        let (_folder, mut editor) = Editor::testing_rover();
+        let ctx = context();
+        frame(&ctx, &mut editor, vec![]);
+        click(&ctx, &mut editor, "Components");
+        assert!(!frame(&ctx, &mut editor, vec![]).contains_key("chassis"));
+        editor.select(ObjectId::new("chassis").unwrap());
+        let labels = frame(&ctx, &mut editor, vec![]);
+        assert!(labels.contains_key("chassis"));
+    }
+
+    #[test]
+    fn search_matches_readable_capabilities_owner_relationships_and_joint_features() {
+        let doc = crate::source::SourceDocument::parse(r#"<component schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Workshop"><solid id="base" label="Chassis" geometry="box" size="0.3 0.2 0.1"/><solid id="arm" geometry="box" size="0.2 0.1 0.1"/><joint id="hinge" a="base" b="arm" kind="rotational" axis="0 0 1"><encoder period_ns="10000000" freshness_ns="30000000" resolution="0.001" power_w="0.1"/></joint><battery id="main_cell" body="base" capacity_j="100" initial_j="100" max_w="100" voltage="12"/><primary body="base"/></component>"#).unwrap();
+        let results = rows(&doc, None, &[]);
+        let battery = results
+            .iter()
+            .find(|r| r.0.as_str() == "main_cell")
+            .unwrap();
+        assert_eq!(battery.1, "Main cell");
+        assert!(matches(
+            "battery chassis",
+            &battery.0,
+            &battery.1,
+            &battery.2
+        ));
+        let joint = results.iter().find(|r| r.0.as_str() == "hinge").unwrap();
+        assert!(matches("encoder", &joint.0, &joint.1, &joint.2));
+        assert!(matches("rotational chassis", &joint.0, &joint.1, &joint.2));
+        assert!(group_contains(&doc, "Solids", &battery.0));
+        assert!(!group_contains(&doc, "Joints", &battery.0));
+    }
+    #[test]
+    fn external_selection_reveals_filtered_object_without_editing_source_or_camera() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("component.xml"), r#"<component schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Workshop"><solid id="base" label="Chassis" geometry="box" size="0.3 0.2 0.1"/><solid id="arm" geometry="box" size="0.2 0.1 0.1"/><primary body="base"/></component>"#).unwrap();
+        let mut editor =
+            Editor::testing(crate::documents::DocumentSession::open(dir.path()).unwrap());
+        let ctx = egui::Context::default();
+        ui::install(&ctx);
+        let original = editor.document().unwrap().digest();
+        let camera = editor.view.clone();
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                key(&editor),
+                State {
+                    query: "chassis".into(),
+                    ..Default::default()
+                },
+            )
+        });
+        editor.select(ObjectId::new("arm").unwrap());
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(!show(ui, &mut editor, false));
+        })
+        .drop_without_applying_deltas();
+        let state = ctx.data(|d| d.get_temp::<State>(key(&editor))).unwrap();
+        assert!(state.query.is_empty());
+        assert_eq!(state.reveal, editor.selected().cloned());
+        assert_eq!(editor.document().unwrap().digest(), original);
+        assert_eq!(editor.view.pivot, camera.pivot);
+        assert_eq!(editor.view.distance, camera.distance);
+    }
+}

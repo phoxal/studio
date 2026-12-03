@@ -1,0 +1,21 @@
+[package]
+name = "phoxal-tooling"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+description = "Studio-owned native source and binding tools for Driver and Scenario builds"
+
+[dependencies]
+phoxal = { workspace = true, features = ["std"] }
+xmlparser = { version = "=0.13.6", default-features = false }
+libm = { version = "=0.2.16", default-features = false }
+semver = "1"
+serde_json = "1"
+sha2 = "0.10"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+disallowed_macros = "deny"

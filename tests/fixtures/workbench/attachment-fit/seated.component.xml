@@ -1,0 +1,4 @@
+<component schema="1" uid="uid://d3wh66yddbhdjazu6kujndgio4" name="Seated bracket">
+<solid id="seated" label="Seated bracket" geometry="box" size="0.10 0.10 0.10" position="0 0 0.06"/>
+<primary body="seated"/>
+</component>

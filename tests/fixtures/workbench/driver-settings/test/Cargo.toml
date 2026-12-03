@@ -1,0 +1,9 @@
+[package]
+name = "phoxal-driver-settings-fixture-scenario"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+phoxal = { version = "=1.0.0-alpha.1", default-features = false }
+phoxal-driver-settings-fixture = { path = "../sensor/driver" }

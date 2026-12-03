@@ -1,0 +1,10 @@
+[Unit]
+Description=Private Phoxal Host control socket
+
+[Socket]
+ListenStream=vsock::7330
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

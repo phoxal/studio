@@ -1,0 +1,1385 @@
+//! A temporary Scene for simulating a Component or System through the ordinary Run.
+use crate::{
+    app::{AuthoringLease, Editor, Intent, Visit},
+    documents::DocumentSession,
+    source::*,
+};
+use phoxal::model::identity::{DefinitionUid, InstanceId, ObjectId};
+use std::path::{Path, PathBuf};
+
+pub(crate) const PREVIEW_LABEL: &str = "Simulation preview";
+
+pub(crate) struct Temporary {
+    pub directory: tempfile::TempDir,
+    pub origin: PathBuf,
+    pub entry: PathBuf,
+    pub visit: Visit,
+    pub history: Vec<Visit>,
+    pub origin_owner: Option<AuthoringLease>,
+    pub subject: InstanceId,
+    pub environment: Option<String>,
+}
+pub(crate) fn active(editor: &Editor) -> bool {
+    owns_session(editor)
+        && editor
+            .session
+            .as_ref()
+            .is_some_and(|session| editor.active.as_ref() == Some(&session.entry))
+}
+
+pub(crate) fn owns_session(editor: &Editor) -> bool {
+    editor.try_system.as_ref().is_some_and(|t| {
+        editor
+            .session
+            .as_ref()
+            .is_some_and(|s| s.entry.starts_with(t.directory.path()))
+    })
+}
+
+pub(crate) fn free_simulation(editor: &Editor) -> bool {
+    active(editor)
+        && editor
+            .try_system
+            .as_ref()
+            .is_some_and(|setup| setup.environment.is_some())
+}
+
+pub(crate) fn leaves_preview(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Open(_)
+            | Intent::Untitled(_)
+            | Intent::New { edit_now: true, .. }
+            | Intent::Close
+            | Intent::Quit
+    )
+}
+
+pub(crate) fn review_close(editor: &Editor, intent: &Intent) -> bool {
+    matches!(intent, Intent::ClosePreview)
+        || leaves_preview(intent)
+            && (owns_session(editor)
+                || editor.has_preview_return()
+                    && !editor.dirty()
+                    && !editor.has_editor_draft()
+                    && !editor.welcome.busy())
+}
+
+pub(crate) fn empty_world(editor: &Editor) -> bool {
+    active(editor)
+        && editor
+            .graph
+            .as_ref()
+            .is_some_and(|graph| graph.bodies.is_empty())
+}
+
+pub(crate) fn available(editor: &Editor) -> bool {
+    !editor.has_preview_return()
+        && editor.run.state.mode == crate::run::Mode::Stopped
+        && !editor.run.preparing
+        && !editor.assets.mounts_loading()
+        && editor
+            .document()
+            .is_some_and(|document| document.kind().is_assembly())
+        && editor.active.as_ref().is_some_and(|source| {
+            editor
+                .try_system
+                .as_ref()
+                .is_none_or(|preview| !source.starts_with(preview.directory.path()))
+        })
+}
+
+pub(crate) fn begin(editor: &mut Editor) -> Result<(), String> {
+    begin_in(editor, None, false)
+}
+
+pub(crate) fn begin_in(
+    editor: &mut Editor,
+    template: Option<&Path>,
+    free_simulation: bool,
+) -> Result<(), String> {
+    let source = editor
+        .active
+        .clone()
+        .ok_or("Open a Component or System first")?;
+    let document = crate::resolution::read_source(&source)?;
+    if !document.kind().is_assembly() {
+        return Err("Open a Component or System to preview its simulation.".into());
+    }
+    if !available(editor) {
+        return Err(
+            "Stop the current simulation and open an authored Component or System to start a preview".into(),
+        );
+    }
+    let directory = tempfile::Builder::new()
+        .prefix("phoxal-try-system-")
+        .tempdir_in(
+            std::env::temp_dir()
+                .canonicalize()
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    let origin_owner = editor.suspend_write_owner()?;
+    let origin = editor
+        .session
+        .as_mut()
+        .ok_or("Open a source package first")?;
+    let origin_entry = origin.entry.clone();
+    let visit = Visit {
+        source: source.clone(),
+        kind: document.kind(),
+        occurrence: editor.occurrence.clone(),
+        view: editor.view.clone(),
+        selection: origin.selection.clone(),
+        additional: editor.construction.additional.clone(),
+    };
+    let history = editor.history.clone();
+    let owner = package_entry(editor, &source)?;
+    let uid =
+        DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(|e| e.to_string())?;
+    let mut session =
+        DocumentSession::create(directory.path(), Kind::Scene, uid, &document.header().name)?;
+    let mut primary = primary_placement(&session.package, &source, &document, owner.as_deref())?;
+    let (environment, mut edits) = match template {
+        Some(path) => {
+            let (name, edits, subject) = scene_setup(path, &session.package)?;
+            primary.id = subject;
+            (Some(name), edits)
+        }
+        None => (
+            free_simulation.then(|| "Default ground".to_owned()),
+            Vec::new(),
+        ),
+    };
+    let subject = primary.id.clone();
+    edits.push(Edit::AddInclude(primary.clone()));
+    session.apply(&session.entry.clone(), &edits)?;
+    session.save()?;
+    let review = |root: &crate::resolution::ResolvedRoot| {
+        root.require_valid().map_err(|error| {
+            format!(
+                "Correct this {} before opening its simulation.\n{error}",
+                document.kind().label()
+            )
+        })
+    };
+    let mut root = session.resolve()?;
+    review(&root)?;
+    if document.kind() == Kind::Component {
+        let files = component_preview_system(
+            &session.package,
+            &mut primary,
+            &root,
+            &document.header().name,
+        )?;
+        if !files.is_empty() {
+            session.apply(&session.entry.clone(), &[Edit::ReplaceInclude(primary)])?;
+            session.save_with_new_files(files)?;
+            root = session.resolve()?;
+            review(&root)?;
+        }
+    }
+    let graph = crate::assembly::Graph::build_with_mount_frames(&root, &editor.assets.mount_frames);
+    if !graph.issues.is_empty() {
+        return Err(format!(
+            "Correct the physical relationships before opening the simulation.\n{}",
+            graph.issues.join("\n")
+        ));
+    }
+    if graph.bodies.is_empty() {
+        let step_ns = root.world.as_ref().unwrap().environment.step_ns;
+        let plan = crate::resources::Plan::resolve(&root, step_ns);
+        plan.require_valid()?;
+        if plan.drivers.is_empty()
+            && !plan
+                .demand_w
+                .keys()
+                .any(|consumer| plan.has_simulation_power(consumer))
+        {
+            return Err(if document.kind() == Kind::System {
+                "Create or add a Component before opening this System’s simulation."
+            } else {
+                "Add geometry or a Driver before opening this Component’s simulation."
+            }
+            .into());
+        }
+    }
+    let entry = session.entry.clone();
+    let previous = editor.try_system.replace(Temporary {
+        directory,
+        origin: source,
+        entry: origin_entry,
+        visit,
+        history,
+        origin_owner,
+        subject: subject.clone(),
+        environment,
+    });
+    if let Err(error) = editor.open_document(entry, false) {
+        editor.try_system = previous;
+        return Err(error);
+    }
+    editor.select(ObjectId::new(subject.as_str()).unwrap());
+    crate::viewport::fit_all(editor);
+    Ok(())
+}
+
+fn scene_setup(path: &Path, package: &Path) -> Result<(String, Vec<Edit>, InstanceId), String> {
+    let root = crate::resolution::resolve(path)?;
+    root.require_valid()?;
+    let document = root.root();
+    let Definition::Scene(scene) = document.definition() else {
+        return Err("Choose a Scene XML file for free simulation.".into());
+    };
+    let mut edits = vec![Edit::SetEnvironment(scene.environment.clone())];
+    edits.extend(
+        document
+            .materials()
+            .values()
+            .cloned()
+            .map(Edit::SetMaterial),
+    );
+    edits.extend(scene.frames.iter().cloned().map(Edit::SetFrame));
+    for mut include in scene.occurrences.iter().cloned() {
+        let scope = std::slice::from_ref(&include.id);
+        let occurrence = root
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.path.instances == scope)
+            .ok_or_else(|| format!("Could not resolve Scene participant {}.", include.id))?;
+        let parent = root.entry.parent().unwrap();
+        let target = match &include.reference {
+            Reference::External(relative) => parent.join(relative),
+            _ => occurrence.source.clone(),
+        };
+        let target = target.canonicalize().map_err(|error| error.to_string())?;
+        include.package_entry = match (&include.reference, &include.package_entry) {
+            (Reference::External(_), Some(entry)) => {
+                let entry = parent
+                    .join(entry)
+                    .canonicalize()
+                    .map_err(|error| error.to_string())?;
+                Some(crate::assembly_ui::local_reference(package, &entry)?)
+            }
+            (Reference::Owned(_), _)
+                if occurrence.source.parent() != Some(occurrence.package.as_path()) =>
+            {
+                let entry = root
+                    .occurrence_package_entry(scope)
+                    .ok_or_else(|| format!("Could not resolve the package for {}.", include.id))?;
+                Some(crate::assembly_ui::local_reference(package, &entry)?)
+            }
+            _ => None,
+        };
+        include.reference =
+            Reference::External(crate::assembly_ui::local_reference(package, &target)?);
+        include.expected_uid = Some(occurrence.definition.clone());
+        edits.push(Edit::AddInclude(include));
+    }
+    let subject = (0..)
+        .map(|index| {
+            if index == 0 {
+                "subject".to_owned()
+            } else {
+                format!("subject_{index}")
+            }
+        })
+        .find(|id| {
+            !scene
+                .occurrences
+                .iter()
+                .any(|entry| entry.id.as_str() == id)
+                && !scene.frames.iter().any(|frame| frame.id.as_str() == id)
+        })
+        .expect("a finite Scene cannot use all subject IDs");
+    Ok((
+        document.header().name.clone(),
+        edits,
+        InstanceId::new(subject).unwrap(),
+    ))
+}
+
+fn component_preview_system(
+    package: &Path,
+    placement: &mut Include,
+    component_scene: &crate::resolution::ResolvedRoot,
+    name: &str,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    let plan = crate::resources::Plan::resolve(component_scene, Environment::DEFAULT_SCENE_STEP_NS);
+    let scope = std::slice::from_ref(&placement.id);
+    let host = if plan.drivers.is_empty() {
+        let needs_supply = plan.demand_w.keys().any(|consumer| {
+            consumer
+                .simulation_scope()
+                .is_some_and(|load| load.starts_with(scope))
+                && !plan.has_simulation_power(consumer)
+        });
+        if !needs_supply {
+            return Ok(Vec::new());
+        }
+        None
+    } else {
+        let mut hosts = plan
+            .computing
+            .iter()
+            .filter(|(_, computing)| crate::resources::virtual_profile(&computing.profile).is_ok());
+        let (host, _) = hosts.next().ok_or(
+            "This Component has a Driver but no compatible Computing capability. Add Computing or try it in a System with a Host.",
+        )?;
+        if hosts.next().is_some() {
+            return Err("This Component has several Computing capabilities. Open its simulation from a System with a selected Host.".into());
+        }
+        let descendants = host
+            .scope
+            .strip_prefix(scope)
+            .ok_or("The preview Computing is outside the Component")?;
+        Some((descendants, &host.capability))
+    };
+    let has_primary = crate::assembly::Graph::build(component_scene)
+        .primary(scope)
+        .is_ok();
+    let (path, source) = stage_component_system(package, placement, name, host, has_primary)?;
+    Ok(vec![(path, source.into_bytes())])
+}
+
+pub(crate) fn stage_component_system(
+    package: &Path,
+    placement: &mut Include,
+    name: &str,
+    host: Option<(&[InstanceId], &ObjectId)>,
+    has_primary: bool,
+) -> Result<(PathBuf, String), String> {
+    let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes())
+        .map_err(|error| error.to_string())?;
+    let mut system = DocumentSession::create(package, Kind::System, uid.clone(), name)?;
+    let part = InstanceId::new("component").unwrap();
+    let mut include = placement.clone();
+    include.id = part.clone();
+    let mut edits = vec![Edit::AddInclude(include)];
+    if let Some((descendants, computing)) = host {
+        let mut host_path = vec![part.clone()];
+        host_path.extend_from_slice(descendants);
+        let component = RelativeOccurrencePath::from_instances(&host_path)
+            .ok_or("The Computing path is too deep. Choose a Host in the containing System.")?;
+        edits.push(Edit::SetSystemHost(Some(SystemHost {
+            component,
+            computing: computing.clone(),
+        })));
+    }
+    if has_primary {
+        edits.push(Edit::SetPrimary(Primary::Child(part)));
+    }
+    system.apply(&system.entry.clone(), &edits)?;
+    placement.reference = Reference::Owned(Kind::System.entry().into());
+    placement.expected_uid = Some(uid);
+    placement.package_entry = None;
+    let source = system.root().write();
+    Ok((system.entry, source))
+}
+
+pub(crate) fn package_entry(editor: &Editor, source: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(root) = editor.resolved.as_ref() else {
+        return Ok(None);
+    };
+    if root
+        .definitions
+        .get(source)
+        .is_none_or(|definition| source.parent() == Some(definition.package.as_path()))
+    {
+        return Ok(None);
+    }
+    let selected = root.occurrences.iter().find(|occurrence| {
+        occurrence.source == source && occurrence.path.instances == editor.occurrence
+    });
+    let occurrence =
+        selected.or_else(|| root.occurrences.iter().find(|item| item.source == source));
+    occurrence
+        .and_then(|item| root.occurrence_package_entry(&item.path.instances))
+        .map(Some)
+        .ok_or_else(|| format!("Cannot identify the package entry for {}", source.display()))
+}
+
+pub(crate) fn return_to_source(editor: &mut Editor) {
+    if active(editor) {
+        editor.request(Intent::ReturnFromTry);
+    }
+}
+
+/// Narrow repair affordances for the ordinary first-part journey, using existing edits.
+pub(crate) fn correction(ui: &mut bevy_egui::egui::Ui, editor: &mut Editor, message: &str) {
+    use crate::ui::{icons::Icon, widgets};
+    if !message.starts_with("Create or add a Component")
+        && !message.starts_with("Add geometry or a Driver")
+        && !message.starts_with("Correct this System")
+        && !message.starts_with("Correct this Component")
+        && !message.starts_with("Correct the physical relationships")
+    {
+        return;
+    }
+    let Some(doc) = editor.document() else {
+        return;
+    };
+    if let Definition::Assembly(component) = doc.definition() {
+        if component.solids.is_empty() && component.integration.children.is_empty() {
+            if doc.kind() == Kind::System {
+                if widgets::button::icon_action(
+                    ui,
+                    Icon::Plus,
+                    "Design a Component",
+                    widgets::Action::Primary,
+                    editor.editable(),
+                )
+                .clicked()
+                {
+                    editor.error = None;
+                    crate::assembly_ui::create_internal_component(editor);
+                }
+                if widgets::button::icon_action(
+                    ui,
+                    Icon::System,
+                    "Use existing source",
+                    widgets::Action::Ordinary,
+                    editor.editable(),
+                )
+                .clicked()
+                {
+                    editor.error = None;
+                    crate::assembly_ui::use_existing(editor);
+                }
+                return;
+            }
+            let button = widgets::button::dropdown_action(
+                ui,
+                Icon::Plus,
+                "Add Solid",
+                widgets::Action::Ordinary,
+                editor.editable(),
+            );
+            widgets::submenu::popup(&button, |ui| crate::construction::add_menu(ui, editor));
+            if editor.construction.placing.is_some() {
+                editor.error = None;
+            }
+        } else if component.primary.is_none() {
+            ui.label(format!(
+                "Choose the body used to attach this {}.",
+                doc.kind().label()
+            ));
+            let button = widgets::button::dropdown_action(
+                ui,
+                Icon::System,
+                "Choose primary body",
+                widgets::Action::Ordinary,
+                editor.editable(),
+            );
+            widgets::submenu::popup(&button, |ui| {
+                for solid in &component.solids {
+                    if ui.button(doc.object_name(&solid.id)).clicked() {
+                        match editor.apply(&[Edit::SetPrimary(Primary::Body(solid.id.clone()))]) {
+                            Ok(()) => editor.error = None,
+                            Err(error) => editor.fail(error),
+                        }
+                        ui.close();
+                    }
+                }
+                for child in &component.integration.children {
+                    if editor.graph.as_ref().is_some_and(|g| {
+                        g.primary(&crate::assembly::child_scope(&editor.occurrence, &child.id))
+                            .is_ok()
+                    }) && ui
+                        .button(doc.object_name(&ObjectId::new(child.id.as_str()).unwrap()))
+                        .clicked()
+                    {
+                        match editor.apply(&[Edit::SetPrimary(Primary::Child(child.id.clone()))]) {
+                            Ok(()) => editor.error = None,
+                            Err(error) => editor.fail(error),
+                        }
+                        ui.close();
+                    }
+                }
+            });
+        }
+    }
+}
+
+pub(crate) fn primary_placement(
+    package: &std::path::Path,
+    source: &std::path::Path,
+    system: &SourceDocument,
+    owner: Option<&std::path::Path>,
+) -> Result<Include, String> {
+    let uid = system
+        .header()
+        .uid
+        .clone()
+        .ok_or("The System has no definition UID")?;
+    let reference = crate::assembly_ui::local_reference(package, source)?;
+    let package_entry = owner
+        .map(|path| crate::assembly_ui::local_reference(package, path))
+        .transpose()?;
+    Ok(Include {
+        id: InstanceId::new("subject").unwrap(),
+        reference: Reference::External(reference),
+        expected_uid: Some(uid),
+        package_entry,
+        label: Some(system.header().name.clone()),
+        pose: Pose::default(),
+        placement: Placement::Free,
+        parameters: Default::default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn part() -> (tempfile::TempDir, Editor) {
+        let dir = tempfile::tempdir().unwrap();
+        let uid = |id| DefinitionUid::from_bytes([id; 16]).unwrap();
+        std::fs::write(dir.path().join("component.xml"), format!(r#"<component schema="1" uid="{}" name="Review geometry"><solid id="body" geometry="box" size="0.2 0.2 0.2"/><primary body="body"/></component>"#, uid(38))).unwrap();
+        let path = dir.path().join("system.xml");
+        std::fs::write(&path, format!(r#"<system schema="1" uid="{}" name="Review part"><include id="body" ownership="owned" path="component.xml"/><primary child="body"/></system>"#, uid(37))).unwrap();
+        (dir, Editor::testing(DocumentSession::open(path).unwrap()))
+    }
+
+    #[test]
+    fn free_setup_preserves_a_scene_as_read_only_sources_and_chooses_a_distinct_subject() {
+        let (_directory, mut editor) = part();
+        let system = editor.active.clone().unwrap();
+        let scene = system.with_file_name("scene.xml");
+        let scene_uid = DefinitionUid::from_bytes([41; 16]).unwrap();
+        let component_uid = DefinitionUid::from_bytes([38; 16]).unwrap();
+        let original = format!(
+            r#"<scene schema="1" uid="{scene_uid}" name="Rough test floor">
+  <physical_material id="rough" name="Rough floor" friction="1.2"/>
+  <environment ground="true" gravity="0 0 -3" physical_material="rough"/>
+  <include id="subject" ownership="owned" path="component.xml" uid="{component_uid}" position="1 0 0.1"/>
+</scene>"#
+        );
+        std::fs::write(&scene, &original).unwrap();
+        editor
+            .execute(Intent::FreeSimulation(Some(scene.clone())))
+            .unwrap();
+        let setup = editor.try_system.as_ref().unwrap();
+        assert_eq!(setup.subject.as_str(), "subject_1");
+        assert_eq!(setup.environment.as_deref(), Some("Rough test floor"));
+        assert_eq!(editor.selected().unwrap().as_str(), "subject_1");
+        let resolved = editor.resolved.as_ref().unwrap();
+        resolved.require_valid().unwrap();
+        assert_eq!(
+            resolved.world.as_ref().unwrap().environment.gravity,
+            [0., 0., -3.]
+        );
+        assert_eq!(resolved.root().materials().len(), 1);
+        assert!(
+            resolved
+                .occurrences
+                .iter()
+                .filter(|item| item.path.instances.len() == 1)
+                .all(|item| !item.source_editable)
+        );
+        assert_eq!(resolved.root().definition().children().len(), 2);
+        assert!(
+            resolved
+                .root()
+                .definition()
+                .children()
+                .iter()
+                .all(|item| matches!(item.reference, Reference::External(_)))
+        );
+        assert_eq!(std::fs::read_to_string(scene).unwrap(), original);
+    }
+
+    #[test]
+    fn open_confirmation_names_the_destination_and_keeps_preview_until_confirmed() {
+        use crate::ui_qualification::{click, context, frame_size};
+
+        let (_directory, mut editor) = part();
+        let origin = editor.active.clone().unwrap();
+        editor.execute(Intent::OpenSimulationPreview).unwrap();
+        let preview = editor.active.clone().unwrap();
+        editor.request(Intent::Open(origin.clone()));
+        let ctx = context();
+        let size = bevy_egui::egui::vec2(1280., 800.);
+        frame_size(&ctx, &mut editor, vec![], size);
+        let labels = frame_size(&ctx, &mut editor, vec![], size);
+        assert!(labels.contains_key("system.xml"));
+        assert!(labels.contains_key("Open and close preview"));
+        click(&ctx, &mut editor, "Keep preview");
+        assert_eq!(editor.active.as_ref(), Some(&preview));
+        assert!(editor.pending.is_none() && preview.exists());
+
+        editor.request(Intent::Open(origin.clone()));
+        click(&ctx, &mut editor, "Open and close preview");
+        assert_eq!(editor.active.as_ref(), Some(&origin));
+        assert!(!preview.exists());
+    }
+    #[test]
+    fn returning_to_source_keeps_applied_setup_and_prevents_accidental_replacement() {
+        use crate::ui_qualification::{click, context};
+
+        let (_dir, mut editor) = part();
+        let origin = editor.active.clone().unwrap();
+        let original = std::fs::read(&origin).unwrap();
+        let name = editor.document().unwrap().header().name.clone();
+        click(&context(), &mut editor, "Open Simulation");
+        assert!(active(&editor));
+        assert_eq!(editor.document().unwrap().header().name, name);
+        let preview = editor.active.clone().unwrap();
+        crate::scene_ui::place_on_ground(&mut editor).unwrap();
+        assert!(editor.source_dirty());
+        assert!(editor.title().contains("Simulation preview"));
+        assert!(!editor.title().contains(preview.to_str().unwrap()));
+        editor.request(Intent::ReturnFromTry);
+        assert!(
+            editor.pending.is_none(),
+            "Returning keeps the preview directly"
+        );
+        assert_eq!(editor.active.as_ref(), Some(&origin));
+        assert!(editor.has_preview_return());
+        assert!(!available(&editor));
+        editor.request(Intent::ReturnToScene);
+        assert!(active(&editor));
+        assert_eq!(editor.active.as_ref(), Some(&preview));
+        assert_eq!(
+            editor.document().unwrap().definition().children()[0]
+                .pose
+                .position[2],
+            0.1
+        );
+
+        editor.request(Intent::Open(origin.clone()));
+        assert!(matches!(editor.pending, Some(Intent::Open(_))));
+        crate::workbench::cancel_native_dialog(&mut editor, "unsaved-root");
+        editor.request(Intent::Close);
+        assert!(matches!(editor.pending, Some(Intent::Close)));
+        crate::workbench::cancel_native_dialog(&mut editor, "unsaved-root");
+        assert!(active(&editor) && preview.exists());
+        editor.request(Intent::ClosePreview);
+        editor.continue_pending(false).unwrap();
+        assert_eq!(editor.active.as_ref(), Some(&origin));
+        assert!(!preview.exists());
+        assert!(!editor.has_preview_return());
+        assert!(available(&editor));
+        assert_eq!(std::fs::read(&origin).unwrap(), original);
+    }
+
+    #[test]
+    fn closing_a_retained_preview_keeps_authored_edits_and_recovery() {
+        let (_dir, mut editor) = part();
+        let origin = editor.active.clone().unwrap();
+        let original = std::fs::read(&origin).unwrap();
+        editor.execute(Intent::OpenSimulationPreview).unwrap();
+        let preview = editor.active.clone().unwrap();
+        editor.request(Intent::ReturnFromTry);
+        editor
+            .apply(&[Edit::RenameRoot("Uncommitted System name".into())])
+            .unwrap();
+        let edited = editor.document().unwrap().digest();
+        assert!(crate::state::Recovery::load(&origin).unwrap().is_some());
+        editor.request(Intent::ClosePreview);
+        editor.continue_pending(false).unwrap();
+        assert!(!preview.exists());
+        assert!(editor.source_dirty());
+        assert!(crate::state::Recovery::load(&origin).unwrap().is_some());
+        assert_eq!(editor.document().unwrap().digest(), edited);
+        assert_eq!(std::fs::read(&origin).unwrap(), original);
+        crate::state::Recovery::discard(&origin).unwrap();
+    }
+
+    #[test]
+    fn temporary_scene_keeps_origin_placement_source_and_ordinary_capture_ownership() {
+        let (_dir, mut editor) = part();
+        let origin = editor.active.clone().unwrap();
+        let bytes = std::fs::read(&origin).unwrap();
+        editor.execute(Intent::OpenSimulationPreview).unwrap();
+        assert!(active(&editor));
+        assert!(
+            editor
+                .preferences
+                .recents
+                .iter()
+                .all(|p| !p.starts_with(editor.try_system.as_ref().unwrap().directory.path()))
+        );
+        let entry = editor.session.as_ref().unwrap().entry.clone();
+        let prepared =
+            crate::run::Prepared::capture(&entry, &std::sync::atomic::AtomicBool::new(false))
+                .unwrap();
+        assert_eq!(prepared.graph.bodies.len(), 1);
+        assert!(prepared.powered.hosts.is_empty());
+        let mut simulation = crate::run::Simulation::new(
+            prepared,
+            phoxal::model::identity::RunGeneration::new(1).unwrap(),
+        )
+        .unwrap();
+        simulation.step().unwrap();
+        let Definition::Scene(scene) = editor.document().unwrap().definition().clone() else {
+            panic!()
+        };
+        assert!(scene.environment.ground);
+        assert_eq!(scene.occurrences[0].pose, Pose::default());
+        assert_eq!(scene.occurrences[0].placement, Placement::Free);
+        crate::scene_ui::place_on_ground(&mut editor).unwrap();
+        assert_eq!(
+            editor.document().unwrap().definition().children()[0]
+                .pose
+                .position[2],
+            0.1
+        );
+        assert_eq!(std::fs::read(&origin).unwrap(), bytes);
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(
+            editor.document().unwrap().definition().children()[0].pose,
+            Pose::default()
+        );
+        editor.execute(Intent::OpenSource(origin.clone())).unwrap();
+        assert!(!active(&editor));
+        editor.execute(Intent::ReturnToScene).unwrap();
+        assert!(active(&editor));
+        assert_eq!(editor.active.as_ref(), Some(&entry));
+        editor.execute(Intent::Close).unwrap();
+        assert!(!entry.exists());
+        assert_eq!(std::fs::read(&origin).unwrap(), bytes);
+    }
+    #[test]
+    fn saving_temporary_scene_copies_only_its_owned_closure_and_keeps_the_subject_linked() {
+        use crate::ui_qualification::{click, context, focus_text_input, frame};
+        use bevy_egui::egui;
+        let (_dir, mut editor) = part();
+        let origin = editor.active.clone().unwrap();
+        let original = std::fs::read(&origin).unwrap();
+        editor.execute(Intent::OpenSimulationPreview).unwrap();
+        let preview_uid = editor.document().unwrap().header().uid.clone();
+        crate::scene_ui::place_on_ground(&mut editor).unwrap();
+        assert!(editor.source_dirty());
+        let ctx = context();
+        editor.save_work().unwrap();
+        let replace = |editor: &mut Editor, current: &str, value: &str| {
+            focus_text_input(&ctx, editor, current);
+            frame(
+                &ctx,
+                editor,
+                vec![egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }],
+            );
+            frame(&ctx, editor, vec![egui::Event::Text(value.into())]);
+        };
+        replace(&mut editor, "Review part Scenario", "Light Pulse");
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("light-pulse"));
+        replace(&mut editor, "light-pulse", "lab trial");
+        replace(&mut editor, "Light Pulse", "Light Pulse Test");
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("lab trial"));
+        click(&ctx, &mut editor, "Review destination");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let review = loop {
+            let labels = frame(&ctx, &mut editor, vec![]);
+            if labels.contains_key("Save Scenario") {
+                break labels;
+            }
+            editor.poll();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "copy review did not finish"
+            );
+        };
+        assert!(review.contains_key(
+            "Creates a local copy of the System and saves its initial placement in this Scenario."
+        ));
+        assert!(review.contains_key("The environment is saved as a separate Scene."));
+        click(&ctx, &mut editor, "Save Scenario");
+        while !editor.reuse.saved_scenario {
+            editor.poll();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "saving the Scenario did not finish"
+            );
+        }
+        let saved = editor.active.as_ref().unwrap().clone();
+        assert!(!active(&editor));
+        assert!(editor.try_system.is_none());
+        assert!(!editor.can_return_from_scenario());
+        let document = editor.document().unwrap();
+        assert_eq!(document.kind(), Kind::Scenario);
+        assert_eq!(document.header().name, "Light Pulse Test");
+        assert_ne!(document.header().uid, preview_uid);
+        assert_eq!(saved.parent().unwrap().file_name().unwrap(), "lab trial");
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Scenario saved"));
+        let root = editor.resolved.as_ref().unwrap();
+        assert!(root.diagnostics.is_empty());
+        let scene_path = saved.with_file_name("world.scene.xml");
+        assert_eq!(root.world.as_ref().unwrap().environment_source, scene_path);
+        assert_eq!(root.definitions[&scene_path].document.kind(), Kind::Scene);
+        assert_eq!(root.occurrences[1].pose.position[2], 0.1);
+        assert_ne!(
+            root.definitions[&scene_path].document.header().uid,
+            preview_uid
+        );
+        assert_eq!(
+            root.occurrences[1].source,
+            saved.with_file_name("system.xml")
+        );
+        assert_eq!(std::fs::read(&origin).unwrap(), original);
+        assert!(saved.exists());
+        click(&ctx, &mut editor, "Change Scene");
+        click(&ctx, &mut editor, "Open Scene");
+        assert_eq!(editor.active.as_ref(), Some(&scene_path));
+        click(&ctx, &mut editor, "Return to Scenario");
+        assert_eq!(editor.active.as_ref(), Some(&saved));
+    }
+
+    #[test]
+    fn saving_project_preview_registers_scenario_and_keeps_its_exact_system() {
+        use crate::ui_qualification::{click, context, frame};
+        use phoxal_tooling::project::Project;
+        use std::{
+            fs,
+            time::{Duration, Instant},
+        };
+
+        let (_directory, editor) = part();
+        let system = editor.active.clone().unwrap();
+        let parent = system.parent().unwrap();
+        let original = fs::read(&system).unwrap();
+        let uid = editor.document().unwrap().header().uid.clone();
+        drop(editor);
+        let manifest = parent.join("project.xml");
+        let identity = DefinitionUid::from_bytes([209; 16]).unwrap();
+        fs::write(
+            &manifest,
+            format!(
+                r#"<project schema="1" uid="{identity}" name="Preview Project" entry="system.xml">
+  <definition path="system.xml"/>
+</project>"#,
+            ),
+        )
+        .unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&system).unwrap());
+        editor.execute(Intent::OpenSimulationPreview).unwrap();
+        crate::scene_ui::place_on_ground(&mut editor).unwrap();
+        let mut subject = editor.document().unwrap().definition().children()[0].clone();
+        subject.placement = Placement::Fixed(Anchor {
+            endpoint: AnchorTarget::Primary,
+            pose: Pose::default(),
+        });
+        let mut environment = editor
+            .document()
+            .unwrap()
+            .definition()
+            .world()
+            .unwrap()
+            .environment
+            .clone();
+        environment.gravity = [0., 0., -4.];
+        editor
+            .apply(&[
+                Edit::ReplaceInclude(subject.clone()),
+                Edit::SetEnvironment(environment.clone()),
+            ])
+            .unwrap();
+        let temporary = editor.active.clone().unwrap();
+        let preview_folder = temporary.parent().unwrap();
+        let independent = tempfile::tempdir().unwrap();
+        let other = independent.path().canonicalize().unwrap();
+        let other_system = other.join("system.xml");
+        let other_id = DefinitionUid::from_bytes([210; 16]).unwrap();
+        let other_project = DefinitionUid::from_bytes([211; 16]).unwrap();
+        fs::write(
+            &other_system,
+            format!(r#"<system schema="1" uid="{other_id}"/>"#),
+        )
+        .unwrap();
+        fs::write(
+            other.join("project.xml"),
+            format!(r#"<project schema="1" uid="{other_project}" name="Independent" entry="system.xml"><definition path="system.xml"/></project>"#),
+        ).unwrap();
+        let mut external = primary_placement(
+            preview_folder,
+            &other_system,
+            &crate::resolution::read_source(&other_system).unwrap(),
+            None,
+        )
+        .unwrap();
+        external.id = InstanceId::new("observer").unwrap();
+        external.pose.position = [2., 0., 0.];
+        editor.apply(&[Edit::AddInclude(external.clone())]).unwrap();
+
+        let second_id = DefinitionUid::from_bytes([212; 16]).unwrap();
+        fs::write(
+            preview_folder.join("second.xml"),
+            format!(r#"<system schema="1" uid="{second_id}"/>"#),
+        )
+        .unwrap();
+        let second = InstanceId::new("second").unwrap();
+        editor
+            .apply(&[Edit::AddInclude(Include {
+                id: second.clone(),
+                reference: Reference::Owned("second.xml".into()),
+                expected_uid: Some(second_id),
+                ..external.clone()
+            })])
+            .unwrap();
+        let project = Project::open(parent).unwrap();
+        let actual = editor
+            .session
+            .as_mut()
+            .unwrap()
+            .plan_project_scenario_from_scene(
+                &project,
+                "extra-owned-system",
+                DefinitionUid::from_bytes([213; 16]).unwrap(),
+                DefinitionUid::from_bytes([214; 16]).unwrap(),
+                "Extra owned System".into(),
+                subject.id.clone(),
+            );
+        let rejection = actual.err().expect("a second owned System is invalid");
+        assert!(
+            rejection.contains("Place additional Systems as external references"),
+            "{rejection}"
+        );
+        assert!(!parent.join("scenarios").exists());
+        editor
+            .apply(&[Edit::Remove(ObjectId::new(second.as_str()).unwrap())])
+            .unwrap();
+        assert!(editor.source_dirty());
+        assert!(
+            fs::read_to_string(&temporary)
+                .unwrap()
+                .contains("position=\"0 0 0\"")
+        );
+
+        let lease = editor
+            .try_system
+            .as_ref()
+            .unwrap()
+            .origin_owner
+            .clone()
+            .unwrap();
+        let stale = editor
+            .session
+            .as_mut()
+            .unwrap()
+            .plan_project_scenario_from_scene(
+                &project,
+                "changed-input",
+                DefinitionUid::from_bytes([215; 16]).unwrap(),
+                DefinitionUid::from_bytes([216; 16]).unwrap(),
+                "Changed input".into(),
+                subject.id.clone(),
+            )
+            .unwrap();
+        let original_observer = fs::read(&other_system).unwrap();
+        fs::write(
+            &other_system,
+            [original_observer.as_slice(), b"\n"].concat(),
+        )
+        .unwrap();
+        let failure = stale.publish_project_scenario(&lease).err().unwrap();
+        assert!(failure.contains("changed after copy preview"), "{failure}");
+        assert!(!parent.join("scenarios/changed-input").exists());
+        fs::write(&other_system, original_observer).unwrap();
+
+        let ctx = context();
+        crate::reuse_ui::save_scenario(&mut editor);
+        let labels = frame(&ctx, &mut editor, vec![]);
+        assert!(labels.contains_key("Project Scenarios"));
+        assert!(!labels.contains_key("Choose parent folder…"));
+        let destination = "scenarios/review-part-scenario/scenario.xml";
+        assert!(labels.contains_key(destination));
+        click(&ctx, &mut editor, "Review destination");
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let review = loop {
+            let labels = frame(&ctx, &mut editor, vec![]);
+            if labels.contains_key("Save Scenario") {
+                break labels;
+            }
+            editor.poll();
+            assert!(
+                Instant::now() < deadline,
+                "Project Scenario review did not finish"
+            );
+        };
+        assert!(review.contains_key(
+            "Uses the existing Project System and saves its initial placement in this Scenario."
+        ));
+        assert!(review.contains_key("The environment is saved as a separate Scene."));
+        assert!(review.contains_key(destination));
+        click(&ctx, &mut editor, "Save Scenario");
+        while !editor.reuse.saved_scenario {
+            editor.poll();
+            assert!(
+                Instant::now() < deadline,
+                "Project Scenario save did not finish"
+            );
+        }
+        let saved = parent.join(destination);
+        assert_eq!(editor.active.as_deref(), Some(saved.as_path()));
+        assert!(!temporary.exists());
+        assert!(!saved.with_file_name("system.xml").exists());
+        assert!(!saved.with_file_name("project.xml").exists());
+        assert_eq!(fs::read(&system).unwrap(), original);
+        let project = Project::open(parent).unwrap();
+        assert_eq!(project.entry, system);
+        assert_eq!(project.require_system().unwrap(), system);
+        assert!(project.definitions.contains(&saved));
+
+        let resolved = editor.resolved.as_ref().unwrap();
+        resolved.require_valid().unwrap();
+        assert_eq!(resolved.world.as_ref().unwrap().environment, environment);
+        let placed = resolved
+            .occurrences
+            .iter()
+            .find(|occurrence| {
+                occurrence.path.instances.as_slice() == std::slice::from_ref(&subject.id)
+            })
+            .unwrap();
+        assert_eq!(placed.source, system);
+        assert_eq!(Some(&placed.definition), uid.as_ref());
+        assert_eq!(placed.pose.position, [0., 0., 0.1]);
+        assert_eq!(placed.pose, subject.pose);
+        assert_eq!(placed.placement, subject.placement);
+        let scene =
+            crate::resolution::read_source(&saved.with_file_name("world.scene.xml")).unwrap();
+        let participants = scene.definition().children();
+        assert_eq!(participants.len(), 1);
+        assert_eq!(participants[0].id, external.id);
+        assert!(matches!(participants[0].reference, Reference::External(_)));
+        let observer = resolved
+            .occurrences
+            .iter()
+            .find(|occurrence| {
+                occurrence.path.instances.as_slice() == std::slice::from_ref(&external.id)
+            })
+            .unwrap();
+        assert_eq!(observer.source, other_system);
+        assert_eq!(observer.definition, other_id);
+        assert_eq!(observer.pose, external.pose);
+    }
+
+    #[test]
+    fn nested_preview_preserves_shared_assets_and_returns_to_the_original_occurrence() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let nested = root.join("parts");
+        std::fs::create_dir(&nested).unwrap();
+        let part = nested.join("component.xml");
+        let system = root.join("system.xml");
+        let entry = root.join("scene.xml");
+        let uid = |n| DefinitionUid::from_bytes([n; 16]).unwrap();
+        let mesh = crate::test_data::path("library/components/robots/ur5e/assets/base.glb");
+        std::fs::copy(mesh, root.join("base.glb")).unwrap();
+        std::fs::write(
+            &part,
+            format!(
+                r#"<component schema="1" uid="{}" name="Shared geometry"><solid id="body" geometry="glb" asset="../base.glb" collider="convex"/><primary body="body"/></component>"#,
+                uid(39)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &system,
+            format!(
+                r#"<system schema="1" uid="{}" name="Owner"><include id="nested" ownership="owned" path="parts/component.xml"/></system>"#,
+                uid(40)
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &entry,
+            format!(
+                r#"<scene schema="1" uid="{}" name="Original Scene"><include id="assembly" ownership="owned" path="system.xml"/></scene>"#,
+                uid(42)
+            ),
+        )
+        .unwrap();
+        let assembly = InstanceId::new("assembly").unwrap();
+        let child = InstanceId::new("nested").unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&entry).unwrap());
+        editor.enter(&assembly).unwrap();
+        editor.enter(&child).unwrap();
+        editor.execute(Intent::OpenSimulationPreview).unwrap();
+        let preview = editor.session.as_ref().unwrap().entry.clone();
+        let document = editor.document().unwrap();
+        let subject = &document.definition().children()[0];
+        assert!(matches!(subject.reference, Reference::External(_)));
+        assert_eq!(subject.expected_uid.as_ref(), Some(&uid(39)));
+        assert!(subject.package_entry.is_some());
+        let prepared =
+            crate::run::Prepared::capture(&preview, &std::sync::atomic::AtomicBool::new(false))
+                .unwrap();
+        assert_eq!(prepared.graph.bodies.len(), 1);
+        assert_eq!(prepared.assets.len(), 1);
+        editor.run.state.prepared = Some(prepared);
+        editor.run.state.mode = crate::run::Mode::Paused;
+        editor.execute(Intent::ReturnFromTry).unwrap();
+        assert_eq!(editor.session.as_ref().unwrap().entry, entry);
+        assert_eq!(editor.active.as_ref(), Some(&part));
+        assert_eq!(editor.occurrence, [assembly, child]);
+        assert!(!available(&editor));
+        editor.run.state.mode = crate::run::Mode::Stopped;
+        assert!(!available(&editor));
+        editor.run.state.mode = crate::run::Mode::Paused;
+        assert!(editor.back());
+        assert_eq!(editor.active.as_ref(), Some(&system));
+        assert!(editor.back());
+        assert_eq!(editor.active.as_ref(), Some(&entry));
+        assert!(editor.has_preview_return());
+        assert!(!crate::viewport::runtime(&editor));
+        editor.execute(Intent::ReturnToScene).unwrap();
+        assert!(active(&editor));
+        assert!(crate::viewport::runtime(&editor));
+
+        let session = editor.session.as_mut().unwrap();
+        let saved = session
+            .plan_extract(&preview, &root.join("saved"), uid(41))
+            .unwrap()
+            .commit(session)
+            .unwrap();
+        editor.execute(Intent::Open(saved.clone())).unwrap();
+        assert!(!preview.exists());
+        crate::run::Prepared::capture(&saved, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    }
+
+    #[test]
+    fn empty_system_does_not_replace_the_current_document() {
+        let (_dir, mut editor) = part();
+        let id = ObjectId::new("body").unwrap();
+        editor
+            .apply(&[Edit::ClearPrimary, Edit::Remove(id)])
+            .unwrap();
+        editor.save().unwrap();
+        let origin = editor.active.clone();
+        assert!(
+            editor
+                .execute(Intent::OpenSimulationPreview)
+                .unwrap_err()
+                .contains("Create or add a Component")
+        );
+        assert_eq!(editor.active, origin);
+        assert!(editor.try_system.is_none());
+    }
+
+    #[test]
+    fn component_sensor_uses_simulation_supply_in_try_without_a_host() {
+        use crate::resources::Consumer;
+        use crate::run::{Prepared, Simulation};
+        use phoxal::{model::identity::RunGeneration, physical::Validity};
+        use std::{fs, sync::atomic::AtomicBool};
+
+        let source = crate::test_data::path("library/components/sensing/vl53l1x/component.xml")
+            .canonicalize()
+            .unwrap();
+        let original = fs::read(&source).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&source).unwrap());
+        begin(&mut editor).unwrap();
+
+        let subject = InstanceId::new("subject").unwrap();
+        let scope = vec![subject.clone(), InstanceId::new("component").unwrap()];
+        let prepared =
+            Prepared::capture(editor.active.as_ref().unwrap(), &AtomicBool::new(false)).unwrap();
+        assert!(prepared.powered.hosts.is_empty());
+        assert!(
+            prepared
+                .powered
+                .plan
+                .has_external_power(&Consumer::Physical(scope.clone()))
+        );
+        let mut simulation = Simulation::new(prepared, RunGeneration::INITIAL).unwrap();
+        for _ in 0..30 {
+            simulation.step().unwrap();
+        }
+        let sensor = crate::assembly::Address {
+            scope: scope.clone(),
+            object: ObjectId::new("range").unwrap(),
+        };
+        assert_eq!(
+            simulation.observation().powered.perception[&sensor].validity,
+            Validity::Fresh
+        );
+
+        let destination = tempfile::tempdir().unwrap();
+        let session = editor.session.as_mut().unwrap();
+        let saved = session
+            .plan_scenario_from_scene(
+                &destination.path().join("saved-preview"),
+                DefinitionUid::from_bytes([53; 16]).unwrap(),
+                DefinitionUid::from_bytes([54; 16]).unwrap(),
+                "Sensor test".into(),
+                subject,
+            )
+            .unwrap()
+            .commit(session)
+            .unwrap();
+        let saved = crate::resolution::resolve(saved).unwrap();
+        saved.require_valid().unwrap();
+        assert!(saved.occurrences.iter().any(|occurrence| {
+            occurrence.path.instances == scope && occurrence.source == source
+        }));
+        assert!(!saved.definitions[&source].editable);
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
+    #[ignore = "requires a provisioned managed build and runtime environment"]
+    fn component_driver_runs_in_an_owned_try_system_without_a_solid() {
+        use crate::run::{Prepared, Simulation};
+        use phoxal::model::identity::RunGeneration;
+        use std::{fs, sync::atomic::AtomicBool};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        let source = format!(
+            r#"<component schema="1" uid="{}" name="Logic board">
+  <battery id="cell" capacity_j="100" max_w="10" voltage="5"/>
+  <computing id="cpu" profile="phoxal.virtual.v1"/>
+  <driver manifest="driver/Cargo.toml" tick_ns="10000000" memory_bytes="131072" fuel_per_callback="1000000"/>
+</component>"#,
+            DefinitionUid::from_bytes([52; 16]).unwrap()
+        );
+        fs::write(&path, &source).unwrap();
+        let driver = directory.path().join("driver");
+        fs::create_dir_all(driver.join("src")).unwrap();
+        let sdk = crate::bindings::sdk_directory().unwrap();
+        fs::write(
+            driver.join("Cargo.toml"),
+            format!(
+                r#"[package]
+name = "try-logical-driver"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+phoxal = {{ path = "{}", default-features = false }}
+"#,
+                sdk.display()
+            ),
+        )
+        .unwrap();
+
+        fs::write(
+            driver.join("src/lib.rs"),
+            r#"#![no_std]
+use phoxal::{api::{Error, Seconds}, driver::{Context, Driver, Level}};
+#[derive(Default)]
+struct Controller;
+#[phoxal::api]
+impl Controller {
+    #[query(range = (0.0, 1.0))]
+    pub fn uptime(&self) -> Result<Seconds, Error> { Ok(Seconds(1.0)) }
+}
+#[phoxal::driver]
+impl Driver for Controller {
+    fn tick(&mut self, ctx: &mut Context<'_>) -> Result<(), Error> {
+        ctx.log(Level::Info, "logical controller tick")
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
+        begin(&mut editor).unwrap();
+        assert!(empty_world(&editor));
+        let ctx = crate::ui_qualification::context();
+        let labels = crate::ui_qualification::frame(&ctx, &mut editor, vec![]);
+        assert!(labels.contains_key("No physical geometry"));
+        assert!(!labels.contains_key("Edit placement…"));
+        assert!(!labels.contains_key("Transform objects"));
+        let prepared =
+            Prepared::capture(editor.active.as_ref().unwrap(), &AtomicBool::new(false)).unwrap();
+        assert!(prepared.graph.bodies.is_empty());
+        assert_eq!(prepared.powered.hosts.len(), 1);
+        let host = prepared.powered.hosts.keys().next().unwrap();
+        assert_eq!(host.to_string(), "subject/component/cpu");
+        assert_eq!(
+            prepared
+                .root
+                .occurrences
+                .iter()
+                .find(|item| item.path.instances == host.scope)
+                .unwrap()
+                .source,
+            path.canonicalize().unwrap()
+        );
+        let mut run = Simulation::new(prepared, RunGeneration::INITIAL).unwrap();
+        for _ in 0..10 {
+            run.step().unwrap();
+        }
+        let observation = run.observation();
+        assert!(observation.poses.is_empty());
+        assert!(observation.powered.host_faults.is_empty());
+        assert!(
+            observation
+                .powered
+                .logs
+                .iter()
+                .any(|log| log.message == "logical controller tick")
+        );
+        let session = editor.session.as_mut().unwrap();
+        let saved = session
+            .plan_scenario_from_scene(
+                &directory.path().join("saved-preview"),
+                DefinitionUid::from_bytes([50; 16]).unwrap(),
+                DefinitionUid::from_bytes([51; 16]).unwrap(),
+                "Logic test".into(),
+                InstanceId::new("subject").unwrap(),
+            )
+            .unwrap()
+            .commit(session)
+            .unwrap();
+        let preview = editor.active.clone().unwrap();
+        editor.execute(Intent::Open(saved.clone())).unwrap();
+        assert!(!preview.exists());
+        let root = crate::resolution::resolve(&saved).unwrap();
+        root.require_valid().unwrap();
+        let subject = [InstanceId::new("subject").unwrap()];
+        assert_eq!(
+            root.system_host(&subject).unwrap().to_string(),
+            "subject/component/cpu"
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
+    }
+
+    #[test]
+    fn try_preserves_resource_and_assembly_validation() {
+        let (directory, editor) = part();
+        let path = editor.active.clone().unwrap();
+        drop(editor);
+        let source = std::fs::read_to_string(&path).unwrap();
+        let disconnected = source.replace(
+            "</system>",
+            r#"<include id="another" ownership="owned" path="component.xml" position="1 0 0"/></system>"#,
+        );
+        std::fs::write(&path, disconnected).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
+        assert!(
+            begin(&mut editor)
+                .unwrap_err()
+                .contains("disconnected physical groups")
+        );
+        drop(editor);
+
+        let logical = directory.path().join("logic.xml");
+        let driver = directory.path().join("driver");
+        std::fs::create_dir_all(&driver).unwrap();
+        std::fs::write(
+            driver.join("Cargo.toml"),
+            "[package]\nname = \"missing-host\"\nversion = \"0.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(&logical, format!(r#"<component schema="1" uid="{}" name="Missing Host">
+  <driver manifest="driver/Cargo.toml" tick_ns="10000000" memory_bytes="131072" fuel_per_callback="1000000"/>
+</component>"#, DefinitionUid::from_bytes([51; 16]).unwrap())).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&logical).unwrap());
+        let origin = editor.active.clone();
+        let error = begin(&mut editor).unwrap_err();
+        assert!(
+            error.contains("no compatible Computing capability"),
+            "{error}"
+        );
+        assert_eq!(editor.active, origin);
+    }
+}

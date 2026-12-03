@@ -1,0 +1,9 @@
+<scenario schema="1" version="0.1.0" uid="uid://rcatbpi7bnngjlpvul7374dvri" name="Effective Driver settings">
+  <template path="environment.scene.xml" uid="uid://alafuxss45jjpjkr4jswves3ai"/>
+  <include id="bench" path="system.xml" ownership="owned" placement="fixed" uid="uid://6pbigmwcj5jvhgb3gwjkt6ulsu">
+    <anchor endpoint="primary"/>
+  </include>
+  <program id="settings" manifest="test/Cargo.toml" timeout_ns="100000000"/>
+  <connection id="left" from="bench.left" to="scenario.left"/>
+  <connection id="right" from="bench.right" to="scenario.right"/>
+</scenario>

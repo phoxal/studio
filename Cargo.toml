@@ -1,0 +1,13 @@
+[workspace]
+members = ["studio", "crates/tooling", "crates/project", "crates/geometry", "crates/runtime", "crates/host"]
+default-members = ["studio"]
+# Authored program fixtures are standalone test inputs.
+exclude = ["tests/fixtures"]
+resolver = "3"
+
+[workspace.dependencies]
+phoxal = { git = "https://github.com/phoxal/phoxal.git", rev = "9f125b6c6fd7ba49821baccafe62629dd2e2d9f2", version = "=1.0.0-alpha.1", default-features = false }
+
+[profile.dev]
+opt-level = 1
+debug = 1

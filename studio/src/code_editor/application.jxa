@@ -1,0 +1,17 @@
+ObjC.import('AppKit');
+function run(argv) {
+    var path = argv[0];
+    var bundle = $.NSBundle.bundleWithPath(path);
+    var name = null;
+    if (!bundle.isNil()) {
+        var value = bundle.objectForInfoDictionaryKey('CFBundleDisplayName');
+        if (value.isNil()) value = bundle.objectForInfoDictionaryKey('CFBundleName');
+        if (!value.isNil()) name = ObjC.unwrap(value);
+    }
+    if (!name) name = ObjC.unwrap($.NSFileManager.defaultManager.displayNameAtPath(path)).replace(/\.app$/, '');
+    var image = $.NSWorkspace.sharedWorkspace.iconForFile(path);
+    var rep = $.NSBitmapImageRep.imageRepWithData(image.TIFFRepresentation);
+    var data = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+    var written = data.writeToFileAtomically(argv[1], true);
+    return JSON.stringify({name: name, icon: Boolean(written)});
+}

@@ -1,0 +1,12 @@
+[package]
+name = "phoxal-driver-settings-fixture-hardware"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata.phoxal.hardware]
+provider = "Hardware"
+
+[dependencies]
+phoxal.workspace = true
+phoxal-driver-settings-fixture = { path = ".." }

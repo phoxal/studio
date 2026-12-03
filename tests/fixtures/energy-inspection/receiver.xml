@@ -1,0 +1,8 @@
+<component schema="1" version="0.1.0" uid="uid://7hsfof7nezektglei5w2jlqdaa" name="Linear mechanism">
+<solid id="housing" geometry="box" size="0.1 0.1 0.1"/><solid id="slider" geometry="box" size="0.05 0.05 0.05" position="0.2 0 0"/>
+<joint id="slide" kind="linear" a="housing" b="slider" frame_a="0.2 0 0" axis="1 0 0">
+<actuation max_force="2" max_speed="1" idle_w="0" max_w="4"/>
+<encoder period_ns="10000000" freshness_ns="30000000" resolution="0.001" power_w="0.1"/>
+<brake damping="0.1" max_force="1"/></joint><primary body="housing"/>
+<battery id="cell" body="housing" capacity_j="1000" initial_j="100" max_w="5" voltage="12"/>
+<charge_port id="socket" body="housing" battery="cell" role="receiver" max_w="3" reach="0.03" alignment="0.1" max_speed="0.02" position="0 0 -0.05" rotation="1 0 0 0"/></component>

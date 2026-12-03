@@ -1,0 +1,5 @@
+<system schema="1" version="0.1.0" uid="uid://6w7bepzrpvfz7iaixonf7r4iie" name="Receiver inspection">
+  <include id="mechanism" label="Receiver component" ownership="owned" path="receiver.xml"/>
+  <primary child="mechanism"/>
+  <host component="mechanism" computing="computer"/>
+</system>

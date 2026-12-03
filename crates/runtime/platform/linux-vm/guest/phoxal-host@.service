@@ -1,0 +1,18 @@
+[Unit]
+Description=Phoxal Host application
+Requires=phoxal-host-stage.service
+After=phoxal-host-stage.service
+
+[Service]
+# Drop privileges after systemd has attached the accepted VirtIO socket.
+ExecStart=/usr/bin/setpriv --reuid=nobody --regid=nogroup --clear-groups --inh-caps=-all --ambient-caps=-all /var/lib/phoxal-host/application
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_VSOCK

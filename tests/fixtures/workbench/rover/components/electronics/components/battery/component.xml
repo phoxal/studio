@@ -1,0 +1,6 @@
+<component schema="1" version="0.1.0" uid="uid://37fxyfqz2wv5clzn6frdg7vkxi" name="Battery">
+  <physical_material id="surface" name="Physical material" density="1800" friction="0.7" restitution="0"/>
+  <solid id="case" geometry="box" size="0.12 0.08 0.04" collider="exact" physical_material="surface"/>
+  <primary body="case"/>
+  <battery id="cell" body="case" capacity_j="72000" initial_j="72000" max_w="60" voltage="12"/>
+</component>

@@ -1,0 +1,8 @@
+<component schema="1" version="0.1.0" uid="uid://igisitchdforhkxxvtb5ku7rze" name="Workbench Host">
+  <solid id="body" geometry="box" size="0.1 0.1 0.1"/>
+  <primary body="body"/>
+  <battery id="supply" body="body" voltage="5" max_w="10" capacity_j="100" initial_j="100"/>
+  <computing id="cpu" body="body" profile="phoxal.virtual.v1" os="linux" arch="aarch64" environment="jetson-linux" rust_target="aarch64-unknown-linux-gnu"/>
+  <interface id="gpio_left" kind="gpio" host="cpu"/>
+  <interface id="gpio_right" kind="gpio" host="cpu"/>
+</component>

@@ -1,0 +1,17 @@
+<component schema="1" version="0.1.0" uid="uid://65tsyz53abgrvkzcn3dtbkople" name="Capability marker workshop">
+<solid id="housing" label="Housing" geometry="box" size="0.1 0.1 0.1"/><solid id="slider" label="Plunger" geometry="box" size="0.05 0.05 0.05" position="0.2 0 0"/>
+<joint id="slide" label="Plunger travel" kind="linear" a="housing" b="slider" frame_a="0.2 0 0" axis="1 0 0" min="-0.01" max="0">
+<encoder period_ns="10000000" freshness_ns="30000000" resolution="0.001" power_w="0.1"/>
+<brake damping="0.1" max_force="1"/></joint><primary body="housing"/>
+<battery id="cell" body="housing" capacity_j="1000" initial_j="100" max_w="20" voltage="12"/>
+<charge_port id="socket" body="housing" battery="cell" role="receiver" max_w="3" reach="0.03" alignment="0.1" max_speed="0.02" position="0 0 -0.05" rotation="1 0 0 0"/>
+<contact_sensor id="switch" label="Switch contact" body="slider" against="housing" period_ns="2000000" freshness_ns="6000000" power_w="0.01"/>
+<contact_sensor id="touch" body="housing" period_ns="2000000" freshness_ns="6000000" power_w="0.01"/>
+<imu id="inertial" body="housing" model="ideal" position="0.03 0 0.02" period_ns="2000000" freshness_ns="6000000" power_w="0.01"/>
+<light id="led" body="housing" model="indicator" position="0 0.04 0.06" color="0.1 1 0.2" power_w="0.02"/>
+<computing id="computer" body="housing" profile="phoxal.virtual.v1"/>
+<solid id="rotor" label="Rotor" geometry="cylinder" radius="0.035" length="0.04" position="0 0.2 0"/>
+<joint id="drive" label="Drive hinge" a="housing" b="rotor" kind="rotational" frame_a="0 0.2 0" axis="0 0 1"><actuation max_torque="2" max_speed="1" idle_w="0.1" max_w="4"/></joint>
+<solid id="plate" label="Bracket" geometry="box" size="0.08 0.02 0.06" position="0 -0.15 0"/>
+<joint id="weld" label="Bracket fixing" a="housing" b="plate" kind="fixed" frame_a="0 -0.15 0"/>
+</component>

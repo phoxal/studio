@@ -1,0 +1,347 @@
+use bevy::{
+    prelude::*,
+    window::{PrimaryWindow, WindowTheme, WindowThemeChanged},
+};
+use bevy_egui::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+// The Studio chrome and native task windows share the primary window's OS appearance.
+static DARK: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn is_dark() -> bool {
+    DARK.load(Ordering::Relaxed)
+}
+
+pub(crate) fn follow_system_appearance(
+    primary: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mut changes: MessageReader<WindowThemeChanged>,
+    mut current: Local<Option<WindowTheme>>,
+    mut inputs: Query<&mut bevy_egui::EguiInput>,
+) {
+    let Ok((owner, window)) = primary.single() else {
+        return;
+    };
+    // Bevy seeds this property from Winit when the window is created.
+    // Later OS changes arrive as messages rather than modifying the property.
+    if current.is_none() {
+        *current = window.window_theme;
+    }
+    for change in changes.read().filter(|change| change.window == owner) {
+        *current = Some(change.theme);
+    }
+    let system_theme = current.map(|appearance| match appearance {
+        WindowTheme::Dark => egui::Theme::Dark,
+        WindowTheme::Light => egui::Theme::Light,
+    });
+    DARK.store(
+        system_theme.unwrap_or(egui::Theme::Dark) == egui::Theme::Dark,
+        Ordering::Relaxed,
+    );
+    // bevy_egui consumes RawInput for each pass and does not supply a system theme.
+    for mut input in &mut inputs {
+        input.0.system_theme = system_theme;
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ThemeColor {
+    light: Color32,
+    dark: Color32,
+}
+
+impl ThemeColor {
+    const fn rgb(light: u32, dark: u32) -> Self {
+        const fn color(rgb: u32) -> Color32 {
+            Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+        }
+
+        Self {
+            light: color(light),
+            dark: color(dark),
+        }
+    }
+
+    fn for_theme(self, appearance: egui::Theme) -> Color32 {
+        match appearance {
+            egui::Theme::Light => self.light,
+            egui::Theme::Dark => self.dark,
+        }
+    }
+
+    pub fn color(self) -> Color32 {
+        if is_dark() { self.dark } else { self.light }
+    }
+}
+
+pub const CANVAS: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
+pub const SURFACE: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
+pub const CHROME: ThemeColor = ThemeColor::rgb(0xedf0f4, 0x191c22);
+pub const STRUCTURE: ThemeColor = ThemeColor::rgb(0xf7f8fa, 0x22262e);
+pub const PROPERTIES: ThemeColor = ThemeColor::rgb(0xf7f8fa, 0x22262e);
+pub const ANALYSIS: ThemeColor = ThemeColor::rgb(0xf7f8fa, 0x22262e);
+pub const CONSOLE: ThemeColor = ThemeColor::rgb(0xf3f5f8, 0x1d2027);
+pub const STRUCTURE_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
+pub const ANALYSIS_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
+pub const PROPERTIES_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
+pub const RAISED: ThemeColor = ThemeColor::rgb(0xe7ebf0, 0x2b3039);
+pub const TREE_SELECTION: ThemeColor = ThemeColor::rgb(0xdce8fb, 0x263a58);
+pub const SELECTED: ThemeColor = ThemeColor::rgb(0xdce8fb, 0x263a58);
+pub const TEXT: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
+pub const SECONDARY: ThemeColor = ThemeColor::rgb(0x535e6d, 0xadb6c2);
+pub const ACCENT: ThemeColor = ThemeColor::rgb(0x2459b4, 0x80acff);
+pub const DIVIDER: ThemeColor = ThemeColor::rgb(0xd5dae2, 0x373f4b);
+pub const BORDER: ThemeColor = ThemeColor::rgb(0x8993a2, 0x7c8999);
+pub const DISABLED: ThemeColor = ThemeColor::rgb(0x727a86, 0xa2a8b1);
+pub const FOCUS: ThemeColor = ThemeColor::rgb(0x2459b4, 0x80acff);
+pub const SUCCESS: ThemeColor = ThemeColor::rgb(0x23633d, 0x88d4a3);
+pub const WARNING: ThemeColor = ThemeColor::rgb(0x754d08, 0xefca78);
+pub const DESTRUCTIVE: ThemeColor = ThemeColor::rgb(0xfbe6e7, 0x553039);
+pub const ERROR: ThemeColor = ThemeColor::rgb(0x9c2832, 0xffacad);
+pub const INPUT: ThemeColor = ThemeColor::rgb(0xffffff, 0x2b3039);
+pub const HOVER: ThemeColor = ThemeColor::rgb(0xe2e6eb, 0x2e343d);
+pub const VIEWPORT_SURFACE: ThemeColor = ThemeColor {
+    light: Color32::from_rgba_unmultiplied_const(247, 248, 250, 245),
+    dark: Color32::from_rgba_unmultiplied_const(33, 37, 43, 245),
+};
+pub const VIEWPORT_EDGE: ThemeColor = ThemeColor {
+    light: Color32::from_rgba_unmultiplied_const(42, 53, 68, 85),
+    dark: Color32::from_rgba_unmultiplied_const(226, 232, 240, 76),
+};
+/// Technical viewport cues are independent of action and operational-state colors.
+pub const AXES: [Color32; 3] = [
+    Color32::from_rgb(227, 99, 108),
+    Color32::from_rgb(117, 202, 131),
+    Color32::from_rgb(107, 162, 242),
+];
+pub const PIVOT: Color32 = Color32::from_rgb(244, 208, 144);
+/// Inset editable fields and raised chrome are intentionally separate surface roles.
+pub const CONTROL_HEIGHT: f32 = 28.;
+pub const COMPACT_CONTROL_HEIGHT: f32 = 28.;
+pub const ACTION_PADDING: egui::Vec2 = egui::vec2(10., 4.);
+pub const GAP: f32 = 4.;
+pub const SECTION_GAP: f32 = 16.;
+pub const FIELD_RADIUS: u8 = 4;
+pub const BUTTON_RADIUS: u8 = 4;
+pub const DIALOG_RADIUS: u8 = 8;
+pub const CARD_RADIUS: u8 = 8;
+
+pub fn install(ctx: &egui::Context) {
+    ctx.set_style_of(egui::Theme::Light, style(egui::Theme::Light));
+    ctx.set_style_of(egui::Theme::Dark, style(egui::Theme::Dark));
+    ctx.set_theme(egui::ThemePreference::System);
+}
+
+fn style(appearance: egui::Theme) -> egui::Style {
+    let mut style = egui::Style {
+        animation_time: 0.,
+        ..Default::default()
+    };
+    style.spacing.item_spacing = egui::vec2(GAP, GAP);
+    style.spacing.button_padding = ACTION_PADDING;
+    style.spacing.interact_size.y = CONTROL_HEIGHT;
+    style.spacing.text_edit_width = 120.;
+    style.spacing.window_margin = egui::Margin::same(16);
+    // Use the foreground color for a visible thumb on opaque and translucent surfaces.
+    style.spacing.scroll.foreground_color = true;
+    style.spacing.scroll.floating_width = 4.;
+    style.spacing.scroll.bar_width = 8.;
+    style.spacing.scroll.floating_allocated_width = 6.;
+    style.spacing.scroll.dormant_handle_opacity = 0.45;
+    style.spacing.scroll.active_handle_opacity = 0.65;
+    style.spacing.scroll.interact_handle_opacity = 0.9;
+    style.spacing.scroll.dormant_background_opacity = 0.12;
+    style.spacing.scroll.active_background_opacity = 0.2;
+    style.visuals = match appearance {
+        egui::Theme::Dark => egui::Visuals::dark(),
+        egui::Theme::Light => egui::Visuals::light(),
+    };
+    let v = &mut style.visuals;
+    // Disabled commands dim as a whole; enabled read-only observations retain full contrast.
+    v.disabled_alpha = 0.72;
+    v.panel_fill = SURFACE.for_theme(appearance);
+    v.window_fill = SURFACE.for_theme(appearance);
+    v.extreme_bg_color = CANVAS.for_theme(appearance);
+    v.text_edit_bg_color = Some(INPUT.for_theme(appearance));
+    v.faint_bg_color = RAISED.for_theme(appearance);
+    v.code_bg_color = CANVAS.for_theme(appearance);
+    v.weak_text_color = Some(SECONDARY.for_theme(appearance));
+    v.hyperlink_color = ACCENT.for_theme(appearance);
+    v.warn_fg_color = WARNING.for_theme(appearance);
+    v.error_fg_color = ERROR.for_theme(appearance);
+    v.selection.bg_fill = SELECTED.for_theme(appearance);
+    v.selection.stroke = Stroke::new(1., FOCUS.for_theme(appearance));
+    v.window_corner_radius = CornerRadius::same(DIALOG_RADIUS);
+    v.menu_corner_radius = CornerRadius::same(BUTTON_RADIUS);
+    v.window_stroke = Stroke::new(1., DIVIDER.for_theme(appearance));
+    for widget in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        widget.bg_fill = RAISED.for_theme(appearance);
+        widget.weak_bg_fill = RAISED.for_theme(appearance);
+        widget.bg_stroke = Stroke::new(1., DIVIDER.for_theme(appearance));
+        widget.fg_stroke = Stroke::new(1., TEXT.for_theme(appearance));
+        widget.corner_radius = CornerRadius::same(BUTTON_RADIUS);
+        widget.expansion = 0.;
+    }
+    v.widgets.hovered.bg_fill = HOVER.for_theme(appearance);
+    v.widgets.hovered.weak_bg_fill = HOVER.for_theme(appearance);
+    v.widgets.hovered.bg_stroke = Stroke::new(1., BORDER.for_theme(appearance));
+    v.widgets.active.bg_fill = SELECTED.for_theme(appearance);
+    v.widgets.active.weak_bg_fill = SELECTED.for_theme(appearance);
+    v.widgets.active.bg_stroke = Stroke::new(1., ACCENT.for_theme(appearance));
+    v.widgets.noninteractive.bg_fill = SURFACE.for_theme(appearance);
+    v.widgets.noninteractive.weak_bg_fill = SURFACE.for_theme(appearance);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1., DIVIDER.for_theme(appearance));
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1., TEXT.for_theme(appearance));
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::proportional(13.));
+    style
+        .text_styles
+        .insert(TextStyle::Button, FontId::proportional(13.));
+    style
+        .text_styles
+        .insert(TextStyle::Small, FontId::proportional(12.));
+    style
+        .text_styles
+        .insert(TextStyle::Heading, super::typography::semibold(14.));
+    style
+}
+
+/// Form and inspection scrollers reserve a visible thumb beside their fields.
+pub fn solid_scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        foreground_color: true,
+        bar_width: 6.,
+        handle_min_length: 32.,
+        ..egui::style::ScrollStyle::solid()
+    }
+}
+
+pub fn focus(ui: &egui::Ui, response: &egui::Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(1.),
+            BUTTON_RADIUS,
+            Stroke::new(1., FOCUS.color()),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+pub fn focus_field(ui: &egui::Ui, rect: egui::Rect, radius: impl Into<CornerRadius>) {
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.25, FOCUS.color()),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// Readable accents for user tags, independent of operational success/warning colors.
+pub const TAG_COLORS: [[u8; 3]; 12] = [
+    [112, 194, 242],
+    [188, 160, 245],
+    [240, 159, 187],
+    [238, 179, 111],
+    [135, 211, 174],
+    [115, 209, 211],
+    [161, 186, 245],
+    [220, 161, 232],
+    [235, 167, 148],
+    [203, 201, 128],
+    [165, 213, 139],
+    [134, 198, 225],
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_commands_look_different_while_read_only_values_stay_legible() {
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        let mut rects = [egui::Rect::NOTHING; 3];
+        let mut clicked = [false; 2];
+        let mut draw = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 300.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        ui.horizontal(|ui| {
+                            let resume = ui.button("Resume test");
+                            let pause = ui.add_enabled(false, egui::Button::new("Pause test"));
+                            let time = ui.label("0.600 s · read only");
+                            rects = [resume.rect, pause.rect, time.rect];
+                            clicked = [resume.clicked(), pause.clicked()];
+                        });
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            (output, rects, clicked)
+        };
+        let _ = draw(vec![]);
+        let (output, rects, _) = draw(vec![]);
+        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let brightest = |rect: egui::Rect| {
+            primitives
+                .iter()
+                .filter_map(|p| {
+                    let egui::epaint::Primitive::Mesh(mesh) = &p.primitive else {
+                        return None;
+                    };
+                    mesh.vertices
+                        .iter()
+                        .filter(|v| rect.contains(v.pos) && p.clip_rect.contains(v.pos))
+                        .map(|v| {
+                            let [r, g, b, _] = v.color.to_array();
+                            u32::from(r) + u32::from(g) + u32::from(b)
+                        })
+                        .max()
+                })
+                .max()
+                .unwrap()
+        };
+        let enabled = brightest(rects[0]);
+        let disabled = brightest(rects[1]);
+        assert!(
+            disabled * 100 < enabled * 85,
+            "disabled command must be visibly distinct: {disabled} versus {enabled}"
+        );
+        assert_eq!(
+            brightest(rects[2]),
+            enabled,
+            "read-only observations must retain normal contrast"
+        );
+        let click = |at| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        assert_eq!(draw(click(rects[1].center())).2, [false, false]);
+        assert_eq!(draw(click(rects[0].center())).2, [true, false]);
+    }
+}

@@ -1,0 +1,10 @@
+<system schema="1" version="0.1.0" uid="uid://rgfulx5oq6p6a27l6s4knbn5ra" name="Rover">
+  <host component="electronics/computing" computing="computer"/>
+  <include id="chassis" ownership="owned" path="components/chassis/component.xml"/>
+  <include id="electronics" ownership="owned" path="components/electronics/component.xml" position="0 0 0.06"/>
+  <include id="left" ownership="owned" path="components/drive/component.xml" position="0 0.23 0"/>
+  <include id="right" ownership="owned" path="components/drive/component.xml" position="0 -0.23 0"/>
+  <attachment id="electronics_to_chassis" a="chassis.solid:body" b="electronics.battery.solid:case" frame_a="0 0 0.04" frame_b="0 0 -0.02" collide="false"/>
+  <attachment id="left_to_chassis" a="chassis.solid:body" b="left.solid:housing" frame_a="0 0.2 0" frame_b="0 -0.03 0" collide="false"/>
+  <attachment id="right_to_chassis" a="chassis.solid:body" b="right.solid:housing" frame_a="0 -0.2 0" frame_b="0 0.03 0" collide="false"/>
+</system>

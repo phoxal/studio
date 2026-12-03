@@ -1,0 +1,9 @@
+[Unit]
+Description=Phoxal image provisioning result
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-provision
+ConditionPathExists=|/dev/disk/by-id/virtio-phoxal-toolchain
+
+[Socket]
+ListenStream=vsock::7332
+Accept=yes
+MaxConnections=1

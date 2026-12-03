@@ -1,0 +1,4 @@
+<component schema="1" uid="uid://a4o7sfqstzhtbjymfpp55hoghe" name="Raised bracket">
+<solid id="raised" label="Raised bracket" geometry="box" size="0.10 0.10 0.10" position="-0.20 0 0.09"/>
+<primary body="raised"/>
+</component>

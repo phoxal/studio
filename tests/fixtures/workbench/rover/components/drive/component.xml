@@ -1,0 +1,12 @@
+<component schema="1" version="0.1.0" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Drive">
+  <physical_material id="surface" name="Physical material" density="1500" friction="0.7" restitution="0"/>
+  <physical_material id="wheel_material" name="Wheel material" density="700" friction="0.7" restitution="0"/>
+  <solid id="housing" geometry="box" size="0.08 0.02 0.06" collider="exact" physical_material="surface"/>
+  <solid id="shaft" geometry="cylinder" radius="0.05" length="0.01" position="0 0.02 0" rotation="0.7071067811865475 0 0 0.7071067811865476" collider="exact" physical_material="wheel_material"/>
+  <joint id="axle" kind="rotational" a="housing" b="shaft" frame_a="0 0.02 0" frame_b="0 0 0" rotation_b="-0.7071067811865475 0 0 0.7071067811865476" axis="0 1 0" initial="0">
+    <actuation max_torque="2" max_speed="20" idle_w="0" max_w="20"/>
+    <encoder period_ns="10000000" freshness_ns="30000000" resolution="0.001" power_w="0.1"/>
+  </joint>
+  <primary body="housing"/>
+  <driver manifest="driver/Cargo.toml" tick_ns="10000000" memory_bytes="16384" fuel_per_callback="100000"/>
+</component>

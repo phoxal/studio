@@ -1,0 +1,6 @@
+<system schema="1" version="0.1.0" uid="uid://on2gc3dmfzzxs43umvws46dnnq" name="Stalled worker">
+  <include id="emitters" path="emitter/component.xml" ownership="owned"/>
+  <primary child="emitters"/>
+  <host component="emitters" computing="controller"/>
+  <behavior id="stall" path="behaviors/stall/behavior.xml"/>
+</system>

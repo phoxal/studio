@@ -1,0 +1,5 @@
+<component schema="1" version="0.1.0" uid="uid://6adzfypdoipezscbhzsowfk6ta" name="Imported Cube">
+  <physical_material id="surface" name="Physical material" density="700" friction="0.7" restitution="0"/>
+  <solid id="body" geometry="glb" asset="assets/cube.glb" scale="1" collider="convex" physical_material="surface"/>
+  <primary body="body"/>
+</component>

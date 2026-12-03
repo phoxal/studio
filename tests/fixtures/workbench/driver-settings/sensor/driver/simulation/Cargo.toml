@@ -1,0 +1,9 @@
+[package]
+name = "phoxal-driver-settings-fixture-simulation"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+phoxal.workspace = true
+phoxal-driver-settings-fixture = { path = ".." }

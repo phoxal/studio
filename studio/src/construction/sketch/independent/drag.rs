@@ -1,0 +1,307 @@
+//! Commit a point move only after its complete Sketch geometry can be resolved.
+
+use super::{
+    Draft, Outline, Pick, Picked, Point, Profile, Selection, egui, theme, validity, widgets,
+};
+use crate::source::{
+    CadContour, CadLength, CadPlane, CadProfile, CadSketchPlane, ComponentSketch,
+    SketchConstructionLine, SketchPath, SketchPathSegment,
+};
+
+type Position = [f64; 2];
+
+impl Draft {
+    pub(super) fn can_drag_point(&self, pick: Pick) -> bool {
+        match (pick.item, pick.part) {
+            (Selection::Profile(index), Some(Picked::Point(Point::Vertex(_)))) => {
+                matches!(
+                    self.profiles[index].shape,
+                    Profile::Contour(_) | Profile::Polygon(_)
+                )
+            }
+            (Selection::Profile(index), Some(Picked::Point(Point::Arc(_)))) => {
+                matches!(self.profiles[index].shape, Profile::Contour(_))
+            }
+            (Selection::OpenPath(_) | Selection::ConstructionLine(_), Some(Picked::Point(_))) => {
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn move_point(
+        &mut self,
+        pick: Pick,
+        target: Position,
+    ) -> Result<Option<&'static str>, String> {
+        let Some(Picked::Point(point)) = pick.part else {
+            return Ok(None);
+        };
+        let before = self.authored(CadSketchPlane::Principal(CadPlane::Xy))?;
+        if driven_endpoint(&before, pick.item, point) {
+            return Err(
+                "This endpoint follows a line relationship. Move its reference instead.".into(),
+            );
+        }
+        let mut candidate = before.clone();
+        let locked = match (pick.item, point) {
+            (Selection::Profile(index), point) => match &mut candidate.profiles[index].exterior {
+                CadProfile::Contour(contour) => move_contour(contour, point, target)?,
+                CadProfile::Polygon(points) => {
+                    move_coordinates(&mut points[vertex(point)], target)?
+                }
+                _ => return Ok(None),
+            },
+            (Selection::OpenPath(index), point) => {
+                move_coordinates(path_point(&mut candidate.open_paths[index], point), target)?
+            }
+            (Selection::ConstructionLine(index), Point::Vertex(end)) => {
+                let line = &mut candidate.construction_lines[index];
+                let coordinates = if end == 0 {
+                    &mut line.start
+                } else {
+                    &mut line.end
+                };
+                move_coordinates(coordinates, target)?
+            }
+            _ => return Ok(None),
+        };
+        let notice = match locked {
+            [true, true] => {
+                return Err(
+                    "Both coordinates follow expressions. Edit the expressions to move this point."
+                        .into(),
+                );
+            }
+            [true, false] => Some("X follows an expression. Edit the expression to move X."),
+            [false, true] => Some("Y follows an expression. Edit the expression to move Y."),
+            [false, false] => None,
+        };
+        if candidate == before {
+            return Ok(notice);
+        }
+        let related = candidate.evaluate_line_constraints()?;
+        validate_moved_geometry(&before, &candidate)?;
+
+        let metres = |coordinates: &[CadLength; 2]| coordinates.each_ref().map(CadLength::metres);
+        match (pick.item, point) {
+            (Selection::Profile(index), point) => {
+                match (
+                    &mut self.profiles[index].shape,
+                    &candidate.profiles[index].exterior,
+                ) {
+                    (Profile::Contour(draft), CadProfile::Contour(contour)) => {
+                        draft.adopt_dragged_contour(contour)
+                    }
+                    (Profile::Polygon(draft), CadProfile::Polygon(points)) => {
+                        let index = vertex(point);
+                        draft.set_vertex(index, metres(&points[index]));
+                    }
+                    _ => unreachable!("moving a point preserves its profile kind"),
+                }
+            }
+            (Selection::OpenPath(index), point) => {
+                let position = metres(path_point(&mut candidate.open_paths[index], point));
+                let (handle, through) = match point {
+                    Point::Vertex(handle) => (handle, false),
+                    Point::Arc(handle) => (handle, true),
+                    Point::Center => unreachable!("paths have vertices and arc points"),
+                };
+                self.open_paths[index].set_dragged_point(handle, through, position);
+            }
+            (Selection::ConstructionLine(index), Point::Vertex(end)) => {
+                self.construction_lines[index]
+                    .set_dragged_point(end, candidate.construction_lines[index].endpoints()[end]);
+            }
+            _ => unreachable!("the edited point belongs to the validated Sketch"),
+        }
+        self.apply_line_updates(related);
+        Ok(notice)
+    }
+
+    pub(super) fn show_drag_notice(&self, ui: &mut egui::Ui, view: &Outline) {
+        let Some(notice) = &self.drag_notice else {
+            return;
+        };
+        let canvas = view.response.rect;
+        let width = (canvas.width() - 320.).clamp(220., 460.);
+        let bounds = egui::Rect::from_center_size(
+            egui::pos2(canvas.center().x, canvas.bottom() - 28.),
+            egui::vec2(width, 38.),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+            widgets::surface::Surface::Floating
+                .frame()
+                .inner_margin(7.)
+                .stroke(egui::Stroke::new(1., theme::WARNING.color()))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(notice).color(theme::TEXT.color()))
+                            .wrap(),
+                    );
+                });
+        });
+    }
+}
+
+fn vertex(point: Point) -> usize {
+    let Point::Vertex(index) = point else {
+        unreachable!("this outline has only vertices");
+    };
+    index
+}
+
+fn path_point(path: &mut SketchPath, point: Point) -> &mut [CadLength; 2] {
+    match point {
+        Point::Vertex(0) => &mut path.start,
+        Point::Vertex(index) => &mut path.segments[index - 1].end,
+        Point::Arc(index) => path.segments[index]
+            .through
+            .as_mut()
+            .expect("arc through point"),
+        Point::Center => unreachable!("an open path has no center handle"),
+    }
+}
+
+fn driven_endpoint(sketch: &ComponentSketch, item: Selection, point: Point) -> bool {
+    let Point::Vertex(vertex) = point else {
+        return false;
+    };
+    let (owner, vertex_count) = match item {
+        Selection::ConstructionLine(index) => (&sketch.construction_lines[index].id, 2),
+        Selection::OpenPath(index) => {
+            let path = &sketch.open_paths[index];
+            (&path.id, path.segments.len() + 1)
+        }
+        Selection::Profile(index) => {
+            let profile = &sketch.profiles[index];
+            let count = match &profile.exterior {
+                CadProfile::Contour(contour) => contour.segments().len(),
+                CadProfile::Polygon(points) => points.len(),
+                _ => return false,
+            };
+            (&profile.id, count)
+        }
+    };
+    sketch.line_constraints.iter().any(|constraint| {
+        &constraint.driven.owner == owner && (constraint.driven.edge + 1) % vertex_count == vertex
+    })
+}
+
+fn move_contour(
+    contour: &mut CadContour,
+    point: Point,
+    target: Position,
+) -> Result<[bool; 2], String> {
+    let mut segments = contour.segments().to_vec();
+    let locked = match point {
+        Point::Vertex(index) => {
+            let anchors = contour.anchors(index).expect("contour vertex");
+            let mut locked = [false; 2];
+            for axis in 0..2 {
+                let value = segments[anchors[axis]].start[axis]
+                    .as_mut()
+                    .expect("authored anchor");
+                locked[axis] = move_coordinate(value, target[axis])?;
+            }
+            locked
+        }
+        Point::Arc(index) => move_coordinates(
+            segments[index].through.as_mut().expect("arc through point"),
+            target,
+        )?,
+        Point::Center => unreachable!("a contour has no center handle"),
+    };
+    *contour = CadContour::new(segments).map_err(|error| error.to_string())?;
+    Ok(locked)
+}
+
+fn move_coordinates(
+    coordinates: &mut [CadLength; 2],
+    target: Position,
+) -> Result<[bool; 2], String> {
+    Ok([
+        move_coordinate(&mut coordinates[0], target[0])?,
+        move_coordinate(&mut coordinates[1], target[1])?,
+    ])
+}
+
+fn move_coordinate(coordinate: &mut CadLength, target: f64) -> Result<bool, String> {
+    if coordinate.metres() == target {
+        return Ok(false);
+    }
+    if !coordinate.is_literal() {
+        return Ok(true);
+    }
+    *coordinate =
+        CadLength::literal_metres(target).ok_or("The point is outside the Sketch limits.")?;
+    Ok(false)
+}
+
+fn validate_moved_geometry(
+    before: &ComponentSketch,
+    candidate: &ComponentSketch,
+) -> Result<(), String> {
+    for (old, profile) in before.profiles.iter().zip(&candidate.profiles) {
+        if old != profile {
+            validity::validate_region(profile)?;
+        }
+    }
+    for (old, path) in before.open_paths.iter().zip(&candidate.open_paths) {
+        if old != path {
+            let mut start = path.start.each_ref().map(CadLength::metres);
+            for segment in &path.segments {
+                let end = segment.end.each_ref().map(CadLength::metres);
+                let through = segment
+                    .through
+                    .as_ref()
+                    .map(|point| point.each_ref().map(CadLength::metres));
+                if !SketchPathSegment::valid_points(start, through, end) {
+                    return Err("This move collapses a path segment or straightens an arc.".into());
+                }
+                start = end;
+            }
+        }
+    }
+    for line in &candidate.construction_lines {
+        let [start, end] = line.endpoints();
+        if !SketchConstructionLine::has_valid_length(start, end) {
+            return Err("Keep the construction line endpoints at least 1 µm apart.".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_path_moves_its_driven_line_only_when_the_candidate_resolves() {
+        use crate::source::{Definition, SourceDocument};
+
+        let document = SourceDocument::parse(r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae">
+  <sketch id="paths" plane="xy">
+    <open_path id="datum" x="0 mm" y="0 mm"><path_segment end_x="40 mm" end_y="0 mm"/></open_path>
+    <construction_line id="guide" x="0 mm" y="30 mm" end_x="35 mm" end_y="30 mm"/>
+    <line_constraint kind="parallel" reference="datum" reference_edge="1" driven="guide" driven_edge="1"/>
+  </sketch>
+</component>"#).unwrap();
+        assert!(document.is_valid(), "{:?}", document.issues());
+        let Definition::Assembly(component) = document.definition() else {
+            panic!("expected a Component")
+        };
+        let saved = &component.sketches[0];
+        let mut draft = Draft::from_source(saved, &[]);
+        let point = Pick::new(Selection::OpenPath(0), Picked::Point(Point::Vertex(1)));
+        assert_eq!(draft.move_point(point, [0.04, 0.02]), Ok(None));
+        let mut moved = draft.authored(saved.plane).unwrap();
+        let [start, end] = moved.construction_lines[0].endpoints();
+        assert!(end[1] > start[1]);
+        assert!(((end[1] - start[1]) / (end[0] - start[0]) - 0.5).abs() < 1e-12);
+        assert_eq!(moved.line_constraints, saved.line_constraints);
+        moved.evaluate_line_constraints().unwrap();
+        assert!(draft.move_point(point, [0., 0.]).is_err());
+        assert_eq!(draft.authored(saved.plane).unwrap(), moved);
+    }
+}

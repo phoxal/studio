@@ -1,0 +1,5 @@
+<component schema="1" version="0.1.0" uid="uid://bflbopfecxx4dh45gyl6jmdygu" name="Primitive">
+  <physical_material id="surface" name="Physical material" density="700" friction="0.7" restitution="0"/>
+  <solid id="body" geometry="box" size="0.1 0.1 0.1" collider="exact" color="0.5 0.6 0.7 1" physical_material="surface"/>
+  <primary body="body"/>
+</component>
