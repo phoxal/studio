@@ -25,6 +25,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Compile the managed Linux launcher
+        run: >-
+          /usr/bin/swiftc -swift-version 6 -parse-as-library -warnings-as-errors -O
+          -target arm64-apple-macos15.0 -framework Virtualization
+          crates/runtime/platform/linux-vm/Launcher.swift -o "$RUNNER_TEMP/phoxal-vz-host"
       - name: Install build tools
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-unknown-linux-musl

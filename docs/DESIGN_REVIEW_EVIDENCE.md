@@ -191,6 +191,13 @@ Studio downloaded the shared environment, verified and installed the replacement
 A second native run canceled during the transfer and returned to **Build setup · 617 MB download** with the earlier installation intact.
 Focused checks cover keeping the earlier files, restoring them if installation fails, and rejecting a symbolic link at the destination.
 
+A separate Apple silicon CLI run started with incomplete Raspberry Pi builder and runtime directories and a prepared shared Linux builder.
+It verified and installed both replacements and preserved a separate marker from each earlier directory.
+The original scratch Project used a retired SDK dependency, so the execution check used the public Light Strip sources from Examples with only the emitter Host's Raspberry Pi settings changed.
+The same installation then ran the powered Scene for 262 steps without a Host fault and reused both installations without downloading again.
+The Light Panel Scenario also passed all three assertions at seed 7, including the measured on and off commands for all three emitters.
+This check used an emulated Raspberry Pi Host.
+
 ### Project Settings and Resources
 
 The native review found **Save changes** inside the scrollable form, where the bottom of the control was clipped.

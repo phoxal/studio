@@ -352,7 +352,15 @@ struct Launcher {
         deadline: ContinuousClock.Instant
     ) async throws -> VZVirtioSocketConnection {
         while vm.state == .running && ContinuousClock.now < deadline {
-            if let connection = try? await socket.connect(toPort: port) {
+            // Use the completion handler so the connection stays on the VM's main queue.
+            var connection: VZVirtioSocketConnection?
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                socket.connect(toPort: port) { result in
+                    connection = try? result.get()
+                    continuation.resume()
+                }
+            }
+            if let connection {
                 return connection
             }
             try await Task.sleep(for: .milliseconds(50))

@@ -27,6 +27,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Compile the managed Linux launcher
+        run: >-
+          /usr/bin/swiftc -swift-version 6 -parse-as-library -warnings-as-errors -O
+          -target arm64-apple-macos15.0 -framework Virtualization
+          crates/runtime/platform/linux-vm/Launcher.swift -o "$RUNNER_TEMP/phoxal-vz-host"
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
       - name: Check formatting
