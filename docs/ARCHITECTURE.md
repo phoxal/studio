@@ -133,7 +133,7 @@ Raspberry Pi cross-compilation uses an offline clone of that seed with pinned cr
 The Pi build uses a read-only Raspberry Pi OS sysroot.
 Studio provisions required ARM64 builder packages on a derived copy with exact pins for the installed cross-toolchain packages.
 The resulting package receipt and the verified Pi seed contribute to the compilation identity.
-The managed Pi builder checks declared ARM32 build and simulation runtime packages against the package database in the pinned, read-only sysroot before running Cargo.
+The managed Pi builder checks declared ARM32 build and simulation runtime packages against the package database in the pinned, read-only sysroot before compilation.
 It accepts installed ARMHF and architecture-independent packages, checks exact versions when declared, and includes the admitted selectors in the build identity.
 Provisioning extra ARM32 packages requires a target sysroot package source.
 Physical runtime requirements continue through the Development Host requirements report.
