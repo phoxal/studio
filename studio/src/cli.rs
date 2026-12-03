@@ -416,7 +416,7 @@ enum StudioRunCommand {
         #[command(subcommand)]
         command: RunPortCommand,
     },
-    /// Save the authored source and start free simulation using Studio's default Host setup.
+    /// Start free simulation in Studio. A saved design opens on Default ground.
     Start(RunTarget),
     /// Pause a running simulation.
     Pause(RunTarget),

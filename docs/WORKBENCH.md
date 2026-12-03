@@ -1877,10 +1877,15 @@ Check status again until it reports `stopped` to confirm that the Host released 
 
 ## Control live simulation
 
-Run `phoxal-studio studio run inspect` from an open Scene or Scenario checkout to read the free simulation's status, captured Run identity and generation, and logical tick and time.
+Run `phoxal-studio studio run inspect` for the open Project to read its free simulation status, captured Run identity and generation, and logical tick and time.
 Use `--project` or `--session` to select an open checkout explicitly.
 Use `studio run start|pause|resume|step|reset|stop --if-state <state_revision>` with the revision returned by inspection.
-Start saves the authored source and prepares the simulation using Studio's default Host setup.
+From a saved Component or System, Start opens and runs a temporary Simulation preview on Default ground.
+Save any source edits before starting directly from Design.
+From an open Scene, Scenario or temporary preview, Start saves the current setup and prepares its simulation.
+The preview reports the authored subject as its entry and sets `temporary_preview` in the Run report.
+Use the same Project or session to pause, step, read observations or capture the viewport while the preview is open.
+Return to source before editing the Project through the CLI.
 Studio prepares any required environment as part of Start and reports that work in the live Run status.
 Step requires a paused simulation and advances one logical tick.
 Reset uses the captured setup and creates a new generation.

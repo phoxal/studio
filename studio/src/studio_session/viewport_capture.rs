@@ -180,7 +180,7 @@ impl Renderer<'_, '_> {
     ) -> Result<(Session, Source, Option<Entity>, Crop), String> {
         editor.require_no_design_draft()?;
         let session = session
-            .filter(|session| session.entry == entry)
+            .filter(|session| session.run_entry() == entry)
             .ok_or("Studio switched to another Project before capture")?;
         if self.state.pending() {
             return Err("Studio is already capturing the viewport".into());
@@ -288,7 +288,7 @@ fn ready(
         return;
     }
     let same_source = editor.session.as_ref().is_some_and(|session| {
-        session.entry == pending.session.entry
+        session.entry == pending.session.run_entry()
             && hex(session.root().digest().as_bytes()) == pending.session.document_revision
     });
     if !same_source || !same_view {

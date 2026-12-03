@@ -107,8 +107,23 @@ fn standalone_system_offers_simulation_and_create_scenario() {
 fn simulation_preview_header_names_the_subject_at_compact_width() {
     use phoxal::model::identity::InstanceId;
 
-    for component in [false, true] {
-        let (_dir, mut editor) = fixture();
+    for (component, subject, repeated) in [
+        (false, "System under test", "System · Robot"),
+        (true, "Component · Drive", "Component under test"),
+    ] {
+        let (dir, initial) = fixture();
+        drop(initial);
+        std::fs::write(
+            dir.path().join("project.xml"),
+            r#"<project schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Robot" entry="system.xml">
+  <definition path="system.xml"/>
+  <definition path="part.xml"/>
+</project>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(
+            crate::documents::DocumentSession::open(dir.path().join("system.xml")).unwrap(),
+        );
         if component {
             editor.enter(&InstanceId::new("left").unwrap()).unwrap();
         }
@@ -121,13 +136,9 @@ fn simulation_preview_header_names_the_subject_at_compact_width() {
         });
         click(&ctx, &mut editor, "Open Simulation");
         let labels = draw(&ctx, &mut editor);
-        let subject = if component {
-            "Component · Drive"
-        } else {
-            "System · Robot"
-        };
         assert!(labels.contains_key("Default ground"));
         assert!(labels.contains_key(subject), "{:?}", labels.keys());
+        assert!(!labels.contains_key(repeated));
         assert!(labels.contains_key("Return to source"));
         assert!(labels.contains_key("Save as Scenario…"));
         assert!(!labels.contains_key("Simulation preview"));

@@ -64,14 +64,14 @@ impl Published {
         entry: &std::path::Path,
     ) -> Result<Self, String> {
         let session = session
-            .filter(|session| session.entry == entry)
+            .filter(|session| session.run_entry() == entry)
             .ok_or("The Studio session changed its open document. Select it again.")?;
         let run = &editor.run;
         let prepared = run
             .state
             .prepared
             .as_ref()
-            .filter(|prepared| prepared.root.entry == session.entry)
+            .filter(|prepared| prepared.root.entry == session.run_entry())
             .cloned()
             .ok_or(
                 "Start a simulation in the selected Studio session before reading observations.",
@@ -111,6 +111,7 @@ impl Published {
                 data: json!({
                     "session": self.session.id,
                     "entry": self.session.entry,
+                    "temporary_preview": self.session.preview_world.is_some(),
                     "origin": "simulation",
                     "run": current.identity.run.to_string(),
                     "generation": current.identity.generation.get(),
@@ -448,6 +449,7 @@ mod tests {
                 dirty: false,
                 recovery_pending: false,
                 run_status: RunStatus::Paused,
+                preview_world: None,
             },
             status: RunStatus::Paused,
             prepared,

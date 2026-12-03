@@ -67,6 +67,8 @@ struct Session {
     dirty: bool,
     recovery_pending: bool,
     run_status: RunStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview_world: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,9 +101,40 @@ impl Session {
         if editor.quit || editor.untitled() || crate::try_system::owns_session(editor) {
             return None;
         }
+        Some(Self::from_document(id, editor, session))
+    }
+
+    fn preview(id: Uuid, editor: &Editor) -> Option<Self> {
+        if editor.quit || !crate::try_system::active(editor) {
+            return None;
+        }
+        let preview = editor.try_system.as_ref()?;
+        let session = editor.session.as_ref()?;
+        let mut result = Self::from_document(id, editor, session);
+        result.preview_world = Some(std::mem::replace(&mut result.entry, preview.origin.clone()));
+        result.package = preview.entry.parent()?.to_path_buf();
+        result.project = phoxal_tooling::project::directory(&preview.entry)
+            .unwrap_or(&result.package)
+            .to_path_buf();
+        Some(result)
+    }
+
+    fn for_run(id: Uuid, editor: &Editor) -> Option<Self> {
+        Self::preview(id, editor).or_else(|| Self::from_editor(id, editor))
+    }
+
+    fn run_entry(&self) -> &Path {
+        self.preview_world.as_deref().unwrap_or(&self.entry)
+    }
+
+    fn from_document(
+        id: Uuid,
+        editor: &Editor,
+        session: &crate::documents::DocumentSession,
+    ) -> Self {
         let document = session.root();
         let run_status = RunStatus::from_readout(editor.run.preparing, editor.displayed_run());
-        Some(Self {
+        Self {
             id,
             project: phoxal_tooling::project::directory(&session.entry)
                 .unwrap_or(&session.package)
@@ -115,7 +148,8 @@ impl Session {
             dirty: crate::state::dirty(session),
             recovery_pending: editor.recovery.is_some(),
             run_status,
-        })
+            preview_world: None,
+        }
     }
 }
 
@@ -255,7 +289,9 @@ fn authoring_root<'a>(
 #[derive(Serialize, Deserialize)]
 struct Advertisement {
     session: Option<Session>,
-    // A simulation preview hides its temporary document but still reserves the authoring package.
+    // A preview can be controlled without advertising its temporary document for authoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview: Option<Session>,
     reserved_package: Option<PathBuf>,
 }
 
@@ -272,6 +308,7 @@ impl Advertisement {
         };
         Self {
             session: Session::from_editor(id, editor),
+            preview: Session::preview(id, editor),
             reserved_package,
         }
     }
@@ -464,7 +501,7 @@ fn answer(
                 }
             }
             UiRequest::Capture(request) => {
-                let session = Session::from_editor(endpoint.id, &editor);
+                let session = Session::for_run(endpoint.id, &editor);
                 renderer.capture(&editor, session, request);
             }
             UiRequest::Edit {
@@ -581,7 +618,7 @@ fn answer(
             } => {
                 let live = || !reply.is_closed() && Instant::now() < expires;
                 if live() {
-                    let session = Session::from_editor(endpoint.id, &editor);
+                    let session = Session::for_run(endpoint.id, &editor);
                     let result = endpoint.run.apply(&mut editor, session, request, live);
                     let _ = reply.send(result);
                 }
@@ -591,14 +628,14 @@ fn answer(
                 expires,
                 reply,
             } => {
-                let session = Session::from_editor(endpoint.id, &editor);
+                let session = Session::for_run(endpoint.id, &editor);
                 endpoint
                     .run
                     .queue_public_port(&editor, session, request, expires, reply);
             }
             UiRequest::Observe { entry, reply } => {
                 if !reply.is_closed() {
-                    let session = Session::from_editor(endpoint.id, &editor);
+                    let session = Session::for_run(endpoint.id, &editor);
                     let _ = reply.send(run_observation::Published::read(&editor, session, &entry));
                 }
             }
@@ -1059,8 +1096,9 @@ async fn query(path: &Path, id: Uuid, uid: u32) -> io::Result<Option<Advertiseme
         Some((Response::Session(advertisement), _))
             if advertisement
                 .session
-                .as_ref()
-                .is_none_or(|session| session.id == id) =>
+                .iter()
+                .chain(&advertisement.preview)
+                .all(|session| session.id == id) =>
         {
             Ok(Some(advertisement))
         }
@@ -1071,10 +1109,19 @@ async fn query(path: &Path, id: Uuid, uid: u32) -> io::Result<Option<Advertiseme
 #[derive(Default)]
 struct Discovery {
     sessions: Vec<Session>,
+    previews: Vec<Session>,
     reserved_packages: Vec<PathBuf>,
 }
 
 impl Discovery {
+    fn for_runs(mut self) -> Vec<Session> {
+        self.sessions.append(&mut self.previews);
+        self.sessions.sort_by(|left, right| {
+            (&left.project, &left.entry, left.id).cmp(&(&right.project, &right.entry, right.id))
+        });
+        self.sessions
+    }
+
     fn require_closed(&self, package: &Path) -> Result<(), String> {
         if self
             .sessions
@@ -1153,6 +1200,7 @@ fn discover(id: Option<Uuid>) -> Result<Discovery, String> {
         while let Some(reply) = requests.join_next().await {
             if let Some(advertisement) = reply.map_err(|error| error.to_string())?? {
                 result.sessions.extend(advertisement.session);
+                result.previews.extend(advertisement.preview);
                 result
                     .reserved_packages
                     .extend(advertisement.reserved_package);
@@ -1205,7 +1253,22 @@ fn print_json(value: &impl Serialize) -> Result<(), String> {
 }
 
 pub(super) fn list() -> Result<(), String> {
-    print_json(&discover(None)?.sessions)
+    #[derive(Serialize)]
+    struct Row {
+        #[serde(flatten)]
+        session: Session,
+        temporary_preview: bool,
+    }
+
+    let rows = discover(None)?
+        .for_runs()
+        .into_iter()
+        .map(|mut session| Row {
+            temporary_preview: session.preview_world.take().is_some(),
+            session,
+        })
+        .collect::<Vec<_>>();
+    print_json(&rows)
 }
 
 pub(super) fn edit_schema(grouped: bool) -> Result<(), String> {
@@ -1370,18 +1433,28 @@ fn no_live(path: &Path) -> String {
 }
 
 fn resolve(project: Option<&Path>, session: Option<&str>) -> Result<Session, String> {
-    let selected = if let Some(session) = session {
+    resolve_session(project, session, |discovery| discovery.sessions)
+}
+
+fn resolve_run(project: Option<&Path>, session: Option<&str>) -> Result<Session, String> {
+    resolve_session(project, session, Discovery::for_runs)
+}
+
+fn resolve_session(
+    project: Option<&Path>,
+    session: Option<&str>,
+    candidates: impl FnOnce(Discovery) -> Vec<Session>,
+) -> Result<Session, String> {
+    if let Some(session) = session {
         let id = Uuid::parse_str(session).map_err(|_| "Use a session ID from studio list")?;
-        discover(Some(id))?
-            .sessions
+        candidates(discover(Some(id))?)
             .pop()
-            .ok_or("Studio session is closed or has no saved Project open")?
+            .ok_or_else(|| "Studio session is closed or has no matching document open.".into())
     } else {
         let path = target_path(project)?;
-        select(&discover(None)?.sessions, &path, project.is_some())?
-            .ok_or_else(|| no_live(&path))?
-    };
-    Ok(selected)
+        select(&candidates(discover(None)?), &path, project.is_some())?
+            .ok_or_else(|| no_live(&path))
+    }
 }
 
 enum Target {
@@ -1493,7 +1566,7 @@ pub(super) fn run(
     project: Option<&Path>,
     id: Option<&str>,
 ) -> Result<(), String> {
-    let session = resolve(project, id)?;
+    let session = resolve_run(project, id)?;
     let uid = geteuid().as_raw();
     let directory = registry(uid, false).map_err(|error| error.to_string())?;
     let path = socket_path(&directory, session.id);
@@ -1502,7 +1575,7 @@ pub(super) fn run(
         .build()
         .map_err(|error| error.to_string())?;
     let operation = Operation::Run(run_control::Request {
-        entry: session.entry,
+        entry: session.run_entry().to_path_buf(),
         control: control.map(|(action, expected_state)| run_control::Control {
             action,
             expected_state,
@@ -1525,9 +1598,9 @@ pub(super) fn public_port(
     project: Option<&Path>,
     id: Option<&str>,
 ) -> Result<(), String> {
-    let session = resolve(project, id)?;
+    let session = resolve_run(project, id)?;
     let request = run_control::PublicPort {
-        entry: session.entry.clone(),
+        entry: session.run_entry().to_path_buf(),
         expected_state,
         call,
     };
@@ -1546,7 +1619,7 @@ pub(super) fn observe(
     if let Some(output) = output {
         crate::viewport::png::require_new(output)?;
     }
-    let session = resolve(project, id)?;
+    let session = resolve_run(project, id)?;
     let uid = geteuid().as_raw();
     let directory = registry(uid, false).map_err(|error| error.to_string())?;
     let path = socket_path(&directory, session.id);
@@ -1555,7 +1628,7 @@ pub(super) fn observe(
         .build()
         .map_err(|error| error.to_string())?;
     let operation = Operation::Observe(run_observation::Request {
-        entry: session.entry,
+        entry: session.run_entry().to_path_buf(),
         query,
     });
     let data = runtime
@@ -1663,7 +1736,7 @@ pub(super) fn capture_viewport(
     view: Option<crate::viewport::independent::View>,
 ) -> Result<(), String> {
     crate::viewport::png::require_new(output)?;
-    let session = resolve(project, id)?;
+    let session = resolve_run(project, id)?;
     let uid = geteuid().as_raw();
     let directory = registry(uid, false).map_err(|error| error.to_string())?;
     let path = socket_path(&directory, session.id);
@@ -1701,7 +1774,7 @@ async fn timeout_capture(
             session.id,
             uid,
             Operation::CaptureViewport {
-                entry: session.entry.clone(),
+                entry: session.run_entry().to_path_buf(),
                 view: view.clone(),
             },
         )

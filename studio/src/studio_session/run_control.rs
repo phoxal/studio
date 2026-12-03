@@ -55,6 +55,7 @@ pub(super) struct Snapshot {
     entry: PathBuf,
     state_revision: String,
     status: super::RunStatus,
+    temporary_preview: bool,
     resetting: bool,
     capture: Option<Capture>,
     tick: Option<u64>,
@@ -72,15 +73,14 @@ pub(super) struct Outcome {
 
 struct Pending {
     action: Action,
+    entry: PathBuf,
     before: Snapshot,
 }
 
 impl Pending {
-    fn waiting(&self, state: &Snapshot) -> bool {
+    fn waiting(&self, entry: &Path, state: &Snapshot) -> bool {
         use super::RunStatus::{Paused, Preparing, Running, Stopped};
-        if self.before.entry != state.entry
-            || (state.error.is_some() && self.before.error != state.error)
-        {
+        if self.entry != entry || (state.error.is_some() && self.before.error != state.error) {
             return false;
         }
         match self.action {
@@ -118,9 +118,9 @@ impl State {
         }
         let identity = (|| {
             let session = session
-                .filter(|session| session.entry == request.entry)
+                .filter(|session| session.run_entry() == request.entry)
                 .ok_or("The Studio session changed its open document. Select it again.")?;
-            require_owner(editor, &session.entry)?;
+            require_owner(editor, session.run_entry(), false)?;
             editor.require_no_design_draft()?;
             if crate::scenario_ui::visual_active(editor) {
                 return Err("Return to the authored setup to control free simulation.".into());
@@ -164,11 +164,19 @@ impl State {
         live: impl Fn() -> bool,
     ) -> Result<Outcome, String> {
         let session = session
-            .filter(|session| session.entry == request.entry)
+            .filter(|session| session.run_entry() == request.entry)
             .ok_or("The Studio session changed its open document. Select it again.")?;
-        require_owner(editor, &session.entry)?;
+        let allow_design = request
+            .control
+            .as_ref()
+            .is_none_or(|control| control.action == Action::Start);
+        require_owner(editor, session.run_entry(), allow_design)?;
         let mut state = self.snapshot(editor, &session);
-        if self.pending.as_ref().is_some_and(|p| !p.waiting(&state)) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| !p.waiting(session.run_entry(), &state))
+        {
             self.pending = None;
             state = self.snapshot(editor, &session);
         }
@@ -198,9 +206,12 @@ impl State {
             return Err("The Run client left before the action was accepted.".into());
         }
         apply_action(editor, control.action, live)?;
+        let session = Session::for_run(session.id, editor)
+            .ok_or("The simulation workspace is no longer open. Run studio run inspect again.")?;
         self.latest = Some(Uuid::new_v4());
         self.pending = Some(Pending {
             action: control.action,
+            entry: session.run_entry().to_path_buf(),
             before: state,
         });
         Ok(Outcome {
@@ -215,7 +226,7 @@ impl State {
             run.state
                 .prepared
                 .as_ref()
-                .is_some_and(|prepared| prepared.root.entry == session.entry)
+                .is_some_and(|prepared| prepared.root.entry == session.run_entry())
         });
         let capture = observation.map(|observation| Capture {
             run: observation.identity.run.to_string(),
@@ -246,7 +257,7 @@ impl State {
         let stable_tick = tick.filter(|_| status == super::RunStatus::Paused);
         let state_input = serde_json::to_vec(&(
             session.id,
-            session.entry.as_os_str().as_encoded_bytes(),
+            session.run_entry().as_os_str().as_encoded_bytes(),
             &session.document_revision,
             &self.latest,
             status,
@@ -261,6 +272,7 @@ impl State {
             entry: session.entry.clone(),
             state_revision: hex(&Sha256::digest(state_input)),
             status,
+            temporary_preview: session.preview_world.is_some(),
             resetting: run.state.resetting,
             capture,
             tick,
@@ -271,9 +283,14 @@ impl State {
     }
 }
 
-fn require_owner(editor: &Editor, entry: &Path) -> Result<(), String> {
-    if !crate::run_ui::scene_visible(editor) || editor.active.as_deref() != Some(entry) {
-        return Err("Open a Scene or Scenario setup in this Studio session.".into());
+fn require_owner(editor: &Editor, entry: &Path, allow_design: bool) -> Result<(), String> {
+    let design = allow_design
+        && editor
+            .document()
+            .is_some_and(|document| document.kind().is_assembly());
+    if editor.active.as_deref() != Some(entry) || (!design && !crate::run_ui::scene_visible(editor))
+    {
+        return Err("Open the simulation setup in this Studio session.".into());
     }
     let run = &editor.run;
     if (run.preparing && run.preparation_source.as_deref() != Some(entry))
@@ -323,6 +340,117 @@ mod tests {
     use crate::documents::DocumentSession;
     use std::fs;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn saved_design_starts_a_private_preview_with_live_controls_and_observations() {
+        use super::super::RunStatus::{Paused, Running, Stopped};
+        use crate::app::Intent;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        let source = r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Bench">
+  <solid id="body" geometry="box" size="0.1 0.1 0.1" position="0 0 0.05"/>
+  <primary body="body"/>
+</component>"#;
+        fs::write(&path, source).unwrap();
+        let path = path.canonicalize().unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
+        let mut state = State::default();
+        let id = Uuid::new_v4();
+        let request = |editor: &mut Editor, state: &mut State, control, live: &dyn Fn() -> bool| {
+            let session = Session::for_run(id, editor).unwrap();
+            let entry = session.run_entry().to_path_buf();
+            state.apply(editor, Some(session), Request { entry, control }, live)
+        };
+        let start = |revision: String| {
+            Some(Control {
+                action: Action::Start,
+                expected_state: revision,
+            })
+        };
+        let saved = request(&mut editor, &mut state, None, &|| true)
+            .unwrap()
+            .state;
+        assert_eq!(saved.entry, path);
+        assert!(!saved.temporary_preview);
+        assert_eq!(saved.status, Stopped);
+
+        let calls = std::cell::Cell::new(0);
+        let cancelled = request(
+            &mut editor,
+            &mut state,
+            start(saved.state_revision.clone()),
+            &|| {
+                calls.set(calls.get() + 1);
+                calls.get() < 3
+            },
+        );
+        assert!(cancelled.is_err());
+        assert!(!crate::try_system::active(&editor));
+        assert_eq!(editor.active.as_ref(), Some(&path));
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+
+        let revision = request(&mut editor, &mut state, None, &|| true)
+            .unwrap()
+            .state
+            .state_revision;
+        let accepted = request(&mut editor, &mut state, start(revision), &|| true).unwrap();
+        assert_eq!(accepted.accepted, Some(Action::Start));
+        assert_eq!(accepted.state.entry, path);
+        assert!(accepted.state.temporary_preview);
+        assert!(Session::from_editor(id, &editor).is_none());
+        let live = Session::for_run(id, &editor).unwrap();
+        assert_ne!(live.run_entry(), path);
+        assert_eq!(live.project, path.parent().unwrap());
+        let wait = |editor: &mut Editor, state: &mut State, status| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                editor.run.poll();
+                let snapshot = request(editor, state, None, &|| true).unwrap().state;
+                assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+                if snapshot.status == status && snapshot.pending.is_none() {
+                    return snapshot;
+                }
+                assert!(Instant::now() < deadline, "waiting for {status:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let running = wait(&mut editor, &mut state, Running);
+        request(
+            &mut editor,
+            &mut state,
+            Some(Control {
+                action: Action::Pause,
+                expected_state: running.state_revision,
+            }),
+            &|| true,
+        )
+        .unwrap();
+        let paused = wait(&mut editor, &mut state, Paused);
+        let world = live.run_entry().to_path_buf();
+        let observed = super::super::run_observation::Published::read(&editor, Some(live), &world)
+            .unwrap()
+            .answer(super::super::run_observation::Query::Observe {
+                target: "subject/body".into(),
+            })
+            .unwrap()
+            .0;
+        assert_eq!(observed.data["entry"], serde_json::json!(path));
+        assert_eq!(observed.data["tick"], serde_json::json!(paused.tick));
+        request(
+            &mut editor,
+            &mut state,
+            Some(Control {
+                action: Action::Stop,
+                expected_state: paused.state_revision,
+            }),
+            &|| true,
+        )
+        .unwrap();
+        wait(&mut editor, &mut state, Stopped);
+        editor.execute(Intent::ClosePreview).unwrap();
+        assert!(!world.exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    }
 
     #[test]
     fn controls_one_free_run_with_stale_and_cancelled_request_rejection() {

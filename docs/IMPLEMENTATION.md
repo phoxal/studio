@@ -607,6 +607,8 @@ Free simulation has a separate placement and interaction setup, and each Run own
 
 The CLI previews saved Components and Systems on the same default ground as **Open Simulation**.
 Both entry points use a temporary Scene and the ordinary Run capture.
+The live CLI can also start the default-ground preview in an open Studio window and controls or observes it through the owning Project session.
+The temporary Scene stays outside the Project authoring interface. [Live CLI preview review](DESIGN_REVIEW_EVIDENCE.md#controlling-the-design-preview-from-the-cli)
 
 The acceptance example is a homemade robotic arm made of existing motor Components and locally authored printable parts.
 Insert the composite arm twice in one System.

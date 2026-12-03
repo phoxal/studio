@@ -2792,6 +2792,21 @@ It verifies immediate reuse of the subject mesh, preparation of the new particip
 
 ![Full compact Studio window after returning to the same paused motor simulation](images/design-review-2026-12-03-preview-continuity/paused.jpg)
 
+### Controlling the design preview from the CLI
+
+The previous build rejected live CLI inspection in Design and stopped advertising the Project when **Open Simulation** opened a temporary preview.
+The rebuilt CLI inspected the saved RS PRO motor System in Design and started it on Default ground.
+It paused at tick 30, stepped to tick 31, returned the shaft observation, and rejected a second request using the older state revision.
+The native **Step** button advanced the same session to tick 32, which the CLI read back before stopping the run.
+Project and session selectors both resolved the preview, and viewport capture recorded the saved System path.
+Studio closed after the check, and all six authored XML files retained their checksums.
+
+The full desktop and compact windows kept the motor clear of Structure and playback.
+The Scene row now reads **System under test** when the Project header already names the System.
+At 1024 × 640 the Structure row truncates the long name, which still appears in full in the Project header.
+
+![Full compact Studio window with the motor paused at 64 milliseconds after a native Step](images/design-review-2026-12-03-live-preview/compact.jpg)
+
 ### Opening CLI-created Components in an empty System
 
 The bundled CLI created Bracket Workshop, registered Mounting bracket and Workbench base, and added an editable extrusion to each definition.

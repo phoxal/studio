@@ -116,14 +116,37 @@ pub(crate) fn start_from_cli(editor: &mut Editor, live: impl Fn() -> bool) -> Re
     if !start_ready(editor) {
         return Err("Finish the current setup or edit in Studio before starting.".into());
     }
-    readiness::inspect_command(editor)
-        .ok_or("The Scene has no resolved world. Review its setup in Studio.")?
-        .require_playable()?;
-    if !live() {
-        return Err("The Run client left before the action was accepted.".into());
+    let from_design = editor
+        .document()
+        .is_some_and(|document| document.kind().is_assembly());
+    if from_design {
+        if editor.dirty() || editor.recovery.is_some() || editor.pending.is_some() {
+            return Err("Save the design and resolve any open review in Studio before starting a simulation preview.".into());
+        }
+        if !live() {
+            return Err("The Run client left before the action was accepted.".into());
+        }
+        editor.execute(crate::app::Intent::OpenSimulationPreview)?;
     }
-    let entry = play_entry(editor)?;
-    launch_play(editor, entry, crate::powered::HostMode::LinuxVm)
+    let result = (|| {
+        readiness::inspect_command(editor)
+            .ok_or("The Scene has no resolved world. Review its setup in Studio.")?
+            .require_playable()?;
+        if !live() {
+            return Err("The Run client left before the action was accepted.".into());
+        }
+        let entry = play_entry(editor)?;
+        launch_play(editor, entry, crate::powered::HostMode::LinuxVm)
+    })();
+    if let Err(error) = &result
+        && from_design
+        && let Err(restore) = editor.execute(crate::app::Intent::ClosePreview)
+    {
+        return Err(format!(
+            "{error}\nCould not return to the design. {restore}"
+        ));
+    }
+    result
 }
 
 /// Compare the retained simulation with the authored sources visible in this workspace.
