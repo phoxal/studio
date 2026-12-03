@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: studio-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -34,10 +38,11 @@ jobs:
       - name: Test native runtime and Host contracts
         run: cargo test --locked -p phoxal-runtime -p phoxal-host
       - name: Test Studio CLI startup and exact Library resolution
-        run: |
-          cargo test --locked --test cli studio_help_lists_workbench_paths_and_cli_commands
-          cargo test --locked --test cli a_project_resolves_all_library_dependencies_from_one_snapshot
-          cargo test --locked --test cli source_build_requires_an_installed_or_bundled_library
+        run: >-
+          cargo test --locked --test cli -- --exact
+          studio_help_lists_workbench_paths_and_cli_commands
+          a_project_resolves_all_library_dependencies_from_one_snapshot
+          source_build_requires_an_installed_or_bundled_library
       - name: Read the Library release pin
         if: vars.PHOXAL_PUBLIC_TEST_INPUTS == 'true'
         run: cat .github/library-release.env >> "$GITHUB_ENV"

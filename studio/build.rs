@@ -40,7 +40,12 @@ fn main() -> std::io::Result<()> {
     // Watch the directory so a newly added file is detected without declaring a
     // nonexistent file as an input (which would make every build dirty).
     writeln!(std::io::stdout(), "cargo:rerun-if-changed=src")?;
-    writeln!(std::io::stdout(), "cargo:rerun-if-changed=../tooling/src")?;
+    let tooling = Path::new("../crates/tooling/src");
+    writeln!(
+        std::io::stdout(),
+        "cargo:rerun-if-changed={}",
+        tooling.display()
+    )?;
     let manifest = fs::read_to_string("Cargo.toml")?
         .parse::<toml_edit::DocumentMut>()
         .expect("valid Studio Cargo manifest");
@@ -62,7 +67,7 @@ fn main() -> std::io::Result<()> {
             hash_sources(Path::new(&directory), &mut hash)?;
         }
     }
-    hash_sources(Path::new("../crates/tooling/src"), &mut hash)?;
+    hash_sources(tooling, &mut hash)?;
     for path in [
         "../crates/geometry/Cargo.toml",
         "../crates/geometry/src",
