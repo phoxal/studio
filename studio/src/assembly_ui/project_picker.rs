@@ -36,7 +36,7 @@ struct Replacement {
 
 enum Contents {
     Loading(Job<Snapshot>),
-    Ready(Snapshot),
+    Ready(Box<Snapshot>),
     Failed(String),
 }
 
@@ -271,7 +271,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
         && let Some(result) = job.poll()
     {
         state.contents = match result {
-            Ok(snapshot) => Contents::Ready(snapshot),
+            Ok(snapshot) => Contents::Ready(Box::new(snapshot)),
             Err(error) => Contents::Failed(error),
         };
         widgets::dialog::refit(ctx);

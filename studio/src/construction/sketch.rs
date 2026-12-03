@@ -82,8 +82,8 @@ pub(super) struct Task {
 }
 
 enum Mode {
-    Sketch(independent::Draft),
-    Operation(linked::Task),
+    Sketch(Box<independent::Draft>),
+    Operation(Box<linked::Task>),
 }
 
 #[derive(PartialEq, Eq)]
@@ -265,7 +265,13 @@ fn begin_component_sketch(editor: &mut Editor, existing: Option<&ObjectId>) {
     };
     crate::workbench::spatial::cancel(editor);
     editor.construction.cancel_placement();
-    let mut task = Task::new(editor, owner, &document, name, Mode::Sketch(draft));
+    let mut task = Task::new(
+        editor,
+        owner,
+        &document,
+        name,
+        Mode::Sketch(Box::new(draft)),
+    );
     task.plane = plane;
     if existing.is_none() {
         task.plane_choice = plane_picker::State::Origin;
@@ -410,7 +416,7 @@ fn enter_operation(
         owner,
         document,
         name,
-        Mode::Operation(operation),
+        Mode::Operation(Box::new(operation)),
     ));
 }
 
@@ -2443,7 +2449,7 @@ impl Task {
         match &mut self.mode {
             Mode::Sketch(draft) => {
                 if let Some(coincident) = &mut self.coincident {
-                    draft.canvas(ui, &mut view, true, None, display);
+                    draft.canvas(ui, &mut view, true, None, display, clear);
                     let document = editor.document();
                     let component = document.as_deref().and_then(sketch_owner);
                     let sketch = draft.id().clone();
@@ -2465,7 +2471,7 @@ impl Task {
                         draft.pick_path(&view, pointer, join);
                         ui.ctx().request_repaint();
                     }
-                    draft.canvas(ui, &mut view, true, Some(join), display);
+                    draft.canvas(ui, &mut view, true, Some(join), display, clear);
                     return;
                 }
                 draft.canvas(
@@ -2476,6 +2482,7 @@ impl Task {
                         || self.trim.is_some(),
                     None,
                     display,
+                    clear,
                 );
                 if let Some(trim) = &mut self.trim {
                     if ui.is_enabled()

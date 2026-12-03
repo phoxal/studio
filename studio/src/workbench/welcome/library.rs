@@ -16,7 +16,7 @@ pub(super) struct Scan {
 }
 pub(super) enum Task {
     Rename {
-        session: DocumentSession,
+        session: Box<DocumentSession>,
         name: String,
         error: Option<String>,
     },
@@ -28,7 +28,7 @@ pub(super) enum Task {
         path: PathBuf,
         destination: String,
         preparing: Option<Job<CopyPlan>>,
-        plan: Option<CopyPlan>,
+        plan: Option<Box<CopyPlan>>,
         error: Option<String>,
         refit: bool,
     },
@@ -222,7 +222,7 @@ pub(super) fn act(action: Action, state: &mut State, editor: &mut Editor) {
                 Ok(session) => {
                     let name = session.root().header().name.clone();
                     state.task = Some(Task::Rename {
-                        session,
+                        session: Box::new(session),
                         name,
                         error: None,
                     });
@@ -321,7 +321,7 @@ pub(super) fn poll(state: &mut State, editor: &mut Editor) {
         *preparing = None;
         *refit = true;
         match result {
-            Ok(p) => *plan = Some(p),
+            Ok(p) => *plan = Some(Box::new(p)),
             Err(e) => *error = Some(e),
         }
     }

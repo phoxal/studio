@@ -954,11 +954,11 @@ pub(crate) fn new_cad_sweep_edits(
     base: ObjectId,
     sweep: CadSweep,
 ) -> Vec<Edit> {
-    let mut solid = new_solid(Geometry::Cad(CadGeometry {
+    let mut solid = new_solid(Geometry::Cad(Box::new(CadGeometry {
         parameters: Vec::new(),
         base: CadBase::Sweep { id: base, sweep },
         features: Vec::new(),
-    }));
+    })));
     solid.id = id;
     solid.collider = Collider::Convex;
     solid_placement_edits(component, solid, label)
@@ -3674,14 +3674,14 @@ mod qualification {
         );
         assert_ne!(asset.mesh_digest(), asset.source_digest);
         assert_eq!(asset.mesh_bytes().as_ref(), mesh.as_ref());
-        let geometry = Geometry::Cad(CadGeometry {
+        let geometry = Geometry::Cad(Box::new(CadGeometry {
             parameters: Vec::new(),
             base: CadBase::Step {
                 id: ObjectId::new("base").unwrap(),
                 asset: "assets/housing.step".into(),
             },
             features: Vec::new(),
-        });
+        }));
         stage_import(
             &mut editor,
             owner,

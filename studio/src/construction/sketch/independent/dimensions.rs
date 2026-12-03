@@ -73,12 +73,13 @@ impl Draft {
         view: &Outline,
         show: bool,
         occupied: Vec<egui::Rect>,
+        edit_bounds: egui::Rect,
     ) {
         let mut entries = self.annotations(view);
         let mut interaction = std::mem::take(&mut self.viewport_dimension);
         interaction.show(
             ui,
-            (&view.painter, occupied),
+            (&view.painter, occupied, edit_bounds),
             &mut entries,
             show,
             self.primary().is_some(),

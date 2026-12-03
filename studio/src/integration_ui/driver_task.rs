@@ -394,13 +394,11 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
             }
         }
     }
-    if delete {
-        if apply(editor, &mut form, &[Edit::SetDriver(None)]) {
-            form.fields = Fields::default();
-            match editor.save() {
-                Ok(()) => close = true,
-                Err(error) => form.error = Some(error),
-            }
+    if delete && apply(editor, &mut form, &[Edit::SetDriver(None)]) {
+        form.fields = Fields::default();
+        match editor.save() {
+            Ok(()) => close = true,
+            Err(error) => form.error = Some(error),
         }
     }
     if open && !close {

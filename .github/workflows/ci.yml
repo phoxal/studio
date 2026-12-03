@@ -29,8 +29,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Compile workspace tests
         run: cargo test --locked --workspace --no-run
-      - name: Check for Clippy diagnostics
-        run: cargo clippy --locked --workspace --all-targets
+      - name: Run Clippy with warnings denied
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test native runtime and Host contracts
         run: cargo test --locked -p phoxal-runtime -p phoxal-host
       - name: Test Studio CLI startup and exact Library resolution

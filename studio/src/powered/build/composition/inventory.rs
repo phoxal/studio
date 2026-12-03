@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn reads_named_payloads_with_nested_fields_from_the_compiled_table() {
         use PayloadShape as Shape;
-        const TABLE: phoxal_port_inventory::Table =
+        static TABLE: phoxal_port_inventory::Table =
             phoxal_port_inventory::Table::capture(&[(MeasurementPorts::PORTS, &[])]);
         const BYTES: [u8; TABLE.len] = TABLE.bytes();
         let declarations = [Declaration {
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn remaps_compiled_driver_slots_to_exact_long_paths_and_preserves_port_visibility() {
-        const TABLE: phoxal_port_inventory::Table = phoxal_port_inventory::Table::capture(&[
+        static TABLE: phoxal_port_inventory::Table = phoxal_port_inventory::Table::capture(&[
             (DriverPorts::PORTS, &[]),
             (DriverPorts::PORTS, &[]),
         ]);

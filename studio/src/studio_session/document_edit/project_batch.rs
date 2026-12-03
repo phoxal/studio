@@ -120,7 +120,7 @@ enum SoftwareChange {
 
 enum ConvertedEdits {
     Source(Vec<Edit>),
-    Replacement(Edit, component_replacement::Target),
+    Replacement(Box<Edit>, component_replacement::Target),
     Motion(Motion),
     Attachment(rigid::Change),
 }
@@ -181,11 +181,11 @@ impl GroupChange {
             }
             Self::Assembly(AssemblyChange::ReplaceComponent(replacement)) => {
                 let (edit, source) = replacement.into_edit(entry, document, target)?;
-                return Ok(ConvertedEdits::Replacement(edit, source));
+                return Ok(ConvertedEdits::Replacement(Box::new(edit), source));
             }
             Self::Assembly(AssemblyChange::ReplaceLibraryComponent(replacement)) => {
                 let (edit, source) = replacement.into_edit(document, pinned)?;
-                return Ok(ConvertedEdits::Replacement(edit, source));
+                return Ok(ConvertedEdits::Replacement(Box::new(edit), source));
             }
             Self::Assembly(AssemblyChange::MoveComponent(move_to)) => {
                 return Ok(ConvertedEdits::Motion(Motion::Move(move_to)));
@@ -583,6 +583,7 @@ impl Request {
                         }
                     }
                     ConvertedEdits::Replacement(edit, source) => {
+                        let edit = *edit;
                         let Edit::ReplaceInclude(include) = &edit else {
                             unreachable!("replacement carries a Component occurrence")
                         };

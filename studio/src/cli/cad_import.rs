@@ -117,7 +117,7 @@ impl Import {
         }
         let current = document.digest();
         let (cad, input, prepared) = assets::import_step_base(&self.step, cancel)?;
-        let mut solid = construction::new_solid(Geometry::Cad(cad));
+        let mut solid = construction::new_solid(Geometry::Cad(Box::new(cad)));
         solid.id = id;
         solid.pose = pose;
         solid.collider = Collider::Convex;

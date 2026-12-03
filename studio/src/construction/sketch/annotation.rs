@@ -253,13 +253,14 @@ impl Interaction {
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
-        (painter, mut occupied): (&egui::Painter, Vec<egui::Rect>),
+        (painter, mut occupied, edit_bounds): (&egui::Painter, Vec<egui::Rect>, egui::Rect),
         entries: &mut [Entry],
         show_dimensions: bool,
         selection_active: bool,
         mut apply: impl FnMut(&Target, f64, &egui::Context) -> Result<(), String>,
     ) {
         let bounds = painter.clip_rect();
+        let edit_bounds = edit_bounds.intersect(bounds);
         let (unit, factor) = quantity::preferred(ui.ctx(), "m", 1.);
         let requested = std::mem::take(&mut self.requested);
         let mut edit = self.edit.take().filter(|edit| {
@@ -289,6 +290,7 @@ impl Interaction {
             .iter()
             .filter_map(|entry| entry.measurement.geometry.circular_bounds())
             .collect::<Vec<_>>();
+        occupied.extend(crate::ui::annotations::overlay_bounds(ui.ctx()));
         let obstacles = [circles.as_slice(), occupied.as_slice()].concat();
         let mut anchor = None;
         for entry in entries {
@@ -409,8 +411,8 @@ Double-click to edit {name}.",
         let result = edit.show(
             ui,
             id,
-            anchor.unwrap_or_else(|| bounds.center()),
-            bounds,
+            anchor.unwrap_or_else(|| edit_bounds.center()),
+            edit_bounds,
             unit,
             factor,
         );
@@ -588,6 +590,57 @@ mod tests {
         source::{CadProfile, Definition},
         ui_qualification::{click, context, frame},
     };
+
+    #[test]
+    fn a_dimension_moves_clear_of_the_current_component_browser() {
+        let ctx = context();
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 210.));
+        let browser = canvas.with_max_x(70.);
+        let clear = canvas.with_min_x(80.);
+        let measurement = Measurement {
+            kind: Kind::Height,
+            metres: 0.010_445,
+            geometry: Geometry::line([egui::pos2(94., 150.), egui::pos2(94., 55.)]),
+            role: Role::Driving,
+            unavailable: None,
+        };
+        let (unit, _) = quantity::preferred(&ctx, "m", 1.);
+        let display = quantity::display_length_with_precision(
+            &ctx,
+            measurement.metres,
+            sketch_length_precision(unit),
+        );
+        let owner = ObjectId::new("plate").unwrap();
+        let mut entries = Entry::group(&owner, None, [measurement], |_| true).collect::<Vec<_>>();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(canvas),
+                ..Default::default()
+            },
+            |ui| {
+                crate::ui::annotations::begin(ui.ctx());
+                crate::ui::annotations::protect(ui.ctx(), browser);
+                let painter = ui.painter_at(canvas);
+                Interaction::default().show(
+                    ui,
+                    (&painter, Vec::new(), clear),
+                    &mut entries,
+                    true,
+                    true,
+                    |_, _, _| unreachable!(),
+                );
+                crate::ui::annotations::finish(ui.ctx());
+            },
+        );
+        let label = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == display => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        });
+        assert!(clear.contains_rect(label.expect("the dimension stays visible")));
+        output.drop_without_applying_deltas();
+    }
 
     #[test]
     fn viewport_dimension_validates_units_and_finishes_as_one_undo_action() {

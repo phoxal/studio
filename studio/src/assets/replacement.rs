@@ -92,14 +92,14 @@ pub(crate) fn prepare(
     let asset = super::decode_file(step, format, format.settings(), cancel)?;
     let asset_path = format!("assets/{:x}.step", Sha256::digest(&asset.source));
     let mut solid = old.clone();
-    solid.geometry = Geometry::Cad(CadGeometry {
+    solid.geometry = Geometry::Cad(Box::new(CadGeometry {
         parameters: Vec::new(),
         base: CadBase::Step {
             id: ObjectId::new("replacement").expect("valid CAD feature ID"),
             asset: asset_path,
         },
         features: Vec::new(),
-    });
+    }));
     solid.collider = Collider::Convex;
     let changed = solid.geometry != old.geometry
         || solid.collider != old.collider

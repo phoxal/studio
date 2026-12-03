@@ -94,7 +94,7 @@ pub enum Geometry {
         radius: f64,
         length: f64,
     },
-    Cad(CadGeometry),
+    Cad(Box<CadGeometry>),
     Imported {
         asset: String,
         scale: f64,
@@ -110,22 +110,22 @@ impl Geometry {
 
     pub fn external_asset(&self) -> Option<&str> {
         match self {
-            Self::Imported { asset, .. }
-            | Self::Cad(CadGeometry {
-                base: CadBase::Step { asset, .. },
-                ..
-            }) => Some(asset),
+            Self::Imported { asset, .. } => Some(asset),
+            Self::Cad(cad) => match &cad.base {
+                CadBase::Step { asset, .. } => Some(asset),
+                _ => None,
+            },
             _ => None,
         }
     }
 
     pub fn external_asset_mut(&mut self) -> Option<&mut String> {
         match self {
-            Self::Imported { asset, .. }
-            | Self::Cad(CadGeometry {
-                base: CadBase::Step { asset, .. },
-                ..
-            }) => Some(asset),
+            Self::Imported { asset, .. } => Some(asset),
+            Self::Cad(cad) => match &mut cad.base {
+                CadBase::Step { asset, .. } => Some(asset),
+                _ => None,
+            },
             _ => None,
         }
     }

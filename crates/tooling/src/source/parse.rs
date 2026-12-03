@@ -576,7 +576,7 @@ impl<'a> Reader<'a> {
                         "CAD geometry requires exactly one cad element",
                     ));
                 };
-                Geometry::Cad(self.cad(*cad, sketches, component_values)?)
+                Geometry::Cad(Box::new(self.cad(*cad, sketches, component_values)?))
             }
             name @ ("glb" | "step") => {
                 let asset = self.req(i, "asset")?;

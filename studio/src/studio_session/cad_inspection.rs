@@ -517,7 +517,7 @@ impl From<&Geometry> for Shape {
                 up: up.name().into(),
                 forward: forward.name().into(),
             },
-            Geometry::Cad(cad) => Self::Cad(cad.into()),
+            Geometry::Cad(cad) => Self::Cad(cad.as_ref().into()),
         }
     }
 }

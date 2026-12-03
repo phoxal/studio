@@ -1751,13 +1751,13 @@ pub fn update_camera(
     >,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     zoom: Query<&bevy_egui::EguiZoomFactor, With<bevy_egui::PrimaryEguiContext>>,
-    mut gizmos: Gizmos,
-    mut connection_mounts: Gizmos<mount_marker::ConnectionGizmos>,
+    overlays: (Gizmos, Gizmos<mount_marker::ConnectionGizmos>),
     mut state: Local<CameraState>,
 ) {
     let Ok(window) = windows.single() else {
         return;
     };
+    let (mut gizmos, mut connection_mounts) = overlays;
     let rect = editor.canvas;
     let scale = window.scale_factor() * zoom.single().map_or(1., |z| z.zoom_factor);
     let settings = CameraSettings {
@@ -2741,7 +2741,7 @@ mod qualification {
             matches!(&before.3[1], CameraPixels::Depth(depth) if depth.iter().any(|&value| value != 0))
         );
         let mut editor = Editor::testing(
-            crate::documents::DocumentSession::open(&folder.path().join("part.xml")).unwrap(),
+            crate::documents::DocumentSession::open(folder.path().join("part.xml")).unwrap(),
         );
         section::begin(&mut editor);
         assert!(section::projection(&editor).is_some());

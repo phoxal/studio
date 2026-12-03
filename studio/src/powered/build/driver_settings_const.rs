@@ -16,7 +16,7 @@ impl Record {
             return record;
         };
         assert!(
-            settings.fields.len() > 0 && settings.fields.len() <= 8,
+            !settings.fields.is_empty() && settings.fields.len() <= 8,
             "Driver settings must declare between one and eight fields"
         );
         record.append(&[settings.fields.len() as u8]);

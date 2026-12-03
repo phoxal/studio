@@ -1837,7 +1837,7 @@ mod qualification {
                 capability: ObjectId::new("socket").unwrap(),
             };
             let storage = Origin {
-                scope: vec![InstanceId::new(&format!("battery{}", count - 1)).unwrap()],
+                scope: vec![InstanceId::new(format!("battery{}", count - 1)).unwrap()],
                 capability: ObjectId::new("cell").unwrap(),
             };
             assert_eq!(plan.charging_storage.get(&port), Some(&storage));

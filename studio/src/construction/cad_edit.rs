@@ -627,6 +627,17 @@ impl LengthInput {
     }
 }
 
+pub(super) fn side_name(side: Axis) -> &'static str {
+    match side {
+        Axis::PositiveX => "Front (+X)",
+        Axis::NegativeX => "Rear (−X)",
+        Axis::PositiveY => "Left (+Y)",
+        Axis::NegativeY => "Right (−Y)",
+        Axis::PositiveZ => "Top (+Z)",
+        Axis::NegativeZ => "Bottom (−Z)",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,16 +752,5 @@ mod tests {
         assert_eq!(editor.document().unwrap().digest(), changed.digest());
         assert!(editor.session.as_mut().unwrap().undo().unwrap());
         assert_eq!(editor.document().unwrap().digest(), original.digest());
-    }
-}
-
-pub(super) fn side_name(side: Axis) -> &'static str {
-    match side {
-        Axis::PositiveX => "Front (+X)",
-        Axis::NegativeX => "Rear (−X)",
-        Axis::PositiveY => "Left (+Y)",
-        Axis::NegativeY => "Right (−Y)",
-        Axis::PositiveZ => "Top (+Z)",
-        Axis::NegativeZ => "Bottom (−Z)",
     }
 }

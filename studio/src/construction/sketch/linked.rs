@@ -823,7 +823,7 @@ mod tests {
             .try_fold(document, |document, edit| document.apply(edit))
             .unwrap();
         let assembly = component(&candidate);
-        assert_eq!(assembly.sketches, [sketch.clone()]);
+        assert_eq!(assembly.sketches, std::slice::from_ref(&sketch));
         assert_eq!(assembly.primary, Some(Primary::Body(solid_id.clone())));
         let [solid] = assembly.solids.as_slice() else {
             panic!("expected exactly one Solid");

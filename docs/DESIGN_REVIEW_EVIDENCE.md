@@ -3345,3 +3345,15 @@ These captures used a locally built release-profile ZIP on macOS 26.6.2.
 The same extracted ZIP passed the three Controlled Rover assertions at seed 7 using the managed Linux environment provisioned for package qualification.
 
 ![The CAD plate displayed in the Studio window after unzipping the local package](images/standalone-studio/packaged-cad.jpg)
+
+### Sketch dimensions beside the Component Browser
+
+In the native 1280 × 800 window, a rectangle drawn beside the Component Browser initially showed its `10.445 mm` height as `0.445 mm` because the Browser covered the first digit.
+Repeating the same drawing after the layout fix kept the whole height label clear of the Browser.
+Double-clicking the label opened an inline editor entirely inside the visible canvas.
+Entering `12 mm` updated the rectangle, its height label and the Sketch Palette.
+The scratch Sketch was canceled and the app closed after review.
+
+![Full Studio window showing the complete height label beside the Component Browser](images/standalone-studio/sketch-dimension.jpg)
+
+![Full Studio window showing the inline height editor clear of the Component Browser](images/standalone-studio/sketch-dimension-editor.jpg)

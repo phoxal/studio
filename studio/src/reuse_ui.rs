@@ -449,15 +449,10 @@ pub(crate) fn progress(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 pub fn show(ctx: &egui::Context, editor: &mut Editor) {
-    if editor.reuse.publishing.is_some() && editor.reuse.show_progress {
-        let scenario = editor
-            .reuse
-            .publishing
-            .as_ref()
-            .unwrap()
-            .0
-            .request
-            .save_scenario;
+    if editor.reuse.show_progress
+        && let Some((task, _)) = &editor.reuse.publishing
+    {
+        let scenario = task.request.save_scenario;
         let title = if scenario {
             "Saving Scenario"
         } else {

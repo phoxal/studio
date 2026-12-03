@@ -26,15 +26,15 @@ Run from the repository root with the same `OCCT_ROOT` and `step_tools` values.
 ```sh
 c++ -std=c++17 -O2 -Wall -Wextra -Werror \
   -isystem "$OCCT_ROOT/include/opencascade" -L "$OCCT_ROOT/lib" \
-  -Wl,-rpath,"$OCCT_ROOT/lib" studio/qualification/step-fastener/fixtures.cc \
+  -Wl,-rpath,"$OCCT_ROOT/lib" qualification/step-fastener/fixtures.cc \
   -o "$step_tools/step-fixtures" \
   -lTKDESTEP -lTKXSBase -lTKBO -lTKPrim -lTKTopAlgo -lTKBRep -lTKG3d -lTKMath -lTKernel
 
 export PHOXAL_STEP_IMPORTER="$step_tools/phoxal-step-import"
 export PHOXAL_STEP_FIXTURES="$step_tools/step-fixtures"
-cargo test --locked --manifest-path studio/Cargo.toml -p phoxal-geometry --test step_fastener -- --ignored --nocapture
-cargo test --locked --manifest-path studio/Cargo.toml --bin phoxal-studio step_placement_commits -- --ignored
-cargo test --locked --manifest-path studio/Cargo.toml -p phoxal-studio --test cli cad_chamfer -- --ignored
+cargo test --locked -p phoxal-geometry --test step_fastener -- --ignored --nocapture
+cargo test --locked --bin phoxal-studio step_placement_commits -- --ignored
+cargo test --locked -p phoxal-studio --test cli cad_chamfer -- --ignored
 ```
 
 ## Verified geometry cases

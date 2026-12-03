@@ -206,7 +206,7 @@ pub(super) fn load(
         GeometryFormat::Step => match assets::import_step_geometry(path, cancel, progress)? {
             StepImport::Cad(cad, input, asset) => ImportedFile {
                 label,
-                geometry: Geometry::Cad(*cad),
+                geometry: Geometry::Cad(cad),
                 input,
                 asset,
             },

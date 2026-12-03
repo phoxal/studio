@@ -38,7 +38,7 @@ enum Value {
     Frame {
         original: Option<Mount>,
         body: Option<ObjectId>,
-        placement: placement::Draft,
+        placement: Box<placement::Draft>,
         solids: Vec<SolidChoice>,
     },
     Export {
@@ -283,7 +283,7 @@ impl Draft {
             Value::Frame {
                 original,
                 body,
-                placement: placement::Draft::new(placement),
+                placement: Box::new(placement::Draft::new(placement)),
                 solids,
             }
         };

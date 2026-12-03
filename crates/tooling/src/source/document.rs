@@ -304,7 +304,7 @@ pub(super) fn issue(syntax: &Syntax, element: usize, field: Option<&str>, messag
 #[cfg(test)]
 mod tests {
     use super::SourceDocument;
-    use crate::source::{CadBase, CadGeometry, Definition, Edit, Geometry};
+    use crate::source::{CadBase, Definition, Edit, Geometry};
 
     #[test]
     fn physical_capabilities_belong_to_integrated_components() {
@@ -693,11 +693,10 @@ mod tests {
             panic!("Expected an authored assembly");
         };
         let mut part = model.solids[0].clone();
-        let Geometry::Cad(CadGeometry {
-            base: CadBase::Box { size, .. },
-            ..
-        }) = &mut part.geometry
-        else {
+        let Geometry::Cad(cad) = &mut part.geometry else {
+            panic!("Expected a CAD box base");
+        };
+        let CadBase::Box { size, .. } = &mut cad.base else {
             panic!("Expected a CAD box base");
         };
         size[2] = 0.024;

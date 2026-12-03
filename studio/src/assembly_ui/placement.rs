@@ -282,7 +282,7 @@ mod tests {
         });
         let point = match index {
             Some(index) => points.nth(index),
-            None => points.last(),
+            None => points.next_back(),
         }
         .unwrap_or_else(|| panic!("missing {label}"));
         output.drop_without_applying_deltas();

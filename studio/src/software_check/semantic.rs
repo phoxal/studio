@@ -27,7 +27,7 @@ pub(super) struct Review {
 
 enum State {
     Checking(Job<Checked>, CheckProgress),
-    Finished(Result<Checked, String>),
+    Finished(Result<Box<Checked>, String>),
 }
 
 struct Checked {
@@ -124,7 +124,7 @@ pub(super) fn poll(editor: &mut Editor) {
     {
         review.state = State::Finished(result.and_then(|checked| {
             if editor.resolved.as_ref().is_some_and(|root| checked.inputs.current(root)) {
-                Ok(checked)
+                Ok(Box::new(checked))
             } else {
                 Err("Source or Library changed during connection review. Review the current pair again.".into())
             }
@@ -241,14 +241,14 @@ mod tests {
             occurrence: editor.occurrence.clone(),
             inputs: CheckInputs::capture(root),
             connection: connection.clone(),
-            state: State::Finished(Ok(Checked {
+            state: State::Finished(Ok(Box::new(Checked {
                 inputs: CheckInputs::capture(root),
                 decision: PairDecision::Structural {
                     revision: u128::MAX,
                 },
                 details: None,
                 rust: RustFreshness::reviewed(inputs).unwrap(),
-            })),
+            }))),
         });
         assert!(admit(&editor, &connection, false).is_err());
         let other_id = Connection {

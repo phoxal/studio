@@ -610,7 +610,7 @@ mod tests {
         assert!(selection.ready(&stamp));
 
         let source = editor.document().unwrap().digest();
-        let picked = super::super::Mode::Plane(selection);
+        let picked = super::super::Mode::Plane(Box::new(selection));
         let movement = super::super::plan(&editor, &stamp, &picked, 0.008).unwrap();
         let review = super::super::super::preview(&editor, &movement.edits).unwrap();
         for (id, z) in [("left", 0.07), ("right", 0.12)] {

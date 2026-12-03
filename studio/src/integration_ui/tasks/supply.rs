@@ -33,17 +33,13 @@ pub(in crate::integration_ui) fn computing_usage(
     allow_navigation: bool,
     performance_open: &mut bool,
 ) -> Option<ComputingNavigation> {
-    let Some(root) = editor.resolved.as_ref() else {
-        return None;
-    };
+    let root = editor.resolved.as_ref()?;
     let plan = Plan::resolve(root, step(editor));
     let origin = Origin {
         scope: editor.occurrence.clone(),
         capability: id.clone(),
     };
-    let Some(computing) = plan.computing.get(&origin) else {
-        return None;
-    };
+    let computing = plan.computing.get(&origin)?;
     // An unsupported model needs its actual profile field first, not speculative capacity.
     let Ok(profile) = crate::resources::virtual_profile(&computing.profile) else {
         return None;

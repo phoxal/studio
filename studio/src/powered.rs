@@ -426,52 +426,52 @@ impl State {
     ) -> Result<driver::Reply, crate::runtime::Error> {
         if let Ok(reply) = &mut result
             && let Outcome::Applied(effects) = &mut reply.outcome
+            && capture_requested
+            && let Some(capture) = &mut self.port_capture
         {
-            if capture_requested && let Some(capture) = &mut self.port_capture {
-                if let Some(observed) = effects.port_capture.take() {
-                    use crate::run_observation::ports::Endpoint;
-                    use phoxal::port::Epoch;
-                    capture.omit(reply.time_ns, u64::from(observed.omitted));
-                    let artifact = &self.prepared.hosts[origin];
-                    let epoch = Epoch {
-                        run: reply.run_generation,
-                        host: Some(reply.host_generation),
+            if let Some(observed) = effects.port_capture.take() {
+                use crate::run_observation::ports::Endpoint;
+                use phoxal::port::Epoch;
+                capture.omit(reply.time_ns, u64::from(observed.omitted));
+                let artifact = &self.prepared.hosts[origin];
+                let epoch = Epoch {
+                    run: reply.run_generation,
+                    host: Some(reply.host_generation),
+                };
+                for transfer in observed.transfers {
+                    let Some(link) = artifact
+                        .local_links
+                        .get(usize::from(transfer.link))
+                        .filter(|link| link.from == reply.slot as usize)
+                    else {
+                        capture.omit(reply.time_ns, 1);
+                        continue;
                     };
-                    for transfer in observed.transfers {
-                        let Some(link) = artifact
-                            .local_links
-                            .get(usize::from(transfer.link))
-                            .filter(|link| link.from == reply.slot as usize)
-                        else {
-                            capture.omit(reply.time_ns, 1);
-                            continue;
-                        };
-                        if transfer.stamp.admit(reply.time_ns, epoch).is_err() {
-                            capture.omit(reply.time_ns, 1);
-                            continue;
-                        }
-                        let endpoint =
-                            |slot: usize, port: &crate::source::PortPath| Endpoint::Program {
-                                scope: artifact.slots[slot].driver.scope.clone(),
-                                port: port.to_string(),
-                                host: origin.to_string(),
-                            };
-                        capture.push(
-                            reply.time_ns,
-                            transfer.delivery,
-                            transfer.stamp,
-                            &transfer.payload,
-                            || {
-                                (
-                                    endpoint(link.from, &link.output),
-                                    endpoint(link.to, &link.input),
-                                )
-                            },
-                        );
+                    if transfer.stamp.admit(reply.time_ns, epoch).is_err() {
+                        capture.omit(reply.time_ns, 1);
+                        continue;
                     }
-                } else {
-                    capture.unknown_gap(reply.time_ns);
+                    let endpoint =
+                        |slot: usize, port: &crate::source::PortPath| Endpoint::Program {
+                            scope: artifact.slots[slot].driver.scope.clone(),
+                            port: port.to_string(),
+                            host: origin.to_string(),
+                        };
+                    capture.push(
+                        reply.time_ns,
+                        transfer.delivery,
+                        transfer.stamp,
+                        &transfer.payload,
+                        || {
+                            (
+                                endpoint(link.from, &link.output),
+                                endpoint(link.to, &link.input),
+                            )
+                        },
+                    );
                 }
+            } else {
+                capture.unknown_gap(reply.time_ns);
             }
         }
         result

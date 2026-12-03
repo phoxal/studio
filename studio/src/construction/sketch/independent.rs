@@ -759,6 +759,7 @@ impl Draft {
         drawing: bool,
         join: Option<&profile_join::Session>,
         display: SketchDisplay,
+        label_editor_bounds: egui::Rect,
     ) {
         let hover = self.viewport_selection(ui, view, !drawing && !self.editing_dimension());
         if display.profiles {
@@ -781,7 +782,13 @@ impl Draft {
             }
         }
         if !drawing && (display.dimensions || self.viewport_dimension.needs_canvas()) {
-            self.show_viewport_dimensions(ui, view, display.dimensions, occupied);
+            self.show_viewport_dimensions(
+                ui,
+                view,
+                display.dimensions,
+                occupied,
+                label_editor_bounds,
+            );
         } else {
             self.cancel_dimension();
         }

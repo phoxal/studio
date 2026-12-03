@@ -689,7 +689,7 @@ fn create_package(source: &Path, case: &TestProgram) -> Result<(), String> {
     let package = source.parent().ok_or("Scenario has no package directory")?;
     let target = package.join(starter.directory());
     let parent = target.parent().expect("The test package has a parent.");
-    match std::fs::symlink_metadata(&parent) {
+    match std::fs::symlink_metadata(parent) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
             return Err(
                 "Use an ordinary owned scenarios directory inside this Scenario package".into(),

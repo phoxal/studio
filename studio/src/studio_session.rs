@@ -188,7 +188,7 @@ enum AuthoringQuery {
 #[serde(rename_all = "snake_case")]
 enum AuthoringReport {
     BehaviorSettings(document_edit::behavior::Inventory),
-    CadSolid(cad_inspection::Report),
+    CadSolid(Box<cad_inspection::Report>),
     CadSketches(cad_inspection::SketchCatalog),
 }
 
@@ -205,7 +205,7 @@ impl AuthoringQuery {
             }
             Self::CadSolid { address } => {
                 cad_inspection::inspect(root, &address, cached.map(|(_, frames)| frames))
-                    .map(AuthoringReport::CadSolid)
+                    .map(|report| AuthoringReport::CadSolid(Box::new(report)))
             }
             Self::CadSketches => {
                 cad_inspection::sketch_catalog(root).map(AuthoringReport::CadSketches)

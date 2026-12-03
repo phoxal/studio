@@ -73,14 +73,14 @@ struct SavedResource {
 
 enum LibraryUpdateForm {
     Checking(Job<LibraryUpdate>),
-    Review(LibraryUpdate),
+    Review(Box<LibraryUpdate>),
     Saving(Job<PathBuf>),
     Failed(String),
 }
 
 enum Contents {
     Loading(Job<Snapshot>),
-    Ready(Snapshot),
+    Ready(Box<Snapshot>),
     Failed(String),
 }
 
@@ -343,7 +343,7 @@ fn poll_library_update(settings: &mut State) -> bool {
         Some(LibraryUpdateForm::Checking(job)) => {
             if let Some(result) = job.poll() {
                 settings.library_update = Some(match result {
-                    Ok(plan) => LibraryUpdateForm::Review(plan),
+                    Ok(plan) => LibraryUpdateForm::Review(Box::new(plan)),
                     Err(error) => LibraryUpdateForm::Failed(error),
                 });
             }
@@ -423,7 +423,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
         && let Some(result) = job.poll()
     {
         settings.contents = match result {
-            Ok(project) => Contents::Ready(project),
+            Ok(project) => Contents::Ready(Box::new(project)),
             Err(error) => Contents::Failed(error),
         };
     }

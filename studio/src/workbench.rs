@@ -1690,17 +1690,17 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
             widgets::dialog::header(ui, Icon::Undo, "Restore the previous session", &owner);
             ui.label("Recover source edits and field drafts. Studio will flag conflicts with changes on disk.");
             crate::ui::modal::footer(ui, |ui| {
-                if widgets::action(ui, "Recover", widgets::Action::Primary, true).clicked() {
-                    if let Err(error) = editor.restore_recovery() {
-                        editor.fail(error);
-                    }
+                if widgets::action(ui, "Recover", widgets::Action::Primary, true).clicked()
+                    && let Err(error) = editor.restore_recovery()
+                {
+                    editor.fail(error);
                 }
-                if ui.button("Discard Recovery").clicked() {
-                    if let Some(session) = &editor.session {
-                        match Recovery::discard(session.recovery_key()) {
-                            Ok(()) => editor.recovery = None,
-                            Err(error) => editor.fail(error),
-                        }
+                if ui.button("Discard Recovery").clicked()
+                    && let Some(session) = &editor.session
+                {
+                    match Recovery::discard(session.recovery_key()) {
+                        Ok(()) => editor.recovery = None,
+                        Err(error) => editor.fail(error),
                     }
                 }
             });

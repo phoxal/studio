@@ -26,7 +26,7 @@ pub(super) struct Task {
 
 enum Mode {
     Origins { fixed: ObjectId, axis: usize },
-    Plane(plane::Selection),
+    Plane(Box<plane::Selection>),
 }
 
 impl Mode {

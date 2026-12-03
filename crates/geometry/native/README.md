@@ -8,12 +8,12 @@ The prefix must provide `include/opencascade` and `lib`, with the Open Cascade l
 step_tools=$(mktemp -d)
 c++ -std=c++17 -O2 -Wall -Wextra -Werror \
   -isystem "$OCCT_ROOT/include/opencascade" -L "$OCCT_ROOT/lib" \
-  -Wl,-rpath,"$OCCT_ROOT/lib" studio/crates/geometry/native/step_import.cc \
+  -Wl,-rpath,"$OCCT_ROOT/lib" crates/geometry/native/step_import.cc \
   -o "$step_tools/phoxal-step-import" \
   -lTKDESTEP -lTKDEGLTF -lTKRWMesh -lTKMesh -lTKXSBase -lTKXCAF -lTKLCAF \
   -lTKCDF -lTKBO -lTKTopAlgo -lTKBRep -lTKGeomAlgo -lTKGeomBase -lTKG3d -lTKMath -lTKernel -lTKPrim -lTKFillet -lTKOffset
 
-PHOXAL_STEP_IMPORTER="$step_tools/phoxal-step-import" studio/target/debug/phoxal-studio
+PHOXAL_STEP_IMPORTER="$step_tools/phoxal-step-import" cargo run --locked --bin phoxal-studio
 ```
 
 The worker can also be installed beside the Studio binary.
@@ -29,7 +29,7 @@ A memory spike can exceed the threshold between samples.
 On Linux, the launcher applies a 512 MiB address-space limit before executing the worker.
 On Unix, each worker output file is limited to 32 MiB and core dumps are disabled.
 Failed operations discard their scratch outputs before they can update the package or prepare a Run.
-Run `cargo test --locked --manifest-path studio/Cargo.toml -p phoxal-geometry --lib step_worker::tests` to check the worker supervisor without building the desktop application.
+Run `cargo test --locked -p phoxal-geometry --lib step_worker::tests` to check the worker supervisor without building the desktop application.
 The process budgets use [macOS process accounting](https://github.com/apple-oss-distributions/xnu/blob/main/libsyscall/wrappers/libproc/libproc.h) and [Linux resource limits](https://www.kernel.org/pub/linux/docs/man-pages/book/man-pages-6.13.pdf).
 
 Studio invokes `--prepare INPUT MESH MASS` with one frozen STEP input and explicit mesh and mass output paths in a temporary directory.

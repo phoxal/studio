@@ -563,7 +563,10 @@ fn create_scenario_from_system_selects_the_saved_primary_without_changing_it() {
         panic!("the world must resolve just the one independently placed System");
     };
     assert_eq!(system_occurrence.source, copy_path);
-    assert_eq!(system_occurrence.path.instances, [subject.id.clone()]);
+    assert_eq!(
+        system_occurrence.path.instances,
+        std::slice::from_ref(&subject.id)
+    );
     assert_eq!(
         system_occurrence.declaration,
         Some((entry, subject.id.clone()))

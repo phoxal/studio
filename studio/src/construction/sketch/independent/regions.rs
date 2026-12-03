@@ -464,7 +464,7 @@ mod tests {
         let cut = sketch.profiles[0].authored().unwrap();
         assert_eq!(cut.id, original.id);
         assert_eq!(cut.exterior, original.exterior);
-        assert_eq!(cut.cutouts, [inner.exterior.clone()]);
+        assert_eq!(cut.cutouts, std::slice::from_ref(&inner.exterior));
 
         sketch.split_cutout(0, 0, cut.cutouts[0].clone());
         assert_eq!(sketch.profiles[0].authored().unwrap(), original);

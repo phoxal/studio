@@ -889,7 +889,7 @@ fn describe_component_driver(
     let _lease = lease(cancel)?;
     let source_stamp = |path: &Path| {
         crate::file_io::read(path, crate::format::MAX_BYTES)
-            .map(|bytes| Sha256::digest(bytes))
+            .map(Sha256::digest)
             .map_err(|error| format!("Cannot read {}: {error}", path.display()))
     };
     let before_source = source_stamp(source)?;

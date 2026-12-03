@@ -542,7 +542,9 @@ mod backdrop_tests {
                 .data
                 .as_ref()
                 .unwrap()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|pixel| pixel[0])
                 .min()
                 .unwrap()
