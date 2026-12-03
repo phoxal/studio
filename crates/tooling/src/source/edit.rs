@@ -5,7 +5,7 @@ use super::{
     DriverConfiguration, Endpoint, Environment, ExposedParameter, Geometry, Imu, Include, Joint,
     JointKind, Kind, Light, MassProperties, MaterialDefinition, MaterialRef, MeasurementModel,
     Mount, MountExport, MountPlacement, PerceptionSensor, Placement, PlacementOverride, PortExport,
-    Pose, Power, PowerSource, Primary, ProgramSetting, Reference, RelativeOccurrencePath,
+    PortPath, Pose, Power, PowerSource, Primary, ProgramSetting, Reference, RelativeOccurrencePath,
     ResourceBoundary, ResourceTarget, ScenarioConnection, SceneFrame, SelfCollision, Solid,
     SolverQuality, SourceDocument, SourceLink, SpawnTemplate, SystemHost, TestProgram, Vacuum,
 };
@@ -175,6 +175,10 @@ pub enum Edit {
     SetComputing(Computing),
     SetChargePort(ChargePort),
     SetContactSensor(ContactSensor),
+    SetButtonContactMapping {
+        port: PortPath,
+        sensor: ObjectId,
+    },
     SetPerceptionSensor(PerceptionSensor),
     SetImu(Imu),
     SetLight(Light),
@@ -1533,6 +1537,7 @@ impl SourceDocument {
             Edit::SetBattery(_)
                 | Edit::SetChargePort(_)
                 | Edit::SetContactSensor(_)
+                | Edit::SetButtonContactMapping { .. }
                 | Edit::SetPerceptionSensor(_)
                 | Edit::SetLight(_)
                 | Edit::SetVacuum(_)
@@ -1992,6 +1997,35 @@ impl SourceDocument {
                     self.replace_record(i, "contact_sensor", &record)?
                 } else {
                     self.syntax().append_child(0, &record)?
+                }
+            }
+            Edit::SetButtonContactMapping { port, sensor } => {
+                let syntax = self.syntax();
+                let record = format!(r#"<map_button port="{port}" target="{sensor}"/>"#);
+                let simulation = syntax.elements().iter().position(|element| {
+                    element.parent() == Some(0) && element.name() == "simulation"
+                });
+                if let Some(simulation) = simulation {
+                    let existing = syntax.elements().iter().position(|element| {
+                        element.parent() == Some(simulation)
+                            && element
+                                .attribute("port")
+                                .is_some_and(|value| value.value() == port.as_str())
+                    });
+                    match existing {
+                        Some(index) if syntax.elements()[index].name() == "map_button" => {
+                            syntax.set_attribute(index, "target", sensor.as_str())?
+                        }
+                        Some(index) => {
+                            return Err(syntax.diagnostic(
+                                index,
+                                "This port already has a different simulation provider.",
+                            ));
+                        }
+                        None => syntax.append_child(simulation, &record)?,
+                    }
+                } else {
+                    syntax.append_child(0, &format!("<simulation>\n{record}\n</simulation>"))?
                 }
             }
             Edit::SetPerceptionSensor(sensor) => {

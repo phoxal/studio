@@ -596,6 +596,33 @@ fn sensor_modes_and_collapsed_camera_calibration_survive_until_apply() {
 }
 
 #[test]
+fn mapped_contact_sensor_shows_its_button_port_and_paired_contact_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("component.xml");
+    std::fs::write(&path, r#"<component schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Switch">
+      <solid id="housing" label="Housing" geometry="box" size="0.2 0.2 0.1"/>
+      <solid id="plunger" label="Plunger" geometry="box" size="0.1 0.1 0.04"/>
+      <solid id="pad" label="Contact pad" geometry="box" size="0.1 0.1 0.04"/>
+      <primary body="housing"/>
+      <contact_sensor id="switch" body="plunger" against="pad" period_ns="8000000" freshness_ns="12000000"/>
+      <driver manifest="driver/Cargo.toml" tick_ns="10000000" memory_bytes="131072" fuel_per_callback="1000000"/>
+      <simulation><map_button port="button.pressed" target="switch"/></simulation>
+    </component>"#).unwrap();
+    let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
+    let ctx = context();
+    crate::integration_ui::open_feature(&mut editor, id("switch"));
+    let labels = draw(&ctx, &mut editor);
+    assert!(labels.contains_key("Button output · button.pressed"));
+    assert!(!labels.contains_key("Measure force along an axis"));
+    assert!(labels.contains_key("Done"));
+    click(&ctx, &mut editor, "Measure against");
+    let choices = draw(&ctx, &mut editor);
+    assert!(choices.contains_key("Housing"));
+    assert!(!choices.contains_key("Any contact"));
+    assert!(!choices.contains_key("Force range"));
+}
+
+#[test]
 fn desktop_minimum_shows_the_full_system_name_beside_retained_preview_actions() {
     let (_dir, mut editor) = fixture();
     let name = "Driver preparation review";

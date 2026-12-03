@@ -1330,7 +1330,7 @@ pub(super) fn apply_project(project: &Project, input: &Path, dry_run: bool) -> R
     let task = if request.group.needs_replacement_review() {
         "Reviewing Component replacement"
     } else {
-        "Preparing exact CAD geometry"
+        "Validating geometry and assembly edits"
     };
     let Some(session) = project_session(project)? else {
         use std::sync::atomic::{AtomicBool, Ordering};

@@ -10,8 +10,8 @@ use crate::{
     mechanics,
     mechanism_edit::validate_joint_travel,
     source::{
-        Actuation, Assembly, Definition, Edit, Joint, JointKind, Kind, MotorResponse, MotorServo,
-        SourceDocument,
+        Actuation, Assembly, CompliantStop, Definition, Edit, Joint, JointKind, JointMechanics,
+        Kind, MotorResponse, MotorServo, SourceDocument,
     },
 };
 
@@ -155,6 +155,79 @@ impl SetActuation {
         };
         Ok(Edit::ReplaceJoint(joint))
     }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(in crate::studio_session::document_edit) struct SetMechanics {
+    /// Stable local Joint ID.
+    joint: String,
+    mechanics: PassiveMechanics,
+}
+
+impl SetMechanics {
+    pub(in crate::studio_session::document_edit) fn into_edit(
+        self,
+        document: &SourceDocument,
+    ) -> Result<Edit, String> {
+        let mut joint = local_joint(document, &self.joint)?;
+        if joint.kind == JointKind::Fixed {
+            return Err("A fixed Joint cannot have passive mechanics.".into());
+        }
+        joint.mechanics = match self.mechanics {
+            PassiveMechanics::Disabled => None,
+            PassiveMechanics::Enabled {
+                rest,
+                stiffness,
+                damping,
+                friction,
+                maximum_effort,
+                stop,
+            } => Some(JointMechanics {
+                rest,
+                stiffness,
+                damping,
+                friction,
+                maximum_effort,
+                stop: stop.map(|stop| CompliantStop {
+                    margin: stop.margin,
+                    stiffness: stop.stiffness,
+                }),
+            }),
+        };
+        Ok(Edit::ReplaceJoint(joint))
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum PassiveMechanics {
+    Disabled,
+    Enabled {
+        /// Rest coordinate in metres or radians, within any limits.
+        rest: f64,
+        /// Spring stiffness in N/m or N m/rad.
+        #[serde(default)]
+        stiffness: f64,
+        /// Damping in N s/m or N m s/rad.
+        #[serde(default)]
+        damping: f64,
+        /// Dry friction in newtons or newton-metres.
+        #[serde(default)]
+        friction: f64,
+        /// Maximum passive force in newtons or torque in newton-metres.
+        maximum_effort: f64,
+        stop: Option<Stop>,
+    },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Stop {
+    /// Distance from each hard limit in metres or radians.
+    margin: f64,
+    /// Stop stiffness in N/m or N m/rad.
+    stiffness: f64,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

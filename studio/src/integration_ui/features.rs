@@ -892,6 +892,19 @@ fn physical_fields(
             .filter(|value| selected == &value.id)
         {
             let mut value = sensor.clone();
+            let button_ports = c
+                .simulation_mappings
+                .iter()
+                .filter_map(|mapping| match &mapping.provider {
+                    crate::source::SimulationProvider::ButtonContact(target)
+                        if target == &sensor.id =>
+                    {
+                        Some(mapping.port.as_str())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let mapped_to_button = !button_ports.is_empty();
             crate::ui::object_summary::model_details(
                 ui,
                 format!(
@@ -919,7 +932,9 @@ fn physical_fields(
                 "Measure against",
                 &selected,
                 |ui| {
-                    widgets::form::menu_choice(ui, &mut draft.against, None, "Any contact");
+                    if !mapped_to_button {
+                        widgets::form::menu_choice(ui, &mut draft.against, None, "Any contact");
+                    }
                     for solid in c.solids.iter().filter(|solid| solid.id != sensor.body) {
                         widgets::form::menu_choice(
                             ui,
@@ -943,9 +958,14 @@ fn physical_fields(
                 );
             }
             let force = &mut draft.force;
-            widgets::choice_card::toggle(ui, &mut force.enabled, "Measure force along an axis");
+            if mapped_to_button {
+                ui.weak(format!("Button output · {}", button_ports.join(", ")))
+                    .on_hover_text("The Driver reads binary contact between these two Solids.");
+            } else {
+                widgets::choice_card::toggle(ui, &mut force.enabled, "Measure force along an axis");
+            }
             force.fields.valid = true;
-            value.force = force.enabled.then(|| {
+            value.force = (force.enabled && !mapped_to_button).then(|| {
                 let mut model = value.force.unwrap_or(ContactForce { axis: [0., 0., 1.], range_n: 100. });
                 ui.weak("Reports signed force along the Solid-local axis in newtons. This changes the Driver binding.");
                 let axis = force.fields.vector(ui, &format!("{prefix}_axis"), "Sensing axis", model.axis, ("", 1.), false);
@@ -962,16 +982,7 @@ fn physical_fields(
                 model
             });
             let force_valid = force.valid();
-            let button_valid = (value.against.is_some() && value.force.is_none())
-                || !c.simulation_mappings.iter().any(|mapping| {
-                    matches!(&mapping.provider, crate::source::SimulationProvider::ButtonContact(target) if target == &sensor.id)
-                });
-            if !button_valid {
-                ui.colored_label(
-                    theme::WARNING.color(),
-                    "The mapped Button port requires binary contact with a specific Solid.",
-                );
-            }
+            let button_valid = !mapped_to_button || value.against.is_some();
             form.feature = Draft::Contact(draft);
             if timing_focus == Some(timing::Focus::Period) {
                 ui.scroll_to_cursor(Some(egui::Align::Min));

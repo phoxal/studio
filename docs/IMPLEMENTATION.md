@@ -1370,6 +1370,9 @@ Connected rebuilds run in the background and one Undo action reverts a successfu
 The grouped input can create an editable extrusion in an owned integrated Component and place that Component repeatedly in the same batch.
 A disposable Project exported a two-bore bracket at its analytic volume and reported two placements of the same Component in inspection and the BOM.
 Grouped rigid attachments use Studio's current-pose frame calculation and record the prepared endpoint geometry.
+Grouped edits can set passive Joint mechanics, author a Contact sensor, and map a paired binary contact to an existing Driver's Button output.
+The Button Indicator rehearsal rebuilt the plunger Joint, spring, sensor and mapping in one revision-checked transaction.
+The saved Scenario passed both seed 1 and seed 7 through managed Linux with the original Rust code and trial inputs. [CLI switch review](DESIGN_REVIEW_EVIDENCE.md#composing-the-button-switch-from-the-cli)
 Grouped `align_and_attach_mounts` uses Studio's Mount frame matching to place and attach a moving group in one transaction.
 The motor and bored hub rehearsal matched the native result and preserved the shaft Joint in simulation. [Mount alignment evidence](DESIGN_REVIEW_EVIDENCE.md#matching-mounts-from-the-cli)
 A CLI workflow starting from an empty folder created an all-CAD chassis, editable bracket and motor housing, placed five occurrences, and saved four rigid connections in one batch.

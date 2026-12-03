@@ -1,4 +1,5 @@
 //! Explicit Component occurrence edits in a Project batch.
+pub(super) mod contact;
 pub(super) mod joint;
 pub(super) mod motion;
 pub(super) mod mount;

@@ -1728,6 +1728,28 @@ In free simulation, dragging the plunger with **Grab** changed the emitted-light
 The paired contact regression also verifies automatic force expiry and spring return.
 Studio closed after the review.
 
+### Composing the Button switch from the CLI
+
+The initial grouped CLI dry run rejected the operations for passive mechanics, a Contact sensor, and its Button port provider.
+The rehearsal started with a disposable copy of Button Indicator from which the plunger Joint, sensor and Button mapping had been removed.
+The CLI recreated all four records in one batch and retained the Light mapping on its existing port.
+The dry run and apply returned the same revision.
+The original Driver, Behavior, System and Scenario checksums matched after the edit.
+
+In the native Component, **Open Simulation** was initially disabled because the plunger had no Joint.
+Applying the same batch to the open Project through the CLI made the plunger Joint and Contact sensor visible and enabled **Open Simulation**.
+One Undo restored the loose-part guidance.
+One Redo and Save produced the same XML as saved CLI apply.
+
+The first compact Contact sensor Inspector offered force measurement despite the binary Driver mapping.
+The revised Inspector names the mapped `button.pressed` output and offers only explicit contact pairs.
+The compact review keeps the plunger, contact pad, housing and the Inspector's Done button in view.
+
+The existing Scenario passed the start, press and release checks at seeds 1 and 7 through managed Linux.
+Both trials measured a minimum of 21.60 lx during the press and 0.00 lx after release.
+
+![Full compact Studio window showing the paired contact sensor and its mapped Button output](images/design-review-2026-12-03-cli-switch/contact-inspector.jpg)
+
 ### Emergency-stop proxy and Controlled Rover switch fixture
 
 | Full Studio capture | What to inspect |

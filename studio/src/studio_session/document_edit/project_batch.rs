@@ -102,6 +102,8 @@ enum AssemblyChange {
     AddJointAtCurrentPose(assembly::joint::LocalJoint),
     SetJointTravel(travel::SetTravel),
     SetJointActuation(assembly::joint::SetActuation),
+    SetJointMechanics(assembly::joint::SetMechanics),
+    SetContactSensor(assembly::contact::Sensor),
     AttachRigidAtCurrentPose(rigid::RigidAttachment),
     AlignAndAttachMounts(rigid::AlignMounts),
     /// Edit offsets of an existing attachment, moving the attached group and keeping the parent fixed.
@@ -111,6 +113,7 @@ enum AssemblyChange {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum SoftwareChange {
+    SetButtonContactMapping(assembly::contact::ButtonMapping),
     AttachBehavior(behavior::reuse::AttachBehavior),
     ConnectPorts(behavior::reuse::ConnectPorts),
     ExportControllerPort(behavior::reuse::ExportControllerPort),
@@ -213,6 +216,10 @@ impl GroupChange {
             Self::Assembly(AssemblyChange::SetJointActuation(actuation)) => {
                 vec![actuation.into_edit(document)?]
             }
+            Self::Assembly(AssemblyChange::SetJointMechanics(mechanics)) => {
+                vec![mechanics.into_edit(document)?]
+            }
+            Self::Assembly(AssemblyChange::SetContactSensor(sensor)) => vec![sensor.into_edit()?],
             Self::Assembly(AssemblyChange::AttachRigidAtCurrentPose(attachment)) => {
                 return Ok(ConvertedEdits::Attachment(rigid::Change::Attach(
                     attachment,
@@ -230,6 +237,9 @@ impl GroupChange {
             }
             Self::Software(SoftwareChange::AttachBehavior(behavior)) => {
                 vec![behavior.into_edit(entry, document, target, pinned)?]
+            }
+            Self::Software(SoftwareChange::SetButtonContactMapping(mapping)) => {
+                vec![mapping.into_edit()?]
             }
             Self::Software(SoftwareChange::ConnectPorts(connection)) => {
                 vec![connection.into_edit(document)?]
@@ -1013,6 +1023,7 @@ fn validate(
                     | Edit::SetMountExport(_)
                     | Edit::AddBehavior { .. }
                     | Edit::SetConnection(_)
+                    | Edit::SetButtonContactMapping { .. }
                     | Edit::SetWire(_)
                     | Edit::AddControllerExport(_)
                     | Edit::SetSystemHost(_)

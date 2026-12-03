@@ -1451,6 +1451,29 @@ Optional `response` values describe the input-side motor and transmission, and o
 ]
 ```
 
+Use `set_joint_mechanics` to configure the passive spring, damping, friction and optional compliant stops on a moving Joint.
+Use metres or radians for rest and stop margin, and newtons or newton-metres for effort.
+The rest coordinate must fall within any hard travel limits.
+Set `mechanics.kind` to `disabled` to remove those passive coefficients.
+
+Use `set_contact_sensor` to create or update a sensor on a local Solid, optionally paired with a second Solid.
+Its timing fields use nanoseconds.
+Set `force` to an axis and force range in newtons for a force sensor, or omit it for binary contact.
+Use `set_button_contact_mapping` to connect a paired binary contact sensor to a public output of the Component's existing Driver.
+The edit verifies the local sensor and preserves mappings on other ports.
+Check or run the System to verify the Rust port contract.
+
+The switch in Button Indicator uses all three edits after the plunger Joint is defined.
+Apply them in order in the same Component batch.
+
+```json
+[
+  {"op":"set_joint_mechanics","joint":"slide","mechanics":{"kind":"enabled","rest":0,"stiffness":200,"damping":2,"maximum_effort":5}},
+  {"op":"set_contact_sensor","id":"switch","body":"plunger","against":"contact_pad","period_ns":8000000,"freshness_ns":12000000,"power_w":0.01},
+  {"op":"set_button_contact_mapping","port":"button.pressed","sensor":"switch"}
+]
+```
+
 Use `attach_rigid_at_current_pose` with a stable attachment ID and two included Solid addresses such as `chassis.solid:deck` and `motor.solid:housing`.
 The same operation accepts two direct child public Mounts such as `chassis.mount:motor_socket` and `motor.mount:base`.
 The Attachment stores their names and a relative Mount offset while preserving the reviewed current placement.
