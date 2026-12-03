@@ -1886,41 +1886,45 @@ The [standalone Phoxal SDK](https://github.com/phoxal/phoxal) contains the porta
 A disposable external Cargo project reported the same SDK source revision from the checkout and from independently unpacked SDK and macros archives.
 Changing only the macros source changed the combined revision.
 A fresh Cargo project built both packages from one exact public Git revision and exercised a re-exported macro.
-Studio now builds against the exact standalone SDK revision recorded in `studio/Cargo.lock`.
+Studio now builds against the exact standalone SDK revision recorded in `Cargo.lock`.
 The macOS bundle embeds the SDK workspace for offline preparation, and the old monorepo SDK source has been removed.
 Scenario Basics passed under the packaged CLI and in the native viewport using the embedded SDK. [Bundle and Scenario review](DESIGN_REVIEW_EVIDENCE.md#bundled-sdk-and-scenario-results)
 A Button Indicator release includes the SDK workspace and reruns offline from extraction when the receiving application has no SDK resource.
-A first [standalone Library snapshot](https://github.com/phoxal/library/tree/741c491df9feb9c0f8b9f60ce78bc9318c3ec76e) is staged privately while the license for original Phoxal models and code is decided.
-Studio installed this candidate into an empty cache and validated all 85 indexed definitions.
+The first [public Library snapshot](https://github.com/phoxal/library/releases/tag/v0.1.0) is `v0.1.0` at `dc0f17f4ce0c8931cc29aa67d5244161389ddfd1`.
+MIT covers the original Phoxal code, models and documentation, and the snapshot retains the identified third-party terms.
+Studio fetched the approved public snapshot into an empty cache, and the extracted alpha app opened its bundled catalog without an installed Library.
 The native Library created and opened an editable Phoxal Robot V1 Project with all five declared Scenarios and the exact offline Library sources.
 The macOS packaging script now fetches the Library by tag and commit, and Studio can use the bundle to resolve the exact pin with an empty user cache.
 A Studio-only checkout built and packaged the candidate without an adjacent Library or Examples checkout. [Bundled Library review](DESIGN_REVIEW_EVIDENCE.md#bundled-library-from-a-standalone-studio-checkout)
 The macOS bundle now builds and includes the CAD worker and its Open Cascade libraries from verified source inputs.
 The [Studio alpha release workflow](DISTRIBUTION.md) verifies the ad hoc signed bundle before and after archive extraction, preserves the signed launcher’s tool receipt, and stages the ZIP as a GitHub release draft for native qualification.
-The first public download requires the public Library release and a successful manual first launch, CAD export and managed Scenario from the draft archive.
-The Studio workspace test targets compile from a standalone checkout.
-Tests that exercise the exact Library and Examples sources now use a separate input directory, and the standalone Cargo boundary audit inspects Studio packages and the resolved SDK.
-The standalone Library's snapshot checks passed locally, and GitHub reported that its private CI job could not start because of the account's payments or spending limit.
-Publish an approved immutable Library tag and qualify Examples from fresh checkouts before retiring the legacy repositories.
-The standalone Examples checkout contains 30 schema 1 Projects, including separate Projects for variants with different owned Systems.
+The first public download requires a successful manual first launch, CAD export and managed Scenario from the draft archive.
+The local package built from the `v1.0.0-alpha.1` tag verified its signature, offline catalog and CAD export after extraction, and the Controlled Rover Scenario passed three checks at seed 7.
+The tagged Studio workspace suite passed 1,044 tests on Apple silicon using the exact public Library and Examples revisions selected by CI.
+The standalone Cargo boundary audit also passed for Studio packages and the resolved SDK.
+The Library's hosted file-type and asset-checksum checks passed for the public tag.
+The [public Examples repository](https://github.com/phoxal/examples) contains 30 schema 1 Projects, including separate Projects for variants with different owned Systems.
+All 30 Projects validated with the public Library fetched into a fresh cache and again with only the Library bundled in the local alpha archive.
+Retire legacy repositories after qualifying the public replacement and auditing their consumers.
 The migrated sources preserve all 144 authored definition UIDs.
 Each Library Component, System or Behavior resolves through an alias on the exact Project pin.
 Studio resolves official Library Cargo dependencies from the same snapshot while preparing the managed application or capturing a release.
 Project releases carry upstream license files and Library asset provenance alongside the selected geometry.
 The UR5e workcell release used a passing Scenario at seed 7 and carried all seven link meshes, the upstream BSD license and mesh provenance.
 The extracted Project validated using its packaged Library snapshot and an empty shared Library cache.
-The Examples workflow uses the compatible Apple silicon Studio release and its bundled Library to validate all saved Projects.
+The Examples workflow verifies the selected Apple silicon Studio archive's checksum, app signature and version before using its bundled Library to validate the saved Projects.
 Run managed Scenarios on a suitable physical Mac to qualify execution as well.
 
 ### Studio website
 
 The [Studio website repository](https://github.com/phoxal/studio-website) serves the V1 Alpha introduction and download page through GitHub Pages.
-The initial deployment passed and both pages were reviewed at desktop and mobile widths.
-GitHub Pages is configured for `studio.phoxal.com` and the domain remains pending DNS and HTTPS verification.
+The deployment passed and both pages were reviewed at desktop and mobile widths.
+GitHub Pages validated DNS for `studio.phoxal.com`.
+The custom domain still needs an approved HTTPS certificate.
 The shortened Phoxal homepage is prepared and will link to the Studio domain after it works over HTTPS.
 The Studio site uses Phoxal's graphite and teal identity.
-Add five or six native screenshots of existing examples after the first public build is available.
-Show how Studio helps developers validate designs before building, reuse hardware and software, develop in Rust, and run repeatable tests.
+The homepage shows six [full-window captures](https://github.com/phoxal/studio-website/tree/main/assets/screenshots) from the tagged alpha and links to the public Library, Examples and Rust SDK.
+The site shows how Studio helps developers validate designs before building, reuse hardware and software, develop in Rust, and run repeatable tests.
 Claims about hardware model validation require evidence for the specific model.
 The static HTML, CSS and minimal JavaScript read release metadata generated by GitHub Actions from GitHub Releases.
 The downloads page shows a pending release when no eligible archive is published.
