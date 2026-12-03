@@ -605,6 +605,9 @@ A Scene owns its environment, fixed objects and independent participants, includ
 The Scenario owns the System under test, its trial placement and any experimental overrides, conditions and assertions.
 Free simulation has a separate placement and interaction setup, and each Run owns its frozen capture of the composed world.
 
+The CLI previews saved Components and Systems on the same default ground as **Open Simulation**.
+Both entry points use a temporary Scene and the ordinary Run capture.
+
 The acceptance example is a homemade robotic arm made of existing motor Components and locally authored printable parts.
 Insert the composite arm twice in one System.
 Verify that both arms use one definition, each motor can be configured and connected independently, and the single Host runs every required Driver.

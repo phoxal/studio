@@ -113,14 +113,6 @@ pub(crate) fn begin_in(
             "Stop the current simulation and open an authored Component or System to start a preview".into(),
         );
     }
-    let directory = tempfile::Builder::new()
-        .prefix("phoxal-try-system-")
-        .tempdir_in(
-            std::env::temp_dir()
-                .canonicalize()
-                .map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
     let origin_owner = editor.suspend_write_owner()?;
     let origin = editor
         .session
@@ -137,11 +129,84 @@ pub(crate) fn begin_in(
     };
     let history = editor.history.clone();
     let owner = package_entry(editor, &source)?;
+    let StagedPreview {
+        directory,
+        root,
+        subject,
+        environment,
+    } = stage_preview(
+        &source,
+        &document,
+        owner.as_deref(),
+        template,
+        free_simulation,
+    )?;
+    let graph = crate::assembly::Graph::build_with_mount_frames(&root, &editor.assets.mount_frames);
+    if !graph.issues.is_empty() {
+        return Err(format!(
+            "Correct the physical relationships before opening the simulation.\n{}",
+            graph.issues.join("\n")
+        ));
+    }
+    if graph.bodies.is_empty() {
+        let step_ns = root.world.as_ref().unwrap().environment.step_ns;
+        let plan = crate::resources::Plan::resolve(&root, step_ns);
+        plan.require_valid()?;
+        require_preview_content(&graph, &plan, document.kind())?;
+    }
+    let entry = root.entry;
+    let previous = editor.try_system.replace(Temporary {
+        directory,
+        origin: source,
+        entry: origin_entry,
+        visit,
+        history,
+        origin_owner,
+        subject: subject.clone(),
+        environment,
+    });
+    if let Err(error) = editor.open_document(entry, false) {
+        editor.try_system = previous;
+        return Err(error);
+    }
+    editor.select(ObjectId::new(subject.as_str()).unwrap());
+    crate::viewport::fit_all(editor);
+    Ok(())
+}
+
+pub(crate) struct StagedPreview {
+    pub(crate) directory: tempfile::TempDir,
+    pub(crate) root: crate::resolution::ResolvedRoot,
+    subject: InstanceId,
+    environment: Option<String>,
+}
+
+pub(crate) fn stage_saved_preview(
+    source: &crate::resolution::ResolvedRoot,
+) -> Result<StagedPreview, String> {
+    stage_preview(&source.entry, source.root(), None, None, true)
+}
+
+fn stage_preview(
+    source: &Path,
+    document: &SourceDocument,
+    owner: Option<&Path>,
+    template: Option<&Path>,
+    free_simulation: bool,
+) -> Result<StagedPreview, String> {
+    let directory = tempfile::Builder::new()
+        .prefix("phoxal-try-system-")
+        .tempdir_in(
+            std::env::temp_dir()
+                .canonicalize()
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
     let uid =
         DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(|e| e.to_string())?;
     let mut session =
         DocumentSession::create(directory.path(), Kind::Scene, uid, &document.header().name)?;
-    let mut primary = primary_placement(&session.package, &source, &document, owner.as_deref())?;
+    let mut primary = primary_placement(&session.package, source, document, owner)?;
     let (environment, mut edits) = match template {
         Some(path) => {
             let (name, edits, subject) = scene_setup(path, &session.package)?;
@@ -181,49 +246,34 @@ pub(crate) fn begin_in(
             review(&root)?;
         }
     }
-    let graph = crate::assembly::Graph::build_with_mount_frames(&root, &editor.assets.mount_frames);
-    if !graph.issues.is_empty() {
-        return Err(format!(
-            "Correct the physical relationships before opening the simulation.\n{}",
-            graph.issues.join("\n")
-        ));
-    }
-    if graph.bodies.is_empty() {
-        let step_ns = root.world.as_ref().unwrap().environment.step_ns;
-        let plan = crate::resources::Plan::resolve(&root, step_ns);
-        plan.require_valid()?;
-        if plan.drivers.is_empty()
-            && !plan
-                .demand_w
-                .keys()
-                .any(|consumer| plan.has_simulation_power(consumer))
-        {
-            return Err(if document.kind() == Kind::System {
-                EMPTY_SYSTEM_HELP
-            } else {
-                "Add geometry or a Driver before opening this Component’s simulation."
-            }
-            .into());
-        }
-    }
-    let entry = session.entry.clone();
-    let previous = editor.try_system.replace(Temporary {
+    Ok(StagedPreview {
         directory,
-        origin: source,
-        entry: origin_entry,
-        visit,
-        history,
-        origin_owner,
-        subject: subject.clone(),
+        root,
+        subject,
         environment,
-    });
-    if let Err(error) = editor.open_document(entry, false) {
-        editor.try_system = previous;
-        return Err(error);
+    })
+}
+
+pub(crate) fn require_preview_content(
+    graph: &crate::assembly::Graph,
+    plan: &crate::resources::Plan,
+    kind: Kind,
+) -> Result<(), String> {
+    if !graph.bodies.is_empty()
+        || !plan.drivers.is_empty()
+        || plan
+            .demand_w
+            .keys()
+            .any(|consumer| plan.has_simulation_power(consumer))
+    {
+        return Ok(());
     }
-    editor.select(ObjectId::new(subject.as_str()).unwrap());
-    crate::viewport::fit_all(editor);
-    Ok(())
+    Err(if kind == Kind::System {
+        EMPTY_SYSTEM_HELP
+    } else {
+        "Add geometry or a Driver before opening this Component’s simulation."
+    }
+    .into())
 }
 
 fn scene_setup(path: &Path, package: &Path) -> Result<(String, Vec<Edit>, InstanceId), String> {

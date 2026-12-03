@@ -856,6 +856,9 @@ Choose **Open Simulation** in Design to open a temporary setup of the current Co
 Add a Component to an empty System and connect any loose parts before opening its simulation.
 The preview opens in Test with **Play**, **Return to source** and **Save as Scenario** visible.
 Returning to source retains the preview so you can resume it from Design.
+For a headless preview, run `phoxal-studio run component.xml --steps 40` or `phoxal-studio run system.xml --steps 40`.
+The JSON result identifies the saved source and the default ground under `preview`.
+The CLI discards the temporary Scene when it exits.
 From a System, open **Test → Simulation** and choose **Default ground**, a Project Scene, a saved Scene file or a Library Scene.
 **Set up simulation** opens an editable temporary arrangement of that environment and places the current System in it.
 Studio frames the temporary Scene when its geometry is ready.

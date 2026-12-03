@@ -63,23 +63,25 @@ pub(crate) fn test_context(
         }
         let label_width = label_width.min(256.);
         let full = format!("{role} · {name}");
-        let label =
-            if work_name == Some(name) || name == document_name || same_as_other == Some(name) {
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let role_width = ui.fonts_mut(|fonts| {
-                    fonts
-                        .layout_no_wrap(role.into(), font, egui::Color32::WHITE)
-                        .size()
-                        .x
-                });
-                if role_width <= label_width {
-                    role
-                } else {
-                    short_role
-                }
+        let compact_preview = format!("{short_role} · {name}");
+        let label = if preview.is_some() {
+            &compact_preview
+        } else if work_name == Some(name) || name == document_name || same_as_other == Some(name) {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let role_width = ui.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(role.into(), font, egui::Color32::WHITE)
+                    .size()
+                    .x
+            });
+            if role_width <= label_width {
+                role
             } else {
-                &full
-            };
+                short_role
+            }
+        } else {
+            &full
+        };
         let (divider, _) = ui.allocate_exact_size(egui::vec2(1., 18.), egui::Sense::hover());
         ui.painter().vline(
             divider.center().x,

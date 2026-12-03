@@ -142,7 +142,15 @@ impl Prepared {
         host_mode: HostMode,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
-        Self::capture_world(path, cancel, report, false, host_mode, progress)
+        Self::capture_world(
+            resolution::resolve(path)?,
+            cancel,
+            report,
+            false,
+            host_mode,
+            None,
+            progress,
+        )
     }
 
     pub(crate) fn capture_scenario_test(
@@ -150,18 +158,43 @@ impl Prepared {
         cancel: &AtomicBool,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
-        Self::capture_world(path, cancel, None, true, HostMode::LinuxVm, progress)
+        Self::capture_world(
+            resolution::resolve(path)?,
+            cancel,
+            None,
+            true,
+            HostMode::LinuxVm,
+            None,
+            progress,
+        )
+    }
+
+    pub(crate) fn capture_cli_run(
+        root: ResolvedRoot,
+        cancel: &AtomicBool,
+        preview_kind: Option<Kind>,
+        progress: impl Fn(PreparationStage),
+    ) -> Result<Arc<Self>, String> {
+        Self::capture_world(
+            root,
+            cancel,
+            None,
+            false,
+            HostMode::LinuxVm,
+            preview_kind,
+            progress,
+        )
     }
 
     fn capture_world(
-        path: &Path,
+        root: ResolvedRoot,
         cancel: &AtomicBool,
         report: Option<&SyncSender<crate::powered::PreparationUpdate>>,
         scenario_test: bool,
         host_mode: HostMode,
+        preview_kind: Option<Kind>,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
-        let root = resolution::resolve(path)?;
         root.require_valid()?;
         let Some(scene) = &root.world else {
             return Err("Open a Scene or Scenario world to run physics".into());
@@ -205,6 +238,9 @@ impl Prepared {
             plan.allow_unassigned_drivers();
         }
         plan.require_valid()?;
+        if let Some(kind) = preview_kind {
+            crate::try_system::require_preview_content(&graph, &plan, kind)?;
+        }
         if host_mode == HostMode::LinuxVm {
             let hosts = LinuxHosts::from_plan(&plan)?;
             let hosts = if scenario_test {

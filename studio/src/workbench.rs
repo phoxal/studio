@@ -1286,7 +1286,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
         };
         widgets::dialog::show(ctx, "unsaved-root", context, |ui| {
             widgets::dialog::header(ui, Icon::Scene, title, context);
-            widgets::dialog::body(ui, "preview-confirmation-details", |ui| {
+            crate::ui::modal::body_reserving(ui, "preview-confirmation-details", 72., |ui| {
                 if let Some(path) = &destination {
                     ui.strong(selection_name(path))
                         .on_hover_text(path.display().to_string());

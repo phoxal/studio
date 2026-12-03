@@ -1391,6 +1391,84 @@ fn validation_and_passive_steps_do_not_require_cargo() {
 }
 
 #[test]
+fn saved_components_and_systems_run_on_temporary_default_ground() {
+    let directory = tempfile::tempdir().unwrap();
+    let uid = |byte| phoxal::model::identity::DefinitionUid::from_bytes([byte; 16]).unwrap();
+    let component = format!(
+        r#"<component schema="1" uid="{}" name="Bench part">
+  <solid id="body" geometry="box" size="0.2 0.2 0.2"/>
+  <primary body="body"/>
+</component>"#,
+        uid(38)
+    );
+    let system = format!(
+        r#"<system schema="1" uid="{}" name="Bench assembly">
+  <include id="part" ownership="owned" path="component.xml"/>
+  <primary child="part"/>
+</system>"#,
+        uid(37)
+    );
+    let empty = format!(r#"<system schema="1" uid="{}" name="Empty"/>"#, uid(39));
+    fs::write(directory.path().join("component.xml"), &component).unwrap();
+    fs::write(directory.path().join("system.xml"), &system).unwrap();
+    fs::write(directory.path().join("empty.system.xml"), &empty).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    for (kind, body) in [
+        ("component", "subject/body"),
+        ("system", "subject/part/body"),
+    ] {
+        let path = directory.path().join(format!("{kind}.xml"));
+        let output = cli()
+            .arg("run")
+            .arg(&path)
+            .args(["--steps", "2"])
+            .env("TMPDIR", scratch.path())
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            report["preview"]["source"],
+            path.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert_eq!(report["preview"]["kind"], kind);
+        assert_eq!(report["preview"]["environment"], "default_ground");
+        assert_eq!(report["mode"], "passive");
+        assert_eq!(report["status"], "finished");
+        assert_eq!(report["tick"], 2);
+        assert_eq!(report["bodies"][0]["occurrence"], body);
+    }
+    let rejected = cli()
+        .arg("run")
+        .arg(directory.path().join("empty.system.xml"))
+        .args(["--steps", "2"])
+        .env("TMPDIR", scratch.path())
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Create or add a Component"));
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 3);
+    assert_eq!(
+        fs::read_to_string(directory.path().join("component.xml")).unwrap(),
+        component
+    );
+    assert_eq!(
+        fs::read_to_string(directory.path().join("system.xml")).unwrap(),
+        system
+    );
+    assert_eq!(
+        fs::read_to_string(directory.path().join("empty.system.xml")).unwrap(),
+        empty
+    );
+}
+
+#[test]
 fn saved_viewport_render_rejects_an_existing_output_before_loading_source() {
     let directory = tempfile::tempdir().unwrap();
     let output = directory.path().join("existing.png");

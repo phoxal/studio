@@ -2727,6 +2727,31 @@ The Project, System and Component checksums matched the saved originals after St
 
 ![Minimum-size native Studio window with the motor and playback controls in view](images/design-review-2026-12-03-simulation-framing/compact.jpg)
 
+### Running a saved Component or System directly
+
+The built-in CLI previously rejected the motor's saved System even though **Open Simulation** could run it on Default ground.
+The same command now previews a saved Component, System or Project entry for a fixed number of steps.
+The motor Component ran for 40 steps and reported two solver bodies and its passive shaft Joint.
+The mounted motor and its saved Scenario produced identical body poses and shaft movement after 40 steps with no Host faults.
+The source checksums matched after the runs, and the CLI discarded its temporary Scene.
+Controlled Rover ran directly from its saved System through managed Linux and completed 40 powered steps without Host faults.
+
+| Full-window check | Observation |
+| --- | --- |
+| Design, 1440 × 900 | The assembled motor and blue test hub fit to the right of the Assembly Browser. |
+| Opening Simulation, 1440 × 900 | The ground, subject name and return and save actions fit in the context row. Loading status stays in the workbench while the Scene's geometry prepares. |
+| Paused, 1440 × 900 and 1280 × 800 | The original subject role read like a label for “Simulation preview”. The revised row names the System alongside the selected Scene, and the viewport keeps the motor and its hub clear of Structure and playback. |
+| Paused, 1024 × 640 | The Structure row truncates the long motor name, while the full name is visible in the context row and the return and save actions remain reachable. |
+| Close preview, 1024 × 640 | The first confirmation clipped the Save as Scenario hint. The adjusted body leaves both lines and both actions visible. |
+
+A close-up static view lost the freely rolling motor after a few seconds.
+**Frame Robot** found it again, and **Follow Robot** kept it visible through Pause and resize.
+Studio closed after review of the disposable assembly.
+
+![Full compact Studio window with the named System and the paused motor in view](images/design-review-2026-12-03-direct-simulation/compact.jpg)
+
+![Full compact Studio window with both close-preview instructions and actions visible](images/design-review-2026-12-03-direct-simulation/close-preview.jpg)
+
 ### Opening CLI-created Components in an empty System
 
 The bundled CLI created Bracket Workshop, registered Mounting bracket and Workbench base, and added an editable extrusion to each definition.

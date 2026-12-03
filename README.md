@@ -52,6 +52,8 @@ Set `PHOXAL_EXAMPLES` to an independent Examples checkout to try this Scene.
 target/release/Phoxal.app/Contents/MacOS/phoxal-studio run "$PHOXAL_EXAMPLES/perception/native-camera/scene.xml" --steps 17
 ~~~
 
+For a saved Component or System, use `phoxal-studio run component.xml --steps 40` or `phoxal-studio run system.xml --steps 40` to preview it on default ground without authoring a Scene or Scenario.
+
 Build, Run and Test select the environment from the authored Host.
 Cargo dependency resolution, compilation and execution use managed Linux environments.
 See the [Linux Host qualification guide](qualification/linux-host/README.md) for provisioning diagnostics and explicit test setup.

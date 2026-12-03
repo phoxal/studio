@@ -390,14 +390,11 @@ fn header_identity(ui: &mut egui::Ui, editor: &mut Editor, width: f32, design_co
                 .on_hover_text(format!("{ownership}. This definition has {uses} uses."));
         }
     } else if (!compact && !test_context
-        || trying
+        || trying && !test_world
         || ownership == "Local draft"
         || !test_world && ownership == "Linked · read-only")
         && fits(ui, ownership)
     {
-        if test_world && trying {
-            ui.separator();
-        }
         ui.weak(ownership);
         let shared = format!("Shared · {uses} uses");
         if uses > 1 && fits(ui, &shared) {

@@ -104,6 +104,76 @@ fn standalone_system_offers_simulation_and_create_scenario() {
 }
 
 #[test]
+fn simulation_preview_header_names_the_subject_at_compact_width() {
+    use phoxal::model::identity::InstanceId;
+
+    for component in [false, true] {
+        let (_dir, mut editor) = fixture();
+        if component {
+            editor.enter(&InstanceId::new("left").unwrap()).unwrap();
+        }
+        let ctx = context();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new("system-test-window-size"),
+                egui::vec2(1024., 640.),
+            );
+        });
+        click(&ctx, &mut editor, "Open Simulation");
+        let labels = draw(&ctx, &mut editor);
+        let subject = if component {
+            "Component · Drive"
+        } else {
+            "System · Robot"
+        };
+        assert!(labels.contains_key("Default ground"));
+        assert!(labels.contains_key(subject), "{:?}", labels.keys());
+        assert!(labels.contains_key("Return to source"));
+        assert!(labels.contains_key("Save as Scenario…"));
+        assert!(!labels.contains_key("Simulation preview"));
+    }
+}
+
+#[test]
+fn short_native_preview_confirmation_shows_both_lines_and_actions() {
+    let (_dir, mut editor) = fixture();
+    crate::try_system::begin(&mut editor).unwrap();
+    editor.request(Intent::Quit);
+    let ctx = context();
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new("native-tool-window"), true);
+        data.insert_temp(egui::Id::new("native-modal-id"), "unsaved-root".to_string());
+        data.insert_temp(egui::Id::new("native-modal-measuring"), false);
+    });
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560., 220.));
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(viewport),
+            ..Default::default()
+        },
+        |ui| super::super::dialogs(ui.ctx(), &mut editor),
+    );
+    for label in [
+        "Closing the preview clears its temporary setup and run data.",
+        "Use Save as Scenario to keep the setup.",
+        "Keep preview",
+        "Quit Studio",
+    ] {
+        assert!(
+            output.shapes.iter().any(|entry| {
+                let egui::Shape::Text(text) = &entry.shape else {
+                    return false;
+                };
+                text.galley.text() == label
+                    && entry.clip_rect.contains_rect(text.visual_bounding_rect())
+            }),
+            "{label} was clipped"
+        );
+    }
+    output.drop_without_applying_deltas();
+}
+
+#[test]
 fn assembly_reference_control_stays_available_in_sketch_editing() {
     use crate::{construction, viewport::modeling_context};
     use phoxal::model::identity::InstanceId;

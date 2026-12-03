@@ -142,8 +142,9 @@ enum Command {
         #[arg(long, conflicts_with = "step_ns")]
         physical: bool,
     },
-    /// Advance a captured Scene or Scenario world by a fixed number of logical steps.
+    /// Simulate a saved Component, System, Scene, or Scenario for a fixed number of steps.
     Run {
+        /// Saved source or Project. Components and Systems use temporary default ground.
         world: PathBuf,
         #[arg(long)]
         steps: u64,
@@ -2055,25 +2056,29 @@ fn terminal_cancellation() -> Result<std::sync::Arc<std::sync::atomic::AtomicBoo
 }
 
 fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool, String> {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
 
     if steps == 0 || steps > 1_000_000 {
         return Err("steps must be 1 to 1000000".into());
     }
-    let cancel = Arc::new(AtomicBool::new(false));
-    let signal = cancel.clone();
-    ctrlc::set_handler(move || signal.store(true, Ordering::Release))
-        .map_err(|error| error.to_string())?;
-    let prepared = crate::run::Prepared::capture_for_play(
-        path,
-        &cancel,
-        None,
-        HostMode::LinuxVm,
-        report_environment,
-    )?;
+    let cancel = terminal_cancellation()?;
+    let root = crate::resolution::resolve(path)?;
+    let kind = root.root().kind();
+    let (root, preview, _preview_directory) = if kind.is_assembly() {
+        let preview = json!({
+            "source": root.entry,
+            "kind": kind.name(),
+            "environment": "default_ground",
+        });
+        let staged = crate::try_system::stage_saved_preview(&root)?;
+        (staged.root, Some(preview), Some(staged.directory))
+    } else {
+        (root, None, None)
+    };
+    let preview_kind = preview.as_ref().map(|_| kind);
+    let prepared =
+        crate::run::Prepared::capture_cli_run(root, &cancel, preview_kind, report_environment)?;
     let mode = if prepared.powered.plan.drivers.is_empty() {
         "passive"
     } else {
@@ -2120,7 +2125,6 @@ fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool
             )
         })
         .collect::<Vec<_>>();
-    use serde_json::json;
     let mut report = json!({
         "body_layout": {
             "authored_solids": observed.bodies.len(),
@@ -2189,6 +2193,9 @@ fn stepped(path: &std::path::Path, steps: u64, diagnostics: bool) -> Result<bool
             "host": host.to_string(), "time_ns": fault.time_ns, "message": fault.message,
         })).collect::<Vec<_>>(),
     });
+    if let Some(preview) = preview {
+        report["preview"] = preview;
+    }
     if let Some(builds) = builds {
         report["cargo_builds"] = json!(builds);
     }
