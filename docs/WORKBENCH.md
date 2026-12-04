@@ -881,6 +881,7 @@ The preview opens in Test with **Play**, **Return to source** and **Save as Scen
 Returning to source retains the preview so you can resume it from Design.
 For a headless preview, run `phoxal-studio run component.xml --steps 40` or `phoxal-studio run system.xml --steps 40`.
 The JSON result identifies the saved source and the default ground under `preview`.
+Each Solid in `bodies` reports the number of touching contact pairs and the number of predictive contact pairs at the last simulated step.
 The CLI discards the temporary Scene when it exits.
 From a System, open **Test → Simulation** and choose **Default ground**, a Project Scene, a saved Scene file or a Library Scene.
 **Set up simulation** opens an editable temporary arrangement of that environment and places the current System in it.

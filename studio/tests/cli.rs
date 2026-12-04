@@ -1389,6 +1389,20 @@ fn validation_and_passive_steps_do_not_require_cargo() {
     assert_eq!(report["mode"], "passive");
     assert_eq!(report["tick"], 300);
     assert_eq!(report["time_ns"], 600_000_000);
+    let bodies = report["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0]["contacts"].as_u64().unwrap() > 0);
+    let lifted = cli()
+        .arg("run")
+        .arg(example())
+        .args(["--steps", "1"])
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(lifted.status.success(), "{lifted:?}");
+    let lifted: serde_json::Value = serde_json::from_slice(&lifted.stdout).unwrap();
+    assert_eq!(lifted["bodies"][0]["contacts"], 0);
+    assert_eq!(lifted["bodies"][0]["predictive_contacts"], 0);
     assert!(
         !cli()
             .arg("run")

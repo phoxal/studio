@@ -2241,9 +2241,13 @@ fn stepped(
         "tick": observed.tick,
         "time_ns": observed.time_ns,
         "system_power": system_power,
-        "bodies": observed.poses.iter().map(|(id, pose)| json!({
-            "occurrence": id.to_string(), "position_m": pose.position, "rotation_xyzw": pose.rotation,
-        })).collect::<Vec<_>>(),
+        "bodies": observed.poses.iter().map(|(id, pose)| {
+            let body = &observed.bodies[id];
+            json!({
+                "occurrence": id.to_string(), "position_m": pose.position, "rotation_xyzw": pose.rotation,
+                "contacts": body.contacts, "predictive_contacts": body.predictive_contacts,
+            })
+        }).collect::<Vec<_>>(),
         "joints": observed.coordinates.iter().map(|(id, value)| json!({
             "occurrence": id.to_string(), "coordinate": value, "velocity": observed.joint_velocities.get(id),
         })).collect::<Vec<_>>(),

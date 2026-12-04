@@ -2638,10 +2638,11 @@ The System's **Test → Simulation** landing now defaults to offline ground and 
 The temporary arrangement supports viewport positioning, independent read-only participants, ordinary Play and optional **Save as Scenario**.
 The selected Scene and its source definitions remain unchanged.
 See the [native free simulation review](DESIGN_REVIEW_EVIDENCE.md#scene-first-free-simulation).
-Robot V1 and Mobile collector share a single chassis definition and a passive rear swivel caster with separate vertical swivel and wheel axle Joints.
+The Library's Robot V1 and Mobile collector examples share a single chassis definition and a passive rear swivel caster with separate vertical swivel and wheel axle Joints.
 The collector Scenario now measures three-wheel support and chassis tilt while carrying the puck sideways.
 The tuned simulation response, centered release target, and finer neutral-ground reference step preserve the existing motion and clearance checks.
 See the [three-wheel rover review](DESIGN_REVIEW_EVIDENCE.md#three-wheel-rover-and-loaded-transfer) for the fixture conditions and full-window captures.
+The headless CLI Run reports touching and predictive contact pairs for each Solid so a passive mechanical bench can verify tread contact at the final simulation step.
 The current collector already owns its mission and uses typed feedback.
 The [thin-post review](DESIGN_REVIEW_EVIDENCE.md#thin-obstacles-in-the-monitored-depth-region) qualifies an in-path obstacle and a partly visible obstacle at the boundary of the monitored depth region on Robot V1.
 The [loaded Abort review](DESIGN_REVIEW_EVIDENCE.md#mobile-collector-loaded-abort-and-reset) records the refusal of an early Reset and Start, and the return to Idle after a separate Reset.
