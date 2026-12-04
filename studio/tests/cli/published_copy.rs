@@ -347,9 +347,30 @@ fn published_system_copy_keeps_a_package_shared_by_two_scenarios() {
 
 #[test]
 fn bundled_library_resolves_exact_pins_without_an_installed_cache() {
+    const ASSEMBLY: &str = "uid://fivcukrkfivcukrkfivcukrkfi";
+    const LEAF: &str = "uid://5u2vlk3f5ybyl3faf6d5pozqym";
     let scratch = tempfile::tempdir().unwrap();
     let repository = scratch.path().join("catalog");
     write_catalog(&repository);
+    fs::create_dir_all(repository.join("components/assembly")).unwrap();
+    fs::create_dir_all(repository.join("components/leaf")).unwrap();
+    fs::write(
+        repository.join("components/assembly/component.xml"),
+        format!(
+            r#"<component schema="1" uid="{ASSEMBLY}" version="1.0.0" name="Linked assembly">
+  <include id="member" path="../leaf/component.xml" ownership="external" uid="{LEAF}"/>
+  <primary child="member"/>
+</component>"#
+        ),
+    )
+    .unwrap();
+    let leaf = format!(
+        r#"<component schema="1" uid="{LEAF}" version="1.0.0" name="Library leaf">
+  <solid id="body" geometry="box" size="0.03 0.02 0.01"/>
+  <primary body="body"/>
+</component>"#
+    );
+    fs::write(repository.join("components/leaf/component.xml"), &leaf).unwrap();
     git(&repository, &["init", "--quiet"]);
     let commit = release(&repository, "v1.0.0");
     let contents = scratch.path().join("Phoxal.app/Contents");
@@ -408,7 +429,73 @@ fn bundled_library_resolves_exact_pins_without_an_installed_cache() {
     assert_eq!(created["library"]["commit"], commit);
     assert!(!cache.exists());
 
+    let pin = decode(
+        command()
+            .current_dir(&project)
+            .args([
+                "project", "pin", ASSEMBLY, "--tag", "v1.0.0", "--commit", &commit,
+            ])
+            .output()
+            .unwrap(),
+    );
+    let alias = pin["alias"].as_str().unwrap();
+    let local_library = project.join(".phoxal-release-library");
     fs::rename(&resources, scratch.path().join("removed-resources")).unwrap();
+    let system = fs::read(project.join("system.xml")).unwrap();
+    let before = fs::read(project.join("project.xml")).unwrap();
+    let copy = |alias: &str| {
+        command()
+            .current_dir(&project)
+            .args(["component", "copy", "--library-alias", alias])
+            .output()
+            .unwrap()
+    };
+    let unknown = copy("missing");
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("no Library alias missing"));
+    assert_eq!(fs::read(project.join("project.xml")).unwrap(), before);
+    let copied = decode(copy(alias));
+    assert_ne!(copied["uid"], ASSEMBLY);
+    let report = decode(
+        command()
+            .current_dir(&project)
+            .args(["project", "validate"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(report["library"]["commit"], commit);
+    let dependency = report["library"]["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pin| pin["uid"] == LEAF)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let entry = copied["entry"].as_str().unwrap();
+    let definition = report["definitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|definition| definition["entry"] == entry)
+        .unwrap();
+    assert_eq!(definition["origin"]["uid"], ASSEMBLY);
+    assert_eq!(definition["origin"]["version"], "1.0.0");
+    let source = fs::read_to_string(entry).unwrap();
+    assert!(source.contains(&format!("dependency=\"{dependency}\"")));
+    assert_eq!(fs::read(project.join("system.xml")).unwrap(), system);
+    assert_eq!(
+        fs::read_to_string(
+            local_library
+                .join("v1.0.0")
+                .join(&commit)
+                .join("source/components/leaf/component.xml")
+        )
+        .unwrap(),
+        leaf
+    );
+    assert!(!cache.exists());
+
     let absent = command()
         .args(["library", "search", "--builtin"])
         .output()

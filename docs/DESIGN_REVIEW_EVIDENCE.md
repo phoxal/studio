@@ -4066,3 +4066,29 @@ The Project, System and Scenario source checksums remained identical, and Studio
 ![Full Assembly Browser with the collision policy above the expanded Component group](images/design-review-2026-12-04/collector-browser-collision.jpg)
 
 ![Full native Scenario results with the named System under test and ten passing checks](images/design-review-2026-12-04/collector-named-scenario-result.jpg)
+
+### Editable Library Component copies from the CLI
+
+The CLI could place a linked Component or create a blank one, while editable Library copies required opening Studio.
+`component copy --library-alias` now uses Studio's existing copy transaction for a saved Project that is closed in Studio.
+The copy registers a fresh UID with the upstream UID and version and returns its editable definition path and revision.
+
+The CLI copied the Collector arm and Rover chassis from the Collector Project's exact Library `v0.1.0` snapshot.
+The Project registered the three arm members as exact Library references while keeping one new local Composite source.
+In the local chassis copy, the CLI captured the top surface at `[190, 40, 32.5] mm`, authored a Mount at that point, and exported the placeholder chassis as 3MF.
+Native Studio reopened the chassis, renamed the Mount to **Camera mounting datum**, and saved the new label in the copied definition.
+The Composite copy opened in the Assembly Browser with all three linked members and both connections.
+A second CLI copy attempt while Studio held the Project lease returned an ownership error and preserved the manifest.
+
+Replacing the installed chassis was refused because its existing connections use Solid endpoints.
+The Project's System and Scenario source checksums remained unchanged.
+An offline regression copied a Composite using only the Project-local snapshot, verified its origin and exact member dependency, and checked that a missing alias left the manifest unchanged.
+
+The first Project definitions menu clipped long names at the right edge.
+The revised menu adds an ellipsis, retains the complete accessible label and exposes the name on hover.
+At 1024 points, the checkmark and keyboard focus stayed visible, and pressing Down then Return opened the copied arm.
+Studio closed after review.
+
+![Full Studio window showing the editable Collector arm and its linked members](images/design-review-2026-12-04/collector-editable-arm-copy.jpg)
+
+![Compact Studio window showing long Project definition names with an ellipsis](images/design-review-2026-12-04/collector-copy-menu.jpg)

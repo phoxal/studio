@@ -1983,6 +1983,7 @@ Validate the complete affected dependency closure before applying an update.
 Resolve constituent Components automatically while retaining one definition identity across independently placed occurrences.
 An editable local customization receives a new UID and carries its source provenance.
 An editable composite retains references to its original constituent definitions until the engineer customizes a specific constituent.
+Studio's **Create Editable Copy** and the closed-Project `component copy --library-alias` command use the same copy transaction and preserve the exact Library links.
 An editable Project can start from a published System and copy its manifest-declared Scenarios that target that System.
 Local Scenes and Scenario programs travel with the copy, and an independent Library Scene remains an exact dependency.
 Shared local Scene source is copied once, with new identities for the copied definitions and preserved subjects and occurrence addresses.

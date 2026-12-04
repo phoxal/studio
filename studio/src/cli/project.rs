@@ -186,6 +186,19 @@ pub(super) enum ComponentCommand {
         #[arg(long)]
         folder: Option<String>,
     },
+    /// Create an editable copy of a pinned Library Component in a closed Project.
+    #[cfg(unix)]
+    #[command(
+        after_help = "Find a Component's alias with project inspect, or add an exact pin with project pin. The copy gets its own UID and records its Library origin. Composite members stay linked to the exact snapshot. Place the returned definition or deliberately replace an occurrence with a revision-checked Project edit."
+    )]
+    Copy {
+        /// Project directory, subdirectory, or project.xml.
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Component alias in this Project's exact Library snapshot.
+        #[arg(long)]
+        library_alias: String,
+    },
     /// List the Components declared by the Project as JSON.
     List {
         /// Project directory, subdirectory, or project.xml.
@@ -600,6 +613,11 @@ impl ComponentCommand {
                 name,
                 folder,
             } => create_component(&project, &name, folder),
+            #[cfg(unix)]
+            Self::Copy {
+                project,
+                library_alias,
+            } => copy_component(&project, &library_alias),
             Self::List { project } => {
                 let project = Project::open(project)?;
                 let mut components = Vec::new();
@@ -630,6 +648,46 @@ fn create_component(path: &Path, name: &str, folder: Option<String>) -> Result<(
     let entry = phoxal_project::create_owned_component(&mut project, &folder, fresh_uid()?, name)?;
     let document = resolution::read_source(&entry)?;
     write_created_definition(&project, &entry, &document)
+}
+
+#[cfg(unix)]
+fn copy_component(path: &Path, alias: &str) -> Result<(), String> {
+    use phoxal::model::identity::InstanceId;
+    use phoxal_tooling::source::DefinitionOrigin;
+
+    let alias = InstanceId::new(alias).map_err(|error| error.to_string())?;
+    let mut project = Project::open(path)?;
+    let lease = acquire_project_write(&mut project)?;
+    if crate::state::Recovery::load(&project.manifest)?.is_some() {
+        return Err(
+            "Studio has a Project recovery draft. Resolve it in Studio before copying a Component."
+                .into(),
+        );
+    }
+    let pin = project.library_pin(&alias).ok_or_else(|| {
+        format!("This Project has no Library alias {alias}. Use project inspect to list its pins.")
+    })?;
+    let selected = pin.project_source(lease.owner())?;
+    let source = resolution::read_source(&selected)?;
+    if source.kind() != Kind::Component {
+        return Err(format!(
+            "Library alias {alias} does not refer to a Component."
+        ));
+    }
+    let origin = DefinitionOrigin {
+        uid: pin.uid.clone(),
+        version: source.header().version.clone(),
+    };
+    lease.verify_current()?;
+    let entry = phoxal_project::copy_installed_component(
+        &mut project,
+        &pin,
+        &selected,
+        &origin,
+        fresh_uid()?,
+    )?;
+    let copy = resolution::read_source(&entry)?;
+    write_created_definition(&project, &entry, &copy)
 }
 
 #[cfg(unix)]

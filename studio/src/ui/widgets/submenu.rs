@@ -418,13 +418,21 @@ fn row_with_glyph(
         rect.min + egui::vec2(36., 0.),
         egui::pos2(right, rect.bottom()),
     );
+    let mut text = egui::text::LayoutJob::simple(
+        label.into(),
+        egui::FontId::proportional(13.),
+        color,
+        label_rect.width().max(0.),
+    );
+    text.wrap.max_rows = 1;
+    text.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(text);
+    let clipped = galley.elided;
     ui.painter()
         .with_clip_rect(ui.clip_rect().intersect(label_rect))
-        .text(
-            label_rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(13.),
+        .galley(
+            label_rect.left_center() - egui::vec2(0., galley.size().y / 2.),
+            galley,
             color,
         );
     response.widget_info(|| match mark {
@@ -446,7 +454,11 @@ fn row_with_glyph(
         },
     );
     theme::focus(ui, &response);
-    response
+    if clipped {
+        response.on_hover_text(label).on_disabled_hover_text(label)
+    } else {
+        response
+    }
 }
 fn help(response: egui::Response, help: &str) -> egui::Response {
     response
@@ -544,6 +556,40 @@ pub fn branch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_menu_labels_elide_visually_and_keep_the_complete_accessible_name() {
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        ctx.enable_accesskit();
+        let name = "Component · Collector chassis with camera mounting datum";
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(egui::vec2(200., ROW_HEIGHT), |ui| {
+                ui.set_width(200.);
+                choice(
+                    ui,
+                    Icon::definition(crate::source::Kind::Component),
+                    name,
+                    true,
+                    "Currently open.",
+                );
+            });
+        });
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.elided
+        )));
+        assert!(
+            output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(name))
+        );
+        output.drop_without_applying_deltas();
+    }
 
     #[test]
     fn menus_expose_semantics_and_support_arrow_entry_navigation_and_escape_return() {

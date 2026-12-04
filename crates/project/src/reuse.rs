@@ -111,7 +111,7 @@ pub fn ensure_builtin_behavior(
     import_definition(project, selected, expected, copy_uid, Kind::Behavior, None)
 }
 
-/// Register a new editable Component copy from an exact installed release.
+/// Register a new editable Component copy from an exact available Library release.
 pub fn copy_installed_component(
     project: &mut Project,
     pin: &LibraryPin,
@@ -181,7 +181,13 @@ fn import_definition(
                 "Choose a Component from the exact Library snapshot this Project uses.".into(),
             );
         }
-        let index = Index::scan(&pin.release.available_source()?)?;
+        let project_source = pin.release.project_source(owner)?;
+        let snapshot = if selected.starts_with(&project_source) {
+            project_source
+        } else {
+            pin.release.available_source()?
+        };
+        let index = Index::scan(&snapshot)?;
         if pin.uid != expected.uid || index.by_uid(&pin.uid)?.1.path != selected {
             return Err("The exact Library pin does not resolve to the selected Component.".into());
         }

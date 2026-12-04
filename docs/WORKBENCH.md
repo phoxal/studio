@@ -1080,6 +1080,9 @@ Use `phoxal-studio --help` and the command's own help to discover supported opti
 
 Run `phoxal-studio project inspect` from the Project directory or one of its subdirectories to read its saved definition index and exact Library pins as JSON.
 Use `phoxal-studio component list` to get the Project's declared Component definitions, including their paths, UIDs, versions and provenance.
+Use `phoxal-studio component copy --library-alias <alias>` in a closed Project to create an editable copy of a pinned Library Component.
+The copy has a fresh UID, records its upstream UID and version, and keeps any Composite members linked to the exact snapshot.
+Use the returned definition path to edit or deliberately place the copy.
 Use `phoxal-studio system inspect` while assembling a saved System.
 It lists Component occurrences, Solid and Mount endpoints, initial System poses, Host choices and assembly diagnostics even when parts are disconnected.
 Copy the reported `endpoint` strings into `attach_rigid_at_current_pose` and use the reported document revision in the grouped edit.
