@@ -3923,3 +3923,22 @@ The native instances closed with the Project, System and Component checksums unc
 ![Compact Light window with Joints and Mounts visible in the Mechanics overview](images/design-review-2026-12-04/motor-browser-mechanics.jpg)
 
 ![Compact Light window showing the Joint revealed in the Browser and its Inspector open](images/design-review-2026-12-04/motor-browser-joint.jpg)
+
+### Formatted CLI CAD batches in saved and live Projects
+
+The expanded RS PRO 238-9721 motor request contains 106 engineering edits across the Component and System.
+Its 42,478-byte compact JSON passed the previous dry-run, while the same request at 118,157 bytes with indentation exceeded the file limit.
+The CLI now reads up to 1 MiB of JSON and bounds the parsed batch to 256 KiB when serialized without indentation.
+
+The formatted request produced the same candidate revisions from a closed Project and an open Studio session.
+Both dry-runs preserved the original source, and applying to the open Project left its files untouched until Save.
+A separate 153,772-byte compact request reached revision validation in Studio and was rejected for its stale revision.
+The saved motor validated, exported to STEP, and completed 40 passive simulation steps with 12 bodies and one moving joint.
+
+Studio framed the first motor placement with the shaft and housing entirely in view and showed **Unsaved changes**.
+One Undo restored the blank System and both original definition revisions, and one Redo restored the complete assembly.
+Opening the **Components** disclosure showed the motor row alongside the model in the full window.
+The revision-checked CLI Save cleared the unsaved indicator and wrote both definitions byte for byte as in the closed Project.
+Studio closed after review.
+
+![Full Studio window showing the saved motor authored from formatted CLI JSON](images/design-review-2026-12-04/motor-formatted-cli.jpg)

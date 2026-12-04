@@ -41,8 +41,8 @@ use uuid::Uuid;
 use crate::app::Editor;
 
 const PROTOCOL: u32 = 1;
-// Leave space for the request envelope and fields added by serializing a grouped edit.
-const REQUEST_BYTES: usize = 128 * 1024;
+// Grouped edits are serialized without indentation. Reserve space for the request envelope.
+const REQUEST_BYTES: usize = project_batch::MAX_GROUP_BYTES + 16 * 1024;
 const RESPONSE_BYTES: usize = 64 * 1024;
 const CLIENTS: usize = 8;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);

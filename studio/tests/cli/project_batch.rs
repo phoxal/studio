@@ -55,7 +55,7 @@ fn grouped_project_edit_admits_a_large_batch_and_enforces_its_limits() {
     };
     let mut accepted = serde_json::to_vec_pretty(&json!({"documents": documents})).unwrap();
     assert!(accepted.len() > 8 * 1024);
-    accepted.resize(64 * 1024, b' ');
+    accepted.resize(1024 * 1024, b' ');
     let preview = success(apply(&accepted, true));
     assert_eq!(preview["dry_run"], true);
 
@@ -64,12 +64,16 @@ fn grouped_project_edit_admits_a_large_batch_and_enforces_its_limits() {
     let too_many_edits = serde_json::to_vec(&json!({"documents": too_many_edits})).unwrap();
     let too_many_definitions =
         serde_json::to_vec(&json!({"documents":vec![documents[1].clone(); 33]})).unwrap();
+    let mut too_dense = documents.clone();
+    too_dense[1]["edits"] = json!([rename("x".repeat(256 * 1024))]);
+    let too_dense = serde_json::to_vec(&json!({"documents": too_dense})).unwrap();
     let mut too_big = accepted.clone();
     too_big.push(b' ');
     for (bytes, diagnostic) in [
         (&too_many_edits, "1 to 128 edits total"),
         (&too_many_definitions, "1 to 32 owned definitions"),
-        (&too_big, "65536-byte read budget"),
+        (&too_dense, "parsed edit batch exceeds 256 KiB"),
+        (&too_big, "Grouped edit files may contain up to 1 MiB"),
     ] {
         let rejected = apply(bytes, false);
         assert!(!rejected.status.success());

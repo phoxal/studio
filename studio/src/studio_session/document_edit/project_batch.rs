@@ -35,7 +35,8 @@ use assembly::{
 };
 use cad_proof::stock;
 
-const MAX_GROUP_INPUT_BYTES: usize = 64 * 1024;
+const MAX_GROUP_FILE_BYTES: usize = 1024 * 1024;
+pub(in crate::studio_session) const MAX_GROUP_BYTES: usize = 256 * 1024;
 const MAX_GROUP_EDITS: usize = 128;
 const MAX_DEFINITIONS: usize = 32;
 
@@ -467,8 +468,16 @@ struct DefinitionRevision {
 
 impl Group {
     pub(in crate::studio_session) fn load(path: &Path) -> Result<Self, String> {
-        let bytes = crate::file_io::read(path, MAX_GROUP_INPUT_BYTES)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let bytes = crate::file_io::read(path, MAX_GROUP_FILE_BYTES).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                format!(
+                    "{}: Grouped edit files may contain up to 1 MiB. Split this request into smaller batches.",
+                    path.display()
+                )
+            } else {
+                format!("{}: {error}", path.display())
+            }
+        })?;
         let group: Self = serde_json::from_slice(&bytes)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         group.validate_size()?;
@@ -493,6 +502,16 @@ impl Group {
             return Err(format!(
                 "Provide 1 to {MAX_GROUP_EDITS} edits total, with at least one edit per definition."
             ));
+        }
+        if serde_json::to_vec(self)
+            .map_err(|error| error.to_string())?
+            .len()
+            > MAX_GROUP_BYTES
+        {
+            return Err(
+                "The parsed edit batch exceeds 256 KiB. Split this request into smaller batches."
+                    .into(),
+            );
         }
         Ok(())
     }

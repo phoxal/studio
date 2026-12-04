@@ -1148,7 +1148,9 @@ Use `project edit-schema --grouped` for the input shape and supply a `documents`
 Run `project apply --input edits.json --dry-run` to review all candidate revisions together.
 Apply the same input to commit the complete group through one Studio Undo action or one saved Project journal.
 Grouped edits can target declared definitions while Studio shows another definition in the same Project.
-Each group accepts up to 128 edits across up to 32 owned definitions in a JSON input of at most 64 KiB.
+Each group accepts up to 128 edits across up to 32 owned definitions.
+Use a JSON input file of up to 1 MiB, including formatting.
+The parsed batch can contain up to 256 KiB when serialized without indentation, in both saved and live Studio edits.
 
 Use `set_solid_appearance` to give a local Solid the same appearance available in Studio's **Appearance** tab.
 `cad inspect --solid <address>` returns its `appearance` record, which can be passed back to the edit.
