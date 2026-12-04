@@ -39,20 +39,9 @@ struct ImportedFile {
 
 impl ImportedFile {
     fn mesh(label: String, asset: Arc<crate::imported::Asset>) -> Self {
-        let digest: String = asset
-            .source_digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let extension = asset.source_format().name();
         Self {
             label,
-            geometry: Geometry::Imported {
-                asset: format!("assets/{digest}.{extension}"),
-                scale: asset.settings.unit_scale,
-                up: asset.settings.source_up,
-                forward: asset.settings.source_forward,
-            },
+            geometry: crate::assets::imported_geometry(&asset),
             input: asset.source.clone(),
             asset,
         }
@@ -991,6 +980,14 @@ pub(crate) fn solid_placement_edits(
         edits.push(Edit::SetPrimary(Primary::Body(id)));
     }
     edits
+}
+
+pub(crate) fn imported_collider(geometry: &Geometry, asset: &crate::imported::Asset) -> Collider {
+    if matches!(geometry, Geometry::Imported { .. }) && asset.volumes.is_ok() {
+        Collider::Compound
+    } else {
+        Collider::Convex
+    }
 }
 
 pub(crate) fn add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -3358,12 +3355,7 @@ fn stage_import(editor: &mut Editor, owner: PathBuf, imported: ImportedFile) -> 
     } = imported;
     let key = crate::assets::import_preview_key(&owner, &geometry).ok_or("Invalid asset path")?;
     let mut solid = new_solid(geometry);
-    solid.collider = if matches!(solid.geometry, Geometry::Imported { .. }) && asset.volumes.is_ok()
-    {
-        Collider::Compound
-    } else {
-        Collider::Convex
-    };
+    solid.collider = imported_collider(&solid.geometry, &asset);
     editor.construction.place_prepared_import(
         solid,
         PreparedGeometry {

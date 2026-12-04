@@ -1,6 +1,9 @@
 use super::{Budget, MAX_DEPTH, MAX_NODES, MAX_SOURCE_BYTES, MAX_VERTICES, Result};
 use gltf::{Gltf, accessor::Dimensions, buffer::View};
 
+const UNLIT: &str = "KHR_materials_unlit";
+const CLEARCOAT: &str = "KHR_materials_clearcoat";
+
 pub(super) fn open(bytes: &[u8]) -> Result<Gltf> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err("GLB exceeds the 32 MiB source budget".into());
@@ -66,7 +69,13 @@ pub(super) fn open(bytes: &[u8]) -> Result<Gltf> {
     for field in ["extensionsUsed", "extensionsRequired"] {
         if let Some(used) = json.get(field).and_then(|v| v.as_array()) {
             for extension in used {
-                if extension.as_str() != Some("KHR_materials_unlit") {
+                let supported = match extension.as_str() {
+                    Some(UNLIT) => true,
+                    // The core base material is a valid fallback for an optional clearcoat.
+                    Some(CLEARCOAT) => field == "extensionsUsed",
+                    _ => false,
+                };
+                if !supported {
                     return Err(format!(
                         "Unsupported GLB extension {extension}; export core static glTF materials"
                     ));
@@ -104,10 +113,13 @@ pub(super) fn open(bytes: &[u8]) -> Result<Gltf> {
                         .as_object()
                         .ok_or("GLB extensions must be objects")?;
                     for (name, value) in extensions {
-                        if name != "KHR_materials_unlit"
-                            || !material
-                            || !value.as_object().is_some_and(|v| v.is_empty())
-                        {
+                        let supported = material
+                            && match name.as_str() {
+                                UNLIT => value.as_object().is_some_and(|object| object.is_empty()),
+                                CLEARCOAT => value.is_object(),
+                                _ => false,
+                            };
+                        if !supported {
                             return Err(format!(
                                 "Unsupported GLB extension '{name}' at this location"
                             ));
@@ -285,4 +297,63 @@ pub(super) fn validate(doc: &gltf::Document, bin: &[u8], budget: &Budget<'_>) ->
         return Err("GLB node hierarchy contains a cycle".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn binary(document: &Value) -> Vec<u8> {
+        let mut json = serde_json::to_vec(document).unwrap();
+        json.resize(json.len().next_multiple_of(4), b' ');
+        let mut glb = b"glTF".to_vec();
+        for word in [2, 28 + json.len() as u32, json.len() as u32, 0x4e4f534a] {
+            glb.extend(word.to_le_bytes());
+        }
+        glb.extend(json);
+        glb.extend(0_u32.to_le_bytes());
+        glb.extend(0x004e4942_u32.to_le_bytes());
+        glb
+    }
+
+    #[test]
+    fn accepts_base_material_fallback_for_optional_material_clearcoat() {
+        let optional = json!({
+            "asset": { "version": "2.0" },
+            "extensionsUsed": [CLEARCOAT],
+            "materials": [{
+                "extensions": { (CLEARCOAT): {"clearcoatRoughnessFactor": 0.01} },
+                "pbrMetallicRoughness": { "roughnessFactor": 0.25 }
+            }]
+        });
+        let glb = open(&binary(&optional)).unwrap();
+        assert_eq!(
+            glb.document
+                .materials()
+                .next()
+                .unwrap()
+                .pbr_metallic_roughness()
+                .roughness_factor(),
+            0.25
+        );
+
+        let mut required = optional.clone();
+        required["extensionsRequired"] = json!([CLEARCOAT]);
+        assert!(
+            open(&binary(&required))
+                .err()
+                .unwrap()
+                .contains("Unsupported GLB extension")
+        );
+
+        let mut misplaced = optional;
+        misplaced["extensions"] = json!({ (CLEARCOAT): {} });
+        assert!(
+            open(&binary(&misplaced))
+                .err()
+                .unwrap()
+                .contains("at this location")
+        );
+    }
 }

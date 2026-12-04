@@ -145,6 +145,8 @@ To inspect an existing Attachment, expand **Connections** in the Assembly Browse
 The anchored Inspector shows the parent and attached Solid, their offsets and the effect of an offset change.
 It scrolls independently while keeping the Attachment actions visible.
 In a System, **View → Attachment fit** measures the connected Solid pairs.
+Choose **Inspect** beside a result to show that connection’s measurement in the viewport.
+The summary still shows the fit status for the whole assembly.
 Open the result in the viewport to see each pair, its contact, gap or interference, and whether the measurement used CAD surfaces or collision shapes.
 Choose **Inspect** on a result that needs review to open the owning connection with both endpoint offsets.
 The parent remains fixed when you edit the connection, and Studio previews the movement of the attached group before Apply.
@@ -173,6 +175,12 @@ For an authored CAD Box, **Placement source → Linked CAD Box face** saves a si
 Apply checks the exact face, and the editor reports when a saved reference needs repair.
 
 ### Parametric CAD
+
+For a saved Component in a closed Project, `phoxal-studio cad import` reviews a GLB mesh or a single STEP Solid before saving it.
+Use `--up`, `--forward` and `--scale` when a GLB uses different source axes or units.
+For a mesh that cannot supply derived mass, provide `--mass-kg`, `--inertia-kg-m2` and, when needed, `--center-m`.
+Repeat the review command with `--accept` and its token to save the Solid and the asset bytes together.
+Studio uses the core GLB material when an optional clearcoat is present.
 
 In the Solid’s **Geometry** tab, choose **Export Solid…** to save applied geometry as STEP, STL or 3MF.
 STEP uses the Solid’s own coordinates.

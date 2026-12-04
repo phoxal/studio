@@ -76,6 +76,21 @@ pub(crate) enum Request {
 
 pub type Prepared = BTreeMap<Key, Arc<imported::Asset>>;
 
+pub(crate) fn imported_geometry(asset: &imported::Asset) -> Geometry {
+    let digest: String = asset
+        .source_digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let extension = asset.source_format().name();
+    Geometry::Imported {
+        asset: format!("assets/{digest}.{extension}"),
+        scale: asset.settings.unit_scale,
+        up: asset.settings.source_up,
+        forward: asset.settings.source_forward,
+    }
+}
+
 pub(crate) fn decode_file(
     source: &Path,
     format: GeometryFormat,

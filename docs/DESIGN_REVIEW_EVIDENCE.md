@@ -4119,3 +4119,17 @@ The saved Collect and Deliver Scenario passed all ten checks at seed 7.
 ![Full desktop window showing the eligible editable copy in the replacement picker](images/design-review-2026-12-04/collector-replacement-picker.jpg)
 
 ![Full compact Studio window showing the selected chassis and its replacement review](images/design-review-2026-12-04/collector-replacement-compact.jpg)
+
+### Reviewed GLB import and focused attachment fit
+
+The CLI originally accepted a STEP base only.
+It now reviews GLB bounds, source axes, scale, pose and mass before saving the Solid and the original asset bytes together.
+Mesh imports share the native collision policy, and a mesh without derived volume can use validated manual mass, centre and inertia.
+The optional clearcoat test preserves core material parameters and rejects that extension when declared required or misplaced.
+The CLI regression rejects changed bytes, axes and mass at acceptance and confirms the existing STEP feature and export workflow.
+
+An assembly brought into Studio through the CLI contained 17 collider gaps.
+The initial fit overlay showed measurements for the entire assembly even after inspecting a single connection.
+Inspecting a connection now focuses the viewport on its measurement while keeping the assembly total in the summary.
+At 1440 × 932 and 1024 × 672 including the title bar, the selected gap, assembly and Inspector were visible together.
+The fit review preserved the System and Component source checksums, and Studio closed afterward.

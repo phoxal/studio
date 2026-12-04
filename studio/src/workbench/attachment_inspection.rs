@@ -108,12 +108,20 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         }
         Some(Ok(inspection)) => {
             let (response, target) = fit_details(ui, canvas, corner, inspection);
+            let focused = crate::mechanism_edit::editing(editor).map(|object| {
+                Address {
+                    scope: editor.occurrence.clone(),
+                    object,
+                }
+                .to_string()
+            });
             paint_marks(
                 ui,
                 canvas,
                 response.rect,
                 inspection,
                 Some(widgets::orientation::bounds(editor.canvas).expand(8.)),
+                focused.as_deref(),
                 |point| super::spatial::project(editor, point),
             );
             if let Some(target) = target
@@ -318,7 +326,15 @@ pub(crate) fn paint(
 ) {
     let id = ui.id().with("attachment-fit-summary");
     let response = badge(ui, id, corner, &summary(inspection), theme::TEXT.color());
-    paint_marks(ui, canvas, response.rect, inspection, reserved, project);
+    paint_marks(
+        ui,
+        canvas,
+        response.rect,
+        inspection,
+        reserved,
+        None,
+        project,
+    );
 }
 
 fn paint_marks(
@@ -327,6 +343,7 @@ fn paint_marks(
     summary: egui::Rect,
     inspection: &Inspection,
     reserved: Option<egui::Rect>,
+    focused: Option<&str>,
     project: impl Fn(DVec3) -> Option<egui::Pos2>,
 ) {
     let id = ui.id().with("attachment-fit-mark");
@@ -334,6 +351,9 @@ fn paint_marks(
     let mut used = vec![summary.expand(4.)];
     used.extend(reserved);
     for (index, mark) in inspection.marks.iter().enumerate() {
+        if focused.is_some_and(|attachment| attachment != mark.pair.attachment) {
+            continue;
+        }
         let [Some(a), Some(b)] = mark.points.map(|p| project(DVec3::from_array(p))) else {
             continue;
         };
@@ -650,11 +670,13 @@ mod tests {
         output.drop_without_applying_deltas();
         let revision = editor.document().unwrap().digest();
         click(&ctx, &mut editor, "Inspect low-link");
-        frame(&ctx, &mut editor, vec![]);
+        let focused = frame(&ctx, &mut editor, vec![]);
         assert_eq!(
             crate::mechanism_edit::editing(&editor).unwrap().as_str(),
             "low-link"
         );
+        assert!(focused.contains_key(&summary));
+        assert!(!focused.contains_key("Collider gap 30.000 mm"));
         assert_eq!(editor.document().unwrap().digest(), revision);
     }
 

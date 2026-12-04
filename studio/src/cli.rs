@@ -203,7 +203,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum CadCommand {
-    /// Review and import one STEP Solid into an editable Component.
+    /// Review and import a GLB mesh or one STEP Solid into an editable Component.
     #[cfg(unix)]
     Import(cad_import::Import),
     /// Inspect editable Sketches or a Solid's geometry and appearance as JSON.

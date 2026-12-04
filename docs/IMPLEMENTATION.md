@@ -1673,6 +1673,10 @@ Studio was closed after review.
 The review token binds the definition revision, new Solid identity and placement, and immutable STEP bytes.
 The CLI admits the XML and asset in the ordinary package save journal and refuses to write while Studio owns the Project.
 The exact regression imports supplier geometry, reuses the same asset bytes for a second Solid, extends the first with Hole, and verifies the re-exported volume.
+The same reviewed CLI import admits GLB meshes as file-backed Solids with explicit unit scale and source axes.
+Studio and the CLI derive the same immutable package reference from the imported bytes.
+An explicit mass, centre and inertia can be reviewed and saved when a supplier mesh has no closed volume.
+Optional GLB clearcoat uses the original core material, while required extensions outside the supported set still produce an import error.
 
 #### Sketch dimensions and L-bracket on 2026-12-01
 
