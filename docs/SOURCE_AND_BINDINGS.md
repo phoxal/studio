@@ -357,7 +357,8 @@ Every Driver, Behavior and executable Controller in the System runs on this Host
 The selection can follow a qualified path through composite Components.
 Hardware checks require a concrete physical environment on the selected Computing capability and validate that it reaches every wired Driver requirement.
 For managed Linux simulation, the catalog Jetson `jetson-linux` target selects the Ubuntu 24.04 ARM64 CPU builder and runtime.
-The Raspberry Pi ARM32 simulation backend still requires implementation.
+For Raspberry Pi 2B, Studio cross-compiles against Raspberry Pi OS Trixie ARM32 and runs the application with ARM32 emulation.
+Use [environment-specific Cargo requirements](WORKBENCH.md#current-cli-workflows) when a package needs different native libraries or versions on the System Host and the managed Scenario runner.
 For standalone executable Components, **Try** builds a temporary System with the original Component and its single compatible Computing capability.
 When creating a Scenario from a Component, Studio creates an owned System with a link to that Component.
 Choose its Host in Develop when its Computing selection needs review.

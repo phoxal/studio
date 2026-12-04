@@ -1,7 +1,9 @@
 //! Resolve declared APT packages in the selected Cargo dependency graph.
 
 use crate::runtime::native::linux_vm::apt;
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use super::linux_environment::Profile;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -44,7 +46,7 @@ enum Compilation {
     Target,
 }
 
-pub(super) fn selected_packages(metadata: &Value) -> Result<Packages, String> {
+pub(super) fn selected_packages(metadata: &Value, profile: Profile) -> Result<Packages, String> {
     let nodes: BTreeMap<_, _> = metadata["resolve"]["nodes"]
         .as_array()
         .ok_or("Cargo metadata did not include the selected Linux dependency graph")?
@@ -122,45 +124,87 @@ pub(super) fn selected_packages(metadata: &Value) -> Result<Packages, String> {
         let table = declared
             .as_object()
             .ok_or_else(|| format!("{path}: requirements.apt must be a table"))?;
-        for (phase, entries) in table {
-            let (builder, target_build, runtime) = match phase.as_str() {
-                "builder" => (true, false, false),
-                "build" => (host, target, false),
-                "runtime" => (host, false, target),
-                _ => {
-                    return Err(format!(
-                        "{path}: unknown APT requirements phase {phase:?}. Use builder, build, or runtime."
-                    ));
+        add_table(&mut result, path, table, None, host, target)?;
+        if let Some(declared) = table.get("target") {
+            let targets = declared
+                .as_object()
+                .ok_or_else(|| format!("{path}: requirements.apt.target must be a table"))?;
+            for (environment, requirements) in targets {
+                if ![Profile::Virtual, Profile::JetsonCpu, Profile::RaspberryPi]
+                    .into_iter()
+                    .any(|supported| supported.apt_environment() == environment)
+                {
+                    return Err(format!("{path}: unknown APT environment {environment:?}."));
                 }
-            };
-            let entries = entries.as_array().ok_or_else(|| {
-                format!("{path}: requirements.apt.{phase} must be an array of package selectors")
-            })?;
-            for entry in entries {
-                let input = entry
-                    .as_str()
-                    .ok_or_else(|| format!("{path}: APT selectors must be strings"))?;
-                let requirement: apt::Requirement = input
-                    .parse()
-                    .map_err(|error| format!("{path}: APT selector {input:?}: {error}"))?;
-                if builder {
-                    merge(&mut result.builder, path, "builder", requirement.clone())?;
-                }
-                if target_build {
-                    merge(
-                        &mut result.target_build,
-                        path,
-                        "target build",
-                        requirement.clone(),
-                    )?;
-                }
-                if runtime {
-                    merge(&mut result.runtime, path, "runtime", requirement)?;
-                }
+                let requirements = requirements.as_object().ok_or_else(|| {
+                    format!("{path}: requirements.apt.target.{environment} must be a table")
+                })?;
+                // Build dependencies and procedural macros execute on the shared Ubuntu builder.
+                add_table(
+                    &mut result,
+                    path,
+                    requirements,
+                    Some(environment),
+                    host && environment == Profile::Virtual.apt_environment(),
+                    target && environment == profile.apt_environment(),
+                )?;
             }
         }
     }
     Ok(result)
+}
+
+fn add_table(
+    result: &mut Packages,
+    path: &str,
+    table: &Map<String, Value>,
+    environment: Option<&str>,
+    host: bool,
+    target: bool,
+) -> Result<(), String> {
+    let name = match environment {
+        Some(environment) => format!("requirements.apt.target.{environment}"),
+        None => "requirements.apt".into(),
+    };
+    for (phase, entries) in table {
+        let (builder, target_build, runtime) = match phase.as_str() {
+            "target" if environment.is_none() => continue,
+            "builder" if environment.is_none() => (true, false, false),
+            "build" => (host, target, false),
+            "runtime" => (host, false, target),
+            _ => {
+                return Err(format!(
+                    "{path}: unknown APT requirements phase {name}.{phase}."
+                ));
+            }
+        };
+        let entries = entries.as_array().ok_or_else(|| {
+            format!("{path}: {name}.{phase} must be an array of package selectors")
+        })?;
+        for entry in entries {
+            let input = entry
+                .as_str()
+                .ok_or_else(|| format!("{path}: {name}.{phase} selectors must be strings"))?;
+            let requirement: apt::Requirement = input
+                .parse()
+                .map_err(|error| format!("{path}: {name}.{phase} selector {input:?}: {error}"))?;
+            if builder {
+                merge(&mut result.builder, path, "builder", requirement.clone())?;
+            }
+            if target_build {
+                merge(
+                    &mut result.target_build,
+                    path,
+                    "target build",
+                    requirement.clone(),
+                )?;
+            }
+            if runtime {
+                merge(&mut result.runtime, path, "runtime", requirement)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn merge(

@@ -2015,6 +2015,7 @@ The software check rejected a missing Solid and a receiving field declared as `f
   A trusted local CLI build verified the output against its receipt and exercised a compiled Controller whose constructor fails during a Run.
 
 Keep native dependency declarations in Rust package metadata.
+Resolve environment-specific APT selectors against the authored Host target for System builds and against the managed Ubuntu environment for Scenario programs and Cargo build dependencies. [Cargo requirements](WORKBENCH.md#current-cli-workflows)
 Use compact, integrity-verified VM images downloaded on demand and private temporary build and execution state.
 The current Pi setup acquires its official pinned inputs on demand and provisions ARM64 build tools separately from its read-only ARM32 sysroot.
 Studio checks declared ARM32 build and simulation runtime packages against the pinned image.

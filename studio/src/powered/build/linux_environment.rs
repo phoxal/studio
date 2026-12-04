@@ -117,6 +117,14 @@ impl Profile {
         }
     }
 
+    pub(super) fn apt_environment(self) -> &'static str {
+        match self {
+            Self::Virtual => "ubuntu-24-04",
+            Self::JetsonCpu => HostPlatform::JETSON.environment,
+            Self::RaspberryPi => HostPlatform::RASPBERRY_PI.environment,
+        }
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Virtual => "Virtual Linux ARM64",
@@ -379,7 +387,8 @@ impl Backend {
                 prepare_aarch64(self.profile, metadata, cache, runtime, builder, cancel)
             }
             Images::RaspberryPi(mut prepared) => {
-                let packages = selected_packages(metadata)?.for_simulation_sysroot()?;
+                let packages =
+                    selected_packages(metadata, self.profile)?.for_simulation_sysroot()?;
                 prepared.builder =
                     prepare_pi_builder(prepared.builder, packages, cache, source, cancel)?;
                 let sysroot = prepared
@@ -427,9 +436,14 @@ impl CheckEnvironment {
     }
 
     pub(super) fn cargo_target(&self) -> &'static str {
+        self.profile().cargo_target()
+    }
+
+    fn profile(&self) -> Profile {
         match self {
-            Self::Virtual(_) | Self::Jetson(_) => BUILD_TARGET,
-            Self::RaspberryPi(_) => PI_TARGET,
+            Self::Virtual(_) => Profile::Virtual,
+            Self::Jetson(_) => Profile::JetsonCpu,
+            Self::RaspberryPi(_) => Profile::RaspberryPi,
         }
     }
 
@@ -449,10 +463,10 @@ impl CheckEnvironment {
         source: Option<&Path>,
         cancel: &AtomicBool,
     ) -> Result<Builder, String> {
-        let packages = selected_packages(metadata)?;
-        let (profile, seed) = match self {
-            Self::Virtual(seed) => (Profile::Virtual, seed),
-            Self::Jetson(seed) => (Profile::JetsonCpu, seed),
+        let profile = self.profile();
+        let packages = selected_packages(metadata, profile)?;
+        let seed = match self {
+            Self::Virtual(seed) | Self::Jetson(seed) => seed,
             Self::RaspberryPi(builder) => {
                 return prepare_pi_builder(builder, packages, cache, source, cancel);
             }
@@ -599,7 +613,7 @@ fn prepare_aarch64(
     builder: Environment,
     cancel: &AtomicBool,
 ) -> Result<Prepared, String> {
-    let mut packages = selected_packages(metadata)?;
+    let mut packages = selected_packages(metadata, profile)?;
     let runtime_packages = std::mem::take(&mut packages.runtime);
     let build_packages = packages.native_build()?;
     let (environment, revision) = resolve_image(
@@ -967,7 +981,7 @@ mod tests {
                 json!({"runtime": ["libc6=2.39-0ubuntu8.7"], "build": ["clang"]}),
             ),
         );
-        let packages = selected_packages(&cargo).unwrap();
+        let packages = selected_packages(&cargo, Profile::Virtual).unwrap();
         assert_eq!(
             packages
                 .runtime
@@ -1011,7 +1025,7 @@ mod tests {
                 package("development", json!({"runtime":["--not-an-apt-selector"]}))
             ]
         });
-        let packages = selected_packages(&cargo).unwrap();
+        let packages = selected_packages(&cargo, Profile::Virtual).unwrap();
         assert_eq!(
             packages
                 .builder
@@ -1043,15 +1057,95 @@ mod tests {
     }
 
     #[test]
+    fn apt_environment_disambiguates_arm64_targets_and_cross_build_roles() {
+        let cargo = json!({
+            "resolve": {"root":"app", "nodes":[
+                {"id":"app", "deps":[
+                    {"pkg":"shared", "dep_kinds":[{"kind":null}, {"kind":"build"}]}
+                ]},
+                {"id":"shared", "deps":[]}
+            ]},
+            "packages":[
+                package("app", json!({
+                    "builder":["gperf"],
+                    "target":{
+                        "ubuntu-24-04":{"runtime":["virtual-runtime"]},
+                        "jetson-linux":{"runtime":["jetson-runtime"]},
+                        "raspbian-trixie":{"runtime":["pi-runtime"]}
+                    }
+                })),
+                package("shared", json!({
+                    "build":["libusb-1.0-0-dev"],
+                    "target":{
+                        "ubuntu-24-04":{"build":["libusb-1.0-0-dev=2:1.0.27-1"]},
+                        "raspbian-trixie":{"build":["libusb-1.0-0-dev=2:1.0.28-1"]}
+                    }
+                }))
+            ]
+        });
+        for (profile, runtime, target_build) in [
+            (
+                Profile::Virtual,
+                "virtual-runtime",
+                "libusb-1.0-0-dev=2:1.0.27-1",
+            ),
+            (Profile::JetsonCpu, "jetson-runtime", "libusb-1.0-0-dev"),
+            (
+                Profile::RaspberryPi,
+                "pi-runtime",
+                "libusb-1.0-0-dev=2:1.0.28-1",
+            ),
+        ] {
+            let packages = selected_packages(&cargo, profile).unwrap();
+            assert_eq!(packages.runtime.keys().collect::<Vec<_>>(), [runtime]);
+            assert_eq!(
+                packages.target_build["libusb-1.0-0-dev"].to_string(),
+                target_build
+            );
+            assert_eq!(
+                packages.builder["libusb-1.0-0-dev"].to_string(),
+                "libusb-1.0-0-dev=2:1.0.27-1"
+            );
+            assert!(packages.builder.contains_key("gperf"));
+        }
+    }
+
+    #[test]
+    fn apt_environment_reports_unknown_targets_and_conflicting_selected_versions() {
+        let cargo = |apt| metadata(package("driver", apt), package("dependency", json!({})));
+        let unknown = cargo(json!({"target":{"raspian":{"build":["zlib1g-dev"]}}}));
+        let error = selected_packages(&unknown, Profile::Virtual).err().unwrap();
+        assert!(error.contains("driver/Cargo.toml") && error.contains("unknown APT environment"));
+
+        let conflicting = cargo(json!({
+            "build":["zlib1g-dev=1"],
+            "target":{"raspbian-trixie":{"build":["zlib1g-dev=2"]}}
+        }));
+        assert!(selected_packages(&conflicting, Profile::Virtual).is_ok());
+        let error = selected_packages(&conflicting, Profile::RaspberryPi)
+            .err()
+            .unwrap();
+        assert!(error.contains("driver/Cargo.toml") && error.contains("conflicting"));
+    }
+
+    #[test]
     fn pi_builder_keeps_toolchain_pins_separate_from_arm32_selectors() {
         let cargo = |apt| metadata(package("driver", apt), package("dependency", json!({})));
-        let empty =
-            pi_builder_requirements(selected_packages(&cargo(json!({}))).unwrap().builder).unwrap();
+        let empty = pi_builder_requirements(
+            selected_packages(&cargo(json!({})), Profile::RaspberryPi)
+                .unwrap()
+                .builder,
+        )
+        .unwrap();
         assert!(empty.is_empty());
 
         let metadata = cargo(json!({"builder": ["gperf", "gcc-arm-linux-gnueabihf"]}));
-        let selected =
-            pi_builder_requirements(selected_packages(&metadata).unwrap().builder).unwrap();
+        let selected = pi_builder_requirements(
+            selected_packages(&metadata, Profile::Virtual)
+                .unwrap()
+                .builder,
+        )
+        .unwrap();
         let text = selected.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert!(text.contains(&"gperf".into()));
         assert!(text.contains(&"gcc-arm-linux-gnueabihf=4:13.2.0-7ubuntu1".into()));
@@ -1061,8 +1155,12 @@ mod tests {
         );
 
         let conflicting = cargo(json!({"builder": ["gcc-arm-linux-gnueabihf=1"]}));
-        let error =
-            pi_builder_requirements(selected_packages(&conflicting).unwrap().builder).unwrap_err();
+        let error = pi_builder_requirements(
+            selected_packages(&conflicting, Profile::Virtual)
+                .unwrap()
+                .builder,
+        )
+        .unwrap_err();
         assert!(
             error.contains("Pinned Raspberry Pi toolchain") && error.contains("conflicting"),
             "{error}"
@@ -1071,7 +1169,7 @@ mod tests {
         let target = cargo(
             json!({"build": ["libc6-dev"], "runtime": ["libusb-1.0-0=1"], "builder": ["gperf"]}),
         );
-        let packages = selected_packages(&target)
+        let packages = selected_packages(&target, Profile::Virtual)
             .unwrap()
             .for_simulation_sysroot()
             .unwrap();
@@ -1087,7 +1185,7 @@ mod tests {
 
         let conflicting = cargo(json!({"build": ["libc6=1"], "runtime": ["libc6=2"]}));
         assert!(
-            selected_packages(&conflicting)
+            selected_packages(&conflicting, Profile::Virtual)
                 .unwrap()
                 .for_simulation_sysroot()
                 .is_err()
@@ -1105,7 +1203,7 @@ mod tests {
                 package("driver", json!({"runtime": ["libzstd1=1"]})),
                 package("dependency", json!({"runtime": [selector]})),
             );
-            let error = selected_packages(&cargo).err().unwrap();
+            let error = selected_packages(&cargo, Profile::Virtual).err().unwrap();
             assert!(
                 error.contains("dependency/Cargo.toml") && error.contains(expected),
                 "{error}"

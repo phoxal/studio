@@ -3857,3 +3857,21 @@ This exercise covered compilation, packaging and restoration.
 ![Full desktop Studio window showing the selected Raspberry Pi hardware candidate and its saved package lock](images/design-review-2026-12-04/pi-hardware-release-desktop.jpg)
 
 ![Compact Studio window showing the same release details and Save Release action](images/design-review-2026-12-04/pi-hardware-release-compact.jpg)
+
+### Target-specific native requirements in a Raspberry Pi Scenario
+
+The previous Light panel Scenario compiled its ARM32 System and failed while preparing the ARM64 test program.
+The shared Controller manifest sent the exact Raspberry Pi libusb version to Ubuntu, where that version was unavailable.
+
+The same Light panel Project now declares a common libusb requirement and adds the Raspberry Pi version under the matching Cargo target table.
+The CLI passed all three assertions and the verified release carried the System's exact ARMHF package archive alongside the independent ARM64 Scenario program.
+A USB probe with environment-specific build and runtime declarations also produced a Raspberry Pi hardware candidate.
+Its Project package lock recorded the pinned development archive, and both the Host requirements command and the candidate recorded only the runtime selector.
+
+In native Studio, **Run in Viewport** reported Scenario preparation while keeping the saved world in view.
+The expanded results panel showed **Passed · 3/3 checks**, the three assertions, and two resolved Controller commands alongside the captured geometry.
+The capture details tooltip briefly covered the corner of the viewport after inspecting the test identity.
+Returning focus to the results cleared the tooltip while keeping all three assertions in view.
+Studio closed after review.
+
+![Full Studio window showing the Raspberry Pi System and three passing Scenario assertions](images/design-review-2026-12-04/pi-target-package-scenario.jpg)

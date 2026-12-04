@@ -1189,6 +1189,24 @@ Declare tools run by `build.rs`, such as `gperf`, in the compiling package's `[p
 Studio automatically places requirements of build dependencies and procedural macros in the builder as well.
 The Pi profile provisions those requirements as ARM64 packages and uses the pinned Raspberry Pi OS sysroot for ARM32 linking and simulation.
 On Raspberry Pi, declare target libraries as `build` or `runtime` requirements in the Rust package that uses them.
+Keep shared requirements in the main APT table and declare environment-specific versions in `apt.target.<environment>`.
+The supported keys are `ubuntu-24-04` for the managed virtual environment, `jetson-linux` and `raspbian-trixie`.
+
+```toml
+[package.metadata.phoxal.requirements.apt]
+builder = ["gperf"]
+build = ["libusb-1.0-0-dev"]
+runtime = ["libusb-1.0-0"]
+
+[package.metadata.phoxal.requirements.apt.target.raspbian-trixie]
+build = ["libusb-1.0-0-dev=2:1.0.28-1"]
+```
+
+In this example, the Raspberry Pi build uses the pinned version and an ARM64 Scenario runner resolves the shared libusb requirement in Ubuntu.
+An environment table can add `build` and `runtime` selectors or add an exact version to a shared unpinned selector.
+Two different exact versions for the same package in one environment fail with the Cargo manifest path.
+Studio selects Ubuntu requirements for Cargo build dependencies and procedural macros that run on the managed builder.
+The physical candidate records only shared and selected target runtime requirements.
 Studio uses the pinned Raspberry Pi OS sysroot when it already satisfies the declarations.
 For additional packages, Studio resolves them from Raspberry Pi OS's signed package indexes and installs them into a derived sysroot.
 Compilation and emulated simulation mount the selected sysroot read-only.

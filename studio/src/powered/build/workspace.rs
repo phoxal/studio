@@ -355,10 +355,12 @@ pub(crate) fn check(
     let runtime_apt = (matches!(mode, Mode::Hardware)
         && matches!(target, Some(Target::Physical(target)) if target.os.as_str() == "linux"))
     .then(|| {
-        Ok(super::apt_requirements::selected_packages(&metadata)?
-            .runtime
-            .into_values()
-            .collect())
+        Ok(
+            super::apt_requirements::selected_packages(&metadata, profile)?
+                .runtime
+                .into_values()
+                .collect(),
+        )
     });
     let (output, inputs) = check_managed_package(environment, &directory, None, &metadata, cancel)?;
     if inputs.changed() {

@@ -665,13 +665,16 @@ Composite expansion creates independent constituent Driver instances in the same
 The generated app is not a required authored source file.
 
 Native software dependencies are declared by the requiring Rust package, including Behavior, Controller, hardware and custom simulation packages, using Phoxal-specific Cargo metadata.
-The following example illustrates the metadata without fixing its syntax.
+Declare common requirements in the APT table and environment-specific requirements in a matching target table.
 
 ```toml
 [package.metadata.phoxal.requirements.apt]
 builder = ["gperf"]
 build = ["libusb-1.0-0-dev"]
 runtime = ["libusb-1.0-0"]
+
+[package.metadata.phoxal.requirements.apt.target.raspbian-trixie]
+build = ["libusb-1.0-0-dev=2:1.0.28-1"]
 ```
 
 Cargo ignores these custom fields.

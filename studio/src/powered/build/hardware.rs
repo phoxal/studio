@@ -430,7 +430,7 @@ fn prepare_systems(
         let metadata = read_metadata(output)?;
         resolved_sdk(&metadata)?;
         let runtime_apt = if target.os.as_str() == "linux" {
-            apt_requirements::selected_packages(&metadata)?
+            apt_requirements::selected_packages(&metadata, Profile::select(Some(target))?)?
                 .runtime
                 .into_values()
                 .collect()
@@ -607,7 +607,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let (output, _) = cargo_metadata_on(&directory, Some(TARGET), &cancel).unwrap();
         let metadata = read_metadata(output).unwrap();
-        let runtime_apt = apt_requirements::selected_packages(&metadata)
+        let runtime_apt = apt_requirements::selected_packages(&metadata, Profile::Virtual)
             .unwrap()
             .runtime
             .into_values()
