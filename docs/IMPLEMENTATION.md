@@ -2563,7 +2563,8 @@ It preserves the selected poses, source ownership and one Scene anchor.
 Connections in the new assembly name their physical body endpoints.
 The [motor-bench assembly review](DESIGN_REVIEW_EVIDENCE.md#assembling-the-motor-bench-and-restarting-test) covers grouping the parts, attaching the support to the housing and the wheel to the shaft, and restarting after an in-memory wheel edit.
 The [from-scratch native bench review](DESIGN_REVIEW_EVIDENCE.md#building-both-bench-accessories-in-one-studio-session) covers both CAD parts, both attachments and a driving sketch edit across three captures in one standalone Scene.
-The Project-backed native review covers the attachment and Test transitions, and the focused Project recovery regression covers grouping an unsaved Component.
+The [from-scratch Project review](DESIGN_REVIEW_EVIDENCE.md#building-both-bench-accessories-in-a-project) repeats that loop from a motor-only Project, including the direct Test-to-Design action and an unsaved sketch revision.
+The focused Project recovery regression covers grouping an unsaved Component.
 
 ### Consolidated design review
 

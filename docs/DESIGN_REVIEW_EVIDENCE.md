@@ -4261,7 +4261,7 @@ Two front-view drags on the CAD wheel produced no measurable angle change in thi
 A perspective drag moved the shaft approximately 54° on the same saved assembly.
 The wheel and shaft had matching orientations after the drag, while the housing and support showed zero speed.
 The Project-backed tests exercised the saved assembly and the scoped recovery path.
-A second complete from-scratch native authoring session starting in a Project remains unrecorded.
+The [from-scratch Project review](#building-both-bench-accessories-in-a-project) repeats the full workflow inside a Project.
 
 ### Opening a captured occurrence directly in Design
 
@@ -4276,3 +4276,26 @@ The focused regression confirms that removing an occurrence from the authored se
 | [Run data at 1440 × 932](images/design-review-2026-12-04/scene-native-test-design-shortcut.jpg) | The running state, selected shaft wheel, new action and playback controls are visible together. The action stays above the scrolling signal details. |
 | [Project Quick View at 1024 × 672](images/design-review-2026-12-04/scene-native-quick-view-design.jpg) | The action sits under the selected assembly’s name and leaves playback and the wheel visible. |
 | [Authored Solid at 1280 × 800](images/design-review-2026-12-04/scene-native-authored-solid.jpg) | The wheel and witness hole are visible with its geometry inspector, the full assembly breadcrumb and **Open in Test**. The header confirms simulation is paused. |
+
+### Building both bench accessories in a Project
+
+The native macOS review opened a Project containing the motor-only Scene and started its capture.
+Switching to Design paused the motor.
+In one Studio session, I drew and extruded both new Components, cut a 2 mm witness hole in the wheel, and positioned both parts.
+I grouped them with the motor and connected the support Solid to the steel can and the wheel Solid to the output shaft.
+The second capture ran the assembled bench.
+From its wheel in Run data, **Open in Design** paused that capture and opened the wheel’s authored definition.
+Changing its sketch diameter from 16 mm to 20 mm made the old capture stale.
+**Restart with changes** admitted the updated geometry as the third capture.
+
+The Project manifest, Scene and original motor kept their initial checksums until after playback and the Grab check.
+The shaft turned about 35° during a perspective drag on the rim, and the wheel followed it while the housing and support showed zero speed.
+The 20 mm edit raised the expected attachment review notice and the two connections stayed active.
+The only Save registered the three new Component definitions after the check.
+The saved Scene passed source validation, and the motor checksum still matched.
+Studio stopped playback and closed.
+
+| Native full-window review | Observation |
+| --- | --- |
+| [Project wheel sketch](images/design-review-2026-12-04/scene-project-wheel-sketch.jpg) | The motor stays visible as a modeling reference while the wheel diameter, center and Finish Sketch action are visible. |
+| [Project capture after the resize](images/design-review-2026-12-04/scene-project-wheel-restarted.jpg) | The Project, Scene and wheel are distinct. Playback reports the current setup, while unsaved changes and the attachment review notice remain visible. |
