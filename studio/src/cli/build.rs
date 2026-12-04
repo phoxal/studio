@@ -42,6 +42,8 @@ struct Receipt<'a> {
     executable: FileReceipt,
     cargo_lock: FileReceipt,
     #[serde(skip_serializing_if = "Option::is_none")]
+    raspbian_packages: Option<&'a crate::powered::raspbian_packages::Selection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     release_source: Option<&'a SourceSeal>,
 }
 
@@ -117,6 +119,7 @@ pub(super) fn execute(
         step_ns: capture.step_ns,
         executable: FileReceipt::new(file, executable),
         cargo_lock: FileReceipt::new("Cargo.lock", lock),
+        raspbian_packages: capture.raspbian_packages.as_ref(),
         release_source: seal.as_ref().map(SealedBuild::source),
     };
     let mut report = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;

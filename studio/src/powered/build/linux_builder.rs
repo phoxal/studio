@@ -35,6 +35,7 @@ pub(super) struct Builder {
     pub target: ApplicationTarget,
     pub sysroot: Option<PathBuf>,
     pub sysroot_apt: Option<String>,
+    pub raspbian_packages: Option<crate::powered::raspbian_packages::Selection>,
 }
 
 pub(super) struct Build {

@@ -193,6 +193,9 @@ impl Choice {
                 }
                 _ => {}
             }
+            if selected && matches!(self.artifact.raspbian_packages(), Ok(Some(_))) {
+                ui.weak("Raspberry Pi OS package lock included");
+            }
         }
     }
 }

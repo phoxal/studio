@@ -14,13 +14,16 @@ use sha2::{Digest as _, Sha256};
 use super::{apt, apt_requirements, checked_output, command, hex};
 use crate::{
     linux_setup,
-    powered::build::{acquire_lease, cargo_resolution},
+    powered::{
+        build::{acquire_lease, cargo_resolution},
+        raspbian_packages::{self, Selection},
+    },
     runtime::native::linux_vm::Environment,
 };
 
 const INSTALLER: &[u8] =
     include_bytes!("../../../../../crates/runtime/platform/linux-vm/pi_sysroot_provision.rs");
-const MAX_MANIFEST: usize = 1024 * 1024;
+const MAX_MANIFEST: usize = raspbian_packages::MAX_BYTES;
 const LOCK_NAME: &str = "packages.tsv";
 const DISK_NAME: &str = "sysroot";
 const SEAL_NAME: &str = "disk.stamp";
@@ -30,8 +33,9 @@ pub(super) fn prepare(
     seed: &Path,
     requirements: &BTreeMap<String, apt::Requirement>,
     cache: &Path,
+    source: Option<&Path>,
     cancel: &AtomicBool,
-) -> Result<(PathBuf, [u8; 32]), String> {
+) -> Result<(PathBuf, [u8; 32], Selection), String> {
     let wire = apt::encode_request(&requirements.values().cloned().collect::<Vec<_>>())
         .map_err(|error| error.to_string())?;
     let key: [u8; 32] = Sha256::new()
@@ -40,13 +44,11 @@ pub(super) fn prepare(
         .chain_update(wire.as_bytes())
         .finalize()
         .into();
-    let locks = crate::state::state_directory()
-        .join("raspbian-package-locks")
-        .join(hex(&key));
-    fs::create_dir_all(&locks).map_err(|error| error.to_string())?;
+    let locks = lock_directory(source)?;
     let lease = File::open(&locks).map_err(|error| error.to_string())?;
     let _lease = acquire_lease(lease, &locks, cancel)?;
-    let lock = locks.join(LOCK_NAME);
+    let key_hex = hex(&key);
+    let lock = locks.join(Selection::filename(&key_hex));
     let saved = match crate::file_io::read(&lock, MAX_MANIFEST) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -66,7 +68,8 @@ pub(super) fn prepare(
 
     let mut selected = requirements.clone();
     if let Some(saved) = &saved {
-        for pinned in locked_packages(saved)? {
+        let selection = Selection::new(key_hex.clone(), saved)?;
+        for pinned in selection.versions()? {
             apt_requirements::merge(
                 &mut selected,
                 "Raspberry Pi OS package lock",
@@ -76,12 +79,12 @@ pub(super) fn prepare(
         }
         let revision = identity(saved);
         if saved.is_empty() {
-            return Ok((seed.to_owned(), revision));
+            return Ok((seed.to_owned(), revision, selection));
         }
         let installed = destination.join(hex(&revision));
         if installed.exists() {
             verify_cached(&installed, seed, saved)?;
-            return Ok((installed.join(DISK_NAME), revision));
+            return Ok((installed.join(DISK_NAME), revision, selection));
         }
     }
 
@@ -103,7 +106,7 @@ pub(super) fn prepare(
     let manifest = output
         .strip_prefix(b"OK\n")
         .ok_or("The Raspberry Pi provisioner did not return a package receipt")?;
-    locked_packages(manifest)?;
+    let selection = Selection::new(key_hex, manifest)?;
     if saved.as_deref().is_some_and(|saved| saved != manifest) {
         return Err(
             "The Raspberry Pi OS package archives differ from the saved Studio selection.".into(),
@@ -118,7 +121,12 @@ pub(super) fn prepare(
     }
     let revision = identity(manifest);
     if manifest.is_empty() {
-        return Ok((seed.to_owned(), revision));
+        return Ok((seed.to_owned(), revision, selection));
+    }
+    let installed = destination.join(hex(&revision));
+    if installed.exists() {
+        verify_cached(&installed, seed, manifest)?;
+        return Ok((installed.join(DISK_NAME), revision, selection));
     }
 
     let source = staging.path().join(DISK_NAME);
@@ -137,9 +145,35 @@ pub(super) fn prepare(
     fs::write(publish.path().join(SEAL_NAME), disk_stamp(&metadata))
         .map_err(|error| error.to_string())?;
     verify_cached(publish.path(), seed, manifest)?;
-    let installed = destination.join(hex(&revision));
     fs::rename(publish.path(), &installed).map_err(|error| error.to_string())?;
-    Ok((installed.join(DISK_NAME), revision))
+    Ok((installed.join(DISK_NAME), revision, selection))
+}
+
+fn lock_directory(source: Option<&Path>) -> Result<PathBuf, String> {
+    let Some(project) = source
+        .filter(|source| !crate::documents::catalog_source(source))
+        .and_then(phoxal_tooling::project::directory)
+    else {
+        let directory = crate::state::state_directory().join("raspbian-package-locks");
+        fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        return Ok(directory);
+    };
+    let mut path = project.to_owned();
+    for part in raspbian_packages::lock_directory().components() {
+        path.push(part);
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("Cannot create {}: {error}", path.display())),
+        }
+        if !path.is_dir() || path.canonicalize().ok().as_deref() != Some(&path) {
+            return Err(format!(
+                "{} must be an ordinary Project directory.",
+                path.display()
+            ));
+        }
+    }
+    Ok(path)
 }
 
 fn verify_cached(directory: &Path, seed: &Path, manifest: &[u8]) -> Result<(), String> {
@@ -178,62 +212,9 @@ fn disk_stamp(metadata: &fs::Metadata) -> String {
         .into())
 }
 
-fn locked_packages(manifest: &[u8]) -> Result<Vec<apt::Requirement>, String> {
-    let manifest = std::str::from_utf8(manifest).map_err(|error| error.to_string())?;
-    let mut previous = "";
-    manifest
-        .lines()
-        .map(|line| {
-            let mut fields = line.split('\t');
-            let (Some(name), Some(architecture), Some(version), Some(digest), None) = (
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-            ) else {
-                return Err("Invalid Raspberry Pi OS package receipt.".into());
-            };
-            if name <= previous
-                || !matches!(architecture, "armhf" | "all")
-                || digest.len() != 64
-                || !digest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            {
-                return Err("Invalid Raspberry Pi OS package receipt.".into());
-            }
-            previous = name;
-            format!("{name}={version}").parse().map_err(str::to_owned)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_package_lock_retains_the_exact_target_closure() {
-        let hash = "a".repeat(64);
-        let receipt = format!(
-            "libusb-1.0-0-dev\tarmhf\t2:1.0.28-1\t{hash}\nuniversal-data\tall\t1.2-3\t{hash}\n"
-        );
-        let pinned = locked_packages(receipt.as_bytes()).unwrap();
-        assert_eq!(pinned[0].to_string(), "libusb-1.0-0-dev=2:1.0.28-1");
-        assert_eq!(pinned[1].to_string(), "universal-data=1.2-3");
-        assert!(locked_packages(receipt.replace("armhf", "arm64").as_bytes()).is_err());
-        assert!(locked_packages(receipt.replace(&hash, "bad").as_bytes()).is_err());
-        assert!(
-            locked_packages(
-                receipt
-                    .replace("universal-data", "libusb-1.0-0-dev")
-                    .as_bytes()
-            )
-            .is_err()
-        );
-        assert!(locked_packages(b"").unwrap().is_empty());
-    }
 
     #[test]
     fn cached_sysroots_reject_a_substituted_disk() {

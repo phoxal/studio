@@ -32,6 +32,7 @@ use crate::{
             hardware::Candidate as HardwareCandidate,
             standalone::{Capture, SimulationTarget},
         },
+        raspbian_packages::Selection,
     },
     resolution, scenario,
 };
@@ -50,6 +51,21 @@ enum Candidate {
 }
 
 impl Candidate {
+    fn raspbian_packages(&self) -> Result<Option<&Selection>, String> {
+        Ok(match self {
+            Self::Build(_, capture) => capture.artifact.raspbian_packages.as_ref(),
+            Self::Scenario(evidence) => evidence
+                .capture
+                .subject_artifact()?
+                .2
+                .raspbian_packages
+                .as_ref(),
+            Self::Imported(evidence) => evidence.raspbian_packages.as_ref(),
+            Self::ImportedBuild(build) => build.raspbian_packages.as_ref(),
+            Self::Hardware(..) | Self::ImportedHardware(_) => None,
+        })
+    }
+
     fn label(&self) -> String {
         match self {
             Self::Build(target, _) => target.label().into(),
@@ -98,6 +114,9 @@ impl Candidate {
         frozen: &source::Snapshot,
         cancel: &AtomicBool,
     ) -> Result<(), String> {
+        if let Some(selection) = self.raspbian_packages()? {
+            selection.require_saved(layout::owner(project)?)?;
+        }
         match self {
             Self::Build(target, capture) => require_current(*target, capture, root, frozen),
             Self::Scenario(evidence) => evidence.validate(project, frozen),
@@ -235,6 +254,8 @@ struct SimulationApplication {
     source_revision: String,
     executable: String,
     cargo_lock: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raspbian_packages: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     compile_only: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -505,6 +526,7 @@ struct ApplicationInput<'a> {
     source_revision: String,
     executable: &'a [u8],
     cargo_lock: &'a [u8],
+    raspbian_packages: Option<String>,
     compile_only: bool,
     qualification: Option<TestInput<'a>>,
 }
@@ -527,6 +549,31 @@ fn write_application<W: std::io::Write + Seek>(
     frozen: &source::Snapshot,
     files: &mut BTreeMap<String, FileRecord>,
 ) -> Result<Application, String> {
+    let raspbian_packages = candidate
+        .raspbian_packages()?
+        .map(|selection| {
+            let directory = Path::new("project").join(
+                frozen
+                    .project_manifest
+                    .parent()
+                    .ok_or("The release Project has no directory.")?,
+            );
+            let archived = directory.join(selection.relative_path());
+            let path = archived
+                .to_str()
+                .ok_or("Raspberry Pi package selection paths must be UTF-8.")?;
+            if let Some(existing) = files.get(path) {
+                if !existing.matches(selection.contents()) {
+                    return Err(format!(
+                        "The selected artifacts use conflicting Raspberry Pi OS packages at {path}."
+                    ));
+                }
+            } else {
+                write_file(zip, path.to_owned(), selection.contents(), false, files)?;
+            }
+            Ok(path.to_owned())
+        })
+        .transpose()?;
     let (artifact, host, mode, step_ns, evidence) = match candidate {
         Candidate::Build(_, capture) => (
             &capture.artifact,
@@ -560,6 +607,7 @@ fn write_application<W: std::io::Write + Seek>(
                     source_revision: evidence.source_revision.clone(),
                     executable: &evidence.executable,
                     cargo_lock: &evidence.cargo_lock,
+                    raspbian_packages,
                     compile_only: false,
                     qualification: Some(TestInput {
                         cases: evidence.cases,
@@ -588,6 +636,7 @@ fn write_application<W: std::io::Write + Seek>(
                     source_revision: build.source_revision.clone(),
                     executable: &build.executable,
                     cargo_lock: &build.cargo_lock,
+                    raspbian_packages,
                     compile_only: build.compile_only,
                     qualification: None,
                 },
@@ -651,6 +700,7 @@ fn write_application<W: std::io::Write + Seek>(
             source_revision: hex(&artifact.source_revision),
             executable: &executable,
             cargo_lock: artifact.cargo_lock(),
+            raspbian_packages,
             compile_only: false,
             qualification,
         },
@@ -690,6 +740,7 @@ fn write_payload<W: std::io::Write + Seek>(
         source_revision: app.source_revision,
         executable,
         cargo_lock,
+        raspbian_packages: app.raspbian_packages,
         compile_only: app.compile_only.then_some(true),
         qualification,
     }))
@@ -901,6 +952,7 @@ mod tests {
                     source_revision: "system".into(),
                     executable: b"host application",
                     cargo_lock: b"host lock",
+                    raspbian_packages: None,
                     compile_only: false,
                     qualification: Some(TestInput {
                         cases: 1,

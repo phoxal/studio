@@ -3807,3 +3807,26 @@ The dialog fits over the workbench with the Host, ARM32 build profile, Rust targ
 The isolated Studio instance was closed after review.
 
 ![Full Studio window with the completed Raspberry Pi build and its ARM32 target](images/design-review-2026-12-04/pi-native-packages.jpg)
+
+### Restoring Raspberry Pi package locks from a release
+
+A release from the earlier build included the Raspberry Pi application and Cargo lockfile while the native package selection stayed in workstation state.
+The updated CLI exported a standalone Build and verified that its release contained the exact libusb and Lua package lock inside the Project.
+Editing that lock caused release verification to fail at its path.
+Offering the earlier sealed Build with a changed Project lock also failed.
+
+The extracted Project rebuilt with an empty build cache and no workstation package selections.
+It reused the already provisioned VM images.
+The rebuild accepted the same archive hashes and the resulting application linked to both libraries.
+A copy with a changed expected archive hash stopped before compilation, and the restored Scene ran for 20 steps with no Host faults.
+A second release contained a Build and a Scenario with all three assertions passing.
+Both artifacts recorded the same restored package lock, which appeared once in the ZIP.
+The Scenario fixture used a libusb selector compatible with both Linux environments.
+The Pi artifact still resolved and recorded the exact Raspbian archive.
+
+The native **Create Release** review initially showed the SDK and Pi application with no indication that the package selection would be saved.
+The selected Pi artifact now shows **Raspberry Pi OS package lock included** beneath its target.
+The full window shows the release name, the new indicator and the enabled **Save Release…** action together.
+Saving created a verified ZIP with the same package lock as the CLI release, and Studio closed after the review.
+
+![Full Studio window with the package lock indicator for the selected Raspberry Pi artifact](images/design-review-2026-12-04/pi-release-package-lock.jpg)

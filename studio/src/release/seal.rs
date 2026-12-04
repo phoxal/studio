@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    powered::build::standalone::ExportCapture,
+    powered::{build::standalone::ExportCapture, raspbian_packages::Selection},
     scenario::{BatchReport, ExecutedCapture},
     source::SourceDocument,
 };
@@ -124,6 +124,7 @@ fn portable_path(path: &Path) -> Result<String, String> {
 pub(crate) struct SealedScenario {
     source: SourceSeal,
     snapshot: Snapshot,
+    packages: Option<Selection>,
 }
 
 impl SealedScenario {
@@ -139,7 +140,16 @@ impl SealedScenario {
         let snapshot = Snapshot::capture(&project, cancel)?;
         evidence::validate(capture, report, &project, &snapshot)?;
         let source = SourceSeal::from_snapshot(&project, Some(scenario), &snapshot)?;
-        Ok(Self { source, snapshot })
+        let (_, _, artifact) = capture.subject_artifact()?;
+        let packages = artifact.raspbian_packages.clone();
+        if let Some(selection) = &packages {
+            selection.require_saved(owner)?;
+        }
+        Ok(Self {
+            source,
+            snapshot,
+            packages,
+        })
     }
 
     pub(crate) fn source(&self) -> &SourceSeal {
@@ -151,6 +161,9 @@ impl SealedScenario {
     }
 
     pub(crate) fn require_current(&self, cancel: &AtomicBool) -> Result<(), String> {
+        if let Some(selection) = &self.packages {
+            selection.require_saved(self.snapshot.project_directory()?)?;
+        }
         self.snapshot.require_current(cancel)
     }
 }
@@ -158,6 +171,7 @@ impl SealedScenario {
 pub(crate) struct SealedBuild {
     source: SourceSeal,
     snapshot: Snapshot,
+    packages: Option<Selection>,
 }
 
 impl SealedBuild {
@@ -182,7 +196,15 @@ impl SealedBuild {
             &snapshot,
         )?;
         let source = SourceSeal::from_snapshot(&project, None, &snapshot)?;
-        Ok(Self { source, snapshot })
+        let packages = capture.raspbian_packages.clone();
+        if let Some(selection) = &packages {
+            selection.require_saved(owner)?;
+        }
+        Ok(Self {
+            source,
+            snapshot,
+            packages,
+        })
     }
 
     pub(crate) fn source(&self) -> &SourceSeal {
@@ -194,6 +216,9 @@ impl SealedBuild {
     }
 
     pub(crate) fn require_current(&self, cancel: &AtomicBool) -> Result<(), String> {
+        if let Some(selection) = &self.packages {
+            selection.require_saved(self.snapshot.project_directory()?)?;
+        }
         self.snapshot.require_current(cancel)
     }
 }

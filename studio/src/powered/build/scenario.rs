@@ -55,7 +55,7 @@ pub(crate) fn compile(
     require_success(&output)?;
     let metadata: Value =
         serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    let prepared = backend.prepare(&metadata, &base, cancel)?;
+    let prepared = backend.prepare(&metadata, &base, None, cancel)?;
     let builder = &prepared.builder;
     let build = builder.compile(directory, executable, inputs, &base, cancel)?;
     builds.rustc_commands += u32::from(build.invoked);

@@ -371,6 +371,7 @@ impl Backend {
         self,
         metadata: &Value,
         cache: &Path,
+        source: Option<&Path>,
         cancel: &AtomicBool,
     ) -> Result<Prepared, String> {
         match self.images {
@@ -379,7 +380,8 @@ impl Backend {
             }
             Images::RaspberryPi(mut prepared) => {
                 let packages = selected_packages(metadata)?.for_simulation_sysroot()?;
-                prepared.builder = prepare_pi_builder(prepared.builder, packages, cache, cancel)?;
+                prepared.builder =
+                    prepare_pi_builder(prepared.builder, packages, cache, source, cancel)?;
                 let sysroot = prepared
                     .builder
                     .sysroot
@@ -442,7 +444,7 @@ impl CheckEnvironment {
             Self::Virtual(seed) => (Profile::Virtual, seed),
             Self::Jetson(seed) => (Profile::JetsonCpu, seed),
             Self::RaspberryPi(builder) => {
-                return prepare_pi_builder(builder, packages, cache, cancel);
+                return prepare_pi_builder(builder, packages, cache, None, cancel);
             }
         };
         aarch64_builder(profile, seed, packages.native_build()?, cache, cancel)
@@ -458,6 +460,7 @@ pub(super) fn raspberry_pi_builder() -> Result<Builder, String> {
         target: ApplicationTarget::ArmHardFloat,
         sysroot: Some(sysroot),
         sysroot_apt: None,
+        raspbian_packages: None,
     })
 }
 
@@ -493,6 +496,7 @@ fn aarch64_builder(
         target: ApplicationTarget::Aarch64,
         sysroot: None,
         sysroot_apt: None,
+        raspbian_packages: None,
     })
 }
 
@@ -500,6 +504,7 @@ pub(super) fn prepare_pi_builder(
     mut builder: Builder,
     packages: Packages,
     cache: &Path,
+    source: Option<&Path>,
     cancel: &AtomicBool,
 ) -> Result<Builder, String> {
     if !packages.target_build.is_empty() {
@@ -507,14 +512,16 @@ pub(super) fn prepare_pi_builder(
             .sysroot
             .as_ref()
             .ok_or("Raspberry Pi sysroot is missing")?;
-        let (sysroot, revision) = pi_sysroot::prepare(
+        let (sysroot, revision, selection) = pi_sysroot::prepare(
             &builder.environment,
             seed,
             &packages.target_build,
             cache,
+            source,
             cancel,
         )?;
         builder.sysroot = Some(sysroot);
+        builder.raspbian_packages = Some(selection);
         let requirements = packages.target_build.into_values().collect::<Vec<_>>();
         let wire = apt::encode_request(&requirements).map_err(|error| error.to_string())?;
         builder.revision = Sha256::new()

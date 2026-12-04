@@ -94,6 +94,10 @@ impl BundledSdk {
 }
 
 impl Snapshot {
+    pub(super) fn project_directory(&self) -> Result<&Path, String> {
+        super::layout::owner(&self.project)
+    }
+
     pub(super) fn capture(project: &Project, cancel: &AtomicBool) -> Result<Self, String> {
         let owner = project
             .manifest

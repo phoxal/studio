@@ -17,7 +17,10 @@ use serde::Deserialize;
 
 use crate::{
     model::identity::RunId,
-    powered::HostMode,
+    powered::{
+        HostMode,
+        raspbian_packages::{self, Selection},
+    },
     resolution,
     runtime::native::linux_vm::{ApplicationTarget, BUILD_TARGET},
     scenario::BatchReport,
@@ -27,10 +30,11 @@ use crate::{
 use super::{check_cancel, hardware, hex, seal::SourceSeal};
 
 const RECEIPT_LIMIT: usize = 64 * 1024;
+const SIMULATION_RECEIPT_LIMIT: usize = RECEIPT_LIMIT + 2 * raspbian_packages::MAX_BYTES;
 const ELF_LIMIT: usize = 64 * 1024 * 1024;
 const LOCK_LIMIT: usize = 8 * 1024 * 1024;
 const REPORT_LIMIT: usize = 64 * 1024 * 1024;
-const PI_TARGET: &str = "armv7-unknown-linux-gnueabihf";
+pub(super) const PI_TARGET: &str = "armv7-unknown-linux-gnueabihf";
 
 pub(super) struct ImportedEvidence {
     pub(super) seal: SourceSeal,
@@ -47,6 +51,7 @@ pub(super) struct ImportedEvidence {
     pub(super) cases: usize,
     pub(super) executable: Vec<u8>,
     pub(super) cargo_lock: Vec<u8>,
+    pub(super) raspbian_packages: Option<Selection>,
     pub(super) program: Vec<u8>,
     pub(super) program_cargo_lock: Vec<u8>,
     pub(super) report: Vec<u8>,
@@ -64,6 +69,7 @@ pub(super) struct ImportedBuild {
     pub(super) compile_only: bool,
     pub(super) executable: Vec<u8>,
     pub(super) cargo_lock: Vec<u8>,
+    pub(super) raspbian_packages: Option<Selection>,
 }
 
 pub(super) struct ImportedHardware {
@@ -131,6 +137,7 @@ struct BuildReceipt {
     step_ns: u64,
     executable: FileReceipt,
     cargo_lock: FileReceipt,
+    raspbian_packages: Option<Selection>,
     release_source: Option<SourceSeal>,
 }
 
@@ -155,6 +162,7 @@ struct TestReceipt {
     scenario_rust_target: String,
     executable: FileReceipt,
     cargo_lock: FileReceipt,
+    raspbian_packages: Option<Selection>,
     scenario_program: FileReceipt,
     scenario_cargo_lock: Option<FileReceipt>,
     report: FileReceipt,
@@ -178,7 +186,7 @@ impl ImportedBuild {
         check_cancel(cancel)?;
         let files = Directory::open(directory)?;
         let receipt: BuildReceipt =
-            serde_json::from_slice(&files.read("build.json", RECEIPT_LIMIT)?)
+            serde_json::from_slice(&files.read("build.json", SIMULATION_RECEIPT_LIMIT)?)
                 .map_err(|error| format!("Invalid build.json: {error}"))?;
         if receipt.schema != Some(1) {
             return Err("Expected a release-ready Build receipt with schema 1.".into());
@@ -226,6 +234,7 @@ impl ImportedBuild {
 
         let (executable, cargo_lock) =
             target.read_host(&files, &receipt.executable, &receipt.cargo_lock, cancel)?;
+        target.require_package_selection(project, receipt.raspbian_packages.as_ref())?;
         check_cancel(cancel)?;
         Ok(Self {
             seal,
@@ -239,6 +248,7 @@ impl ImportedBuild {
             compile_only,
             executable,
             cargo_lock,
+            raspbian_packages: receipt.raspbian_packages,
         })
     }
 }
@@ -252,7 +262,7 @@ impl ImportedEvidence {
         let files = Directory::open(directory)?;
         check_cancel(cancel)?;
         let receipt: TestReceipt =
-            serde_json::from_slice(&files.read("test-artifact.json", RECEIPT_LIMIT)?)
+            serde_json::from_slice(&files.read("test-artifact.json", SIMULATION_RECEIPT_LIMIT)?)
                 .map_err(|error| format!("Invalid test-artifact.json: {error}"))?;
         if receipt.schema != 1 {
             return Err("Expected test artifact receipt schema 1.".into());
@@ -309,6 +319,7 @@ impl ImportedEvidence {
         )?;
         let report = files.payload(&receipt.report, "report.json", REPORT_LIMIT, cancel)?;
         let cases = receipt.verify_report(&report, &sources, scenario_source_revision)?;
+        target.require_package_selection(project, receipt.raspbian_packages.as_ref())?;
         check_cancel(cancel)?;
 
         Ok(Self {
@@ -326,6 +337,7 @@ impl ImportedEvidence {
             cases,
             executable,
             cargo_lock,
+            raspbian_packages: receipt.raspbian_packages,
             program,
             program_cargo_lock,
             report,
@@ -477,6 +489,22 @@ struct Target {
 }
 
 impl Target {
+    fn require_package_selection(
+        &self,
+        project: &Project,
+        selection: Option<&Selection>,
+    ) -> Result<(), String> {
+        if let Some(selection) = selection {
+            if self.rust_target != PI_TARGET {
+                return Err(
+                    "The captured package selection requires a Raspberry Pi target.".into(),
+                );
+            }
+            selection.require_saved(super::layout::owner(project)?)?;
+        }
+        Ok(())
+    }
+
     fn from_provenance(
         transport: HostMode,
         rust_target: Option<&str>,

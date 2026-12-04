@@ -34,6 +34,8 @@ struct Receipt<'a> {
     source_revision: String,
     executable: FileReceipt,
     cargo_lock: FileReceipt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raspbian_packages: Option<&'a crate::powered::raspbian_packages::Selection>,
     scenario_program: FileReceipt,
     scenario_cargo_lock: FileReceipt,
     report: FileReceipt,
@@ -120,6 +122,7 @@ pub(super) fn export(
         source_revision: hex(&artifact.source_revision),
         executable: FileReceipt::new(file, &executable),
         cargo_lock: FileReceipt::new("Cargo.lock", lock),
+        raspbian_packages: artifact.raspbian_packages.as_ref(),
         scenario_program: FileReceipt::new(crate::scenario::PROGRAM_FILENAME, &capture.program),
         scenario_cargo_lock: FileReceipt::new("scenario.Cargo.lock", capture.program_cargo_lock()),
         report: FileReceipt::new("report.json", report),

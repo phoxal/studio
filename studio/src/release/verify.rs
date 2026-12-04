@@ -7,7 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{FileRecord, reference, source};
+use super::{FileRecord, import::PI_TARGET, reference, source};
 use crate::file_io::{self, FileStamp};
 
 #[derive(Deserialize)]
@@ -34,6 +34,8 @@ enum Artifact {
     Simulation {
         executable: PathBuf,
         cargo_lock: PathBuf,
+        rust_target: Option<String>,
+        raspbian_packages: Option<PathBuf>,
         qualification: Option<Qualification>,
     },
     Hardware {
@@ -91,10 +93,28 @@ impl Manifest {
                 Artifact::Simulation {
                     executable,
                     cargo_lock,
+                    rust_target,
+                    raspbian_packages,
                     qualification,
                 } => {
                     self.require_file(executable, "artifacts")?;
                     self.require_file(cargo_lock, "artifacts")?;
+                    if let Some(selection) = raspbian_packages {
+                        self.require_file(selection, "project")?;
+                        let directory = self
+                            .project_manifest
+                            .parent()
+                            .ok_or("The release Project has no directory.")?;
+                        if rust_target.as_deref() != Some(PI_TARGET)
+                            || !selection
+                                .strip_prefix(directory)
+                                .is_ok_and(crate::powered::raspbian_packages::is_lock_path)
+                            || self.files[selection].bytes
+                                > crate::powered::raspbian_packages::MAX_BYTES
+                        {
+                            return Err("Invalid Raspberry Pi OS package selection in the release manifest.".into());
+                        }
+                    }
                     executables.insert(executable.as_path());
                     if let Some(test) = qualification {
                         self.require_file(&test.report, "qualification")?;

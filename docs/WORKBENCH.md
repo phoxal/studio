@@ -1192,7 +1192,7 @@ On Raspberry Pi, declare target libraries as `build` or `runtime` requirements i
 Studio uses the pinned Raspberry Pi OS sysroot when it already satisfies the declarations.
 For additional packages, Studio resolves them from Raspberry Pi OS's signed package indexes and installs them into a derived sysroot.
 Compilation and emulated simulation mount the selected sysroot read-only.
-Studio retains exact package versions and archive hashes when you clear the build cache.
+A saved Project retains exact Raspberry Pi package versions and archive hashes in `dependency-locks/raspbian/` when you clear the build cache.
 A package that cannot be resolved alongside the pinned Raspberry Pi OS packages appears in Build Output before compilation.
 Use `--step-ns` to match the intended Scene's logical step, with a default of 2 ms.
 Virtual Linux and Jetson Orin simulation builds finish after compilation and metadata admission.
@@ -1254,6 +1254,9 @@ Use `--build` for sealed standalone Builds and `--tested` for sealed passing Sce
 Repeat `--tested` with different artifact directories to record several passing Scenario runs, including runs on the same simulation target.
 Repeat `--build` for distinct standalone execution targets of the same Project.
 Standalone sealing supports managed Linux targets and preserves the Pi Build's `compile_only: true` receipt field in the release manifest.
+Raspberry Pi simulation artifacts carry their captured native package selection into the extracted Project.
+If a rebuild needs these packages, Studio retrieves the exact versions from the signed Raspberry Pi OS repositories and checks their archive hashes.
+Rebuilding on a workstation without the packages in its cache requires access to those archives.
 Use a new ZIP destination.
 Release creation checks the saved source and the supplied artifact checksums, then packages the exact existing applications and qualification evidence without compiling or running them.
 An identical copy of the saved Project can be packaged at another path.
@@ -1263,7 +1266,7 @@ Repeat the option to omit multiple directories.
 Release creation rejects a selected artifact that uses an omitted source.
 Extract the ZIP and restore any reference-only files to their recorded paths.
 Run `phoxal-studio release verify extracted/release.json` to check the file sizes and SHA-256 checksums in the release manifest.
-This covers the bundled Project and dependencies, applications, lockfiles, test evidence, and restored source files.
+This covers the bundled Project and dependencies, applications, Rust and Raspberry Pi package lockfiles, test evidence, and restored source files.
 The verification checks executable permissions for simulation applications and test programs and reports the first missing or changed file.
 
 Use `phoxal-studio behavior settings inspect --occurrence motion` to read one Behavior's authored operating settings in the Project's System.

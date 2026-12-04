@@ -26,6 +26,7 @@ mod measurement;
 mod observation;
 mod packages;
 mod periodic;
+pub(crate) mod raspbian_packages;
 pub use observation::{
     BatteryStep, ComputingStep, DriverEvent, DriverLog, EncoderSample, HostFault, LightOutput,
     Observation, PhysicalSamples, Reading, SystemPowerStep, VacuumStep,
@@ -67,6 +68,7 @@ pub struct Artifact {
     pub executable_size: usize,
     pub source_revision: [u8; 32],
     cargo_lock: Arc<[u8]>,
+    pub(crate) raspbian_packages: Option<raspbian_packages::Selection>,
     compiler_inputs: Result<(), Arc<str>>,
     pub slots: Vec<Slot>,
     pub profile: VirtualProfile,

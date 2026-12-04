@@ -105,7 +105,7 @@ pub(super) fn compile(
         .map_err(|error| format!("Cannot access Driver build cache: {error}"))?
         .join("drivers");
     ensure_driver_cache(&cache)?;
-    let builder = prepare_pi_builder(builder, requirements, &cache, cancel)?;
+    let builder = prepare_pi_builder(builder, requirements, &cache, Some(&root.entry), cancel)?;
     let built = builder.compile(&directory, &executable, &inputs, &cache, cancel)?;
     if !built.output.success {
         return Err(built.output.diagnostics());
@@ -142,6 +142,7 @@ pub(super) fn compile(
         step_ns,
         executable: built.artifact.into(),
         cargo_lock: cargo_lock.into(),
+        raspbian_packages: builder.raspbian_packages,
         source_revision,
         inputs,
         asset_revisions,

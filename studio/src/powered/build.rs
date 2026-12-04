@@ -919,7 +919,7 @@ fn describe_component_driver(
         .canonicalize()
         .map_err(|error| format!("Cannot access Driver build cache: {error}"))?
         .join("drivers");
-    let prepared = backend.prepare(&resolution, &target, cancel)?;
+    let prepared = backend.prepare(&resolution, &target, Some(source), cancel)?;
     let built = prepared.builder.compile(
         &application.directory,
         &application.executable,
@@ -1628,8 +1628,9 @@ pub fn prepare(
             metadata_commands: discovery_commands,
             ..Default::default()
         };
+        let project_source = effective_locks::simulation_context(&root.entry, &system.source);
         let (output, commands) = effective_locks::metadata(
-            effective_locks::simulation_context(&root.entry, &system.source),
+            project_source,
             &system.definition,
             effective_locks::Graph::Simulation,
             rust_target,
@@ -1692,7 +1693,7 @@ pub fn prepare(
             profile: backend.profile.label(),
             rust_target,
         };
-        let vm = backend.prepare(&selected, &target, cancel)?;
+        let vm = backend.prepare(&selected, &target, Some(project_source), cancel)?;
         let built = vm
             .builder
             .compile(&directory, &executable, &rust_inputs, &target, cancel)
@@ -1869,6 +1870,7 @@ pub fn prepare(
                 executable_size,
                 source_revision,
                 cargo_lock,
+                raspbian_packages: vm.builder.raspbian_packages,
                 compiler_inputs,
                 slots,
                 profile,
