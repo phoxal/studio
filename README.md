@@ -1,105 +1,109 @@
 # Phoxal Studio
 
-Phoxal Studio brings physical Component design, System assembly, robot software, simulation and repeatable tests into one desktop application.
-The included `phoxal-studio` CLI can validate Projects, build managed applications and run saved Scenarios.
+Design and assemble robots, connect Rust software, simulate behavior, and run repeatable tests in one desktop application.
+The included `phoxal-studio` CLI uses the same authored Projects, Scenes, and Scenarios.
 
-## Run Studio
+## Open a project
 
-Open the Apple silicon macOS app and choose **Open Project or File** to work on a saved Project.
-The bundled Library provides reusable Components, Systems, Scenes and Behaviors.
-Use [Phoxal Examples](https://github.com/phoxal/examples) for complete Projects with pinned Library dependencies.
+Use [Phoxal Studio downloads](https://studio.phoxal.com/download/) for published Apple silicon macOS builds.
+Studio is currently in V1 alpha development.
+Clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Project or File**.
+Start with `getting-started/button-indicator/project.xml` or open the `robotics/controlled-rover` Scene to exercise a complete robot.
+Browse the bundled Library for reusable Components, Systems, Behaviors, and Scenes.
+
+Use **Play** in a Scene for interactive simulation.
+Open a Scenario and run it independently for repeatable assertions.
+The first managed run may prepare an isolated Linux environment.
+Progress and failures appear in the startup view and Build Output.
+Later runs reuse the prepared environment.
+
+## Use the CLI
+
+The packaged CLI lives at `Phoxal.app/Contents/MacOS/phoxal-studio`.
+Use `phoxal-studio --help` and command-specific help for flags and input formats.
+Run these commands from an Examples checkout with `phoxal-studio` on your path.
+
+~~~sh
+phoxal-studio project fetch robotics/robot-v1/project.xml
+phoxal-studio project validate robotics/robot-v1/project.xml
+phoxal-studio run perception/native-camera/scene.xml --steps 17
+phoxal-studio test getting-started/scenario-basics/scenario.xml --seed 7,11 --report settle.json
+~~~
+
+Use `phoxal-studio run component.xml --steps 40` or `phoxal-studio run system.xml --steps 40` to preview a saved definition on default ground.
+Build, Run, and Test resolve the environment from the authored Host.
+Simulation evidence applies to the modeled world.
+Verify actual hardware separately through authorized physical development tests.
+
+## Source and execution
+
+| Definition | Owns |
+| --- | --- |
+| Project | Local definitions, entry point, and exact Library snapshot selection |
+| Component | Reusable physical geometry or assembly, capabilities, and optional Driver |
+| System | Component occurrences, typed software and physical connections, and its selected Host |
+| Scene | Environment, placement, and named Frames |
+| Scenario | Test conditions, optional Rust test program, interventions, and assertions |
+
+Authored XML definitions use `schema="1"`.
+An integrated Component's optional Driver lives at `driver/Cargo.toml` next to `component.xml`.
+Open it with **Open Code** or use **Open in CAD** for geometry where supported.
+Author programs with the [Phoxal Rust SDK](https://github.com/phoxal/phoxal), whose exact revision is pinned in [Cargo.toml](Cargo.toml).
+Studio generates source bindings in its build cache.
+
+A Run captures validated source and steps on a logical clock.
+Reset starts fresh execution from the retained capture.
+Restart prepares current source and preserves the previous capture if preparation fails.
+Scenario results show assertions, bounded diagnostics, and candidate identity and can be exported as JSON.
 
 ## Build from source
 
-Run Cargo commands from this repository's root.
-Fetch the locked dependencies before building offline.
+From the repository root, use the Rust toolchain selected in [CI](.github/workflows/ci.yml).
 
 ~~~sh
 cargo fetch --locked
 cargo run --release --locked --offline
+cargo run --release --locked -- library fetch
 ~~~
 
-The Cargo workspace is rooted here.
-Its default member is the binary-only application in `studio/`, and its library crates live in `crates/`.
-Studio opens the workbench by default and handles `validate`, `check`, `run`, and `test` as subcommands.
-For Library browsing in a source build, install the Library snapshot with `phoxal-studio library fetch`.
-The [tooling library](crates/tooling/README.md) resolves source and emits bindings for the build cache.
-See the [Studio documentation](docs/README.md) for architecture, source contracts, design, and testing.
+The application lives in [studio/](studio/) and builds one binary, `phoxal-studio`.
+[crates/project](crates/project/) owns source sessions and recovery, [crates/geometry](crates/geometry/) mechanical geometry, [crates/tooling](crates/tooling/) source resolution and binding preparation, and [crates/runtime](crates/runtime/) managed execution and supervision.
+[crates/host](crates/host/) contains Development Host tooling.
 
-## Simulation on Apple silicon
+### Build the macOS package
 
-To build the app bundle, install the Xcode command-line tools, CMake, Ninja, and the `aarch64-unknown-linux-musl` Rust target.
-Pass the Library release tag and its full Git commit so the bundle can include the exact offline catalog.
-Supply a Git repository path or URL as the optional third argument when qualifying a local release candidate.
+Use Apple silicon macOS with the Xcode command-line tools, CMake, Ninja, jq, and the `aarch64-unknown-linux-musl` Rust target.
+Set `STUDIO_TAG` to the tag matching the Studio package version.
+Use the snapshot selected in [the Library release pin](.github/library-release.env).
 
 ~~~sh
+. .github/library-release.env
 sh scripts/bundle.sh "$LIBRARY_TAG" "$LIBRARY_COMMIT"
+sh scripts/check-macos-bundle.sh target/release/Phoxal.app "$STUDIO_TAG" "$LIBRARY_TAG" "$LIBRARY_COMMIT"
 ~~~
 
-The bundle includes that Library snapshot and the tools Studio needs to prepare an isolated Linux environment.
-It also includes the CAD worker and its Open Cascade libraries.
-See the [distribution guide](docs/DISTRIBUTION.md) for package verification and GitHub Releases.
-Choose **Play** in a Scene or run a Scenario test to start preparation for its authored Host.
-The first run downloads and verifies the required files and shows progress in the normal startup view.
-Later runs reuse the prepared environment.
-**Cancel preparation** stops setup before playback begins, and **Build Output** shows details if preparation fails.
-Each Scenario case has its own isolated test execution environment alongside the simulated Systems.
+The bundle includes the pinned Library and SDK, CAD worker and Open Cascade libraries, and managed Linux preparation tools.
+[The release workflow](.github/workflows/release.yml) validates the archive and prepares a draft GitHub Release.
+Qualify first launch, native CAD, and a managed Scenario on the extracted candidate before publishing.
+Studio and its CLI ship together through GitHub Releases.
+The first-party Cargo packages have registry publication disabled.
 
-The app bundle supports command-line execution with the same preparation.
-Set `PHOXAL_EXAMPLES` to an independent Examples checkout to try this Scene.
+### Verify changes
 
 ~~~sh
-target/release/Phoxal.app/Contents/MacOS/phoxal-studio run "$PHOXAL_EXAMPLES/perception/native-camera/scene.xml" --steps 17
+cargo fmt --all -- --check
+cargo test --locked --workspace -- --test-threads=1
+cargo clippy --locked --workspace --all-targets -- -D warnings
 ~~~
 
-For a saved Component or System, use `phoxal-studio run component.xml --steps 40` or `phoxal-studio run system.xml --steps 40` to preview it on default ground without authoring a Scene or Scenario.
-
-Build, Run and Test select the environment from the authored Host.
-Cargo dependency resolution, compilation and execution use managed Linux environments.
-See the [Linux Host qualification guide](qualification/linux-host/README.md) for provisioning diagnostics and explicit test setup.
-
-## Source and execution
-
-Component, System, Behavior, Scene and Scenario definitions use `schema="1"`.
-Integrated Components own physical geometry, movable Joints, capability models and optional Driver workspaces.
-The Driver lives beside its Component definition at `driver/Cargo.toml`.
-Use **Open Code** with the saved external Rust editor.
-Use **Open in CAD** for external geometry editing where the source type supports it.
-The [source guide](docs/SOURCE_AND_BINDINGS.md) describes current syntax while the domain migration removes older ownership paths.
-
-A Scene owns its environment, initial placements and named Frames.
-A Scenario captures its linked Scene independently of the interactive Run and can select a primary occurrence.
-Interactive and headless simulation share fixed logical stepping and captured source.
-Reset uses the retained capture and fresh runtime generations.
-Restart prepares the current source and keeps the previous capture available if preparation fails.
-The authored document, live simulation state and current Scenario result each have distinct controls.
-Studio can inspect bounded recent logs, charts, poses and camera frames.
-The current Scenario result contains its assertions, diagnostics and candidate identity and can be exported as JSON.
-See the [physical model limits](docs/PHYSICAL_MODELS.md) for simulation assumptions.
-
-### Console and property panels
-
-The Console retains its category filters, search, duplicate collapsing, clear history and expandable structured output.
-Drag its upper edge to resize it; the selected height survives closing and reopening.
-Console and spatial property panels share Pop out and Dock controls with descriptive tooltips.
-Property panels move by their header and keep the same draft when moved to a native window or docked again.
-Closing a native utility window docks it without cancelling the draft.
-Structure search and automatic selected-object reveal are shared across System, Scene and Scenario.
-Removal review offers undoable dependency repairs before enabling the final removal.
-
-### Cache maintenance
-
-Use Phoxal > Clear Cache and Settings… on macOS to review generated artifacts and selected application configuration.
-The review shows the selected size, independent category selectors and the cache location before enabling its red Clear Cache action.
-Application preferences, saved panel layouts and recent-work organization have independent reset selectors that start unchecked.
-Only chosen groups return to defaults, immediately and persistently; Undo settings reset restores the previous settings while the review remains open.
-Authored packages, recovery drafts, and unrecognized files are preserved.
-Builds and cleanup share a cancellable process and filesystem lease, including headless builds using the same cache directory.
-Automatic Driver checks pause while maintenance is open; active builds must finish before clearing.
-The next build regenerates removed artifacts and can take longer.
-Single-choice cards retain radio semantics; menu toggles use the matching compact square mark.
+[CI](.github/workflows/ci.yml) installs the pinned Library and Examples and provisions the test inputs needed by the full suite.
+Keep unit tests with their implementation and drive black-box integration tests through the public binary.
+For user-facing changes, exercise the affected workflow in the native app or CLI, including failure and recovery.
+Use Computer Use for the native app and review layouts at normal and minimum window sizes.
+Close the review instance after verifying the workflow.
+Record simulation, native interface, and physical evidence against the environment where each ran.
 
 ## License
 
-Studio source is distributed under the [GNU Affero General Public License, version 3](LICENSE).
-The embedded SDK and Library carry their respective licenses.
+[GNU Affero General Public License, version 3](LICENSE).
+The bundled SDK, Library, and third-party assets carry their respective licenses.
