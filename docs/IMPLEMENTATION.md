@@ -2668,6 +2668,7 @@ Reverse and turning would require qualified coverage for those directions.
 Scene solver and time-step comparisons can be authored with the revision-checked `set_scene_physics` CLI edit.
 The saved edit and native Studio use the same Scene values.
 The CLI can also save a Scene linked by a Scenario through that Scene's package journal, including when the Scene sits outside the Project's declared definition list.
+The same revision-checked CLI can reposition a fixed Scene occurrence while preserving its anchor and its local anchor pose.
 Treat the depth stop decision, overrun and sustained low speed as separate Scenario checks.
 Verify braking after control authority expires independently from a renewed zero-velocity target.
 Include a no-request idle control to measure any chassis drift independently of motor demand.
@@ -2678,6 +2679,9 @@ The default 350 ms hold still exceeded the chassis speed limit.
 The level-floor Scenario also passed a separate 500 ms window after the drive request and brake hold expired.
 The chassis peaked at 4.96 mm/s and moved across 0.126 mm while encoder samples continued and the controller sent no new velocity command.
 The retained Actuation view and `studio run observe` show the final interval's inactive targets and zero applied effort.
+A separate recovery Scenario removed the near obstacle while the original request was still valid.
+Fresh clear depth moved the controller to Awaiting New Request, and the chassis stayed within a 0.088 mm position span over 500 ms.
+An explicit replacement request then advanced the chassis 45.2 mm in 560 ms at all three tested seeds.
 Qualify physical stopping and standstill under the robot's actual load and surface conditions.
 
 ### Viewport layout prototype

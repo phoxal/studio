@@ -20,9 +20,7 @@ use super::{Session, hex};
 use crate::{
     app::Editor,
     documents::DocumentSession,
-    source::{
-        Definition, Edit, Kind, Placement, Pose, SelfCollision, SolverQuality, SourceDocument,
-    },
+    source::{Definition, Edit, Kind, Pose, SelfCollision, SolverQuality, SourceDocument},
 };
 
 pub(super) const MAX_INPUT_BYTES: usize = 8 * 1024;
@@ -60,6 +58,7 @@ enum Change {
         /// Physics step in nanoseconds, from 100,000 through 100,000,000.
         step_ns: u64,
     },
+    /// Set an occurrence's authored Scene pose while preserving its placement and anchor.
     MoveSceneOccurrence {
         id: String,
         /// Absolute position in metres.
@@ -395,17 +394,12 @@ impl Change {
                 if document.kind() != Kind::Scene {
                     return Err("Moving an occurrence requires the open root to be a Scene".into());
                 }
-                let occurrence = document
+                document
                     .definition()
                     .children()
                     .iter()
                     .find(|occurrence| occurrence.id.as_str() == id.as_str())
                     .ok_or_else(|| format!("The Scene has no occurrence with ID '{id}'"))?;
-                if !matches!(occurrence.placement, Placement::Free) {
-                    return Err(format!(
-                        "Occurrence '{id}' has a fixed anchor. Edit its attachment in Studio."
-                    ));
-                }
                 Ok(Edit::SetPose {
                     id,
                     pose: Pose {

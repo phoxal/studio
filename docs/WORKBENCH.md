@@ -1109,6 +1109,8 @@ To compare solver settings, get the revision with `phoxal-studio studio inspect 
 Target the same Scene with `studio edit` and include `{"op":"set_scene_physics","solver":"high","step_ns":2000000}` in the edit batch.
 Use `"solver":"standard"` for the standard solver.
 The edit preserves the Scene's gravity, ground, seed and lighting.
+Use `move_scene_occurrence` on a Scene with a local occurrence ID, an absolute position in metres and a unit XYZW quaternion.
+Moving a fixed occurrence preserves the selected anchor body and its local anchor pose.
 The validation report includes `requires_host` and `host`.
 When a Host is selected, `host` gives its qualified `component` occurrence and `computing` capability ID.
 Use `phoxal-studio system bom` to report installed Component quantities, occurrence paths, procurement and modeled materials as JSON.

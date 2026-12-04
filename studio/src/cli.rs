@@ -368,7 +368,7 @@ enum StudioCommand {
 For rename_solid, pass the owning integrated Component's XML with --project and use the local Solid ID.
 For Solid appearance, use the local Solid ID and the appearance object reported by cad inspect --solid.
 For Scene physics, target the Scene XML. Set the solver to standard or high and give the step in nanoseconds.
-Move applies to free Scene occurrences, with an absolute position in metres and a unit quaternion.
+Move uses an absolute position in metres and a unit quaternion, and preserves any fixed anchor.
 Behavior setting operations target the owning System. Inspect its settings with behavior settings inspect.
 Binding sources are cad_parameter (solid, parameter), cylinder_radius (solid, optional region), origin_distance (a, b), and cylinder_center_distance (a, a_region, b, b_region).
 Run cad inspect SYSTEM --solid COMPONENT/SOLID for the exact collision cylinder names to use as regions.

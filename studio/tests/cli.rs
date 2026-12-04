@@ -1090,6 +1090,16 @@ fn studio_edits_save_closed_documents_and_serialize_competing_clients() {
         directory.path(),
         &["scene.xml", "system.xml", "components/cube/component.xml"],
     );
+    let scene_source = fs::read_to_string(&scene).unwrap();
+    let anchor = r#"<anchor endpoint="primary" position="0.03 0 0"/>"#;
+    let fixture = format!(
+        r#"<include id="fixed" ownership="owned" path="system.xml" position="1 0 0.6" placement="fixed">{anchor}</include>"#
+    );
+    fs::write(
+        &scene,
+        scene_source.replace("</scene>", &format!("{fixture}</scene>")),
+    )
+    .unwrap();
     fs::write(
         directory.path().join("project.xml"),
         r#"<project schema="1" uid="uid://swfa4qrzdd5hnxjtzmi4tgcpum" name="Edit smoke project" entry="scene.xml">
@@ -1153,7 +1163,8 @@ fn studio_edits_save_closed_documents_and_serialize_competing_clients() {
     let edit = |w| {
         serde_json::json!({"edits": [
             {"op":"rename_definition","name":"Changed"},
-            {"op":"move_scene_occurrence","id":"cube","position_m":[0.2,0.3,0.8],"rotation_xyzw":[0,0,0,w]}
+            {"op":"move_scene_occurrence","id":"cube","position_m":[0.2,0.3,0.8],"rotation_xyzw":[0,0,0,w]},
+            {"op":"move_scene_occurrence","id":"fixed","position_m":[1.4,-0.3,0.8],"rotation_xyzw":[0,0,1,0]}
         ]})
     };
     fs::write(&input, edit(2).to_string()).unwrap();
@@ -1187,6 +1198,34 @@ fn studio_edits_save_closed_documents_and_serialize_competing_clients() {
     assert_ne!(before["document_revision"], after["document_revision"]);
     let saved = fs::read_to_string(&scene).unwrap();
     assert!(saved.contains(r#"name="Changed""#) && saved.contains(r#"position="0.2 0.3 0.8""#));
+    assert!(saved.contains(anchor));
+    let simulation = command()
+        .args(["run", "--steps", "100"])
+        .arg(&scene)
+        .output()
+        .unwrap();
+    assert!(
+        simulation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&simulation.stderr)
+    );
+    let simulation: serde_json::Value = serde_json::from_slice(&simulation.stdout).unwrap();
+    let bodies = simulation["bodies"].as_array().unwrap();
+    let body = |prefix: &str| {
+        bodies
+            .iter()
+            .find(|body| body["occurrence"].as_str().unwrap().starts_with(prefix))
+            .unwrap()
+    };
+    assert_eq!(
+        body("fixed/")["position_m"],
+        serde_json::json!([1.4, -0.3, 0.8])
+    );
+    assert_eq!(
+        body("fixed/")["rotation_xyzw"],
+        serde_json::json!([0., 0., 1., 0.])
+    );
+    assert!(body("cube/")["position_m"][2].as_f64().unwrap() < 0.7);
     let stale = run(revision);
     assert!(!stale.status.success());
     assert!(String::from_utf8_lossy(&stale.stderr).contains("revision_conflict"));
