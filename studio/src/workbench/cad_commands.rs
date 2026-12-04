@@ -33,8 +33,8 @@ const REPEAT: [FeatureEntry; 2] = [
     ("Mirror", Mark::Mirror, CadCommand::Mirror),
 ];
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Group {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum Group {
     #[default]
     Solid,
     Mechanics,
@@ -70,7 +70,7 @@ pub(super) fn mode_tabs(ui: &mut egui::Ui) {
     }
 }
 
-fn group(ui: &egui::Ui) -> Group {
+pub(super) fn group(ui: &egui::Ui) -> Group {
     ui.data(|data| data.get_temp(egui::Id::new(MODE_TABS_ID)))
         .unwrap_or_default()
 }

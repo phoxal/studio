@@ -2341,6 +2341,7 @@ Sketch Editing keeps Finish Sketch as its primary action and allows independent 
 Follow with automatic closed regions, direct multi-selection and editing, and stronger feature lineage in the CAD Timeline.
 Design now puts the active definition, occurrence path, return action and Project definition choices in the same navigation control.
 The Assembly Browser and Component Browser follow the active scope, and empty groups start collapsed.
+Component Design keeps separate group disclosures for Solid and Mechanics so long Sketch lists leave room for geometry and joint work. [Motor Browser review](DESIGN_REVIEW_EVIDENCE.md#component-browser-navigation-for-the-rs-pro-motor)
 The Solid toolbar moves whole groups into **More tools** at compact widths, and the Design Inspector follows the selected geometry and keeps it visible in the viewport.
 The [native design review evidence](DESIGN_REVIEW_EVIDENCE.md) tracks the requested capture set and documents the current CAD states.
 

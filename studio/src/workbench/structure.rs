@@ -194,10 +194,25 @@ pub(super) fn collection(
         _ => None,
     };
     let sketch_editing = crate::construction::sketch::drawing_active(editor);
-    let id = ui.make_persistent_id(("structure-group", &editor.active, title, sketch_editing));
-    let default_open = title != "Connections"
-        && (count != Some(0)
-            || (title_for_document(editor) == "Structure" && !scene::active(editor)));
+    let browser = title_for_document(editor);
+    let mode =
+        (browser == "Component Browser" && !sketch_editing).then(|| super::cad_commands::group(ui));
+    let id = ui.make_persistent_id((
+        "structure-group",
+        &editor.active,
+        title,
+        sketch_editing,
+        mode,
+    ));
+    let default_open = match (title, mode, doc.definition()) {
+        ("Connections", _, _) | (_, Some(super::cad_commands::Group::Mechanics), _) => false,
+        ("Sketches", Some(super::cad_commands::Group::Solid), Definition::Assembly(component))
+            if !component.solids.is_empty() =>
+        {
+            false
+        }
+        _ => count != Some(0) || (browser == "Structure" && !scene::active(editor)),
+    };
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
         ui.ctx(),
         id,
@@ -582,6 +597,63 @@ mod qualification {
     fn browser_rect(ctx: &egui::Context) -> egui::Rect {
         ctx.memory(|memory| memory.area_rect(egui::Id::new("design-browser-overlay")))
             .expect("the Assembly Browser is visible")
+    }
+
+    #[test]
+    fn component_browser_opens_groups_for_the_active_design_tab() {
+        let folder = tempfile::tempdir().unwrap();
+        let entry = folder.path().join("component.xml");
+        let mut source = String::from(
+            r#"<component schema="1" uid="uid://jbeeqscijbeeqscijbeeqscija" name="Motor">
+            <solid id="can" label="Steel can" geometry="box" size="0.03 0.03 0.04"/>
+            <solid id="shaft" label="Output shaft" geometry="box" size="0.002 0.002 0.02"/>
+            <primary body="can"/>
+            <joint id="spin" label="Shaft joint" kind="rotational" a="can" b="shaft"/>
+            <mount id="nose" label="Nose mount" body="can"/>"#,
+        );
+        for number in 1..=28 {
+            use std::fmt::Write as _;
+            write!(
+                source,
+                r#"<sketch id="section-{number}" label="Section {number}" plane="xy"/>"#
+            )
+            .unwrap();
+        }
+        source.push_str("</component>");
+        std::fs::write(&entry, &source).unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(&entry).unwrap());
+        let ctx = context();
+        ctx.style_mut_of(ctx.theme(), |style| {
+            style.scroll_animation.duration = egui::Rangef::new(0., 0.);
+        });
+
+        let solid = frame(&ctx, &mut editor, vec![]);
+        assert!(browser_rect(&ctx).contains(solid["Output shaft"]));
+        assert!(!solid.contains_key("Section 1"));
+        click(&ctx, &mut editor, "Sketches");
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
+
+        click(&ctx, &mut editor, "Mechanics");
+        let mechanics = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 640.));
+        assert!(!mechanics.contains_key("Output shaft"));
+        assert!(!mechanics.contains_key("Section 1"));
+        assert!(browser_rect(&ctx).contains(mechanics["Joints"]));
+        assert!(browser_rect(&ctx).contains(mechanics["Mounts"]));
+        click(&ctx, &mut editor, "Joints");
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Shaft joint"));
+
+        click(&ctx, &mut editor, "Solid");
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
+        click(&ctx, &mut editor, "Mechanics");
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Shaft joint"));
+        editor.select(ObjectId::new("section-27").unwrap());
+        for _ in 0..5 {
+            frame(&ctx, &mut editor, vec![]);
+        }
+        let revealed = frame(&ctx, &mut editor, vec![]);
+        assert!(browser_rect(&ctx).contains(revealed["Section 27"]));
+        assert_eq!(editor.selected().unwrap().as_str(), "section-27");
+        assert_eq!(editor.document().unwrap().source(), source);
     }
 
     #[test]

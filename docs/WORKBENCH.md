@@ -510,6 +510,10 @@ Switching targets retains the Project's authored drafts, Undo history, and any c
 Save and recovery cover edits made across the Project's visited targets.
 An occurrence reached as a read-only link stays read-only even when the same definition can be edited independently through Project definitions.
 Empty Browser groups start collapsed and retain their add controls.
+In Component Design, the Solid tab starts with Sketches collapsed when the definition already contains Solids.
+The Mechanics tab starts with groups collapsed so the Joints and Mounts headings stay visible.
+Each tab remembers its group disclosures while you work.
+Search includes folded groups, and selecting a new object reveals its row.
 A blank System or Component shows a small prompt directly on the viewport.
 In a saved Project, **Add Existing Component…** offers the Project's declared Components, the Library, and a Component file.
 

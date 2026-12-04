@@ -3897,3 +3897,29 @@ The dialog showed the selected Raspberry Pi OS profile, Rust target, executable 
 Studio closed after the completed-state review.
 
 ![Full Studio window showing the completed Raspberry Pi build with its ARM32 target](images/design-review-2026-12-04/pi-sysroot-c-build.jpg)
+
+### Component Browser navigation for the RS PRO motor
+
+The CLI-authored motor contains 28 Sketches, 12 Solids, 11 Joints and three Mounts.
+Entering Component Design through the assembly originally filled the Browser with expanded Sketches.
+The engineer could see the motor and CAD Timeline but had to scroll through the source Sketches to reach a Solid.
+The Solid tab now opens with the Solids visible and the source Sketches folded.
+
+The first compact Mechanics review showed the Joints group but its expanded rows still pushed the Mounts heading below the panel.
+Mechanics now opens with the group headings visible.
+At 1024 × 672 including the title bar in Light, opening Mounts and scrolling the Browser reached `mount-positive`.
+Searching for `shaft-joint` found the Joint in its collapsed group.
+Clearing Search revealed the selected Joint in the hierarchy and kept the motor visible between the Browser and Inspector.
+In Dark, opening Sketches manually and switching tabs preserved that disclosure when returning to Solid.
+At 1280 × 800, selecting Output shaft kept its Browser row, CAD Timeline and Inspector visible with the motor.
+
+The focused offscreen check covers the initial groups, disclosure state per tab and automatic reveal of a selected source Sketch.
+The native instances closed with the Project, System and Component checksums unchanged.
+
+![Full desktop window showing the expanded Sketches that previously hid the motor's Solids](images/design-review-2026-12-04/motor-browser-before.jpg)
+
+![Full Dark window with the output shaft selected in Solid Design](images/design-review-2026-12-04/motor-browser-solid.jpg)
+
+![Compact Light window with Joints and Mounts visible in the Mechanics overview](images/design-review-2026-12-04/motor-browser-mechanics.jpg)
+
+![Compact Light window showing the Joint revealed in the Browser and its Inspector open](images/design-review-2026-12-04/motor-browser-joint.jpg)
