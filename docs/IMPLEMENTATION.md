@@ -2549,6 +2549,7 @@ In a supervised session, qualify the physical depth stream, loaded rover stoppin
 The consolidated Design Workflow Review supplies the work item IDs below.
 Its screenshots predate the unified sweep panel and the default Select mode.
 Use the [native review evidence](DESIGN_REVIEW_EVIDENCE.md) for the corresponding current states.
+The [CAD toolbar review](DESIGN_REVIEW_EVIDENCE.md#matching-design-and-sketch-toolbars) tracks the shared icon treatment across Solid, Mechanics and Sketch Editing.
 The [CAD property and keyboard pass](DESIGN_REVIEW_EVIDENCE.md#cad-property-editing-and-keyboard-checks) covers millimetre entry, Joint draft ownership, feature expression editing and compact footers.
 
 | Items | Current state and remaining work |

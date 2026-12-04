@@ -1218,7 +1218,7 @@ pub(crate) fn editing_context(ui: &mut egui::Ui, editor: &mut Editor, context: O
 }
 
 pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
-    use crate::workbench::cad_commands::{Mark, sketch_tool};
+    use crate::workbench::cad_commands::{CAD_ICON_SIZE, Mark, sketch_tool};
 
     let document = editor.document();
     let component = document.as_deref().and_then(sketch_owner);
@@ -1254,7 +1254,7 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 ),
                 false,
                 |painter, center, color| {
-                    icons::paint_sized(painter, center, Icon::Select, color, 18.)
+                    icons::paint_sized(painter, center, Icon::Select, color, CAD_ICON_SIZE)
                 },
             )
             .clicked()
@@ -1331,7 +1331,7 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 Some(trimming),
                 false,
                 |painter, center, color| {
-                    icons::paint_sized(painter, center, Icon::Trim, color, 18.)
+                    icons::paint_sized(painter, center, Icon::Trim, color, CAD_ICON_SIZE)
                 },
             )
             .clicked()
@@ -1393,7 +1393,7 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 None,
                 false,
                 |painter, center, color| {
-                    Mark::Ruler.paint_sized(painter, center, color, 18.)
+                    Mark::Ruler.paint_sized(painter, center, color, CAD_ICON_SIZE)
                 },
             )
             .clicked()
@@ -1419,7 +1419,7 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 None,
                 true,
                 |painter, center, color| {
-                    icons::paint_sized(painter, center, Icon::Constraint, color, 18.)
+                    icons::paint_sized(painter, center, Icon::Constraint, color, CAD_ICON_SIZE)
                 },
             );
             widgets::submenu::popup(&constraints, |ui| {
@@ -1535,7 +1535,7 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 None,
                 true,
                 |painter, center, color| {
-                    icons::paint_sized(painter, center, Icon::View, color, 18.)
+                    icons::paint_sized(painter, center, Icon::View, color, CAD_ICON_SIZE)
                 },
             );
             widgets::submenu::popup_centered(&display, |ui| {

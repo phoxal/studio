@@ -209,7 +209,7 @@ Named parameters and unit-aware expressions drive dimensions so editing a value 
 Choose **Solid** or **Mechanics** beside the **Component Design** context.
 The selected tab changes the tools at the upper edge of the viewport.
 **Sketch Editing** opens in the orthographic viewport, with the Sketch name, **Cancel Sketch** and **Finish Sketch** above the drawing tools.
-The Sketch toolbar uses compact icons, with tool names and instructions on hover or keyboard focus.
+The Sketch toolbar uses 18 px outlined icons on 32 px controls, with tool names and instructions on hover or keyboard focus.
 The Sketch Palette holds the plane, dimensions and profile selection.
 When choosing **Planar face**, hover over a surface to check whether it can place the Sketch.
 Studio outlines a usable flat face and marks an ineligible surface with an amber cue.
@@ -254,6 +254,7 @@ The Assembly Browser uses matching icon colors, and repeated instances of the sa
 Choose **Shaded with Edges** to return to the authored appearance.
 Choose **Transform objects** to show the movement and rotation handles for a selected object.
 The **Solid** toolbar groups creation, sweeps, finishing and repetition in one row.
+**Solid** and **Mechanics** use the same 18 px outlined icons, button states and menu chevrons as Sketch Editing, with a 12 px caption under each icon.
 At compact widths, **More tools** keeps Pattern and Mirror together, and widening the window restores their individual tiles.
 Keep exact face and edge selection and multi-selection available to the relevant CAD tools.
 Prioritize extrusions and cuts, revolutions, holes, Booleans, fillets and chamfers, mirrors and patterns, and preserve shell authoring for enclosures.

@@ -15,7 +15,8 @@ use bevy_egui::egui;
 
 const EXPANDED_SOLID_WIDTH: f32 = 1060.;
 const GROUP_DIVIDER_WIDTH: f32 = 10.;
-const TILE_HEIGHT: f32 = 55.;
+const TILE_HEIGHT: f32 = 44.;
+pub(crate) const CAD_ICON_SIZE: f32 = 18.;
 const MORE_TOOLS: &str = "More tools";
 const MODE_TABS: [(&str, &str); 2] = [("Solid", "Solid"), ("Mechanics", "Mechanics")];
 pub(super) const MODE_TABS_WIDTH: f32 = 156.;
@@ -527,17 +528,7 @@ fn command(
     enabled: bool,
     help: &str,
 ) -> egui::Response {
-    tile(
-        ui,
-        label,
-        help,
-        enabled,
-        None,
-        false,
-        |painter, center, color| {
-            mark.paint(painter, center, color);
-        },
-    )
+    labeled_tool(ui, label, mark, enabled, help, false)
 }
 
 fn command_menu(
@@ -547,78 +538,59 @@ fn command_menu(
     enabled: bool,
     help: &str,
 ) -> egui::Response {
-    tile(
+    labeled_tool(ui, label, mark, enabled, help, true)
+}
+
+fn labeled_tool(
+    ui: &mut egui::Ui,
+    label: &str,
+    mark: Mark,
+    enabled: bool,
+    help: &str,
+    menu: bool,
+) -> egui::Response {
+    let text = command_text(ui, label, theme::TEXT.color());
+    let width = tile_width(&text, menu);
+    let gap = 3.;
+    let label_size = text.size();
+    widgets::button::toolbar_glyph(
         ui,
         label,
         help,
-        enabled,
         None,
-        true,
+        enabled,
+        egui::vec2(width, TILE_HEIGHT),
         |painter, center, color| {
-            mark.paint(painter, center, color);
+            let top = center.y - (CAD_ICON_SIZE + gap + label_size.y) / 2.;
+            let icon_center = egui::pos2(center.x, top + CAD_ICON_SIZE / 2.);
+            mark.paint_sized(painter, icon_center, color, CAD_ICON_SIZE);
+            let origin = egui::pos2(
+                center.x - label_size.x / 2. - if menu { 5. } else { 0. },
+                top + CAD_ICON_SIZE + gap,
+            );
+            painter.galley_with_override_text_color(origin, text, color);
+            if menu {
+                chevron(
+                    painter,
+                    origin + egui::vec2(label_size.x + 7., label_size.y / 2.),
+                    color,
+                );
+            }
         },
     )
 }
 
-fn tile(
-    ui: &mut egui::Ui,
-    label: &str,
-    help: &str,
-    enabled: bool,
-    selection: Option<bool>,
-    menu: bool,
-    glyph: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
-) -> egui::Response {
-    let selected = selection == Some(true);
-    let color = if !enabled {
-        theme::DISABLED.color()
-    } else if selected {
-        theme::ACCENT.color()
-    } else {
-        theme::TEXT.color()
-    };
-    let text = command_text(ui, label, color);
-    let width = tile_width(&text, menu);
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new("")
-            .frame(false)
-            .min_size(egui::vec2(width, TILE_HEIGHT)),
-    );
-    let painter = ui.painter().with_clip_rect(response.rect);
-    if selected && enabled {
-        painter.rect_filled(response.rect, theme::BUTTON_RADIUS, theme::SELECTED.color());
-    } else if response.hovered() && enabled {
-        painter.rect_filled(response.rect, theme::BUTTON_RADIUS, theme::HOVER.color());
-    }
-    let center = response.rect.center_top();
-    glyph(&painter, center + egui::vec2(0., 18.), color);
-    let origin = center + egui::vec2(-text.size().x / 2. - if menu { 4. } else { 0. }, 34.);
-    let text_width = text.size().x;
-    painter.galley(origin, text, color);
-    if menu {
-        let x = origin.x + text_width + 7.;
-        let y = origin.y + 7.;
-        painter.line_segment(
-            [egui::pos2(x - 2.5, y), egui::pos2(x, y + 2.5)],
-            egui::Stroke::new(1., color),
-        );
-        painter.line_segment(
-            [egui::pos2(x, y + 2.5), egui::pos2(x + 2.5, y)],
-            egui::Stroke::new(1., color),
-        );
-    }
-    response.widget_info(|| match selection {
-        Some(selected) => {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, label)
-        }
-        None => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label),
-    });
-    theme::focus(ui, &response);
-    if response.has_focus() && !response.clicked() && !egui::Popup::is_any_open(ui.ctx()) {
-        response.show_tooltip_text(help);
-    }
-    response.on_hover_text(help).on_disabled_hover_text(help)
+fn chevron(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+    painter.add(egui::Shape::line(
+        [
+            egui::vec2(-3., -1.5),
+            egui::vec2(0., 1.5),
+            egui::vec2(3., -1.5),
+        ]
+        .map(|offset| center + offset)
+        .to_vec(),
+        egui::Stroke::new(1.2, color),
+    ));
 }
 
 fn command_text(ui: &egui::Ui, label: &str, color: egui::Color32) -> std::sync::Arc<egui::Galley> {
@@ -650,17 +622,7 @@ pub(crate) fn sketch_tool(
         |painter, center, color| {
             if menu {
                 glyph(painter, center - egui::vec2(5., 0.), color);
-                let center = center + egui::vec2(10., 0.);
-                painter.add(egui::Shape::line(
-                    [
-                        egui::vec2(-3., -1.5),
-                        egui::vec2(0., 1.5),
-                        egui::vec2(3., -1.5),
-                    ]
-                    .map(|offset| center + offset)
-                    .to_vec(),
-                    egui::Stroke::new(1.2, color),
-                ));
+                chevron(painter, center + egui::vec2(10., 0.), color);
             } else {
                 glyph(painter, center, color);
             }
@@ -683,10 +645,6 @@ pub(crate) enum Mark {
 }
 
 impl Mark {
-    fn paint(self, painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
-        self.paint_sized(painter, center, color, 22.);
-    }
-
     pub(crate) fn paint_sized(
         self,
         painter: &egui::Painter,
@@ -695,7 +653,7 @@ impl Mark {
         size: f32,
     ) {
         let scale = size / 22.;
-        let stroke = egui::Stroke::new(1.65 * scale, color);
+        let stroke = egui::Stroke::new(size / 12., color);
         let point = |x, y| center + egui::vec2(x, y) * scale;
         let line = |a: (f32, f32), b: (f32, f32)| {
             painter.line_segment([point(a.0, a.1), point(b.0, b.1)], stroke);
@@ -823,6 +781,11 @@ mod tests {
         click(&mut editor, compact, mechanics["Solid"]);
         let controls = draw(&mut editor, compact);
         let row = controls["Sketch"].y;
+        let viewport_toolbar_gap = controls["View"].y - row;
+        assert!(
+            (44.0..=54.0).contains(&viewport_toolbar_gap),
+            "Solid and viewport tool rows are {viewport_toolbar_gap} points apart"
+        );
         for label in [
             "Primitive",
             "Import",

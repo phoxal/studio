@@ -60,6 +60,7 @@ All dimensions are logical pixels.
 | Panel header | 32 px |
 | Standard icon | 16 px |
 | Toolbar icon | 20 px |
+| CAD tool icon | 18 px |
 | Control radius | 4 px |
 | Dialog radius | 8 px |
 | Divider | 1 px |

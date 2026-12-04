@@ -4148,3 +4148,30 @@ The reviewed Project, System and Component source checksums matched after the te
 ![Full desktop Studio window after orbiting the motor with View open](images/design-review-2026-12-04/view-menu-desktop-orbit.jpg)
 
 ![Full compact Studio window after panning with Frame all focused in the open View menu](images/design-review-2026-12-04/view-menu-compact-pan.jpg)
+
+### Matching Design and Sketch toolbars
+
+On the original Mounting plate, Solid used 22 px glyphs on tall labeled tiles and Sketch Editing used 18 px glyphs in a compact row.
+The separate plane selection controls made it clear that the Sketch plane had to be chosen before drawing.
+In Sketch Editing the blue Select control and the labeled finish and cancel actions made the active tool and the way back clear.
+The size and spacing of the Solid and Mechanics icon rows needed to match the Sketch treatment more closely.
+
+The revised Solid and Mechanics rows use 18 px outlined icons, 44 px buttons, 12 px captions and the same hover, focus and disabled treatment as Sketch Editing.
+The custom CAD glyphs use the same stroke weight as the bundled outline icons.
+The Mechanics ruler and Sketch Dimension share the same glyph, and menu chevrons have the same weight and shape.
+
+| Native macOS view | Full window | Result |
+| --- | --- | --- |
+| Solid | 1440 × 932 | The smaller outlines align above the captions, and the dividers keep the command groups distinct. Disabled and enabled operations remain distinguishable. |
+| Mechanics | 1280 × 832 | The Measure chevron opens its menu, and the first available operation receives keyboard focus. |
+| Solid at minimum width | 1024 × 672 | The commands fit on one row, More tools lists Pattern and Mirror with the prerequisites for using them, and Escape returns focus to More tools. |
+| Sketch Editing at minimum width | 1024 × 672 | Rectangle showed its blue active state and a prompt for the first corner. Two canvas clicks produced one closed profile, with its dimensions and the finish and cancel actions visible together. |
+
+Finish Sketch enabled Extrude, and the labeled command opened its Task Panel.
+After cancelling Extrude and undoing the Sketch, the review instance closed with the fixture checksum intact.
+
+![Full desktop Solid workspace with the compact labeled CAD commands](images/design-review-2026-12-04/cad-icons-solid-desktop.jpg)
+
+![Full Mechanics workspace with the Measure menu open](images/design-review-2026-12-04/cad-icons-mechanics.jpg)
+
+![Full minimum-size Sketch workspace after drawing a rectangle](images/design-review-2026-12-04/cad-icons-sketch-compact.jpg)
