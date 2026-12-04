@@ -684,8 +684,10 @@ impl Simulation {
         }
         let ground_collider = if prepared.environment.ground {
             let (_, collider) = world.insert(
-                RigidBodyBuilder::fixed().translation(Vector::new(0., 0., -0.05)),
-                ColliderBuilder::cuboid(1000., 1000., 0.05)
+                RigidBodyBuilder::fixed(),
+                // A plane preserves the exact radial support of a cylinder.
+                // A box face's polygonal manifold can apply normal torque about the axle.
+                ColliderBuilder::new(SharedShape::halfspace(Vector::Z))
                     .friction(ground.friction.sqrt())
                     .friction_combine_rule(CoefficientCombineRule::Multiply)
                     .restitution(ground.restitution)
@@ -2280,6 +2282,85 @@ mod qualification {
         let z = observation.poses[&body].position[2];
         assert!((z - 0.05).abs() < 0.003, "resting cube z={z}");
         assert_eq!(observation.time_ns, 3_000_000_000);
+    }
+
+    #[test]
+    fn level_ground_does_not_drive_unpowered_cylindrical_wheels() {
+        let fixture = Fixture::new();
+        fixture.put(
+            "cart.xml",
+            "component",
+            153,
+            r#"
+<physical_material id="tread" name="Tread" density="1100" friction="1.1"/>
+<solid id="chassis" geometry="box" size="0.8 0.4 0.06" position="0 0 0.28"
+       mass="35" center="0 0 0" inertia="0.48 1.88 2.35 0 0 0"/>
+<solid id="front" geometry="cylinder" radius="0.11" length="0.024"
+       position="0.33 0 0.11" rotation="-0.7071067811865476 0 0 0.7071067811865476"
+       mass="0.3" center="0 0 0" inertia="0.00106 0.00106 0.00182 0 0 0" physical_material="tread"/>
+<solid id="left" geometry="cylinder" radius="0.05" length="0.029"
+       position="-0.39 0.34 0.05" rotation="-0.7071067811865476 0 0 0.7071067811865476"
+       mass="0.52" center="0 0 0" inertia="0.00052 0.00052 0.00087 0 0 0" physical_material="tread"/>
+<solid id="right" geometry="cylinder" radius="0.05" length="0.029"
+       position="-0.39 -0.34 0.05" rotation="-0.7071067811865476 0 0 0.7071067811865476"
+       mass="0.52" center="0 0 0" inertia="0.00052 0.00052 0.00087 0 0 0" physical_material="tread"/>
+<primary body="chassis"/>
+<joint id="front_axle" kind="rotational" a="chassis" b="front"
+       frame_a="0.33 0 -0.17" rotation_b="0.7071067811865476 0 0 0.7071067811865476" axis="0 1 0"/>
+<joint id="left_axle" kind="rotational" a="chassis" b="left"
+       frame_a="-0.39 0.34 -0.23" rotation_b="0.7071067811865476 0 0 0.7071067811865476" axis="0 1 0"/>
+<joint id="right_axle" kind="rotational" a="chassis" b="right"
+       frame_a="-0.39 -0.34 -0.23" rotation_b="0.7071067811865476 0 0 0.7071067811865476" axis="0 1 0"/>
+"#,
+        );
+        for friction in [0., 0.7] {
+            let scene = fixture.put(
+                "cart.scene.xml",
+                "scene",
+                154,
+                &format!(
+                    r#"<environment ground="true" step_ns="2000000" physical_material="floor"/>
+<physical_material id="floor" name="Floor" friction="{friction}"/>
+<include id="cart" ownership="owned" path="cart.xml" position="0 0 0.002"/>"#
+                ),
+            );
+            let mut run = Simulation::new(fixture.capture(&scene), RunGeneration::INITIAL).unwrap();
+            let chassis = run
+                .bodies
+                .keys()
+                .find(|address| address.object.as_str() == "chassis")
+                .unwrap()
+                .clone();
+            for step in 0..1000 {
+                run.step().unwrap();
+                if step < 100 {
+                    continue;
+                }
+                let observation = run.observation();
+                let [x, y, _] = observation.poses[&chassis].position;
+                assert!(
+                    x.hypot(y) < 0.001,
+                    "chassis drift on floor friction {friction}: ({x}, {y}) m"
+                );
+                for (joint, velocity) in &observation.joint_velocities {
+                    assert!(
+                        velocity.abs() < 0.1,
+                        "{joint} on floor friction {friction}: {velocity} rad/s"
+                    );
+                }
+            }
+            let observation = run.observation();
+            assert_eq!(
+                observation
+                    .bodies
+                    .values()
+                    .filter(|body| body.contacts > 0)
+                    .count(),
+                3,
+                "all three tires support the cart on floor friction {friction}"
+            );
+            assert_eq!(observation.bodies[&chassis].contacts, 0);
+        }
     }
     #[test]
     fn joint_velocity_observations_use_the_world_axis_and_actual_anchor_velocities() {

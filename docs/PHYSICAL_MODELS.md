@@ -295,6 +295,9 @@ Physical materials have their own settings alongside visual appearance.
 
 Both surfaces contribute automatically.
 The solver uses the geometric mean for friction and the larger coefficient for restitution.
+Built-in Ground is a horizontal plane at Z = 0.
+Its collision plane gives an ideal cylindrical tread radial support and keeps the selected Ground material.
+Use an authored Solid for a finite plate or terrain with edges and thickness.
 
 An optional Solid setting `rolling_resistance_m` adds a contact-dependent resisting moment.
 The model uses the last solved contact load multiplied by the sum of the two surfaces' authored moment arms.

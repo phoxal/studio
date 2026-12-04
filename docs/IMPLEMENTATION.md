@@ -2671,10 +2671,11 @@ The CLI can also save a Scene linked by a Scenario through that Scene's package 
 Treat the depth stop decision, overrun and sustained low speed as separate Scenario checks.
 Verify braking after control authority expires independently from a renewed zero-velocity target.
 Include a no-request idle control to measure any chassis drift independently of motor demand.
-The battery-backed Robot V1 moved horizontally during grounded idle with zero motor effort.
-Removing floor contact eliminated the horizontal motion, while an authored flat floor and smaller physics steps reproduced it.
-Caster rolling resistance reduced idle displacement, but the sustained stop check still exceeded both the speed and position limits with the original drive request valid throughout the observation window.
-Keep the idle control and sustained stop open while qualifying the wheel contact model.
+The former box collider for built-in Ground could impart axle torque to a cylindrical tire even on a level frictionless floor.
+Built-in Ground now uses a collision plane, and the same battery-backed Robot V1 moved 0.25 mm instead of 65.23 mm during two seconds of no-request idle with all three tires in contact.
+The sustained-stop Scenario passed the 500 ms chassis speed, displacement and independent encoder checks at seeds 7, 11 and 13 with a four-second brake hold.
+The default 350 ms hold still exceeded the chassis speed limit.
+Physical stopping and standstill after the end of control authority remain separate qualification checks.
 
 ### Viewport layout prototype
 
