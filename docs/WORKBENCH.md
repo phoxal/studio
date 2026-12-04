@@ -510,6 +510,8 @@ Switching targets retains the Project's authored drafts, Undo history, and any c
 Save and recovery cover edits made across the Project's visited targets.
 An occurrence reached as a read-only link stays read-only even when the same definition can be edited independently through Project definitions.
 Empty Browser groups start collapsed and retain their add controls.
+In the Assembly Browser, an empty Components heading keeps its add control visible and becomes a disclosure when it has rows.
+The first placement reveals its row automatically, including when a CLI edit places it in the open assembly.
 In Component Design, the Solid tab starts with Sketches collapsed when the definition already contains Solids.
 The Mechanics tab starts with groups collapsed so the Joints and Mounts headings stay visible.
 Each tab remembers its group disclosures while you work.

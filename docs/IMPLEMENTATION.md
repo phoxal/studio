@@ -1333,6 +1333,7 @@ A disposable Project pinned and placed an exact Component twice, retained both p
 The grouped input applies batches across existing owned definitions with one revision token per target.
 Studio keeps the current view and records the group as one Undo action, and headless apply uses one Project save journal.
 A first placement in an empty Design viewport frames the added geometry when its bounds are ready.
+The Assembly Browser exposes the first occurrence as soon as it is placed and remembers a manual collapse on subsequent placements. [Native first-placement review](DESIGN_REVIEW_EVIDENCE.md#first-placement-in-the-assembly-browser)
 The RS PRO 238-9721 motor rehearsal applied 73 edits across the Component and System in one request, including exact CAD, appearance, and placement. [Native motor rehearsal](DESIGN_REVIEW_EVIDENCE.md#full-motor-authoring-in-one-cli-transaction)
 The expanded motor rehearsal applied 106 edits from the same formatted JSON in a closed Project and an open Studio session, with matching candidate revisions and saved XML. [Formatted motor rehearsal](DESIGN_REVIEW_EVIDENCE.md#formatted-cli-cad-batches-in-saved-and-live-projects)
 A disposable Project verified that a stale second target rejects the whole batch and that an unchanged Scene can remain open while the edits apply to its sibling definitions.

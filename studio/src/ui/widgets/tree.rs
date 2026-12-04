@@ -335,23 +335,30 @@ pub fn select_name(response: &egui::Response, name: &str) {
     }
 }
 
-/// The header owns one disclosure target across the label, count, and available space.
+/// A section heading can disclose a body or label an empty collection.
 pub fn section_heading(
     ui: &mut egui::Ui,
     title: &str,
     count: Option<usize>,
-    expanded: bool,
+    expanded: Option<bool>,
     width: f32,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.), egui::Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 6, theme::RAISED.color());
+    let sense = if expanded.is_some() {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.), sense);
+    if let Some(expanded) = expanded {
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 6, theme::RAISED.color());
+        }
+        paint_chevron(
+            ui.painter(),
+            rect.left_center() + egui::vec2(10., 0.),
+            expanded,
+        );
     }
-    paint_chevron(
-        ui.painter(),
-        rect.left_center() + egui::vec2(10., 0.),
-        expanded,
-    );
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let text = painter.layout_no_wrap(
         title.into(),
@@ -375,10 +382,17 @@ pub fn section_heading(
         );
     }
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, ui.is_enabled(), title)
+        let kind = if expanded.is_some() {
+            egui::WidgetType::CollapsingHeader
+        } else {
+            egui::WidgetType::Label
+        };
+        egui::WidgetInfo::labeled(kind, ui.is_enabled(), title)
     });
     ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_expanded(expanded);
+        if let Some(expanded) = expanded {
+            node.set_expanded(expanded);
+        }
         if let Some(count) = count {
             node.set_description(format!(
                 "{count} {}",

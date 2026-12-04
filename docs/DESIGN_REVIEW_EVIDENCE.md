@@ -3942,3 +3942,23 @@ The revision-checked CLI Save cleared the unsaved indicator and wrote both defin
 Studio closed after review.
 
 ![Full Studio window showing the saved motor authored from formatted CLI JSON](images/design-review-2026-12-04/motor-formatted-cli.jpg)
+
+### First placement in the Assembly Browser
+
+The formatted motor rehearsal framed the first CLI placement, but the Assembly Browser still hid the only Component row under a closed disclosure.
+The empty **Components** heading now shows the count and add action without an inactive chevron.
+After the first placement, the heading becomes an open disclosure and shows the occurrence.
+
+At 1280 × 800 in Dark, applying the motor from the CLI revealed the row beside the fully framed geometry without selecting it.
+Collapsing the populated group and applying a second placement updated the count to two and respected the collapse.
+Reopening the group showed both rows, and Undo removed the second occurrence before restoring the blank assembly.
+
+At 1024 × 672 including the title bar in Light, **Add to Components → Use Component from Project → Review placement → Place Component** selected the motor and revealed its row.
+The full-window review showed the shaft and housing between the Browser and Inspector at both compact and desktop sizes, with the Inspector's Done action in view.
+Both review instances closed after Undo restored the original source checksums.
+
+![Dark assembly with an empty Components heading and an available add action](images/design-review-2026-12-04/assembly-first-placement-empty.jpg)
+
+![Dark assembly with the first CLI motor visible in the Browser and viewport](images/design-review-2026-12-04/assembly-first-placement-dark.jpg)
+
+![Compact Light assembly with the placed motor, selected Browser row and Inspector](images/design-review-2026-12-04/assembly-first-placement-light.jpg)

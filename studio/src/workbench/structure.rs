@@ -213,23 +213,31 @@ pub(super) fn collection(
         }
         _ => count != Some(0) || (browser == "Structure" && !scene::active(editor)),
     };
-    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
-        ui.ctx(),
-        id,
-        default_open,
-    );
-    let target = super::object_editor::renaming(editor)
-        .cloned()
-        .or_else(|| reveal(ui, editor));
-    if target.is_some_and(|id| group_contains(doc, title, &id)) {
-        state.set_open(true);
-    }
+    let empty_assembly = browser == "Assembly Browser" && title == "Components" && count == Some(0);
+    let mut state = (!empty_assembly).then(|| {
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            default_open,
+        );
+        let target = super::object_editor::renaming(editor)
+            .cloned()
+            .or_else(|| reveal(ui, editor));
+        if target.is_some_and(|id| group_contains(doc, title, &id)) {
+            state.set_open(true);
+        }
+        state
+    });
     let header = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             let actions = f32::from(u8::from(add.is_some()));
             let width = ui.available_width() - 34. * actions;
-            if widgets::tree::section_heading(ui, title, count, state.is_open(), width).clicked() {
+            let expanded = state.as_ref().map(|state| state.is_open());
+            let heading = widgets::tree::section_heading(ui, title, count, expanded, width);
+            if heading.clicked()
+                && let Some(state) = &mut state
+            {
                 state.toggle(ui);
             }
             if let Some(add) = add {
@@ -245,7 +253,8 @@ pub(super) fn collection(
             }
         })
         .response;
-    let body = state.show_body_indented(&header, ui, |ui| contents(ui, editor));
+    let body = state
+        .and_then(|mut state| state.show_body_indented(&header, ui, |ui| contents(ui, editor)));
     let icon = match title {
         "Sketches" => Icon::Sketch,
         "Capabilities" => Icon::Hardware,
@@ -597,6 +606,61 @@ mod qualification {
     fn browser_rect(ctx: &egui::Context) -> egui::Rect {
         ctx.memory(|memory| memory.area_rect(egui::Id::new("design-browser-overlay")))
             .expect("the Assembly Browser is visible")
+    }
+
+    #[test]
+    fn assembly_browser_shows_the_first_placement_and_remembers_a_manual_collapse() {
+        use crate::source::{Edit, Include, Placement, Reference};
+        use phoxal::model::identity::InstanceId;
+
+        let folder = tempfile::tempdir().unwrap();
+        let entry = folder.path().join("system.xml");
+        std::fs::write(
+            &entry,
+            r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Motor fixture"/>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.path().join("motor.xml"),
+            r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Motor"><solid id="can" geometry="box" size="0.03 0.03 0.04"/><primary body="can"/></component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(entry).unwrap());
+        let ctx = context();
+        let blank = frame(&ctx, &mut editor, vec![]);
+        assert!(blank.contains_key("Components"));
+        assert!(blank.contains_key("Add to Components"));
+
+        let motor = Include {
+            id: InstanceId::new("first-motor").unwrap(),
+            reference: Reference::Owned("motor.xml".into()),
+            expected_uid: None,
+            package_entry: None,
+            label: Some("First motor".into()),
+            pose: Default::default(),
+            placement: Placement::Free,
+            parameters: Default::default(),
+        };
+        editor.apply(&[Edit::AddInclude(motor.clone())]).unwrap();
+        let placed = frame(&ctx, &mut editor, vec![]);
+        assert!(browser_rect(&ctx).contains(placed["First motor"]));
+        assert!(editor.selected().is_none());
+
+        click(&ctx, &mut editor, "Components");
+        editor
+            .apply(&[Edit::AddInclude(Include {
+                id: InstanceId::new("second-motor").unwrap(),
+                label: Some("Second motor".into()),
+                ..motor
+            })])
+            .unwrap();
+        let folded = frame(&ctx, &mut editor, vec![]);
+        assert!(!folded.contains_key("First motor"));
+        assert!(!folded.contains_key("Second motor"));
+        click(&ctx, &mut editor, "Components");
+        let reopened = frame(&ctx, &mut editor, vec![]);
+        assert!(browser_rect(&ctx).contains(reopened["First motor"]));
+        assert!(browser_rect(&ctx).contains(reopened["Second motor"]));
     }
 
     #[test]

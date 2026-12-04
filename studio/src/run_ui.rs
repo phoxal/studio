@@ -643,7 +643,7 @@ fn connections(
         ui,
         "Connections",
         Some(attachments.len()),
-        state.is_open(),
+        Some(state.is_open()),
         ui.available_width(),
     );
     if header.clicked() {
