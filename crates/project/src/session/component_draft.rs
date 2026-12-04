@@ -1,4 +1,5 @@
 //! Detached in-context Component authoring and its one live history step.
+mod scene_assembly;
 use super::{
     Change, DocumentSession, DocumentState, DraftKey, Selection, SourceChange, new_document,
 };
@@ -350,12 +351,7 @@ impl DocumentSession {
         drafts: BTreeMap<DraftKey, String>,
     ) -> Result<(), String> {
         let document = Arc::new(SourceDocument::parse(source).map_err(|error| error.to_string())?);
-        if document.kind() != Kind::Component
-            || !self.is_owned_new_path(path)
-            || !self.files.iter().any(|(owner, state)| {
-                state.editable && owned_creation_reference(owner, &state.document, path)
-            })
-        {
+        if document.kind() != Kind::Component || !self.can_restore_new_component(path) {
             return Err("Recovery cannot admit an unowned new Component.".into());
         }
         self.created_components.insert(path.to_path_buf(), None);
@@ -364,6 +360,13 @@ impl DocumentSession {
         self.files.insert(path.to_path_buf(), state);
         self.sync_ownership();
         Ok(())
+    }
+
+    pub fn can_restore_new_component(&self, path: &Path) -> bool {
+        self.is_owned_new_path(path)
+            && self.files.iter().any(|(owner, state)| {
+                state.editable && owned_creation_reference(owner, &state.document, path)
+            })
     }
 
     /// Saved Components removed from the active history and awaiting the next Save.
@@ -544,12 +547,10 @@ fn component_relative(id: &InstanceId) -> String {
 }
 
 fn owned_creation_reference(owner: &Path, document: &SourceDocument, component: &Path) -> bool {
-    owner.parent().is_some_and(|folder| {
-        document.definition().children().iter().any(|child| {
-            let relative = component_relative(&child.id);
-            child.reference == Reference::Owned(relative.clone())
-                && folder.join(relative) == component
-        })
+    document.definition().children().iter().any(|child| {
+        matches!(&child.reference, Reference::Owned(relative)
+            if component.ends_with(component_relative(&child.id))
+                && resolution::relative_reference_candidate(owner, relative).as_deref() == Some(component))
     })
 }
 

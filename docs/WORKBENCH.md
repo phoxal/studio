@@ -547,6 +547,14 @@ The **Scene Browser** lists the environment, participants and placement frames i
 Use **Add to Scene → Design a Component** to create a local Component in a saved Scene.
 The surrounding participants appear as translucent modeling references while you edit the Component.
 **Finish Component** adds it to the Scene in one Undo step.
+Shift-click Component participants in the Scene Browser and choose **Create Assembly**.
+Studio places one reusable local assembly in the Scene, keeps the selected parts at their existing poses, and opens it in Design.
+The selected definitions keep their identities and source ownership.
+If a selected Component is fixed, the assembly inherits that anchor.
+Select at most one fixed participant, and resolve any Scenario overrides or connections that refer to the selected paths before grouping.
+Choose **Attach → Attach at current positions…** to connect two specific bodies without moving them.
+For a motor bench, attach the support to the housing and the wheel to the output shaft.
+The assembly owns both connections.
 Use **Open in Test** from the Scene or an opened participant definition to return to the same Scene capture.
 Develop uses the Scene as a navigator to participant software.
 

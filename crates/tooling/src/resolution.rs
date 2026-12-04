@@ -363,6 +363,34 @@ pub fn resolve_with(path: impl AsRef<Path>, overlay: &Overlay) -> Result<Resolve
     resolve_entry(entry(path)?, overlay, None, &mut LibraryIndexes::new())
 }
 
+/// Resolve a direct relative reference from a canonical source location without requiring
+/// staged directories to exist. Only leading parent traversal can bypass absent directories.
+pub fn relative_reference_candidate(source: &Path, relative: &str) -> Option<PathBuf> {
+    use std::path::Component;
+
+    if relative.is_empty()
+        || relative.contains('\\')
+        || relative.chars().any(char::is_control)
+        || relative.starts_with("uid:")
+    {
+        return None;
+    }
+    let mut candidate = source.parent()?.to_path_buf();
+    let mut descending = false;
+    for component in Path::new(relative).components() {
+        match component {
+            Component::ParentDir if !descending && candidate.pop() => {}
+            Component::Normal(name) => {
+                candidate.push(name);
+                descending = true;
+            }
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    descending.then_some(candidate)
+}
+
 /// Confirm that a staged Component XML can be created at an ordinary, absent path.
 pub fn absent_component_path(path: &Path) -> bool {
     use std::{io::ErrorKind, path::Component};
@@ -855,11 +883,7 @@ impl Resolver<'_> {
         // Only an explicitly owned, staged Component can resolve before its
         // ordinary file and directories are created by the save journal.
         let staged = (scope.document.kind().is_assembly() || scope.document.kind() == Kind::Scene)
-            && !relative.contains('\\')
-            && !relative.chars().any(char::is_control)
-            && !Path::new(relative).is_absolute();
-        let staged = staged
-            .then(|| scope.source.parent().map(|parent| parent.join(relative)))
+            .then(|| relative_reference_candidate(scope.source, relative))
             .flatten()
             .filter(|path| {
                 path.starts_with(scope.package)
@@ -1311,7 +1335,17 @@ impl Resolver<'_> {
             return None;
         }
         let joined = source.parent().unwrap().join(value);
-        let canonical = match joined.canonicalize() {
+        let canonical = match joined.canonicalize().or_else(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound
+                && doc.kind() == Kind::Component
+                && self.overlay.contains_key(source)
+                && absent_component_path(source)
+                && let Some(candidate) = relative_reference_candidate(source, value)
+            {
+                return candidate.canonicalize();
+            }
+            Err(error)
+        }) {
             Ok(p) => p,
             Err(e) => {
                 self.error(

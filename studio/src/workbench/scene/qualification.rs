@@ -1033,6 +1033,82 @@ fn scene_design_round_trip_restarts_from_an_unsaved_component() {
 }
 
 #[test]
+fn scene_assembly_is_a_design_action_and_recovers_an_unsaved_project_participant() {
+    use phoxal::model::identity::{DefinitionUid, InstanceId};
+
+    let (directory, seed) = fixture();
+    let scene = seed.active.clone().unwrap();
+    drop(seed);
+    let uid = |byte| DefinitionUid::from_bytes([byte; 16]).unwrap();
+    let manifest = directory.path().join("project.xml");
+    std::fs::write(
+        &manifest,
+        format!(r#"<project schema="1" uid="{}" name="Bench" entry="scene.xml"><definition path="scene.xml"/><definition path="system.xml"/></project>"#, uid(230)),
+    ).unwrap();
+    let mut session = crate::documents::DocumentSession::open(&scene).unwrap();
+    let (mut draft, staged) = session
+        .begin_component_draft(
+            &scene,
+            "Adapter",
+            uid(234),
+            InstanceId::new("adapter").unwrap(),
+        )
+        .unwrap();
+    let body = crate::construction::new_solid(crate::source::Geometry::Box([0.04; 3]));
+    draft
+        .apply(
+            &staged.path,
+            &[
+                Edit::AddSolid(body.clone()),
+                Edit::SetPrimary(crate::source::Primary::Body(body.id)),
+            ],
+        )
+        .unwrap();
+    session.finish_component_draft(&staged, &draft).unwrap();
+    let mut editor = Editor::testing(session);
+    let ctx = context();
+    let size = egui::vec2(1024., 640.);
+    editor.select(ObjectId::new("robot").unwrap());
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Create Assembly"));
+
+    click(&ctx, &mut editor, size, "Design");
+    editor.select(ObjectId::new("robot").unwrap());
+    assert!(draw(&ctx, &mut editor, size)["Create Assembly"].1);
+    editor.select(ObjectId::new("charger").unwrap());
+    crate::construction::select(&mut editor, ObjectId::new("adapter").unwrap(), true);
+    assert!(!draw(&ctx, &mut editor, size)["Create Assembly"].1);
+    click(&ctx, &mut editor, size, "Create Assembly");
+    let group = editor.active.clone().unwrap();
+    assert!(draw(&ctx, &mut editor, size).contains_key("Attach"));
+    assert!(group.ends_with("components/assembly-1/component.xml"));
+    assert_eq!(editor.document().unwrap().definition().children().len(), 2);
+
+    let session = editor.session.as_ref().unwrap();
+    crate::state::Recovery::persist(session).unwrap();
+    let saved = crate::documents::DocumentSession::open(&scene).unwrap();
+    let mut restored = crate::state::Recovery::load(saved.recovery_key())
+        .unwrap()
+        .unwrap()
+        .restore(&saved)
+        .unwrap();
+    let root = restored.resolve().unwrap();
+    root.require_valid().unwrap();
+    assert!(root.definitions.contains_key(&group));
+    assert!(root.occurrences.iter().any(|occurrence| {
+        occurrence.source == staged.path
+            && occurrence
+                .path
+                .instances
+                .iter()
+                .map(InstanceId::as_str)
+                .eq(["assembly-1", "adapter"])
+    }));
+    assert!(!group.exists() && !staged.path.exists());
+    click(&ctx, &mut editor, size, "Open in Test");
+    assert_eq!(editor.active.as_ref(), Some(&scene));
+}
+
+#[test]
 fn stale_capture_can_be_reset_or_restarted_from_the_docked_run_view() {
     let (_directory, mut editor) = fixture();
     let ctx = context();

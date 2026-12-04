@@ -2556,8 +2556,11 @@ After a Design edit, **Restart with changes** captures the applied in-memory sou
 Develop exposes participant software entry points from a Scene.
 
 The [native motor-bench review](DESIGN_REVIEW_EVIDENCE.md#editing-the-motor-bench-between-simulations) covers the standalone Scene authoring round trip and the Project-backed Component-to-Test return.
-The remaining motor-bench acceptance covers creating a reusable mechanical assembly from existing participants, attaching the support to the housing and the wheel to the moving shaft, and repeating the native run after changing the wheel.
-Validate that workflow from a standalone Scene and from a Project before marking the full review complete.
+Scene Design can group selected Component participants into one reusable local assembly in one Undo step.
+It preserves the selected poses, source ownership and one Scene anchor.
+Connections in the new assembly name their physical body endpoints.
+The [motor-bench assembly review](DESIGN_REVIEW_EVIDENCE.md#assembling-the-motor-bench-and-restarting-test) covers grouping the parts, attaching the support to the housing and the wheel to the shaft, and restarting after an in-memory wheel edit.
+The native standalone bench and the focused Project recovery regression cover different entry points for the same assembly operation.
 
 ### Consolidated design review
 

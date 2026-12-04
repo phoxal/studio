@@ -266,6 +266,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                             "Add objects to this definition.",
                         );
                         widgets::submenu::popup(&add, |ui| scene::system_add(ui, editor));
+                        scene::assembly_command(ui, editor);
                         super::free_simulation::placement_action(ui, editor);
                     }
                     authoring_tools(ui, editor, compact);

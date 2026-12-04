@@ -2,7 +2,9 @@
 use super::*;
 use crate::run::Mode;
 use crate::source::{Placement, SceneReference};
+mod assembly;
 mod names;
+pub(super) use assembly::command as assembly_command;
 #[cfg(test)]
 mod qualification;
 
@@ -608,7 +610,7 @@ pub(super) fn object_row(
         label: &name,
         icon,
         icon_color: theme::SECONDARY.color(),
-        selected: editor.selected() == Some(id),
+        selected: crate::construction::selected(editor, id),
         muted: false,
     }
     .editable(ui, detail, "", editing);

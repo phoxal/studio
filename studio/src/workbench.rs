@@ -538,6 +538,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         &overlays,
                     );
                 }
+                crate::assembly_ui::frame_attachment_on_open(editor);
                 let over_panel = ctx.input(|input| input.pointer.interact_pos().is_some_and(|position| {
                     overlays.iter().any(|panel| panel.contains(position))
                 }));

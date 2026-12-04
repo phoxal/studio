@@ -473,22 +473,40 @@ impl Recovery {
             |file: &RecoveryFile| file.path == entry || self.project_roots.contains(&file.path);
         let mut ordered: Vec<_> = self.files.iter().collect();
         ordered.sort_by_key(|file| (!is_root(file), file.path.components().count()));
-        for file in ordered {
-            let mut drafts = BTreeMap::new();
-            for (object, field, value) in &file.drafts {
-                drafts.insert(
-                    DraftKey {
-                        object: object
-                            .as_ref()
-                            .map(ObjectId::new)
-                            .transpose()
-                            .map_err(|e| e.to_string())?,
-                        field: field.clone(),
-                    },
-                    value.clone(),
-                );
+        while !ordered.is_empty() {
+            let remaining = ordered.len();
+            let mut deferred = Vec::new();
+            for file in ordered {
+                if file.baseline.is_none()
+                    && !session.files().contains_key(&file.path)
+                    && !session.can_restore_new_component(&file.path)
+                {
+                    deferred.push(file);
+                    continue;
+                }
+                let mut drafts = BTreeMap::new();
+                for (object, field, value) in &file.drafts {
+                    drafts.insert(
+                        DraftKey {
+                            object: object
+                                .as_ref()
+                                .map(ObjectId::new)
+                                .transpose()
+                                .map_err(|e| e.to_string())?,
+                            field: field.clone(),
+                        },
+                        value.clone(),
+                    );
+                }
+                session.restore_draft(&file.path, &file.source, file.baseline.clone(), drafts)?;
             }
-            session.restore_draft(&file.path, &file.source, file.baseline.clone(), drafts)?;
+            if deferred.len() == remaining {
+                return Err(format!(
+                    "Recovery cannot admit a new Component without its owning assembly: {}",
+                    deferred[0].path.display()
+                ));
+            }
+            ordered = deferred;
         }
         for record in &self.component_removals {
             session.restore_component_removal(&record.path, &record.baseline)?;

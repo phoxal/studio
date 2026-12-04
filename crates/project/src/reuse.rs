@@ -401,7 +401,7 @@ fn import_definition(
     Ok(entry)
 }
 
-fn relative(from: &Path, to: &Path) -> Result<String, String> {
+pub(crate) fn relative(from: &Path, to: &Path) -> Result<String, String> {
     let a = from.components().collect::<Vec<_>>();
     let b = to.components().collect::<Vec<_>>();
     let common = a.iter().zip(&b).take_while(|(a, b)| a == b).count();

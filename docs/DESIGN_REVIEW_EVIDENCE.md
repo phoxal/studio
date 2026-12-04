@@ -4210,3 +4210,33 @@ The mechanical assembly, fixed housing attachment, and moving shaft attachment r
 ![Full compact Test window before restarting the retained run](images/design-review-2026-12-04/scene-roundtrip-stale.jpg)
 
 ![Full compact Test window using the new unsaved Component](images/design-review-2026-12-04/scene-roundtrip-refreshed.jpg)
+
+## Assembling the motor bench and restarting Test
+
+The native macOS review used a disposable copy of the RS PRO 238-9721 fixed motor bench with a prepared support and marked wheel at exact poses.
+The earlier [Scene Design review](#editing-the-motor-bench-between-simulations) exercised in-context Sketch and Extrude.
+This pass started with both accessory definitions already sized and placed.
+In Design, Shift-clicking the three participant rows exposed **Create Assembly**.
+The command opened the Component Assembly, where the normal attachment review connected the support to the steel can and the wheel to the output shaft.
+The source of the purchased motor was byte-identical after saving the grouped Scene.
+
+| Full-window review | Observation and change |
+| --- | --- |
+| [Select the motor, support and wheel](images/design-review-2026-12-04/scene-assembly-selection.jpg) | The three highlighted rows show which parts will be included. **Create Assembly** sits beside **Add to Scene**, and **Open in Test** stays at the right edge. |
+| [Attachment review at 1440 × 932](images/design-review-2026-12-04/scene-assembly-attachment.jpg) | The initial Properties dock clipped the wheel. The review now frames the chosen shaft and wheel after the dock has taken its space. |
+| [Same review at 1280 × 800](images/design-review-2026-12-04/scene-assembly-attachment-1280.jpg) | Both endpoints, the preview and the pinned Apply button remain visible together. |
+| [Same review at the native minimum, 1024 × 672](images/design-review-2026-12-04/scene-assembly-attachment-1024.jpg) | The browser folds away to give the viewport and review room. The wheel, fit summary and primary action stay visible. |
+| [Return to the paused capture](images/design-review-2026-12-04/scene-assembly-restart.jpg) | Test preserved the previous camera and paused capture after the radius edit. **Setup changed** and **Restart with changes** appear together next to playback. |
+| [Wheel at rest](images/design-review-2026-12-04/scene-assembly-wheel-at-rest.jpg) and [after Grab](images/design-review-2026-12-04/scene-assembly-wheel-after-grab.jpg) | In the front view, the marker moved from below the hub to its left. The housing and blue support stayed in place. |
+
+The first simulation ran with both rigid connections.
+Switching to Design paused the capture, and **Open in Test** returned to it after the wheel radius was changed from 8 mm to 10 mm.
+**Restart with changes** captured the larger wheel without a save and preserved the paused state.
+After **Resume**, the restarted run reported **Using current setup**.
+A tangential Grab on the wheel turned the shaft approximately 1.61 rad.
+The run observations showed the shaft and wheel rotating together without measurable lateral drift, with zero speed for the housing and support.
+
+A Project-backed copy repeated the wheel attachment, **Open in Test** and Play at the compact window size.
+The Project ran with two connections from the applied source while Save remained available separately.
+The focused offscreen Project test also groups a fixed Component and a newly authored unsaved Component, then recovers both staged sources before returning to Test.
+The complete Sketch-to-simulation workflow with both accessories drawn from scratch in one native session remains to be recorded.
