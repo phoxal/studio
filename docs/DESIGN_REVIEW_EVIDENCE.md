@@ -3962,3 +3962,21 @@ Both review instances closed after Undo restored the original source checksums.
 ![Dark assembly with the first CLI motor visible in the Browser and viewport](images/design-review-2026-12-04/assembly-first-placement-dark.jpg)
 
 ![Compact Light assembly with the placed motor, selected Browser row and Inspector](images/design-review-2026-12-04/assembly-first-placement-light.jpg)
+
+### Selected geometry and authored appearance
+
+The compact Light baseline showed the selected motor as a blue housing with a muted yellow cap and a blue-gray shaft.
+The revised Design selection uses the existing depth-tested display edges where available, keeping distinct colors for the steel can, yellow cap, bronze bearing and shaft.
+At 1024 × 672 including the title bar in Light, the Browser, full motor and Inspector stayed visible in both **Shaded with Edges** and **Shaded**.
+Clearing the selection in **Shaded** removed the blue accent while the motor retained its surface colors at the same camera framing.
+
+The 1440 × 932 Dark assembly review kept the cap, face vents and bearing readable with the full motor selected.
+At 1280 × 800 in Component Design, selecting **Output shaft** highlighted its visible rim and selected its Browser row, CAD Timeline and Inspector together.
+The projection regression checks that an outlined Solid retains its material handle and that a sphere without display edges still shows a selection highlight.
+Both review instances closed with the System and Component source checksums unchanged.
+
+![Compact Light baseline showing the motor with the former selection fill](images/design-review-2026-12-04/selection-motor-before.jpg)
+
+![Compact Light motor selected with blue edges and authored colors](images/design-review-2026-12-04/selection-motor-light.jpg)
+
+![Dark desktop assembly with the motor selected and its authored colors visible](images/design-review-2026-12-04/selection-motor-dark.jpg)

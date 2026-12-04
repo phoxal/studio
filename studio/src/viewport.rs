@@ -3194,9 +3194,15 @@ mod qualification {
     fn retained_inspection_does_not_suppress_authored_component_selection_rendering() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
-        std::fs::write(&path, r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um"><solid id="housing" geometry="box" size="0.1 0.1 0.1"/></component>"#).unwrap();
-        let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
+        let source = r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um">
+  <solid id="housing" geometry="box" size="0.1 0.1 0.1"/>
+  <solid id="ball" geometry="sphere" radius="0.025" position="0.2 0 0"/>
+  <primary body="housing"/>
+</component>"#;
+        std::fs::write(&path, source).unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(&path).unwrap());
         editor.select(ObjectId::new("housing").unwrap());
+        editor.view.cad_display = camera::CadDisplay::Shaded;
         // This flag remains set when navigating out of a captured Scene's Inspector.
         editor.run.inspector.open = true;
         let mut app = App::new();
@@ -3207,31 +3213,31 @@ mod qualification {
             .init_resource::<Assets<Image>>()
             .add_systems(Update, (project, selection::update).chain());
         app.update();
-        let entity = app
-            .world_mut()
-            .query_filtered::<Entity, With<ProjectedBody>>()
-            .single(app.world())
-            .unwrap();
-        let original = &app
-            .world()
-            .get::<selection::SurfaceMaterial>(entity)
-            .unwrap()
-            .original;
-        let displayed = &app
-            .world()
-            .get::<MeshMaterial3d<StandardMaterial>>(entity)
-            .unwrap()
-            .0;
-        let materials = app.world().resource::<Assets<StandardMaterial>>();
-        assert_ne!(
-            materials.get(original).unwrap().base_color,
-            materials.get(displayed).unwrap().base_color,
-            "the actual authoring projection must retain selection feedback"
-        );
-        assert_eq!(
-            materials.get(original).unwrap().emissive,
-            materials.get(displayed).unwrap().emissive,
-        );
+        let mut surfaces = app.world_mut().query::<(
+            &ProjectedBody,
+            &selection::SurfaceMaterial,
+            &MeshMaterial3d<StandardMaterial>,
+        )>();
+        let housing = ObjectId::new("housing").unwrap();
+        let ball = ObjectId::new("ball").unwrap();
+        let mut appearance = |world: &World, id: &ObjectId| {
+            let (_, surface, material) = surfaces
+                .iter(world)
+                .find(|(body, _, _)| &body.0.object == id)
+                .unwrap();
+            (surface.outlined(), surface.original == material.0)
+        };
+        assert_eq!(appearance(app.world(), &housing), (true, true));
+        assert_eq!(appearance(app.world(), &ball), (false, true));
+
+        app.world_mut()
+            .resource_mut::<Editor>()
+            .select(ball.clone());
+        app.update();
+        assert_eq!(appearance(app.world(), &housing), (false, true));
+        assert_eq!(appearance(app.world(), &ball), (false, false));
+        assert!(!app.world().resource::<Editor>().source_dirty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
     #[test]
     fn assembly_resource_framing_keeps_the_definition_visible_and_restores_camera_and_selection() {

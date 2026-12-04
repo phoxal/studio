@@ -1,12 +1,12 @@
 //! Depth-tested boundaries for shaded Design geometry.
 
-use super::{camera, update_camera};
+use super::{camera, selection::SurfaceMaterial, update_camera};
 use crate::{app::Editor, imported::DisplaySegment, source::Geometry};
 use bevy::prelude::*;
 use std::sync::Arc;
 
 #[derive(Component)]
-pub(super) struct Outline(Arc<[DisplaySegment]>);
+pub(crate) struct Outline(Arc<[DisplaySegment]>);
 
 impl Outline {
     pub(super) fn primitive(geometry: &Geometry) -> Option<Self> {
@@ -76,26 +76,38 @@ pub(super) fn install(app: &mut App) {
     .add_systems(Update, draw.after(update_camera));
 }
 
+pub(super) fn enabled(editor: &Editor) -> bool {
+    crate::workbench::activity::design_active(editor)
+        && !super::runtime(editor)
+        && !editor.view.collision_only
+        && (!crate::construction::sketch::drawing_active(editor)
+            || crate::construction::sketch::picking_plane(editor))
+}
+
 fn draw(
     editor: Res<Editor>,
-    outlines: Query<(&Outline, &Transform)>,
+    outlines: Query<(&Outline, &Transform, Option<&SurfaceMaterial>)>,
     mut gizmos: Gizmos<EdgeGizmos>,
 ) {
-    if editor.view.cad_display == camera::CadDisplay::Shaded
-        || !crate::workbench::activity::design_active(&editor)
-        || super::runtime(&editor)
-        || editor.view.collision_only
-        || (crate::construction::sketch::drawing_active(&editor)
-            && !crate::construction::sketch::picking_plane(&editor))
-    {
+    if !enabled(&editor) {
         return;
     }
-    let color = if crate::ui::theme::is_dark() {
+    let shaded_only = editor.view.cad_display == camera::CadDisplay::Shaded;
+    let default_color = if crate::ui::theme::is_dark() {
         Color::srgba(0.55, 0.61, 0.69, 0.81)
     } else {
         Color::srgba(0.18, 0.23, 0.30, 0.78)
     };
-    for (outline, transform) in &outlines {
+    let [red, green, blue, _] = crate::ui::theme::ACCENT.color().to_array();
+    let selection_color = Color::srgb_u8(red, green, blue);
+    for (outline, transform, surface) in &outlines {
+        let color = if surface.is_some_and(SurfaceMaterial::outlined) {
+            selection_color
+        } else if shaded_only {
+            continue;
+        } else {
+            default_color
+        };
         for segment in outline.0.iter() {
             let [start, end] = segment.map(|point| transform.transform_point(camera::point(point)));
             gizmos.line(start, end, color);

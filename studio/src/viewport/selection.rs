@@ -1,6 +1,6 @@
 //! Highlights attached to the visible model surfaces in the engineering view.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::{
     color::{LinearRgba, Mix, Oklaba, color_difference::EuclideanDistance},
@@ -9,7 +9,9 @@ use bevy::{
 use bevy_egui::egui;
 use phoxal::model::identity::ObjectId;
 
-use super::{ProjectedBody, ProjectionCache, displayed_selection, palette, runtime, surface_among};
+use super::{
+    ProjectedBody, ProjectionCache, cad_edges, displayed_selection, palette, runtime, surface_among,
+};
 use crate::workbench::design_setting_geometry::{self, BodyRole};
 use crate::{app::Editor, assembly::Address};
 
@@ -19,6 +21,7 @@ enum Style {
     Original,
     Hovered,
     Selected,
+    Outlined,
     SettingFocus,
     SettingCandidate,
     SettingContext,
@@ -36,6 +39,10 @@ impl SurfaceMaterial {
             original,
             style: Style::Original,
         }
+    }
+
+    pub(super) fn outlined(&self) -> bool {
+        self.style == Style::Outlined
     }
 }
 
@@ -101,6 +108,7 @@ pub(crate) fn update(
     editor: Res<Editor>,
     cache: Res<ProjectionCache>,
     mut hover: Local<Hover>,
+    outlines: Query<&ProjectedBody, With<cad_edges::Outline>>,
     mut surfaces: Query<(
         &ProjectedBody,
         &mut SurfaceMaterial,
@@ -113,6 +121,11 @@ pub(crate) fn update(
     }
     let hovered = hover.update(&editor, &cache);
     let appearance_target = crate::construction::appearance_target(&editor);
+    let outlined: BTreeSet<_> = if cad_edges::enabled(&editor) {
+        outlines.iter().map(|body| &body.0).collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut styles = BTreeMap::new();
     for body in &cache.bodies {
         if body.address.scope == editor.occurrence
@@ -131,7 +144,11 @@ pub(crate) fn update(
                 BodyRole::Context => Style::SettingContext,
             }
         } else if selected {
-            Style::Selected
+            if outlined.contains(&body.address) {
+                Style::Outlined
+            } else {
+                Style::Selected
+            }
         } else if hovered.is_some_and(|target| match target {
             HoverTarget::Solid(address) => address == &body.address,
             HoverTarget::Owner(id) => id == &body.selection,
@@ -147,7 +164,7 @@ pub(crate) fn update(
         if surface.style == style {
             continue;
         }
-        if style == Style::Original {
+        if matches!(style, Style::Original | Style::Outlined) {
             material.0 = surface.original.clone();
         } else {
             let Some(original) = materials.get(&surface.original) else {
@@ -164,7 +181,7 @@ fn tint(original: &StandardMaterial, style: Style) -> StandardMaterial {
     let (colour, weight) = match style {
         Style::Selected => (palette::SELECTION, 0.36),
         Style::Hovered => (palette::SELECTION, 0.13),
-        Style::Original => (palette::SELECTION, 0.),
+        Style::Original | Style::Outlined => (palette::SELECTION, 0.),
         Style::SettingFocus => (palette::SELECTION_ICE, 0.65),
         Style::SettingCandidate => (palette::SELECTION, 0.62),
         Style::SettingContext => ([0.10, 0.115, 0.14], 0.84),
