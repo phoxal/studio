@@ -20,7 +20,7 @@ use super::{Session, hex};
 use crate::{
     app::Editor,
     documents::DocumentSession,
-    source::{Definition, Edit, Kind, Placement, Pose, SourceDocument},
+    source::{Definition, Edit, Kind, Placement, Pose, SelfCollision, SourceDocument},
 };
 
 pub(super) const MAX_INPUT_BYTES: usize = 8 * 1024;
@@ -48,6 +48,10 @@ enum Change {
         id: String,
         appearance: appearance::Appearance,
     },
+    /// Set how the containing Component or System handles collisions between its own bodies.
+    SetSelfCollision {
+        policy: CollisionPolicy,
+    },
     MoveSceneOccurrence {
         id: String,
         /// Absolute position in metres.
@@ -65,6 +69,15 @@ enum Change {
         setting: String,
         source: behavior::Binding,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum CollisionPolicy {
+    /// Use the authored Joint, attachment and explicit contact rules.
+    Authored,
+    /// Disable ordinary internal collisions while preserving designated contact pairs.
+    Off,
 }
 
 pub(super) fn schema(grouped: bool) -> Schema {
@@ -342,6 +355,10 @@ impl Change {
                 id: ObjectId::new(id).map_err(|error| error.to_string())?,
                 appearance: appearance.into(),
             }),
+            Self::SetSelfCollision { policy } => Ok(Edit::SetSelfCollision(match policy {
+                CollisionPolicy::Authored => SelfCollision::Authored,
+                CollisionPolicy::Off => SelfCollision::Off,
+            })),
             Self::MoveSceneOccurrence {
                 id,
                 position_m,

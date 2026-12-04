@@ -4017,3 +4017,30 @@ Studio closed after the review, and restoring the reference directory confirmed 
 The focused CAD regression also verified the plane basis across two rotations and rejected a curved surface.
 
 ![Full Studio window showing the first CLI-authored Solid and the motor face Sketch in the CAD Timeline](images/design-review-2026-12-04/cli-face-plane-adapter.jpg)
+
+### Mobile Collector assembly from a blank Project
+
+The CLI started with a blank Project and pinned individual definitions from Library v0.1.0 at commit `dc0f17f4ce0c8931cc29aa67d5244161389ddfd1`.
+It authored 16 Component placements, 15 rigid attachments, six Behaviors, their settings and routes, seven Controller exports, four cables and the Jetson Host selection in one revision-checked batch.
+The Collector requires its ordinary internal collisions disabled while preserving designated contacts such as the receiving tray sensor.
+The previous CLI rejected that edit, so the shared edit schema now accepts both `authored` and `off`.
+
+The dry run preserved both source files and reported the System revision subsequently produced by the saved and live edits.
+In Studio, the full assembly framed beside the 16 Components and the mechanics menu showed **Disable internal collisions** selected.
+One Undo removed the Components and restored **Use Joint and connection rules**.
+One Redo restored the complete assembly, and the revision-checked CLI Save wrote only the System.
+The saved XML matched the closed Project replay, System validation reported no assembly issues and the CLI exported the BOM.
+Studio closed after review.
+
+![Full Studio window showing the saved Mobile Collector and its internal collision policy](images/design-review-2026-12-04/collector-cli-collision-policy.jpg)
+
+The CLI created a Scenario with an owned subject, selected the pinned pickup and delivery Scene, and connected the public command and four observation routes.
+The Project reused the published Library's Rust check with the new subject address and declared its three Library Cargo dependencies through the exact Project pin.
+Managed CLI execution passed ten assertions at seeds 1 and 7.
+The native viewport run at seed 7 showed the same ten passes and the delivered puck in the receiving tray after 7.673 seconds of simulation time.
+The checks confirmed physical contact before grip, 18.1 mm of rim clearance under load, and floor contact after release.
+Framing the robot and expanding Test results made the delivered puck and the detailed verdict visible together.
+The Assembly Browser exposes System mechanics below its scrollable groups, and the captured Structure uses the generated `subject` occurrence ID when the Scenario has no display label.
+Studio closed after the result review.
+
+![Full Studio results showing the CLI-authored Collector with the delivered puck and ten passing checks](images/design-review-2026-12-04/collector-cli-delivery.jpg)

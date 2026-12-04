@@ -2200,6 +2200,14 @@ pub enum SelfCollision {
     Authored,
     Off,
 }
+impl SelfCollision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Authored => "authored",
+            Self::Off => "off",
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Environment {
     pub gravity: [f64; 3],

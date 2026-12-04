@@ -725,6 +725,9 @@ impl SystemCommand {
             crate::assets::mount_frames::graph(&system, &cancel)?
         };
         let mut report = system_summary(&project, &system);
+        if let crate::source::Definition::Assembly(definition) = system.root().definition() {
+            report["self_collision"] = json!(definition.self_collision.as_str());
+        }
         report["mounts"] = json!(mounts::accessible(&system, &graph, validate)?);
         if validate {
             report["valid"] = json!(true);

@@ -1082,7 +1082,10 @@ Use `phoxal-studio system inspect` while assembling a saved System.
 It lists Component occurrences, Solid and Mount endpoints, initial System poses, Host choices and assembly diagnostics even when parts are disconnected.
 Copy the reported `endpoint` strings into `attach_rigid_at_current_pose` and use the reported document revision in the grouped edit.
 Use `phoxal-studio system validate` to validate the owned System and its source closure and return a JSON summary without building or running it.
-The report includes `requires_host` and `host`.
+Both commands report the System's `self_collision` policy.
+Use `{"op":"set_self_collision","policy":"off"}` in a revision-checked System or Component batch to suppress ordinary collisions between its own bodies while preserving designated contact pairs.
+Use `"policy":"authored"` to apply the usual Joint, attachment and explicit contact rules.
+The validation report includes `requires_host` and `host`.
 When a Host is selected, `host` gives its qualified `component` occurrence and `computing` capability ID.
 Use `phoxal-studio system bom` to report installed Component quantities, occurrence paths, procurement and modeled materials as JSON.
 Use `phoxal-studio system bom --format csv > bom.csv` to produce the equivalent parts table.

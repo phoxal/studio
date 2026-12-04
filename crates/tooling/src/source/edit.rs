@@ -1576,14 +1576,8 @@ impl SourceDocument {
                         .syntax()
                         .diagnostic(0, "only a Component or System owns internal contact policy"));
                 }
-                self.syntax().set_attribute(
-                    0,
-                    "self_collision",
-                    match policy {
-                        SelfCollision::Authored => "authored",
-                        SelfCollision::Off => "off",
-                    },
-                )?
+                self.syntax()
+                    .set_attribute(0, "self_collision", policy.as_str())?
             }
             Edit::SetCategory(category) => {
                 if !self.kind().is_assembly() {

@@ -1349,6 +1349,10 @@ Native Studio Undo after a CLI Save restored just the latest Cube Component edit
 Typed batch operations can set a literal or bind a Behavior setting and use the same revision and undo transaction as other source edits.
 Grouped `attach_behavior` and `connect_ports` reuse a declared local Behavior or an existing exact Library alias and author routes with explicit endpoint paths.
 The same group can attach the Behavior, bind its settings to design geometry, and connect its ports.
+The CLI can read and author the assembly's internal collision policy through the same source edit as Studio.
+A Mobile Collector rehearsal started with a blank Project and applied 87 edits for its pinned Components and Behaviors, rigid attachments, Host, Controller ports and collision policy.
+The saved and live edits produced the same System XML, and the complete live batch was one Undo action. [Collector rehearsal](DESIGN_REVIEW_EVIDENCE.md#mobile-collector-assembly-from-a-blank-project)
+The CLI-created delivery Scenario passed all ten managed assertions at seeds 1 and 7, and the same Scenario passed in Studio's viewport at seed 7.
 A disposable Differential Drive Project reused the shipped Motion package unchanged, connected both wheel inputs, and passed the Rust contract check with a measured 0.07 m wheel radius and 0.46 m track width.
 A separate Project resolved its exact installed Behavior alias and rejected a newer release carrying the same definition UID.
 Grouped `export_controller_port` exposes an existing System endpoint through an export-only Controller.
