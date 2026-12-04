@@ -30,7 +30,7 @@ use crate::{
 use super::{check_cancel, hardware, hex, seal::SourceSeal};
 
 const RECEIPT_LIMIT: usize = 64 * 1024;
-const SIMULATION_RECEIPT_LIMIT: usize = RECEIPT_LIMIT + 2 * raspbian_packages::MAX_BYTES;
+const ARTIFACT_RECEIPT_LIMIT: usize = RECEIPT_LIMIT + 2 * raspbian_packages::MAX_BYTES;
 const ELF_LIMIT: usize = 64 * 1024 * 1024;
 const LOCK_LIMIT: usize = 8 * 1024 * 1024;
 const REPORT_LIMIT: usize = 64 * 1024 * 1024;
@@ -87,7 +87,7 @@ impl ImportedHardware {
         check_cancel(cancel)?;
         let files = Directory::open(directory)?;
         let receipt_bytes = files
-            .read(hardware::RECEIPT, RECEIPT_LIMIT)
+            .read(hardware::RECEIPT, ARTIFACT_RECEIPT_LIMIT)
             .map_err(|error| {
                 format!("Export a hardware candidate with --physical --release-ready. {error}")
             })?;
@@ -186,7 +186,7 @@ impl ImportedBuild {
         check_cancel(cancel)?;
         let files = Directory::open(directory)?;
         let receipt: BuildReceipt =
-            serde_json::from_slice(&files.read("build.json", SIMULATION_RECEIPT_LIMIT)?)
+            serde_json::from_slice(&files.read("build.json", ARTIFACT_RECEIPT_LIMIT)?)
                 .map_err(|error| format!("Invalid build.json: {error}"))?;
         if receipt.schema != Some(1) {
             return Err("Expected a release-ready Build receipt with schema 1.".into());
@@ -262,7 +262,7 @@ impl ImportedEvidence {
         let files = Directory::open(directory)?;
         check_cancel(cancel)?;
         let receipt: TestReceipt =
-            serde_json::from_slice(&files.read("test-artifact.json", SIMULATION_RECEIPT_LIMIT)?)
+            serde_json::from_slice(&files.read("test-artifact.json", ARTIFACT_RECEIPT_LIMIT)?)
                 .map_err(|error| format!("Invalid test-artifact.json: {error}"))?;
         if receipt.schema != 1 {
             return Err("Expected test artifact receipt schema 1.".into());

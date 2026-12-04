@@ -15,6 +15,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{
     file_io::FileStamp,
     linux_setup::Stage,
+    powered::raspbian_packages::Selection,
     resolution::{self, ResolvedRoot},
     resources::physical,
     source::Kind,
@@ -33,6 +34,7 @@ pub(crate) struct Candidate {
     pub(crate) assets: BTreeMap<PathBuf, SourceDigest>,
     pub(crate) generated_application: PathBuf,
     pub(crate) bundle: Bundle,
+    pub(crate) raspbian_packages: Option<Selection>,
 }
 
 #[derive(Clone, Copy)]
@@ -115,6 +117,7 @@ pub(crate) fn build_candidate(
         &system.requirements.target,
         &system.metadata,
         &cache,
+        &system.source,
         cancel,
     )?;
     if builder.cargo_target != rust_target {
@@ -128,12 +131,7 @@ pub(crate) fn build_candidate(
     built.compiler_inputs.map_err(|error| error.to_string())?;
     progress(CandidateStage::Verify);
     reviewed.verify_current()?;
-    if let Some(sysroot) = &builder.sysroot {
-        let (_, current_sysroot, current_revision) = crate::linux_setup::pi_builder::builder()?;
-        if *sysroot != current_sysroot || builder.revision != current_revision {
-            return Err("The Raspberry Pi build environment changed during capture.".into());
-        }
-    }
+    builder.require_current(Some(&system.source))?;
     if fs::read(directory.join("Cargo.lock")).ok().as_deref() != Some(&lock) {
         return Err("Cargo.lock changed during Hardware Build. Build again.".into());
     }
@@ -178,6 +176,7 @@ pub(crate) fn build_candidate(
             .canonicalize()
             .map_err(|error| error.to_string())?,
         bundle: Bundle::new(manifest, built.artifact, lock)?,
+        raspbian_packages: builder.raspbian_packages,
     })
 }
 
@@ -193,6 +192,9 @@ impl Candidate {
             || !stamps_match(&self.stamps)
         {
             return Err("The System, model assets, or Rust build inputs changed. Build the current System again.".into());
+        }
+        if let Some(selection) = &self.raspbian_packages {
+            selection.require_current_for_source(&self.root.entry)?;
         }
         Ok(())
     }

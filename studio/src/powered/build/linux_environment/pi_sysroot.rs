@@ -150,10 +150,7 @@ pub(super) fn prepare(
 }
 
 fn lock_directory(source: Option<&Path>) -> Result<PathBuf, String> {
-    let Some(project) = source
-        .filter(|source| !crate::documents::catalog_source(source))
-        .and_then(phoxal_tooling::project::directory)
-    else {
+    let Some(project) = source.and_then(raspbian_packages::project_directory) else {
         let directory = crate::state::state_directory().join("raspbian-package-locks");
         fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         return Ok(directory);

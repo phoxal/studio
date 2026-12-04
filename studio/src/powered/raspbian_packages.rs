@@ -96,6 +96,17 @@ impl Selection {
         }
         Ok(())
     }
+
+    pub(crate) fn require_current_for_source(&self, source: &Path) -> Result<(), String> {
+        if let Some(project) = project_directory(source) {
+            self.require_saved(project)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn project_directory(source: &Path) -> Option<&Path> {
+    project::directory(source).filter(|_| !crate::documents::catalog_source(source))
 }
 
 pub(crate) fn lock_directory() -> PathBuf {

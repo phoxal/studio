@@ -7,18 +7,15 @@ use std::{
 use sha2::{Digest as _, Sha256};
 
 use super::{Build, BuildStage, ExportCapture, capture_assets, confirm_assets};
-use crate::{
-    linux_setup::pi_builder,
-    powered::{
-        ArtifactProvenance,
-        build::{
-            CheckedInputs, DriverApplication, HostComposition, apt_requirements, cargo_resolution,
-            composition, effective_locks, ensure_driver_cache, hardware, lease,
-            linux_environment::{
-                PI_TARGET, Profile, is_raspberry_pi_2, prepare_pi_builder, raspberry_pi_builder,
-            },
-            resolved_sdk,
+use crate::powered::{
+    ArtifactProvenance,
+    build::{
+        CheckedInputs, DriverApplication, HostComposition, apt_requirements, cargo_resolution,
+        composition, effective_locks, ensure_driver_cache, hardware, lease,
+        linux_environment::{
+            PI_TARGET, Profile, is_raspberry_pi_2, prepare_pi_builder, raspberry_pi_builder,
         },
+        resolved_sdk,
     },
 };
 
@@ -50,7 +47,6 @@ pub(super) fn compile(
         .cloned()
         .ok_or("Choose one Computing Host for the Raspberry Pi System.")?;
     let builder = raspberry_pi_builder()?;
-    let seed_revision = builder.revision;
     let routes = composition::runtime_links(&root, &plan)?;
     let empty_routes = composition::Routing::default();
     let drivers = plan
@@ -117,10 +113,7 @@ pub(super) fn compile(
     if inputs.changed() {
         return Err("Rust build inputs changed during capture. Build again.".into());
     }
-    let (_, _, current_revision) = pi_builder::builder()?;
-    if current_revision != seed_revision {
-        return Err("The Raspberry Pi build environment changed during capture.".into());
-    }
+    builder.require_current(Some(&root.entry))?;
     let cargo_lock = fs::read(directory.join("Cargo.lock")).map_err(|error| error.to_string())?;
     let source_revision = Sha256::new()
         .chain_update(b"phoxal-pi-build-source-v1\0")

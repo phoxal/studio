@@ -39,11 +39,13 @@ enum Artifact {
         qualification: Option<Qualification>,
     },
     Hardware {
+        target: phoxal_host::Target,
         executable: PathBuf,
         cargo_lock: PathBuf,
         manifest: PathBuf,
         source_seal: PathBuf,
         test_report: Option<PathBuf>,
+        raspbian_packages: Option<PathBuf>,
     },
 }
 
@@ -100,20 +102,10 @@ impl Manifest {
                     self.require_file(executable, "artifacts")?;
                     self.require_file(cargo_lock, "artifacts")?;
                     if let Some(selection) = raspbian_packages {
-                        self.require_file(selection, "project")?;
-                        let directory = self
-                            .project_manifest
-                            .parent()
-                            .ok_or("The release Project has no directory.")?;
-                        if rust_target.as_deref() != Some(PI_TARGET)
-                            || !selection
-                                .strip_prefix(directory)
-                                .is_ok_and(crate::powered::raspbian_packages::is_lock_path)
-                            || self.files[selection].bytes
-                                > crate::powered::raspbian_packages::MAX_BYTES
-                        {
-                            return Err("Invalid Raspberry Pi OS package selection in the release manifest.".into());
-                        }
+                        self.require_raspbian_lock(
+                            selection,
+                            rust_target.as_deref() == Some(PI_TARGET),
+                        )?;
                     }
                     executables.insert(executable.as_path());
                     if let Some(test) = qualification {
@@ -124,11 +116,13 @@ impl Manifest {
                     }
                 }
                 Artifact::Hardware {
+                    target,
                     executable,
                     cargo_lock,
                     manifest,
                     source_seal,
                     test_report,
+                    raspbian_packages,
                 } => {
                     for path in [executable, cargo_lock, manifest, source_seal]
                         .into_iter()
@@ -136,10 +130,37 @@ impl Manifest {
                     {
                         self.require_file(path, "artifacts")?;
                     }
+                    if let Some(selection) = raspbian_packages {
+                        self.require_raspbian_lock(
+                            selection,
+                            *target == phoxal_host::Target::RaspberryPi2B,
+                        )?;
+                    }
                 }
             }
         }
         Ok(executables)
+    }
+
+    fn require_raspbian_lock(&self, selection: &Path, is_pi: bool) -> Result<(), String> {
+        use crate::powered::raspbian_packages;
+
+        self.require_file(selection, "project")?;
+        let directory = self
+            .project_manifest
+            .parent()
+            .ok_or("The release Project has no directory.")?;
+        if !is_pi
+            || !selection
+                .strip_prefix(directory)
+                .is_ok_and(raspbian_packages::is_lock_path)
+            || self.files[selection].bytes > raspbian_packages::MAX_BYTES
+        {
+            return Err(
+                "Invalid Raspberry Pi OS package selection in the release manifest.".into(),
+            );
+        }
+        Ok(())
     }
 
     fn require_file(&self, path: &Path, root: &str) -> Result<(), String> {

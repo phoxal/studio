@@ -62,7 +62,8 @@ impl Candidate {
                 .as_ref(),
             Self::Imported(evidence) => evidence.raspbian_packages.as_ref(),
             Self::ImportedBuild(build) => build.raspbian_packages.as_ref(),
-            Self::Hardware(..) | Self::ImportedHardware(_) => None,
+            Self::Hardware(candidate, _) => candidate.raspbian_packages.as_ref(),
+            Self::ImportedHardware(candidate) => candidate.receipt.raspbian_packages.as_ref(),
         })
     }
 
@@ -275,6 +276,8 @@ struct HardwareApplication {
     cargo_lock: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     test_report: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raspbian_packages: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -645,7 +648,13 @@ fn write_application<W: std::io::Write + Seek>(
         }
         Candidate::Hardware(candidate, report) => {
             let metadata = candidate.bundle.files()[0];
-            let receipt = hardware::Receipt::capture(project, frozen, metadata)?.bytes()?;
+            let receipt = hardware::Receipt::capture(
+                project,
+                frozen,
+                metadata,
+                candidate.raspbian_packages.as_ref(),
+            )?
+            .bytes()?;
             let report = report
                 .as_deref()
                 .map(serde_json::to_vec_pretty)
@@ -657,6 +666,7 @@ fn write_application<W: std::io::Write + Seek>(
                 metadata,
                 &receipt,
                 report.as_deref(),
+                raspbian_packages,
                 files,
             );
         }
@@ -667,6 +677,7 @@ fn write_application<W: std::io::Write + Seek>(
                 &candidate.metadata,
                 &candidate.receipt_bytes,
                 candidate.report.as_deref(),
+                raspbian_packages,
                 files,
             );
         }
@@ -752,6 +763,7 @@ fn write_hardware<W: std::io::Write + Seek>(
     metadata: &[u8],
     receipt: &[u8],
     report: Option<&[u8]>,
+    raspbian_packages: Option<String>,
     files: &mut BTreeMap<String, FileRecord>,
 ) -> Result<Application, String> {
     let manifest = bundle.manifest();
@@ -786,6 +798,7 @@ fn write_hardware<W: std::io::Write + Seek>(
         executable,
         cargo_lock,
         test_report,
+        raspbian_packages,
     }))
 }
 

@@ -3830,3 +3830,30 @@ The full window shows the release name, the new indicator and the enabled **Save
 Saving created a verified ZIP with the same package lock as the CLI release, and Studio closed after the review.
 
 ![Full Studio window with the package lock indicator for the selected Raspberry Pi artifact](images/design-review-2026-12-04/pi-release-package-lock.jpg)
+
+### Restoring hardware build dependencies from a Raspberry Pi release
+
+The original Hardware Build compiled an ARM32 USB probe and then rejected it because the derived sysroot differed from the pinned base image.
+The updated build checks the base image revision independently of the resolved target libraries.
+Hardware Check compiled the same Driver for the authored Raspberry Pi 2B target.
+Hardware Build produced an EABI5 hard-float application linked to `libusb-1.0.so.0`.
+The physical manifest lists `libusb-1.0-0` for the Development Host, and the sealed Build preserves the exact `libusb-1.0-0-dev=2:1.0.28-1` archive used for compilation.
+
+A CLI release verified after extraction and carried the exact ARMHF package version and archive hash under the archived Project.
+An empty build cache with no workstation package selections reproduced the saved package receipt and linked another ARM32 application against libusb.
+The rebuilt executable had a different digest.
+The pinned sysroot retained its expected SHA-256 after both builds.
+Editing the archived package hash caused release verification to fail at the lock path, and the same change caused release creation from the earlier Build to fail before writing a ZIP.
+
+In native Studio, **Test → Hardware → Build Candidate** completed while the Development Host was disconnected.
+One retry recovered from an Apple Virtualization error during Cargo resolution.
+The release review originally aligned artifact details with the checkbox, making the target, test report and package lock read as unrelated rows.
+The details now start beneath the artifact name.
+At 1440 × 932, 1280 × 800 and 1034 × 672, the selected Raspberry Pi target, the package lock and the absence of a hardware test report fit with **Save Release…** in the full Studio window.
+The saved ZIP verified with the same package lock as the CLI release.
+Studio closed after review.
+This exercise covered compilation, packaging and restoration.
+
+![Full desktop Studio window showing the selected Raspberry Pi hardware candidate and its saved package lock](images/design-review-2026-12-04/pi-hardware-release-desktop.jpg)
+
+![Compact Studio window showing the same release details and Save Release action](images/design-review-2026-12-04/pi-hardware-release-compact.jpg)

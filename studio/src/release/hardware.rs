@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    powered::build::hardware::{self, Candidate},
+    powered::{
+        build::hardware::{self, Candidate},
+        raspbian_packages::Selection,
+    },
     resolution::ResolvedRoot,
 };
 
@@ -22,6 +25,8 @@ pub(super) const TEST_REPORT: &str = "hardware-test.json";
 pub(super) struct Receipt {
     source: SourceSeal,
     hardware_manifest_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) raspbian_packages: Option<Selection>,
 }
 
 impl Receipt {
@@ -29,10 +34,12 @@ impl Receipt {
         project: &Project,
         frozen: &Snapshot,
         manifest_bytes: &[u8],
+        raspbian_packages: Option<&Selection>,
     ) -> Result<Self, String> {
         Ok(Self {
             source: SourceSeal::from_snapshot(project, None, frozen)?,
             hardware_manifest_sha256: format!("{:x}", Sha256::digest(manifest_bytes)),
+            raspbian_packages: raspbian_packages.cloned(),
         })
     }
 
@@ -51,6 +58,12 @@ impl Receipt {
         {
             return Err("The hardware manifest differs from the sealed candidate.".into());
         }
+        if let Some(selection) = &self.raspbian_packages {
+            if manifest.target() != Target::RaspberryPi2B {
+                return Err("The hardware candidate has a Raspberry Pi package lock for a different target.".into());
+            }
+            selection.versions()?;
+        }
         Ok(())
     }
 
@@ -68,6 +81,7 @@ impl Receipt {
 pub(crate) struct SealedHardware {
     frozen: Snapshot,
     receipt: Vec<u8>,
+    raspbian_packages: Option<Selection>,
 }
 
 impl SealedHardware {
@@ -78,8 +92,18 @@ impl SealedHardware {
         let project = Project::open(owner)?;
         let frozen = Snapshot::capture(&project, cancel)?;
         require_built(&project, &candidate.root, &frozen, candidate, cancel)?;
-        let receipt = Receipt::capture(&project, &frozen, candidate.bundle.files()[0])?.bytes()?;
-        Ok(Self { frozen, receipt })
+        let receipt = Receipt::capture(
+            &project,
+            &frozen,
+            candidate.bundle.files()[0],
+            candidate.raspbian_packages.as_ref(),
+        )?;
+        let bytes = receipt.bytes()?;
+        Ok(Self {
+            frozen,
+            receipt: bytes,
+            raspbian_packages: receipt.raspbian_packages,
+        })
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -91,7 +115,11 @@ impl SealedHardware {
     }
 
     pub(crate) fn require_current(&self, cancel: &AtomicBool) -> Result<(), String> {
-        self.frozen.require_current(cancel)
+        self.frozen.require_current(cancel)?;
+        if let Some(selection) = &self.raspbian_packages {
+            selection.require_saved(self.frozen.project_directory()?)?;
+        }
+        Ok(())
     }
 }
 
@@ -138,6 +166,109 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raspberry_pi_release_carries_the_sealed_package_lock() {
+        let temporary = tempfile::tempdir().unwrap();
+        let owner = temporary.path().canonicalize().unwrap();
+        fs::write(owner.join("project.xml"), r#"<project schema="1" uid="uid://xumotjjoirhz3nu4ecsw55vrs4" name="Pi candidate" entry="system.xml"><definition path="system.xml"/><definition path="component.xml"/></project>"#).unwrap();
+        fs::write(owner.join("system.xml"), r#"<system schema="1" uid="uid://5kxlp5nn345u4vx2izkwd6wbve"><include id="computer" label="Computer" ownership="owned" path="component.xml"/><primary child="computer"/><host component="computer" computing="cpu"/></system>"#).unwrap();
+        fs::write(owner.join("component.xml"), r#"<component schema="1" uid="uid://jbeeqscijbeeqscijbeeqscija"><solid id="housing" geometry="box" size="0.2 0.2 0.2"/><computing id="cpu" label="Raspberry Pi" body="housing" profile="phoxal.virtual.v1" os="linux" arch="armv7" environment="raspbian-trixie" rust_target="armv7-unknown-linux-gnueabihf"/></component>"#).unwrap();
+        let selection = Selection::new(
+            "1".repeat(64),
+            format!("libusb-1.0-0-dev\tarmhf\t2:1.0.28-1\t{}\n", "a".repeat(64)).as_bytes(),
+        )
+        .unwrap();
+        let path = owner.join(selection.relative_path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, selection.contents()).unwrap();
+        let project = Project::open(&owner).unwrap();
+        let cancel = AtomicBool::new(false);
+        let frozen = Snapshot::capture(&project, &cancel).unwrap();
+        let mut application = [0; 52];
+        application[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+        application[16] = 2;
+        application[18] = 40;
+        application[20] = 1;
+        application[36..40].copy_from_slice(&0x0500_0400_u32.to_le_bytes());
+        application[40] = 52;
+        let lock = b"version = 4\n";
+        let manifest = Manifest::capture(
+            &DefinitionUid::new("uid://5kxlp5nn345u4vx2izkwd6wbve").unwrap(),
+            [0x23; 32],
+            &Request::new(Target::RaspberryPi2B, ["libusb-1.0-0"]).unwrap(),
+            ResourceRequirements {
+                gpio: phoxal_host::gpio_review::Request {
+                    schema: 1,
+                    target: super::super::import::PI_TARGET.into(),
+                    host: "computer/cpu".into(),
+                    requirements: Vec::new(),
+                },
+                serial: None,
+                usb: None,
+            },
+            &application,
+            lock,
+        )
+        .unwrap()
+        .to_json()
+        .unwrap();
+        let directory = owner.join("candidate");
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("hardware.json"), &manifest).unwrap();
+        fs::write(directory.join("application"), application).unwrap();
+        fs::write(directory.join("Cargo.lock"), lock).unwrap();
+        let receipt = Receipt::capture(&project, &frozen, &manifest, Some(&selection)).unwrap();
+        fs::write(directory.join(RECEIPT), receipt.bytes().unwrap()).unwrap();
+
+        let output = owner.join("release.zip");
+        let export = || {
+            super::super::export_selected(
+                &project,
+                "Pi candidate",
+                super::super::SelectedArtifacts {
+                    builds: &[],
+                    tested: &[],
+                    hardware: std::slice::from_ref(&directory),
+                },
+                &[],
+                &output,
+                &cancel,
+            )
+        };
+        export().unwrap();
+        let mut archive = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_reader(archive.by_name("release.json").unwrap()).unwrap();
+        let recorded = manifest["artifacts"][0]["raspbian_packages"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            Path::new(recorded),
+            Path::new("project").join(selection.relative_path())
+        );
+        let mut bytes = Vec::new();
+        archive
+            .by_name(recorded)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, selection.contents());
+        drop(archive);
+        let extracted = owner.join("extracted");
+        zip::ZipArchive::new(fs::File::open(&output).unwrap())
+            .unwrap()
+            .extract(&extracted)
+            .unwrap();
+        let verify = || super::super::verify::extracted(&extracted.join("release.json"), &cancel);
+        assert!(verify().is_ok());
+        fs::write(extracted.join(recorded), b"changed").unwrap();
+        assert!(verify().err().unwrap().contains(recorded));
+        fs::remove_file(&output).unwrap();
+        fs::write(path, b"changed").unwrap();
+        assert!(export().unwrap_err().contains("package selection changed"));
+        assert!(!output.exists());
+    }
+
+    #[test]
     fn hardware_release_rejects_changes_to_the_manifest_application_and_saved_source() {
         let temporary = tempfile::tempdir().unwrap();
         let owner = temporary.path().canonicalize().unwrap();
@@ -176,7 +307,7 @@ mod tests {
         .unwrap()
         .to_json()
         .unwrap();
-        let receipt = Receipt::capture(&project, &frozen, &manifest)
+        let receipt = Receipt::capture(&project, &frozen, &manifest, None)
             .unwrap()
             .bytes()
             .unwrap();

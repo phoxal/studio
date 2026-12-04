@@ -303,15 +303,15 @@ pub(super) struct Prepared {
     pub environment: Environment,
     pub revision: [u8; 32],
     pub builder: Builder,
-    pi_seed_revisions: Option<([u8; 32], [u8; 32])>,
+    pi_runtime_seed: Option<[u8; 32]>,
 }
 
 impl Prepared {
     pub(super) fn require_current(&self) -> Result<(), String> {
-        if let Some((builder_seed, runtime_seed)) = self.pi_seed_revisions {
+        self.builder.require_current(None)?;
+        if let Some(runtime_seed) = self.pi_runtime_seed {
             let (_, runtime_revision) = linux_setup::pi_runtime::environment()?;
-            let (_, _, builder_revision) = linux_setup::pi_builder::builder()?;
-            if runtime_revision != runtime_seed || builder_revision != builder_seed {
+            if runtime_revision != runtime_seed {
                 return Err(
                     "The Raspberry Pi simulation environment changed during capture.".into(),
                 );
@@ -355,7 +355,7 @@ impl Backend {
                 Images::RaspberryPi(Box::new(Prepared {
                     environment,
                     revision,
-                    pi_seed_revisions: Some((builder.revision, revision)),
+                    pi_runtime_seed: Some(revision),
                     builder,
                 }))
             }
@@ -439,12 +439,22 @@ impl CheckEnvironment {
         cache: &Path,
         cancel: &AtomicBool,
     ) -> Result<Builder, String> {
+        self.prepare_for_source(metadata, cache, None, cancel)
+    }
+
+    fn prepare_for_source(
+        self,
+        metadata: &Value,
+        cache: &Path,
+        source: Option<&Path>,
+        cancel: &AtomicBool,
+    ) -> Result<Builder, String> {
         let packages = selected_packages(metadata)?;
         let (profile, seed) = match self {
             Self::Virtual(seed) => (Profile::Virtual, seed),
             Self::Jetson(seed) => (Profile::JetsonCpu, seed),
             Self::RaspberryPi(builder) => {
-                return prepare_pi_builder(builder, packages, cache, None, cancel);
+                return prepare_pi_builder(builder, packages, cache, source, cancel);
             }
         };
         aarch64_builder(profile, seed, packages.native_build()?, cache, cancel)
@@ -456,6 +466,7 @@ pub(super) fn raspberry_pi_builder() -> Result<Builder, String> {
     Ok(Builder {
         environment,
         revision,
+        pi_seed_revision: Some(revision),
         cargo_target: PI_TARGET,
         target: ApplicationTarget::ArmHardFloat,
         sysroot: Some(sysroot),
@@ -468,9 +479,15 @@ pub(super) fn physical_builder(
     target: &HostTarget,
     metadata: &Value,
     cache: &Path,
+    source: &Path,
     cancel: &AtomicBool,
 ) -> Result<Builder, String> {
-    CheckEnvironment::open(Profile::select(Some(target))?)?.prepare(metadata, cache, cancel)
+    CheckEnvironment::open(Profile::select(Some(target))?)?.prepare_for_source(
+        metadata,
+        cache,
+        Some(source),
+        cancel,
+    )
 }
 
 fn aarch64_builder(
@@ -493,6 +510,7 @@ fn aarch64_builder(
         environment,
         revision,
         cargo_target,
+        pi_seed_revision: None,
         target: ApplicationTarget::Aarch64,
         sysroot: None,
         sysroot_apt: None,
@@ -597,7 +615,7 @@ fn prepare_aarch64(
         environment,
         revision,
         builder,
-        pi_seed_revisions: None,
+        pi_runtime_seed: None,
     })
 }
 

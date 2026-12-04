@@ -149,6 +149,15 @@ impl Choice {
         if excluded.is_none() {
             self.selected = selected;
         }
+        let label_offset = ui.spacing().icon_width + ui.spacing().icon_spacing;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.add_space(label_offset);
+            ui.vertical(|ui| self.show_details(ui, selected, excluded));
+        });
+    }
+
+    fn show_details(&self, ui: &mut egui::Ui, selected: bool, excluded: Option<&str>) {
         if let Some(error) = &self.error {
             ui.colored_label(crate::ui::theme::WARNING.color(), error);
         } else if let Some(name) = excluded {

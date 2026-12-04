@@ -31,6 +31,7 @@ const MAX_LOG: usize = 1024 * 1024;
 pub(super) struct Builder {
     pub environment: Environment,
     pub revision: [u8; 32],
+    pub pi_seed_revision: Option<[u8; 32]>,
     pub cargo_target: &'static str,
     pub target: ApplicationTarget,
     pub sysroot: Option<PathBuf>,
@@ -70,6 +71,19 @@ pub(super) enum Product {
 }
 
 impl Builder {
+    pub(super) fn require_current(&self, source: Option<&Path>) -> Result<(), String> {
+        if let Some(seed) = self.pi_seed_revision {
+            let (_, _, revision) = crate::linux_setup::pi_builder::builder()?;
+            if revision != seed {
+                return Err("The Raspberry Pi build environment changed during capture.".into());
+            }
+        }
+        if let (Some(selection), Some(source)) = (&self.raspbian_packages, source) {
+            selection.require_current_for_source(source)?;
+        }
+        Ok(())
+    }
+
     pub fn compile(
         &self,
         package: &Path,

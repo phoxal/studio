@@ -180,6 +180,7 @@ impl Preparation<'_> {
 
 struct PreparedSystem {
     directory: PathBuf,
+    source: PathBuf,
     application: String,
     requirements: HardwareRequirements,
     metadata: serde_json::Value,
@@ -231,7 +232,8 @@ impl PreparedSystem {
             .map_err(|error| format!("Cannot open the Build cache: {error}"))?
             .join("hardware-checks");
         ensure_driver_cache(&cache)?;
-        let builder = linux_environment::physical_builder(&target, &metadata, &cache, cancel)?;
+        let builder =
+            linux_environment::physical_builder(&target, &metadata, &cache, &self.source, cancel)?;
         if builder.cargo_target != rust_target {
             return Err("The hardware builder selected a different Rust target.".into());
         }
@@ -240,6 +242,7 @@ impl PreparedSystem {
         let result =
             builder.check_hardware(&self.directory, &compiler_metadata, &inputs, &cache, cancel)?;
         verify()?;
+        builder.require_current(Some(&self.source))?;
         if FileStamp::read(&lockfile).as_ref() != Some(&lock) {
             return Err(INPUTS_CHANGED.into());
         }
@@ -436,6 +439,7 @@ fn prepare_systems(
         };
         result.push(PreparedSystem {
             directory,
+            source: root.entry.clone(),
             application,
             metadata,
             preparation_inputs,
@@ -612,6 +616,7 @@ mod tests {
 
         fs::write(&manifest, original.replace("1.0", "2.0")).unwrap();
         let stale = PreparedSystem {
+            source: manifest,
             directory,
             application: String::new(),
             metadata,

@@ -1254,7 +1254,7 @@ Use `--build` for sealed standalone Builds and `--tested` for sealed passing Sce
 Repeat `--tested` with different artifact directories to record several passing Scenario runs, including runs on the same simulation target.
 Repeat `--build` for distinct standalone execution targets of the same Project.
 Standalone sealing supports managed Linux targets and preserves the Pi Build's `compile_only: true` receipt field in the release manifest.
-Raspberry Pi simulation artifacts carry their captured native package selection into the extracted Project.
+Raspberry Pi simulation artifacts and hardware candidates carry their captured native package selection into the extracted Project.
 If a rebuild needs these packages, Studio retrieves the exact versions from the signed Raspberry Pi OS repositories and checks their archive hashes.
 Rebuilding on a workstation without the packages in its cache requires access to those archives.
 Use a new ZIP destination.
@@ -1539,6 +1539,9 @@ Driver initialization and activation belong to Hardware Test.
 Run `phoxal-studio build <project> --physical --output <new-directory>` to export the saved System for its selected Development Host.
 The command accepts a saved System XML file or a Project with one owned System, including a Project that opens a Scene.
 The first build prepares the required build tools and target libraries automatically.
+Hardware Check and Build use the saved Project's Raspberry Pi OS package lock when a Driver declares target build packages.
+With `--release-ready`, the sealed candidate preserves that exact package selection for release creation.
+The Development Host runtime package list describes what must be installed before Hardware Test.
 The managed builder compiles the authored hardware Driver Providers and the wired Controller and Behaviors for the selected target.
 The export supports hardware Providers using GPIO, serial input, addressed DDSM115 status queries, and deadline-bound DDSM115 velocity grants.
 Hardware Providers receive the Component's authored settings with any override for that System occurrence.
