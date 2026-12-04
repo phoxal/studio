@@ -1394,6 +1394,7 @@ The Button Indicator rehearsal rebuilt the plunger Joint, spring, sensor and map
 The saved Scenario passed both seed 1 and seed 7 through managed Linux with the original Rust code and trial inputs. [CLI switch review](DESIGN_REVIEW_EVIDENCE.md#composing-the-button-switch-from-the-cli)
 Grouped `align_and_attach_mounts` uses Studio's Mount frame matching to place and attach a moving group in one transaction.
 The motor and bored hub rehearsal matched the native result and preserved the shaft Joint in simulation. [Mount alignment evidence](DESIGN_REVIEW_EVIDENCE.md#matching-mounts-from-the-cli)
+The grouped CLI editor can detach a rigid connection and install a replacement support in one revision-checked transaction while preserving the original Component placements.
 A CLI workflow starting from an empty folder created an all-CAD chassis, editable bracket and motor housing, placed five occurrences, and saved four rigid connections in one batch.
 Exact inspection reported contact on all four connections and confirmed the two 6 mm bores.
 The workflow exported the bracket as STEP and 3MF, rendered the assembly, and counted two occurrences in the BOM.

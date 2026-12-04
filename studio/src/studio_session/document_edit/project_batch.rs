@@ -107,6 +107,11 @@ enum AssemblyChange {
     SetContactSensor(assembly::contact::Sensor),
     AttachRigidAtCurrentPose(rigid::RigidAttachment),
     AlignAndAttachMounts(rigid::AlignMounts),
+    /// Disconnect a rigid attachment while keeping its occurrences at their authored poses.
+    DetachAttachment {
+        /// Existing attachment ID local to the definition being edited.
+        id: String,
+    },
     /// Edit offsets of an existing attachment, moving the attached group and keeping the parent fixed.
     SetAttachmentOffsets(rigid::Offsets),
 }
@@ -222,18 +227,21 @@ impl GroupChange {
             }
             Self::Assembly(AssemblyChange::SetContactSensor(sensor)) => vec![sensor.into_edit()?],
             Self::Assembly(AssemblyChange::AttachRigidAtCurrentPose(attachment)) => {
-                return Ok(ConvertedEdits::Attachment(rigid::Change::Attach(
-                    attachment,
+                return Ok(ConvertedEdits::Attachment(rigid::Change::Upsert(
+                    rigid::Upsert::Attach(attachment),
                 )));
             }
             Self::Assembly(AssemblyChange::AlignAndAttachMounts(attachment)) => {
-                return Ok(ConvertedEdits::Attachment(rigid::Change::AlignMounts(
-                    attachment,
+                return Ok(ConvertedEdits::Attachment(rigid::Change::Upsert(
+                    rigid::Upsert::AlignMounts(attachment),
                 )));
             }
+            Self::Assembly(AssemblyChange::DetachAttachment { id }) => {
+                return Ok(ConvertedEdits::Attachment(rigid::Change::Detach(id)));
+            }
             Self::Assembly(AssemblyChange::SetAttachmentOffsets(offsets)) => {
-                return Ok(ConvertedEdits::Attachment(rigid::Change::SetOffsets(
-                    offsets,
+                return Ok(ConvertedEdits::Attachment(rigid::Change::Upsert(
+                    rigid::Upsert::SetOffsets(offsets),
                 )));
             }
             Self::Software(SoftwareChange::AttachBehavior(behavior)) => {

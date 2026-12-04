@@ -1,4 +1,4 @@
-//! Revision-checked creation and placement of rigid attachments.
+//! Revision-checked creation, placement, and removal of rigid attachments.
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use phoxal::model::identity::ObjectId;
@@ -16,6 +16,11 @@ use super::super::cad_proof::{Plan, Proof, stock};
 use super::authoring_graph;
 
 pub(in crate::studio_session::document_edit) enum Change {
+    Upsert(Upsert),
+    Detach(String),
+}
+
+pub(in crate::studio_session::document_edit) enum Upsert {
     Attach(RigidAttachment),
     AlignMounts(AlignMounts),
     SetOffsets(Offsets),
@@ -24,17 +29,10 @@ pub(in crate::studio_session::document_edit) enum Change {
 impl Change {
     fn id(&self) -> &str {
         match self {
-            Self::Attach(request) => &request.id,
-            Self::AlignMounts(request) => &request.id,
-            Self::SetOffsets(request) => &request.id,
-        }
-    }
-
-    fn resolve(&self, owner: &SourceDocument, graph: &Graph) -> Result<Attachment, String> {
-        match self {
-            Self::Attach(request) => request.resolve(owner, graph),
-            Self::AlignMounts(request) => request.resolve(owner),
-            Self::SetOffsets(request) => request.resolve(owner),
+            Self::Upsert(Upsert::Attach(request)) => &request.id,
+            Self::Upsert(Upsert::AlignMounts(request)) => &request.id,
+            Self::Upsert(Upsert::SetOffsets(request)) => &request.id,
+            Self::Detach(id) => id,
         }
     }
 }
@@ -81,18 +79,7 @@ impl Offset {
 
 impl Offsets {
     fn resolve(&self, owner: &SourceDocument) -> Result<Attachment, String> {
-        let id = ObjectId::new(&self.id).map_err(|error| error.to_string())?;
-        let mut attachment = owner
-            .definition()
-            .integration()
-            .and_then(|integration| {
-                integration
-                    .attachments
-                    .iter()
-                    .find(|attachment| attachment.id == id)
-            })
-            .cloned()
-            .ok_or_else(|| format!("No attachment named {id} exists in this definition."))?;
+        let mut attachment = existing_attachment(owner, &self.id)?.clone();
         if self.parent_offset.is_none() && self.attached_offset.is_none() {
             return Err("Supply a parent_offset, an attached_offset, or both.".into());
         }
@@ -104,6 +91,15 @@ impl Offsets {
         }
         Ok(attachment)
     }
+}
+
+fn existing_attachment<'a>(owner: &'a SourceDocument, id: &str) -> Result<&'a Attachment, String> {
+    let id = ObjectId::new(id).map_err(|error| error.to_string())?;
+    owner
+        .definition()
+        .integration()
+        .and_then(|integration| integration.attachments.iter().find(|link| link.id == id))
+        .ok_or_else(|| format!("No attachment named {id} exists in this definition."))
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -220,17 +216,31 @@ pub(in crate::studio_session::document_edit) fn stage(
 ) -> Result<(), String> {
     for (entry, requests) in attachments {
         for request in requests {
-            let mut attach = || -> Result<SourceDocument, String> {
+            let mut stage_change = || -> Result<SourceDocument, String> {
                 let root = resolution::resolve_with(entry, overlay)?;
+                let owner = root.root();
+                let request = match request {
+                    Change::Upsert(request) => request,
+                    Change::Detach(id) => {
+                        let attachment = existing_attachment(owner, id)?;
+                        return owner
+                            .apply(&Edit::Remove(attachment.id.clone()))
+                            .map_err(|error| error.to_string());
+                    }
+                };
                 let graph = authoring_graph(&root, mounts)?;
-                let mut attachment = request.resolve(root.root(), &graph)?;
+                let mut attachment = match request {
+                    Upsert::Attach(request) => request.resolve(owner, &graph),
+                    Upsert::AlignMounts(request) => request.resolve(owner),
+                    Upsert::SetOffsets(request) => request.resolve(owner),
+                }?;
                 plan.include_attachment(&root, &graph, &attachment)?;
                 if let Some(proof) = proof {
                     assets::acknowledge_attachment(&graph, proof.prepared(), &[], &mut attachment)?;
                 }
                 let edits = match request {
-                    Change::Attach(_) => vec![Edit::AddAttachment(attachment)],
-                    Change::AlignMounts(_) => {
+                    Upsert::Attach(_) => vec![Edit::AddAttachment(attachment)],
+                    Upsert::AlignMounts(_) => {
                         let mut edits = assembly_ui::align_attachment_frames(
                             &graph,
                             root.root().definition(),
@@ -241,7 +251,7 @@ pub(in crate::studio_session::document_edit) fn stage(
                         edits.push(Edit::AddAttachment(attachment));
                         edits
                     }
-                    Change::SetOffsets(_) => crate::mechanism_edit::attachment_edits(
+                    Upsert::SetOffsets(_) => crate::mechanism_edit::attachment_edits(
                         &graph,
                         root.root().definition(),
                         &[],
@@ -254,7 +264,7 @@ pub(in crate::studio_session::document_edit) fn stage(
                 }
                 Ok(candidate)
             };
-            let source = attach().map_err(|error| {
+            let source = stage_change().map_err(|error| {
                 format!("{} attachment {}: {error}", entry.display(), request.id())
             })?;
             overlay.insert(entry.clone(), Arc::new(source));

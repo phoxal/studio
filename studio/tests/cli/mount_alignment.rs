@@ -138,4 +138,57 @@ fn matching_mounts_moves_the_attached_group_and_preserves_the_shaft_joint() {
         fs::read_to_string(project.join("system.xml")).unwrap(),
         saved
     );
+
+    let write_detach = |id| {
+        fs::write(
+            project.join("edit.json"),
+            json!({"documents":[{
+                "definition":"system.xml", "if_revision":after["document_revision"],
+                "edits":[{"op":"detach_attachment", "id":id}]
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_detach("hub");
+    let rejected = run(&["project", "apply", "--input", "edit.json"]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("No attachment named hub"));
+    assert_eq!(
+        fs::read_to_string(project.join("system.xml")).unwrap(),
+        saved
+    );
+
+    write_detach("shaft_to_hub");
+    let detach_preview = success(run(&[
+        "project",
+        "apply",
+        "--input",
+        "edit.json",
+        "--dry-run",
+    ]));
+    assert_eq!(
+        fs::read_to_string(project.join("system.xml")).unwrap(),
+        saved
+    );
+    let detached = success(run(&["project", "apply", "--input", "edit.json"]));
+    assert_eq!(detached["documents"], detach_preview["documents"]);
+    let detached_source = fs::read_to_string(project.join("system.xml")).unwrap();
+    assert!(!detached_source.contains("shaft_to_hub"));
+    assert!(detached_source.contains(r#"<attachment id="retainer""#));
+    let after_detach = inspect();
+    for endpoint in [
+        "motor.mount:seat",
+        "hub.mount:center",
+        "collar.mount:center",
+    ] {
+        assert_eq!(pose(&after_detach, endpoint), pose(&after, endpoint));
+    }
+    let stale = run(&["project", "apply", "--input", "edit.json"]);
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("revision_conflict"));
+    assert_eq!(
+        fs::read_to_string(project.join("system.xml")).unwrap(),
+        detached_source
+    );
 }

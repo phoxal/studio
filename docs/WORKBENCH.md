@@ -1584,6 +1584,8 @@ The frames are matched without additional rotation when both options are omitted
 ```
 
 Use `cad attachment-fit` on saved System source to check the gaps and interference at its rigid connections.
+Use `detach_attachment` with an existing attachment ID in the owning definition to disconnect it while keeping both Components at their authored poses.
+A grouped edit can detach a connection and author new rigid connections in the same transaction.
 Each pair includes `parent_offset` and `attached_offset` in the corresponding Solid or Mount frame.
 To adjust one of them, use `set_attachment_offsets` with the local attachment ID in the owning definition and the new offset using the same JSON fields.
 Omit an offset to retain it.
