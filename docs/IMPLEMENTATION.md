@@ -2686,6 +2686,9 @@ Another Scenario moves an opaque panel into the simulated camera's minimum range
 Fresh frames continue with no depth returns, and the controller reports Depth Unavailable 30 ms after occlusion at seeds 7, 11 and 13.
 All six checks pass at each seed, including a 500 ms interval with 0.064 mm of displacement span while the original request is still valid.
 The retained sensor Inspector, expanded camera window and CLI camera capture now report depth coverage alongside frame freshness.
+A recovery Scenario also sends a forward request during the period with no depth returns.
+When the panel is removed, clear depth returns in 6 ms and the controller reports Awaiting New Request while that request is still valid.
+The chassis travels across 0.068 mm during the 500 ms recovery guard and advances 45.1 mm within 554 ms of a subsequent request at all three tested seeds.
 Qualify physical stopping and standstill under the robot's actual load and surface conditions.
 
 ### Viewport layout prototype
