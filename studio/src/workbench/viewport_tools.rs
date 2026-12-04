@@ -431,6 +431,16 @@ fn surface_picking_toolbar(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     true
 }
 
+fn view_menu_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("viewport-view-menu", ctx.viewport_id()))
+}
+
+pub(super) fn view_menu_open(ctx: &egui::Context) -> bool {
+    let key = view_menu_key(ctx);
+    ctx.data(|data| data.get_temp::<egui::Id>(key))
+        .is_some_and(|id| egui::Popup::is_id_open(ctx, id))
+}
+
 fn camera_menus(ui: &mut egui::Ui, editor: &mut Editor, show_view: bool, compact: bool) {
     if show_view {
         let view = widgets::button::chrome_menu(
@@ -439,7 +449,19 @@ fn camera_menus(ui: &mut egui::Ui, editor: &mut Editor, show_view: bool, compact
             "View",
             "Show viewport guides, collision shapes and camera options. These settings do not edit source or change simulation.",
         );
-        widgets::submenu::popup(&view, |ui| view_menu(ui, editor));
+        let key = view_menu_key(ui.ctx());
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(key, widgets::submenu::popup_id(&view)));
+        widgets::submenu::popup(&view, |ui| {
+            let bottom = ui.ctx().viewport_rect().bottom();
+            let margin = ui.spacing().menu_margin.sum().y;
+            let height = (bottom - view.rect.bottom() - margin - theme::GAP).max(40.);
+            ui.set_max_height(height);
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| view_menu(ui, editor));
+        });
     }
     let help = "Choose trackpad or mouse navigation. Two fingers pan, Shift + two fingers orbit, pinch zoom.";
     if compact {
@@ -594,12 +616,11 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             toggle_assembly_reference(editor);
         }
         if visible
-            && menu::command(
+            && menu::action(
                 ui,
                 Icon::Focus,
                 "Frame Assembly Reference",
                 "",
-                true,
                 "Fit neighboring assembly geometry in the current viewport.",
             )
         {
@@ -739,12 +760,11 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         },
     );
-    if menu::command(
+    if menu::action(
         ui,
         Icon::Focus,
         "Frame all",
         "Shift+F",
-        true,
         "Fit all physical objects in the current viewport.",
     ) {
         crate::viewport::fit_all(editor);
@@ -846,12 +866,18 @@ mod tests {
         editor: &mut Editor,
         events: Vec<egui::Event>,
     ) -> BTreeMap<String, egui::accesskit::Rect> {
+        frame_at_size(ctx, editor, egui::vec2(1440., 932.), events)
+    }
+
+    fn frame_at_size(
+        ctx: &egui::Context,
+        editor: &mut Editor,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> BTreeMap<String, egui::accesskit::Rect> {
         let output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280., 720.),
-                )),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 focused: true,
                 events,
                 ..Default::default()
@@ -876,8 +902,12 @@ mod tests {
         nodes
     }
     fn click(ctx: &egui::Context, editor: &mut Editor, name: &str) {
-        frame(ctx, editor, vec![]);
-        let nodes = frame(ctx, editor, vec![]);
+        click_at_size(ctx, editor, egui::vec2(1440., 932.), name);
+    }
+
+    fn click_at_size(ctx: &egui::Context, editor: &mut Editor, size: egui::Vec2, name: &str) {
+        frame_at_size(ctx, editor, size, vec![]);
+        let nodes = frame_at_size(ctx, editor, size, vec![]);
         let rect = nodes
             .get(name)
             .unwrap_or_else(|| panic!("Missing {name}: {:?}", nodes.keys()));
@@ -886,9 +916,10 @@ mod tests {
             ((rect.y0 + rect.y1) / 2.) as f32,
         );
         for pressed in [true, false] {
-            frame(
+            frame_at_size(
                 ctx,
                 editor,
+                size,
                 vec![
                     egui::Event::PointerMoved(pos),
                     egui::Event::PointerButton {
@@ -909,6 +940,25 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    fn camera_drag(
+        ctx: &egui::Context,
+        editor: &mut Editor,
+        start: egui::Pos2,
+        button: egui::PointerButton,
+    ) {
+        let end = start + egui::vec2(60., 38.);
+        let button_event = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(ctx, editor, vec![egui::Event::PointerMoved(start)]);
+        frame(ctx, editor, vec![button_event(start, true)]);
+        frame(ctx, editor, vec![egui::Event::PointerMoved(end)]);
+        frame(ctx, editor, vec![button_event(end, false)]);
     }
     #[test]
     fn surface_toolbar_can_cancel_or_open_the_named_point_picker() {
@@ -960,7 +1010,24 @@ mod tests {
         assert!(editor.view.mount_markers);
         click(&ctx, &mut editor, "Collision shapes");
         assert!(editor.view.collisions);
-        assert!(egui::Popup::is_any_open(&ctx));
+        assert!(view_menu_open(&ctx));
+
+        let clear = crate::workbench::design_overlay::frame_rect(&editor);
+        let start = egui::pos2(clear.right() - 150., clear.center().y);
+        let before = editor.view.clone();
+        camera_drag(&ctx, &mut editor, start, egui::PointerButton::Secondary);
+        assert_ne!(editor.view.yaw, before.yaw, "right drag should orbit");
+        assert!(view_menu_open(&ctx));
+        camera_drag(&ctx, &mut editor, start, egui::PointerButton::Middle);
+        assert_ne!(editor.view.pivot, before.pivot, "middle drag should pan");
+        assert!(view_menu_open(&ctx));
+        frame(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::PointerMoved(start), egui::Event::Zoom(1.2)],
+        );
+        assert!(editor.view.distance < before.distance);
+        assert!(view_menu_open(&ctx));
         frame(
             &ctx,
             &mut editor,
@@ -974,9 +1041,29 @@ mod tests {
         );
         click(&ctx, &mut editor, "View");
         click(&ctx, &mut editor, "Frame all");
+        assert!(view_menu_open(&ctx), "framing should keep the menu open");
+        let compact = egui::vec2(1024., 672.);
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        ctx.enable_accesskit();
+        click_at_size(&ctx, &mut editor, compact, "View");
+        frame_at_size(&ctx, &mut editor, compact, vec![]);
+        assert!(view_menu_open(&ctx));
+        frame_at_size(
+            &ctx,
+            &mut editor,
+            compact,
+            vec![key(egui::Key::End, egui::Modifiers::NONE)],
+        );
+        let mut nodes = BTreeMap::new();
+        for _ in 0..24 {
+            nodes = frame_at_size(&ctx, &mut editor, compact, vec![]);
+        }
+        let toolbar = nodes.get("View").unwrap();
+        let last = nodes.get("Frame all").unwrap();
         assert!(
-            !egui::Popup::is_any_open(&ctx),
-            "one-shot commands close the menu"
+            last.y0 >= toolbar.y1 && last.y1 <= f64::from(compact.y),
+            "keyboard focus should reveal the last item below View: {last:?}"
         );
         assert_eq!(editor.document().unwrap().digest(), source);
         assert!(!editor.dirty());

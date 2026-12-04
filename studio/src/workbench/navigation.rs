@@ -39,13 +39,35 @@ pub fn viewport_scroll(ui: &egui::Ui, editor: &mut Editor, allowed: bool) {
     if allowed
         && ui.is_enabled()
         && ui.input(|i| i.focused)
-        && !egui::Popup::is_any_open(ui.ctx())
+        && !popup_blocks_camera(ui.ctx())
         && !spatial::dragging(editor)
         && ui.ctx().pointer_hover_pos().is_some_and(|at| {
             editor.canvas.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id())
         })
     {
         scroll(ui.ctx(), editor, true);
+    }
+}
+
+pub(super) fn popup_blocks_camera(ctx: &egui::Context) -> bool {
+    egui::Popup::is_any_open(ctx) && !super::viewport_tools::view_menu_open(ctx)
+}
+
+pub(super) fn viewport_drag(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    response: &egui::Response,
+    allowed: bool,
+) {
+    if allowed
+        && response.dragged()
+        && ui.is_enabled()
+        && ui.input(|input| input.focused)
+        && !popup_blocks_camera(ui.ctx())
+        && !spatial::dragging(editor)
+    {
+        let (delta, modifiers) = ui.input(|i| (i.pointer.delta(), i.modifiers));
+        drag(editor, response, delta, modifiers);
     }
 }
 

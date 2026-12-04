@@ -243,6 +243,10 @@ Use the Palette's **Parameters** section to edit those expressions.
 The Design viewport starts in **Select only**.
 It also starts in **Shaded with Edges**, which draws visible boundaries of CAD Solids, STEP geometry and supported primitives over their shaded surfaces.
 Choose **Shaded** under **View** to hide the usual object edges.
+While **View** is open, right-drag to orbit, middle-drag to pan, and use the mouse wheel or pinch to zoom over the exposed viewport.
+Display settings, guide toggles, camera projection and **Frame all** keep the menu open.
+Scroll inside the menu in a short window to reach lower rows.
+Click outside the menu, click **View** again, or press Escape to dismiss it.
 When selected geometry has display edges, Studio highlights its visible boundaries and keeps its surface colors.
 Geometry without display edges uses a surface highlight for selection.
 Choose **Color by Component** to inspect assembly ownership with a temporary color for each occurrence.

@@ -4133,3 +4133,18 @@ The initial fit overlay showed measurements for the entire assembly even after i
 Inspecting a connection now focuses the viewport on its measurement while keeping the assembly total in the summary.
 At 1440 × 932 and 1024 × 672 including the title bar, the selected gap, assembly and Inspector were visible together.
 The fit review preserved the System and Component source checksums, and Studio closed afterward.
+
+### Navigating with View open
+
+On the original motor preview, a right-button drag over the open viewport left the camera in place while the View menu was open.
+**Frame all** also dismissed the menu.
+In the revised Studio, the same native drag orbited the camera with the complete menu visible at 1440 × 932.
+**Frame all**, display changes, guide toggles and projection choices keep the View menu open.
+At 1024 × 672, the scrollable menu stays below the View button.
+End scrolls the focused **Frame all** row into view, and both right-drag orbit and middle-drag pan work alongside the open menu.
+Escape dismisses the menu and restores focus to **View**.
+The reviewed Project, System and Component source checksums matched after the test, and the review instance closed.
+
+![Full desktop Studio window after orbiting the motor with View open](images/design-review-2026-12-04/view-menu-desktop-orbit.jpg)
+
+![Full compact Studio window after panning with Frame all focused in the open View menu](images/design-review-2026-12-04/view-menu-compact-pan.jpg)

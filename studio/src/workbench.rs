@@ -249,6 +249,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     // Preserve its ownership through this frame so the same key cannot also open an object.
     // A popup can close during this frame. Its Escape must not also cancel the source task below it.
     let popup_owned_input = egui::Popup::is_any_open(ctx);
+    let view_menu_owned_input = viewport_tools::view_menu_open(ctx);
+    let camera_popup_clear = !popup_owned_input || view_menu_owned_input;
     let focused_surface_owns_keyboard = ctx.egui_wants_keyboard_input() || popup_owned_input;
     let text_owned_keyboard =
         focused_surface_owns_keyboard || crate::scenario_ui::reserves_keyboard(editor);
@@ -604,7 +606,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     navigation::viewport_scroll(
                         ui,
                         editor,
-                        !controls_blocked && !popup_owned_input,
+                        !controls_blocked && camera_popup_clear,
                     );
                     let input_allowed = !controls_blocked
                         && !markers_blocked
@@ -617,13 +619,12 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     if input_allowed {
                         crate::scenario_ui::visual_canvas(editor, &response);
                     }
-                    if !controls_blocked
-                        && !markers_blocked
-                        && (response.hovered() || response.dragged())
-                    {
-                        let (delta, mods) = ctx.input(|i| (i.pointer.delta(), i.modifiers));
-                        navigation::drag(editor, &response, delta, mods);
-                    }
+                    navigation::viewport_drag(
+                        ui,
+                        editor,
+                        &response,
+                        !controls_blocked && !markers_blocked && camera_popup_clear,
+                    );
                     scene::labels(ui, editor);
                 } else {
                     let measuring = crate::viewport::measurement::active(editor);
@@ -650,6 +651,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         && !controls_blocked
                         && !markers_blocked
                         && ui.is_enabled()
+                        && !view_menu_owned_input
+                        && !viewport_tools::view_menu_open(ctx)
                         && !crate::assembly_ui::picking_surfaces(editor)
                     {
                         if scene::active(editor) {
@@ -687,20 +690,17 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                             system::viewport_feedback(ui, editor);
                         }
                     }
-                    navigation::viewport_scroll(
-                        ui,
-                        editor,
-                        !controls_blocked && !popup_owned_input && !section_handle,
-                    );
+                    // The View menu owns picking and keyboard input while the exposed canvas
+                    // still accepts camera gestures.
+                    let camera_allowed = !controls_blocked && !section_handle && camera_popup_clear;
+                    navigation::viewport_scroll(ui, editor, camera_allowed);
+                    navigation::viewport_drag(ui, editor, &response, camera_allowed && !markers_blocked);
                     crate::construction::cad_reference_input(ui, editor, &response, input_allowed);
                     if aligning {
                         spatial::alignment_input(ui, editor, &response, input_allowed);
                     }
                     if input_allowed && (response.hovered() || response.dragged()) {
-                        let (delta, mods) = ctx.input(|i| (i.pointer.delta(), i.modifiers));
-                        if !spatial::dragging(editor) {
-                            navigation::drag(editor, &response, delta, mods);
-                        }
+                        let mods = ctx.input(|i| i.modifiers);
                         if measuring {
                             crate::viewport::measurement::pick(editor, &response, ctx);
                         }

@@ -526,7 +526,7 @@ fn viewport_view_options_are_inert_during_a_retained_paused_run() {
     let observation = editor.run.state.observation.clone().unwrap();
     let prepared = editor.run.state.prepared.clone().unwrap();
     let ctx = context();
-    let size = egui::vec2(1024., 720.);
+    let size = egui::vec2(1280., 932.);
     let captured_ground = crate::viewport::captured_ground(&editor);
     assert_eq!(captured_ground, Some(false));
     assert!(editor.view.grid_visible(captured_ground));

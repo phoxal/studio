@@ -65,7 +65,7 @@ pub fn popup_open(
     if response.clicked() {
         *open = !*open;
     }
-    let id = response.id.with("settings-menu");
+    let id = popup_id(response);
     if *open && !egui::Popup::is_id_open(&response.ctx, id) {
         egui::Popup::open_id(&response.ctx, id);
     }
@@ -80,6 +80,11 @@ pub fn popup_open(
         egui::Popup::close_id(&response.ctx, id);
     }
 }
+
+pub(crate) fn popup_id(response: &egui::Response) -> egui::Id {
+    response.id.with("settings-menu")
+}
+
 fn popup_owned(
     response: &egui::Response,
     mut open: Option<&mut bool>,
@@ -87,7 +92,7 @@ fn popup_owned(
     align: egui::RectAlign,
     contents: impl FnOnce(&mut egui::Ui),
 ) {
-    let id = response.id.with("settings-menu");
+    let id = popup_id(response);
     let focus_key = id.with("pending-menu-focus");
     let invoker_key = id.with("menu-invoker");
     if let Some(invoker) = invoker {
@@ -200,6 +205,10 @@ fn popup_owned(
                     None
                 };
                 if let Some(next) = next {
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(items_key.with("reveal"), items[next]);
+                    });
+                    ui.ctx().request_repaint();
                     ui.memory_mut(|m| {
                         m.request_focus(items[next]);
                         m.set_focus_lock_filter(
@@ -253,12 +262,20 @@ pub fn register_item(ui: &egui::Ui, response: &egui::Response, role: egui::acces
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_role(role));
     if response.enabled() {
+        let key = egui::Id::new(("menu-focus-items", ui.layer_id()));
+        let reveal = ui.ctx().data_mut(|data| {
+            if data.get_temp::<egui::Id>(key.with("reveal")) != Some(response.id) {
+                return false;
+            }
+            data.remove::<egui::Id>(key.with("reveal"));
+            true
+        });
+        if reveal && !ui.clip_rect().contains_rect(response.rect) {
+            response.scroll_to_me(None);
+        }
         ui.ctx().data_mut(|d| {
-            d.get_temp_mut_or_default::<Vec<egui::Id>>(egui::Id::new((
-                "menu-focus-items",
-                ui.layer_id(),
-            )))
-            .push(response.id)
+            d.get_temp_mut_or_default::<Vec<egui::Id>>(key)
+                .push(response.id);
         });
     }
 }
@@ -494,6 +511,21 @@ pub fn choice(
     )
     .clicked()
 }
+
+pub(crate) fn action(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    shortcut: &str,
+    description: &str,
+) -> bool {
+    help(
+        row(ui, icon, label, Mark::Shortcut(shortcut), true),
+        description,
+    )
+    .clicked()
+}
+
 pub fn command(
     ui: &mut egui::Ui,
     icon: Icon,
