@@ -38,7 +38,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::app::Editor;
+use crate::{app::Editor, documents::DocumentSession};
 
 const PROTOCOL: u32 = 1;
 // Grouped edits are serialized without indentation. Reserve space for the request envelope.
@@ -1147,10 +1147,8 @@ pub(crate) fn acquire_saved_write(owner: &Path) -> Result<WriteLease, String> {
 }
 
 pub(crate) fn acquire_saved_entry_write(entry: &Path) -> Result<WriteLease, String> {
-    let owner = phoxal_tooling::project::directory(entry)
-        .or_else(|| entry.parent())
-        .ok_or("The saved definition has no owning directory.")?;
-    acquire_saved_write(owner)
+    let session = DocumentSession::open(entry)?;
+    acquire_saved_write(session.journal_owner())
 }
 
 fn discover(id: Option<Uuid>) -> Result<Discovery, String> {

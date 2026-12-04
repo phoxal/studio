@@ -959,6 +959,129 @@ fn live_run_controls_require_an_open_session_and_a_state_revision() {
 
 #[cfg(unix)]
 #[test]
+fn scene_physics_edit_keeps_other_environment_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let command = || {
+        let mut command = cli();
+        command.env("PHOXAL_STATE_DIR", directory.path().join("studio-state"));
+        command
+    };
+    let project = directory.path().join("project");
+    let create = command()
+        .args([
+            "project",
+            "create",
+            "--name",
+            "Solver comparison",
+            "--destination",
+        ])
+        .arg(&project)
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "{}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let create = command()
+        .args(["project", "create-scenario", "--name", "Physics bench"])
+        .arg(&project)
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "{}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let scenario = project.join("scenarios/physics-bench/scenario.xml");
+    let scene = scenario.with_file_name("world.scene.xml");
+    let manifest = project.join("project.xml");
+    let saved_manifest = fs::read(&manifest).unwrap();
+    let saved_scenario = fs::read(&scenario).unwrap();
+    let generated = fs::read_to_string(&scene).unwrap();
+    let environment = generated
+        .lines()
+        .find(|line| line.trim_start().starts_with("<environment "))
+        .unwrap();
+    let original = generated.replace(environment, r#"<environment gravity="0 0 -7.5" step_ns="2000000" seed="37" ground="false" sun_lux="15000"/>"#);
+    fs::write(&scene, &original).unwrap();
+    let inspect = || {
+        let output = command()
+            .args(["studio", "inspect", "--project"])
+            .arg(&scene)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let before = inspect();
+    let revision = before["document_revision"].as_str().unwrap();
+    let input = directory.path().join("edit.json");
+    let edit = |solver, step_ns, dry_run: bool| {
+        fs::write(
+            &input,
+            serde_json::json!({"edits": [
+                {"op": "set_scene_physics", "solver": solver, "step_ns": step_ns}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut command = command();
+        command
+            .args(["studio", "edit", "--if-revision", revision, "--input"])
+            .arg(&input)
+            .arg("--project")
+            .arg(&scene);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        command.output().unwrap()
+    };
+
+    let rejected = edit("high", 99_999, false);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("physics step must lie"));
+    assert_eq!(fs::read_to_string(&scene).unwrap(), original);
+
+    let preview = edit("high", 1_000_000, true);
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    assert_eq!(fs::read_to_string(&scene).unwrap(), original);
+    let preview: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let applied = edit("high", 1_000_000, false);
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    assert_eq!(
+        preview["preview"]["candidate_revision"],
+        inspect()["document_revision"]
+    );
+    let saved = fs::read_to_string(&scene).unwrap();
+    for attribute in [
+        r#"solver="high""#,
+        r#"step_ns="1000000""#,
+        r#"gravity="0 0 -7.5""#,
+        r#"seed="37""#,
+        r#"ground="false""#,
+        r#"sun_lux="15000""#,
+    ] {
+        assert!(saved.contains(attribute), "Missing {attribute} in {saved}");
+    }
+    assert_eq!(fs::read(manifest).unwrap(), saved_manifest);
+    assert_eq!(fs::read(scenario).unwrap(), saved_scenario);
+}
+
+#[cfg(unix)]
+#[test]
 fn studio_edits_save_closed_documents_and_serialize_competing_clients() {
     let directory = tempfile::tempdir().unwrap();
     let scene = directory.path().join("scene.xml");

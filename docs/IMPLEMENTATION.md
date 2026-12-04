@@ -2661,6 +2661,11 @@ Depth-guided drive admits straight-forward requests with fresh clear front depth
 It reports separate coverage reasons for reverse and turning, brakes an active drive when either replaces it, and requires a newer request to resume.
 The [Forward camera coverage review](DESIGN_REVIEW_EVIDENCE.md#forward-camera-coverage-on-robot-v1) records the managed Robot V1 acceptance run and the results presented in Studio.
 Reverse and turning would require qualified coverage for those directions.
+Scene solver and time-step comparisons can be authored with the revision-checked `set_scene_physics` CLI edit.
+The saved edit and native Studio use the same Scene values.
+The CLI can also save a Scene linked by a Scenario through that Scene's package journal, including when the Scene sits outside the Project's declared definition list.
+Treat the depth stop decision, overrun and sustained low speed as separate Scenario checks.
+Verify braking after control authority expires independently from a renewed zero-velocity target.
 
 ### Viewport layout prototype
 

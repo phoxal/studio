@@ -20,7 +20,9 @@ use super::{Session, hex};
 use crate::{
     app::Editor,
     documents::DocumentSession,
-    source::{Definition, Edit, Kind, Placement, Pose, SelfCollision, SourceDocument},
+    source::{
+        Definition, Edit, Kind, Placement, Pose, SelfCollision, SolverQuality, SourceDocument,
+    },
 };
 
 pub(super) const MAX_INPUT_BYTES: usize = 8 * 1024;
@@ -52,6 +54,12 @@ enum Change {
     SetSelfCollision {
         policy: CollisionPolicy,
     },
+    /// Set the Scene solver and physics step, preserving the rest of the environment.
+    SetScenePhysics {
+        solver: SceneSolver,
+        /// Physics step in nanoseconds, from 100,000 through 100,000,000.
+        step_ns: u64,
+    },
     MoveSceneOccurrence {
         id: String,
         /// Absolute position in metres.
@@ -78,6 +86,13 @@ enum CollisionPolicy {
     Authored,
     /// Disable ordinary internal collisions while preserving designated contact pairs.
     Off,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SceneSolver {
+    Standard,
+    High,
 }
 
 pub(super) fn schema(grouped: bool) -> Schema {
@@ -359,6 +374,18 @@ impl Change {
                 CollisionPolicy::Authored => SelfCollision::Authored,
                 CollisionPolicy::Off => SelfCollision::Off,
             })),
+            Self::SetScenePhysics { solver, step_ns } => {
+                let Definition::Scene(scene) = document.definition() else {
+                    return Err("Choose the Scene that owns the solver and physics step.".into());
+                };
+                let mut environment = scene.environment.clone();
+                environment.solver = match solver {
+                    SceneSolver::Standard => SolverQuality::Standard,
+                    SceneSolver::High => SolverQuality::High,
+                };
+                environment.step_ns = step_ns;
+                Ok(Edit::SetEnvironment(environment))
+            }
             Self::MoveSceneOccurrence {
                 id,
                 position_m,

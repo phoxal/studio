@@ -1102,6 +1102,10 @@ Use `phoxal-studio system validate` to validate the owned System and its source 
 Both commands report the System's `self_collision` policy.
 Use `{"op":"set_self_collision","policy":"off"}` in a revision-checked System or Component batch to suppress ordinary collisions between its own bodies while preserving designated contact pairs.
 Use `"policy":"authored"` to apply the usual Joint, attachment and explicit contact rules.
+To compare solver settings, get the revision with `phoxal-studio studio inspect --project path/to/world.scene.xml`.
+Target the same Scene with `studio edit` and include `{"op":"set_scene_physics","solver":"high","step_ns":2000000}` in the edit batch.
+Use `"solver":"standard"` for the standard solver.
+The edit preserves the Scene's gravity, ground, seed and lighting.
 The validation report includes `requires_host` and `host`.
 When a Host is selected, `host` gives its qualified `component` occurrence and `computing` capability ID.
 Use `phoxal-studio system bom` to report installed Component quantities, occurrence paths, procurement and modeled materials as JSON.

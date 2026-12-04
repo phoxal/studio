@@ -360,12 +360,14 @@ enum StudioCommand {
   {"op":"rename_definition","name":"New name"}
   {"op":"rename_solid","id":"wheel","name":"Rear wheel"}
   {"op":"set_solid_appearance","id":"cap","appearance":{"kind":"surface_color","rgba_srgb":[0.92,0.70,0.03,1.0]}}
+  {"op":"set_scene_physics","solver":"high","step_ns":2000000}
   {"op":"move_scene_occurrence","id":"rover","position_m":[0,0,0.3],"rotation_xyzw":[0,0,0,1]}
   {"op":"set_behavior_setting","occurrence":"drive","setting":"trim","value":0}
   {"op":"bind_behavior_setting","occurrence":"drive","setting":"wheel_radius","source":{"kind":"cylinder_radius","solid":"left.solid:wheel"}}
 
 For rename_solid, pass the owning integrated Component's XML with --project and use the local Solid ID.
 For Solid appearance, use the local Solid ID and the appearance object reported by cad inspect --solid.
+For Scene physics, target the Scene XML. Set the solver to standard or high and give the step in nanoseconds.
 Move applies to free Scene occurrences, with an absolute position in metres and a unit quaternion.
 Behavior setting operations target the owning System. Inspect its settings with behavior settings inspect.
 Binding sources are cad_parameter (solid, parameter), cylinder_radius (solid, optional region), origin_distance (a, b), and cylinder_center_distance (a, a_region, b, b_region).

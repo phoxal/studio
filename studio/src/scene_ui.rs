@@ -728,7 +728,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                                     );
                                 }
                             },
-                        );
+                        )
+                        .on_hover_text("High increases solver iterations and allows more collision substeps. Simulation may run slower.");
                         for (axis, v) in ["Gravity X", "Gravity Y", "Gravity Z"].into_iter().zip(&mut environment.gravity) {
                             widgets::Quantity::new(v)
                                 .label(axis)
