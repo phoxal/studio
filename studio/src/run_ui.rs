@@ -608,6 +608,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                     }),
             )
             .on_hover_text("Captured power and execution availability. Open Inspect for physical state, energy, Host diagnostics and scoped Driver logs.");
+            inspection::open_occurrence_in_design(ui, editor, &prepared, occurrence, None);
         });
     if let Some(window) = window {
         crate::ui::annotations::protect(ctx, window.response.rect);

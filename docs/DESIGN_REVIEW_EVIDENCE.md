@@ -4239,4 +4239,40 @@ The run observations showed the shaft and wheel rotating together without measur
 A Project-backed copy repeated the wheel attachment, **Open in Test** and Play at the compact window size.
 The Project ran with two connections from the applied source while Save remained available separately.
 The focused offscreen Project test also groups a fixed Component and a newly authored unsaved Component, then recovers both staged sources before returning to Test.
-The complete Sketch-to-simulation workflow with both accessories drawn from scratch in one native session remains to be recorded.
+### Building both bench accessories in one Studio session
+
+The standalone review started with only the fixed RS PRO 238-9721 motor.
+In one native macOS session, I ran the motor, switched to Design, sketched and extruded a support and wheel, and added a 2 mm through-hole to distinguish the wheel’s rotation.
+Both parts were positioned and grouped with the motor before applying their rigid connections.
+The support connected to the steel can and the wheel to the output shaft.
+The wheel attachment review reported CAD contact without significant collision-shape overlap.
+
+After the first restart, I opened the wheel’s driving sketch, changed its diameter from 16 mm to 20 mm, and restarted again.
+Both new captures used applied source before the first Save.
+The Run data panel reported that the resized wheel warranted a fresh attachment fit review, and the existing rigid connection remained active.
+The original motor source was byte-identical after Save.
+
+| Native full-window review | Observation and change |
+| --- | --- |
+| [Wheel hole placement](images/design-review-2026-12-04/scene-native-wheel-hole.jpg) | The solid wheel face is selectable inside the translucent motor reference. The panel names the next action and keeps diameter and entry side beside the preview. |
+| [Wheel attachment](images/design-review-2026-12-04/scene-native-wheel-attachment.jpg) | The docked review keeps both endpoints in the viewport with the CAD contact result and the pinned Apply button. |
+
+Two front-view drags on the CAD wheel produced no measurable angle change in this review.
+A perspective drag moved the shaft approximately 54° on the same saved assembly.
+The wheel and shaft had matching orientations after the drag, while the housing and support showed zero speed.
+The Project-backed tests exercised the saved assembly and the scoped recovery path.
+A second complete from-scratch native authoring session starting in a Project remains unrecorded.
+
+### Opening a captured occurrence directly in Design
+
+In the standalone Scene, selecting the nested wheel opened Run data, but its previous authored setup action required stopping the simulation.
+**Open in Design** now uses the selected occurrence’s authored definition inside the same session.
+The shortcut paused the live simulation, opened the wheel, and returned via **Open in Test** to the same Run, generation and selected occurrence.
+The Project-backed check also opened a selected Solid and kept it selected when returning to Test.
+The focused regression confirms that removing an occurrence from the authored setup disables its captured shortcut.
+
+| Native full-window review | Observation and change |
+| --- | --- |
+| [Run data at 1440 × 932](images/design-review-2026-12-04/scene-native-test-design-shortcut.jpg) | The running state, selected shaft wheel, new action and playback controls are visible together. The action stays above the scrolling signal details. |
+| [Project Quick View at 1024 × 672](images/design-review-2026-12-04/scene-native-quick-view-design.jpg) | The action sits under the selected assembly’s name and leaves playback and the wheel visible. |
+| [Authored Solid at 1280 × 800](images/design-review-2026-12-04/scene-native-authored-solid.jpg) | The wheel and witness hole are visible with its geometry inspector, the full assembly breadcrumb and **Open in Test**. The header confirms simulation is paused. |

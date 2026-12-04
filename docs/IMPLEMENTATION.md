@@ -2549,6 +2549,8 @@ In a supervised session, qualify the physical depth stream, loaded rover stoppin
 Design Workflow Review 2 makes Scene Assembly an authored Design context and keeps the captured world in Test.
 A Scene-only Project and a standalone Scene must support the same rail round trip.
 **Edit in Design** opens the current Scene, and **Open in Test** returns to its capture with the Test camera and playback position.
+**Open in Design** in Quick View and Run data opens a matching authored occurrence directly from the capture, including a Component nested inside a Scene assembly.
+The shortcut uses the authored occurrence identity and refuses a stale occurrence path after replacement or removal.
 Leaving Test pauses free simulation and releases held input.
 Scenario jobs and supervised hardware retain their respective lifecycle rules.
 A new in-context Component shows the other participants as modeling references, and **Finish Component** returns to its Scene as one Undo step.
@@ -2560,7 +2562,8 @@ Scene Design can group selected Component participants into one reusable local a
 It preserves the selected poses, source ownership and one Scene anchor.
 Connections in the new assembly name their physical body endpoints.
 The [motor-bench assembly review](DESIGN_REVIEW_EVIDENCE.md#assembling-the-motor-bench-and-restarting-test) covers grouping the parts, attaching the support to the housing and the wheel to the shaft, and restarting after an in-memory wheel edit.
-The native standalone bench and the focused Project recovery regression cover different entry points for the same assembly operation.
+The [from-scratch native bench review](DESIGN_REVIEW_EVIDENCE.md#building-both-bench-accessories-in-one-studio-session) covers both CAD parts, both attachments and a driving sketch edit across three captures in one standalone Scene.
+The Project-backed native review covers the attachment and Test transitions, and the focused Project recovery regression covers grouping an unsaved Component.
 
 ### Consolidated design review
 

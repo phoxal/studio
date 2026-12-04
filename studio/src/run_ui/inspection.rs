@@ -1,7 +1,7 @@
 //! Shared read-only capture Structure and side analysis panel.
 use super::*;
 use crate::run::{Observation, Prepared};
-use phoxal::model::identity::{ExecutionIdentity, InstanceId};
+use phoxal::model::identity::{ExecutionIdentity, InstanceId, ObjectId};
 
 #[derive(Default)]
 pub struct Inspection {
@@ -267,6 +267,75 @@ pub(crate) fn capture_structure(
     true
 }
 
+fn authored_object(selection: &Selection) -> Option<&ObjectId> {
+    match selection {
+        Selection::Solid(id)
+        | Selection::Joint(id)
+        | Selection::Actuation(id)
+        | Selection::Encoder(id)
+        | Selection::Brake(id)
+        | Selection::ContactSensor(id)
+        | Selection::PerceptionSensor(id)
+        | Selection::Imu(id)
+        | Selection::Light(id)
+        | Selection::Vacuum(id)
+        | Selection::ChargePort(id) => Some(&id.object),
+        Selection::Host(origin) | Selection::Battery(origin) => Some(&origin.capability),
+        _ => None,
+    }
+}
+
+pub(super) fn open_occurrence_in_design(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    prepared: &Prepared,
+    occurrence: &crate::resolution::Occurrence,
+    object: Option<&ObjectId>,
+) -> bool {
+    use crate::workbench::activity;
+    if crate::try_system::active(editor) || crate::scenario_ui::visual_active(editor) {
+        return false;
+    }
+    let current = editor.resolved.as_ref().is_some_and(|root| {
+        activity::captured_occurrence_is_current(root, &prepared.root.entry, occurrence)
+    });
+    let enabled = current
+        && !editor.run.preparing
+        && !editor.edit_in_progress_except_occurrence_inspection()
+        && editor.recovery.is_none();
+    let action = widgets::button::icon_action(
+        ui,
+        Icon::Solid,
+        "Open in Design",
+        widgets::Action::Ordinary,
+        enabled,
+    )
+    .on_hover_text("Open this occurrence’s authored definition. A running simulation pauses.");
+    let action = if current {
+        action
+            .on_disabled_hover_text("Finish preparation or the active edit before opening Design.")
+    } else {
+        action.on_disabled_hover_text(
+            "This captured occurrence no longer matches the authored setup.",
+        )
+    };
+    if action.clicked() {
+        if let Err(error) =
+            activity::open_captured_occurrence_in_design(editor, &prepared.root.entry, occurrence)
+        {
+            editor.fail(error);
+        } else if let Some(object) = object.filter(|object| {
+            editor
+                .document()
+                .is_some_and(|doc| doc.object_element(object.as_str()).is_some())
+        }) {
+            editor.select(object.clone());
+        }
+        return true;
+    }
+    false
+}
+
 pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached: bool) {
     if capture(editor).is_none() {
         ui.weak("Start a simulation or test to see signals, execution and Driver logs.");
@@ -381,6 +450,21 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
         ui.weak("Select a captured object in Structure or in the viewport.");
         return;
     };
+    if !inspector(editor).execution
+        && !inspector(editor).logs
+        && let Some(occurrence) = prepared.root.occurrences.iter().find(|occurrence| {
+            occurrence.path.instances == selection.scope() && !selection.scope().is_empty()
+        })
+        && open_occurrence_in_design(
+            ui,
+            editor,
+            &prepared,
+            occurrence,
+            authored_object(selection),
+        )
+    {
+        return;
+    }
     if inspector(editor).execution {
         if let Some(trace) = &observation.trace {
             let host = match selection {
@@ -447,37 +531,23 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
             }
             super::charts::add_to_plot(ui, editor, &prepared, &observation, selection);
             readings(ui, editor, &prepared, &observation, selection, mode);
-            if let Some(occurrence) = prepared.root.occurrences.iter().find(|occurrence| {
-                occurrence.path.instances == selection.scope() && !selection.scope().is_empty()
-            }) && widgets::action(
-                ui,
-                "View authored setup",
-                widgets::Action::Ordinary,
-                mode == Mode::Stopped || scripted && !crate::scenario_ui::visual_executing(editor),
-            )
-            .on_disabled_hover_text("Stop the run or let the test finish before opening setup.")
-            .clicked()
+            if (scripted || crate::try_system::active(editor))
+                && let Some(occurrence) = prepared.root.occurrences.iter().find(|occurrence| {
+                    occurrence.path.instances == selection.scope() && !selection.scope().is_empty()
+                })
+                && widgets::action(
+                    ui,
+                    "View authored setup",
+                    widgets::Action::Ordinary,
+                    mode == Mode::Stopped
+                        || scripted && !crate::scenario_ui::visual_executing(editor),
+                )
+                .on_disabled_hover_text("Stop the run or let the test finish before opening setup.")
+                .clicked()
             {
-                let object = match selection {
-                    Selection::Solid(id)
-                    | Selection::Joint(id)
-                    | Selection::Actuation(id)
-                    | Selection::Encoder(id)
-                    | Selection::Brake(id)
-                    | Selection::ContactSensor(id)
-                    | Selection::PerceptionSensor(id)
-                    | Selection::Imu(id)
-                    | Selection::Light(id)
-                    | Selection::Vacuum(id)
-                    | Selection::ChargePort(id) => Some(id.object.clone()),
-                    Selection::Host(origin) | Selection::Battery(origin) => {
-                        Some(origin.capability.clone())
-                    }
-                    _ => None,
-                };
                 authored = Some(crate::app::Intent::OpenAuthoredObject {
                     path: occurrence.source.clone(),
-                    object,
+                    object: authored_object(selection).cloned(),
                 });
             }
             if detached

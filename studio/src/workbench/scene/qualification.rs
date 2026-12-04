@@ -1109,6 +1109,58 @@ fn scene_assembly_is_a_design_action_and_recovers_an_unsaved_project_participant
 }
 
 #[test]
+fn captured_nested_component_opens_in_design_and_returns_to_the_same_run() {
+    use phoxal::model::identity::InstanceId;
+
+    let (_directory, mut editor) = fixture();
+    let scene = editor.active.clone().unwrap();
+    let digest = editor.document().unwrap().digest();
+    let ctx = context();
+    let size = egui::vec2(1280., 800.);
+    click(&ctx, &mut editor, size, "Play");
+    wait(&mut editor, |e| e.run.state.mode == Mode::Running);
+
+    let id = |value| InstanceId::new(value).unwrap();
+    let scope = vec![id("robot"), id("left")];
+    let captured = editor.run.state.prepared.clone().unwrap();
+    editor.view.yaw = 0.62;
+    editor.run.inspector.selection = Some(crate::run_ui::Selection::Occurrence(scope.clone()));
+    crate::run_ui::open_inspection(&mut editor);
+    click(&ctx, &mut editor, size, "Open in Design");
+    wait(&mut editor, |e| e.run.state.mode == Mode::Paused);
+    assert_eq!(editor.occurrence, scope);
+    assert_eq!(editor.document().unwrap().kind(), Kind::Component);
+
+    click(&ctx, &mut editor, size, "Open in Test");
+    assert_eq!(editor.active.as_ref(), Some(&scene));
+    assert_eq!(editor.document().unwrap().digest(), digest);
+    assert_eq!(editor.view.yaw, 0.62);
+    assert!(std::sync::Arc::ptr_eq(
+        &captured,
+        editor.run.state.prepared.as_ref().unwrap()
+    ));
+
+    let body = ObjectId::new("body").unwrap();
+    editor.run.inspector.selection =
+        Some(crate::run_ui::Selection::Solid(crate::assembly::Address {
+            scope,
+            object: body.clone(),
+        }));
+    click(&ctx, &mut editor, size, "Open in Design");
+    assert_eq!(editor.selected(), Some(&body));
+    assert!(editor.back() && editor.back());
+    editor
+        .apply(&[Edit::Remove(ObjectId::new("robot").unwrap())])
+        .unwrap();
+    click(&ctx, &mut editor, size, "Open in Test");
+    assert!(draw(&ctx, &mut editor, size)["Open in Design"].1);
+    assert!(std::sync::Arc::ptr_eq(
+        &captured,
+        editor.run.state.prepared.as_ref().unwrap()
+    ));
+}
+
+#[test]
 fn stale_capture_can_be_reset_or_restarted_from_the_docked_run_view() {
     let (_directory, mut editor) = fixture();
     let ctx = context();

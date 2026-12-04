@@ -91,6 +91,40 @@ pub(crate) fn show_design(editor: &mut Editor) {
     Activity::Design.select(editor);
 }
 
+pub(crate) fn captured_occurrence_is_current(
+    root: &crate::resolution::ResolvedRoot,
+    entry: &std::path::Path,
+    captured: &crate::resolution::Occurrence,
+) -> bool {
+    root.entry == entry
+        && root.occurrences.iter().any(|current| {
+            !current.path.instances.is_empty()
+                && current.path.instances == captured.path.instances
+                && current.definition == captured.definition
+                && current.source == captured.source
+        })
+}
+
+pub(crate) fn open_captured_occurrence_in_design(
+    editor: &mut Editor,
+    entry: &std::path::Path,
+    captured: &crate::resolution::Occurrence,
+) -> Result<(), String> {
+    navigation::open_authored_target(
+        editor,
+        Activity::Design,
+        entry,
+        &captured.path.instances,
+        |root| {
+            captured_occurrence_is_current(root, entry, captured)
+                .then_some(())
+                .ok_or_else(|| {
+                    "This captured occurrence no longer matches the authored setup.".into()
+                })
+        },
+    )
+}
+
 pub(crate) fn show_test(editor: &mut Editor) {
     Activity::Test.select(editor);
 }

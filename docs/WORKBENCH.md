@@ -569,6 +569,9 @@ Use **Save** separately when you want to write those changes to disk.
 Use Play, Pause, Resume, Step, Reset and Stop to control free simulation.
 When a run needs build files, the transport shows the download size before Play and the viewport reports progress after Play.
 Select a captured occurrence to inspect it in Quick View beside Structure, or open **View run data** for detailed observations.
+From Quick View or the **Signals** tab, choose **Open in Design** to open the selected occurrence’s authored definition.
+Studio pauses a running simulation and returns to the same selection and capture through **Open in Test**.
+If a captured occurrence has been removed or replaced in the authored setup, its shortcut is unavailable.
 In the Test Run inspector, select an independent System to see its estimated draw for the last completed interval and energy consumed in the current Run generation.
 Select the Battery to inspect its charge and storage telemetry where a modeled Battery is present.
 The saved `run` report lists each modeled Battery once in `batteries`, with its stored energy, charge fraction, and latest load and charge interval.
