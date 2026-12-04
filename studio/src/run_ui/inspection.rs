@@ -113,7 +113,9 @@ pub(crate) fn capture_structure(
         .try_system
         .as_ref()
         .filter(|_| crate::try_system::free_simulation(editor));
-    let subject = setup.map(|setup| setup.subject.clone());
+    let subject = setup
+        .map(|setup| setup.subject.clone())
+        .or_else(|| prepared.root.scenario_subject().cloned());
     let environment_name = setup.and_then(|setup| setup.environment.clone());
     let primary = prepared
         .root
@@ -189,7 +191,7 @@ pub(crate) fn capture_structure(
                 ui.weak("Scene participants");
             }
             let detail = if primary == occurrence.path.instances.first() {
-                if subject.is_some() {
+                if subject.as_ref() == occurrence.path.instances.first() {
                     "Under test"
                 } else {
                     "Primary"

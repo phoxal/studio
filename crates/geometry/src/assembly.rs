@@ -162,11 +162,7 @@ impl Graph {
         for occurrence in occurrences {
             let scope = &occurrence.path.instances;
             let doc = &root.definitions[&occurrence.source].document;
-            let name = occurrence
-                .label
-                .as_deref()
-                .or_else(|| scope.last().map(InstanceId::as_str))
-                .unwrap_or(&doc.header().name);
+            let name = root.occurrence_name(occurrence);
             let qualified = if scope.len() > 1 {
                 format!("{} / {name}", graph.scope_names[&scope[..scope.len() - 1]])
             } else if scope.is_empty() {

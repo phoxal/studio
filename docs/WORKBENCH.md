@@ -498,6 +498,7 @@ See [geometry authoring and manufacturing export](ASSETS.md) for existing comman
 The Design Command Bar identifies the active mechanical scope and read-only status, and its breadcrumb shows the containing assembly and the Component definition.
 An in-place Component draft uses a highlighted **Editing** header with its current name, the containing assembly, and actions to rename, finish, or cancel the design.
 The Assembly and Component Browsers sit inside the Design viewport and scroll when their contents reach the available height.
+The **Self-collision** control stays above the scrolling hierarchy and shows the current internal collision policy.
 Selecting a Component occurrence, Solid, Joint or capability opens its Inspector on the right.
 If the Inspector covers the inspected geometry when it opens or the layout changes, Studio moves that geometry into the clear viewport.
 This keeps the current viewing angle and zooms out only when needed to fit the selection.
@@ -919,6 +920,7 @@ Choose a Component or Solid in Structure or the viewport to inspect its captured
 The captured Structure lists an assembly's Components before its collapsed **Connections** row.
 Expand **Connections** to inspect attachments, or select an attachment from **View → Joint markers** to reveal it under its owning occurrence.
 Captured Structure and Quick View stay in the viewport, with **Run data** beside it and **Charts**, **Logs** and **Problems** below.
+Captured Scenario Structure identifies the System **Under test** by its occurrence label or the System's authored name.
 Click empty space to clear the selection.
 Use **View → Collision shapes** to inspect the physics representation.
 The orientation indicator stays visible when other guides are hidden.

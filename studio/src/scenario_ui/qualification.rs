@@ -1615,6 +1615,12 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
 </scene>"#);
     std::fs::write(scene_path, scene).unwrap();
     let prepared = capture_free_scene(&path);
+    assert_eq!(
+        prepared
+            .graph
+            .scope_name(&[InstanceId::new("cube").unwrap()]),
+        "Cube"
+    );
     let physical = crate::run::Simulation::new(prepared.clone(), RunGeneration::INITIAL).unwrap();
     let observation = Arc::new(physical.observation());
     let identity = observation.identity.clone();
@@ -1666,6 +1672,8 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
         let clear = crate::workbench::design_overlay::frame_rect(&editor);
         assert!(editor.canvas.contains_rect(structure));
         assert!(structure.contains(labels["Hide Structure"]));
+        assert!(structure.contains(labels["Cube"]));
+        assert!(!labels.contains_key("cube"));
         assert!(clear.left() > structure.right());
         for label in [
             "Return to setup",
@@ -1743,7 +1751,7 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
         assert!(paused.y > editor.canvas.bottom() && paused.y < size.y);
         assert!(!labels.contains_key("View results"));
     }
-    click(&ctx, &mut editor, "Toggle cube inspection");
+    click(&ctx, &mut editor, "Toggle Cube inspection");
     click(&ctx, &mut editor, "Toggle cube2 inspection");
     click(&ctx, &mut editor, "Toggle geometry inspection");
     click(&ctx, &mut editor, "body · cube2/geometry/body");

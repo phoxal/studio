@@ -84,6 +84,28 @@ pub struct ResolvedRoot {
     pub world: Option<World>,
 }
 impl ResolvedRoot {
+    /// The authored occurrence under test in this Scenario, if it has one.
+    pub fn scenario_subject(&self) -> Option<&InstanceId> {
+        let Definition::Scenario(scenario) = self.root().definition() else {
+            return None;
+        };
+        scenario.local_system.as_ref().map(|subject| &subject.id)
+    }
+
+    /// Display an explicit occurrence label or the authored name of an unnamed Scenario subject.
+    pub fn occurrence_name<'a>(&'a self, occurrence: &'a Occurrence) -> &'a str {
+        if let Some(label) = occurrence.label.as_deref() {
+            return label;
+        }
+        let scope = &occurrence.path.instances;
+        if let Some(id) = scope.last()
+            && !matches!(scope.as_slice(), [subject] if Some(subject) == self.scenario_subject())
+        {
+            return id.as_str();
+        }
+        &self.definitions[&occurrence.source].document.header().name
+    }
+
     /// Settings for this installation, with Component values already merged into System overrides.
     pub fn driver_configuration<'a>(
         &'a self,

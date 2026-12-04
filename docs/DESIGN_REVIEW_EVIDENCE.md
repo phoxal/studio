@@ -4040,7 +4040,29 @@ Managed CLI execution passed ten assertions at seeds 1 and 7.
 The native viewport run at seed 7 showed the same ten passes and the delivered puck in the receiving tray after 7.673 seconds of simulation time.
 The checks confirmed physical contact before grip, 18.1 mm of rim clearance under load, and floor contact after release.
 Framing the robot and expanding Test results made the delivered puck and the detailed verdict visible together.
-The Assembly Browser exposes System mechanics below its scrollable groups, and the captured Structure uses the generated `subject` occurrence ID when the Scenario has no display label.
+This initial review found the collision policy below the scrollable Assembly Browser groups and the generated `subject` ID in captured Structure.
 Studio closed after the result review.
 
 ![Full Studio results showing the CLI-authored Collector with the delivered puck and ten passing checks](images/design-review-2026-12-04/collector-cli-delivery.jpg)
+
+### Collector Browser and Scenario capture
+
+The original Assembly Browser required scrolling past the 16 Components and 15 Connections to reach the collision policy.
+The control now sits below Search, outside the scrolling list.
+The first compact review found the longer caption hid the current policy, so the control is labeled **Self-collision** and uses **Rules** or **Off**.
+
+The original captured Structure showed the generated `subject` ID and labeled that row **Primary**.
+The capture now displays the System's authored name with **Under test** on its own line.
+An explicit occurrence label takes precedence, and the tooltip shows the occurrence ID used by Scenario code and the CLI.
+
+The full-window review covered the Assembly Browser at 1440, 1280 and 1024 points.
+At 1024 points, the collision status fit beside the control in both states.
+Scrolling left the control in view, and Undo restored **Off** and cleared the unsaved indicator.
+The native Scenario passed all ten checks again at seed 7.
+The robot, delivered puck and verdict remained visible together at the compact width.
+Structure shortened the long System name with an ellipsis, and selecting it showed the complete name in the captured Inspector.
+The Project, System and Scenario source checksums remained identical, and Studio closed after review.
+
+![Full Assembly Browser with the collision policy above the expanded Component group](images/design-review-2026-12-04/collector-browser-collision.jpg)
+
+![Full native Scenario results with the named System under test and ten passing checks](images/design-review-2026-12-04/collector-named-scenario-result.jpg)

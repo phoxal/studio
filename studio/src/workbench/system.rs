@@ -1582,6 +1582,8 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
     };
     let component = doc.kind() == Kind::Component;
     let composite = doc.is_composite_component();
+    collision_policy(ui, editor, c.self_collision);
+    ui.add_space(4.);
     widgets::tree::scroll(ui, "system-structure", |ui| {
         if super::activity::Activity::current(editor) != super::activity::Activity::Design {
             responsibility(
@@ -1803,56 +1805,53 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                 |ui, editor| connections(ui, editor, &c.integration),
             );
         }
-        let mut policy = c.self_collision;
-        let initial = match policy {
-            crate::source::SelfCollision::Authored => "Joint and connection rules",
-            crate::source::SelfCollision::Off => "Internal collisions off",
-        };
-        let mechanics = widgets::tree::TreeRow {
-            label: if doc.kind() == Kind::Component {
-                "Component mechanics"
-            } else {
-                "System mechanics"
+    });
+}
+
+fn collision_policy(ui: &mut egui::Ui, editor: &mut Editor, current: crate::source::SelfCollision) {
+    use crate::source::SelfCollision;
+
+    let mut policy = current;
+    let summary = match current {
+        SelfCollision::Authored => "Rules",
+        SelfCollision::Off => "Off",
+    };
+    let mechanics = widgets::tree::TreeRow {
+        label: "Self-collision",
+        icon: Icon::Settings,
+        icon_color: theme::SECONDARY.color(),
+        selected: false,
+        muted: false,
+    }
+    .action(ui, summary, true);
+    widgets::submenu::popup(&mechanics, |ui| {
+        ui.set_max_width(300.);
+        ui.strong("Internal collisions");
+        ui.add_enabled_ui(
+            editor.editable() && !editor.has_active_editor_draft(),
+            |ui| {
+                ui.selectable_value(
+                    &mut policy,
+                    SelfCollision::Authored,
+                    "Use Joint and connection rules",
+                );
+                ui.selectable_value(
+                    &mut policy,
+                    SelfCollision::Off,
+                    "Disable internal collisions",
+                );
             },
-            icon: Icon::Settings,
-            icon_color: theme::SECONDARY.color(),
-            selected: false,
-            muted: false,
-        }
-        .action(ui, "", true)
-        .on_hover_text(format!("Internal collisions · {initial}"));
-        widgets::submenu::popup(&mechanics, |ui| {
-            use crate::source::SelfCollision;
-            ui.set_max_width(300.);
-            ui.strong("Internal collisions");
-            ui.add_enabled_ui(
-                editor.editable() && !editor.has_active_editor_draft(),
-                |ui| {
-                    ui.selectable_value(
-                        &mut policy,
-                        SelfCollision::Authored,
-                        "Use Joint and connection rules",
-                    );
-                    ui.selectable_value(
-                        &mut policy,
-                        SelfCollision::Off,
-                        "Disable internal collisions",
-                    );
-                },
-            );
-            ui.weak(
-                "Applies within each occurrence. Separate placements keep their own collisions.",
-            );
-            if policy != c.self_collision {
-                ui.close();
-            }
-        });
-        if policy != c.self_collision
-            && let Err(error) = editor.apply(&[Edit::SetSelfCollision(policy)])
-        {
-            editor.fail(error);
+        );
+        ui.weak("Applies within each occurrence. Separate placements keep their own collisions.");
+        if policy != current {
+            ui.close();
         }
     });
+    if policy != current
+        && let Err(error) = editor.apply(&[Edit::SetSelfCollision(policy)])
+    {
+        editor.fail(error);
+    }
 }
 
 fn components(

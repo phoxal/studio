@@ -660,7 +660,7 @@ mod qualification {
             .apply(&[Edit::AddInclude(Include {
                 id: InstanceId::new("second-motor").unwrap(),
                 label: Some("Second motor".into()),
-                ..motor
+                ..motor.clone()
             })])
             .unwrap();
         let folded = frame(&ctx, &mut editor, vec![]);
@@ -670,6 +670,23 @@ mod qualification {
         let reopened = frame(&ctx, &mut editor, vec![]);
         assert!(browser_rect(&ctx).contains(reopened["First motor"]));
         assert!(browser_rect(&ctx).contains(reopened["Second motor"]));
+
+        let more = (3..=18)
+            .map(|index| {
+                Edit::AddInclude(Include {
+                    id: InstanceId::new(format!("motor-{index}")).unwrap(),
+                    label: None,
+                    ..motor.clone()
+                })
+            })
+            .collect::<Vec<_>>();
+        editor.apply(&more).unwrap();
+        let compact = egui::vec2(1024., 640.);
+        frame_size(&ctx, &mut editor, vec![], compact);
+        let full = frame_size(&ctx, &mut editor, vec![], compact);
+        let policy = full["Self-collision"];
+        assert!(browser_rect(&ctx).contains(policy));
+        assert!(policy.y < full["First motor"].y);
     }
 
     #[test]

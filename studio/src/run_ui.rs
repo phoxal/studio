@@ -481,12 +481,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     else {
         return;
     };
-    let doc = &prepared.root.definitions[&occurrence.source].document;
-    let title = occurrence.label.as_deref().unwrap_or_else(|| {
-        scope
-            .last()
-            .map_or(doc.header().name.as_str(), |id| id.as_str())
-    });
+    let title = prepared.root.occurrence_name(occurrence);
     let title_in_header =
         crate::try_system::active(editor) && crate::workbench::work_name_matches(editor, title);
     let bounds = crate::workbench::design_overlay::frame_rect(editor).shrink(8.);
@@ -746,11 +741,8 @@ fn hierarchy(
         .iter()
         .find(|o| o.path.instances == scope)?;
     let doc = &prepared.root.definitions[&occurrence.source].document;
-    let title = occurrence.label.as_deref().unwrap_or_else(|| {
-        scope
-            .last()
-            .map_or(doc.header().name.as_str(), |id| id.as_str())
-    });
+    let scenario_subject = matches!(scope, [id] if Some(id) == prepared.root.scenario_subject());
+    let title = prepared.root.occurrence_name(occurrence);
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
         ui.ctx(),
         ui.make_persistent_id(("runtime", scope)),
@@ -775,7 +767,7 @@ fn hierarchy(
         &mut state,
         &format!("Toggle {title} inspection"),
         |ui, open| {
-            widgets::tree::TreeRow {
+            let row = widgets::tree::TreeRow {
                 label: title,
                 icon: Icon::System,
                 icon_color: if !open
@@ -789,9 +781,15 @@ fn hierarchy(
                 },
                 selected: selected.as_ref() == Some(&Selection::Occurrence(scope.to_vec())),
                 muted: false,
+            };
+            if scenario_subject {
+                row.editable(ui, "", detail.unwrap_or_default(), false)
+                    .response
+                    .on_hover_text(format!("Occurrence ID · {}", scope[0]))
+            } else {
+                row.show_with_detail(ui, detail.unwrap_or_default(), None)
+                    .on_hover_text(format!("{title} · {}", prepared.graph.scope_name(scope)))
             }
-            .show_with_detail(ui, detail.unwrap_or_default(), None)
-            .on_hover_text(format!("{title} · {}", prepared.graph.scope_name(scope)))
         },
     );
     if header.inner.clicked() {
