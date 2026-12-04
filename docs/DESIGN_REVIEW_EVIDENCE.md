@@ -4175,3 +4175,38 @@ After cancelling Extrude and undoing the Sketch, the review instance closed with
 ![Full Mechanics workspace with the Measure menu open](images/design-review-2026-12-04/cad-icons-mechanics.jpg)
 
 ![Full minimum-size Sketch workspace after drawing a rectangle](images/design-review-2026-12-04/cad-icons-sketch-compact.jpg)
+
+### Editing the motor bench between simulations
+
+The original Studio opened a source list with Save when switching from a running standalone Scene to Design.
+The motor and placement controls disappeared, and the simulation kept running.
+Scene Assembly now gives Design its own Scene Browser and authored viewport, with **Add to Scene** and **Open in Test** visible.
+The transport pauses and keeps the previous capture in Test.
+
+| Native macOS view | Full window | Result |
+| --- | --- | --- |
+| Scene Assembly | 1440 × 932 | The Design rail opened the motor bench and paused playback. The motor, Environment, Participants and Scene authoring controls remained visible together. |
+| In-context Sketch | 1280 × 832 | The first implementation hid the motor during CAD. The revised view shows its translucent silhouette and the support profile, with Finish Sketch and the reference toggle in the header. |
+| Return to Test | 1024 × 672 | The motor stayed in the previous paused capture. Unsaved changes and Setup changed identify the separate authored and captured states, with Restart with changes visible below the viewport. |
+| Refreshed Test | 1024 × 672 | The new capture shows both the motor and the extruded Component at time zero. Using current setup confirms the capture, and Unsaved changes remains visible. |
+
+A test run was started on a copy of the RS PRO 238-9721 fixed motor bench.
+After switching to Design, a new Component was created through Add to Scene, sketched on XY, extruded, and finished into the same Scene.
+The first restart reported that the source had changed during capture because it compared applied edits with the old disk revision.
+The revised capture verifies the disk baseline separately from the captured revision.
+**Restart with changes** then admitted the extruded Component without saving either the Scene or the new file.
+Develop opened the new participant’s software context, and Test returned to the same paused capture.
+Undo restored the original Scene, the reviewed source checksums matched, and the review copy closed.
+The Project-backed copy also opened Design during preparation, admitted the capture paused, and returned directly from the motor’s authored Component to the same Test capture.
+Its Project, Scene and Component checksums matched after review.
+
+This evidence covers authoring and restarting a Scene with a new local participant.
+The mechanical assembly, fixed housing attachment, and moving shaft attachment remain part of the full motor-bench acceptance workflow.
+
+![Full desktop Design window with the authored motor bench](images/design-review-2026-12-04/scene-roundtrip-design.jpg)
+
+![Full Component Sketch with translucent motor reference](images/design-review-2026-12-04/scene-roundtrip-sketch.jpg)
+
+![Full compact Test window before restarting the retained run](images/design-review-2026-12-04/scene-roundtrip-stale.jpg)
+
+![Full compact Test window using the new unsaved Component](images/design-review-2026-12-04/scene-roundtrip-refreshed.jpg)

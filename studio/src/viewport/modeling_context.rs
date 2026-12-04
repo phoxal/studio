@@ -147,6 +147,13 @@ fn current(editor: &Editor) -> Option<Context<'_>> {
     let graph = editor.graph.as_ref()?;
     let parent = if let Some(system) = root.system_owner(occurrence) {
         system.path.instances.as_slice()
+    } else if direct_parent.is_empty()
+        && root
+            .world
+            .as_ref()
+            .is_some_and(|world| &world.environment_source == parent_source)
+    {
+        direct_parent
     } else {
         // A standalone composite has no owning System. Its direct assembly parent
         // still provides an unambiguous local context.

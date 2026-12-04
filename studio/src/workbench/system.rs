@@ -419,7 +419,11 @@ pub(super) fn save_action(ui: &mut egui::Ui, editor: &mut Editor) {
         } else {
             "Save"
         },
-        widgets::Action::Primary,
+        if super::scene::active(editor) && !trying {
+            widgets::Action::Ordinary
+        } else {
+            widgets::Action::Primary
+        },
         editor.can_save_work(),
     )
     .on_hover_text(if trying {
@@ -454,7 +458,13 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
     {
         return;
     }
-    let test_world = super::activity::test_active(editor) && super::scene::active(editor);
+    let in_test = super::activity::test_active(editor);
+    let test_world = in_test && super::scene::active(editor);
+    let design_in_world = !in_test
+        && editor
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root().kind().is_world());
     let editable = editor.editable();
     let read_only_design = super::activity::design_active(editor) && !editable;
     if test_world && !editable && !trying {
@@ -464,7 +474,53 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
     {
         save_action(ui, editor);
     }
-    if !super::activity::test_active(editor) && crate::try_system::available(editor) {
+    if (test_world || design_in_world)
+        && !crate::scenario_ui::visual_active(editor)
+        && !editor.can_return_to_scenario_test()
+    {
+        let (label, icon, help) = if test_world {
+            (
+                "Edit in Design",
+                Icon::Solid,
+                "Edit this Scene while keeping the simulation capture in Test.",
+            )
+        } else {
+            (
+                "Open in Test",
+                Icon::Experiment,
+                "Test this Scene and its applied source changes.",
+            )
+        };
+        let enabled = !editor.edit_in_progress_except_occurrence_inspection()
+            && super::hardware_navigation_allowed(editor).is_ok();
+        let action = if test_world {
+            widgets::Action::Ordinary
+        } else {
+            widgets::Action::Primary
+        };
+        let clicked = widgets::button::icon_action(ui, icon, label, action, enabled)
+            .on_hover_text(help)
+            .on_disabled_hover_text("Apply or cancel the current edit first.")
+            .clicked();
+        if clicked && let Some(entry) = editor.session.as_ref().map(|session| session.entry.clone())
+        {
+            let result = if test_world {
+                super::activity::open_authored_target(
+                    editor,
+                    super::activity::Activity::Design,
+                    &entry,
+                    &[],
+                    |_| Ok(()),
+                )
+            } else {
+                super::activity::open_test_target(editor, &entry)
+            };
+            if let Err(error) = result {
+                editor.fail(error);
+            }
+        }
+    }
+    if !in_test && !design_in_world && crate::try_system::available(editor) {
         let label = "Open Simulation";
         let empty_system = editor.document().is_some_and(|doc| {
             doc.kind() == Kind::System
@@ -500,7 +556,7 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
             editor.request(Intent::OpenSimulationPreview);
         }
     }
-    if active(editor) && editor.run.state.prepared.is_none() {
+    if active(editor) && !design_in_world && editor.run.state.prepared.is_none() {
         let enabled = !editor.has_editor_draft();
         let action = if icon_only {
             widgets::button::toolbar_icon(
@@ -587,9 +643,7 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
     }
     if !editor.can_return_to_scenario_test()
         && (editor.has_preview_return()
-            || (!crate::run_ui::scene_visible(editor)
-                && (editor.has_scene_return()
-                    || editor.run.state.mode != crate::run::Mode::Stopped)))
+            || (!crate::run_ui::scene_visible(editor) && editor.has_scene_return()))
     {
         let preview = editor.has_preview_return();
         let target = if preview { "simulation" } else { "Scene" };

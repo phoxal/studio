@@ -78,8 +78,7 @@ pub(super) fn getting_started(
 
 pub(super) fn authoring(editor: &Editor) -> bool {
     !crate::scenario_ui::visual_active(editor)
-        && (!scene::active(editor)
-            || (editor.run.state.mode == crate::run::Mode::Stopped && !editor.run.preparing))
+        && (!scene::active(editor) || scene::authoring_setup(editor))
 }
 
 pub(super) fn create_sketch_button(
@@ -262,7 +261,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                             if editor.try_system.as_ref().is_some_and(|setup| setup.environment.is_some()) {
                                 "Add participant"
                             } else {
-                                "Add"
+                                "Add to Scene"
                             },
                             "Add objects to this definition.",
                         );

@@ -4,6 +4,15 @@ use crate::app::Visit;
 use std::path::{Path, PathBuf};
 
 const WORLDS: &[Kind] = &[Kind::Scene, Kind::Scenario];
+pub(crate) const DESIGN_KINDS: &[Kind] =
+    &[Kind::System, Kind::Component, Kind::Scene, Kind::Scenario];
+const DEVELOP_KINDS: &[Kind] = &[
+    Kind::System,
+    Kind::Component,
+    Kind::Behavior,
+    Kind::Scene,
+    Kind::Scenario,
+];
 
 #[derive(Clone)]
 pub(super) struct Location {
@@ -36,7 +45,13 @@ impl Location {
     }
 
     fn restore(self, editor: &mut Editor) -> Result<(), String> {
-        editor.select_project_workspace_target(&self.root, &[self.root_kind])?;
+        let same_root = editor
+            .session
+            .as_ref()
+            .is_some_and(|session| session.entry == self.root);
+        if !same_root {
+            editor.select_project_workspace_target(&self.root, &[self.root_kind])?;
+        }
         let Some(root) = &editor.resolved else {
             return Ok(());
         };
@@ -55,7 +70,13 @@ impl Location {
         let Some(source) = root.definitions.get(&self.visit.source) else {
             return Ok(());
         };
-        let document = &source.document;
+        let document = std::sync::Arc::clone(&source.document);
+        if same_root
+            && (editor.active.as_ref() != Some(&self.visit.source)
+                || editor.occurrence != self.visit.occurrence)
+        {
+            enter_scope(editor, &self.visit.occurrence)?;
+        }
         editor.history = self.parents;
         editor.active = Some(self.visit.source);
         editor.occurrence = self.visit.occurrence;
@@ -81,8 +102,8 @@ impl Location {
 impl Activity {
     pub(super) fn kinds(self) -> &'static [Kind] {
         match self {
-            Self::Design => &[Kind::System, Kind::Component],
-            Self::Develop => &[Kind::System, Kind::Component, Kind::Behavior],
+            Self::Design => DESIGN_KINDS,
+            Self::Develop => DEVELOP_KINDS,
             Self::Test => WORLDS,
         }
     }
@@ -126,6 +147,9 @@ pub(super) fn switch_to(editor: &mut Editor, destination: Activity) -> Result<()
         editor.activity.locations.insert(previous, location);
     }
     destination.select(editor);
+    if previous == Activity::Test && Activity::current(editor) != Activity::Test {
+        editor.run.pause_for_authoring()?;
+    }
     if destination == Activity::Test && !super::hardware_active(editor) {
         crate::scenario_ui::resume_for_workspace(editor);
     }
@@ -134,28 +158,22 @@ pub(super) fn switch_to(editor: &mut Editor, destination: Activity) -> Result<()
 
 fn route(editor: &mut Editor, destination: Activity) -> Result<(), String> {
     let active_root = editor.session.as_ref().map(|session| &session.entry);
-    let remembered = editor
-        .activity
-        .locations
-        .get(&destination)
-        .filter(|location| {
-            Some(&location.root) != active_root
-                || editor.active.as_ref() != Some(&location.visit.source)
-                || editor.occurrence != location.visit.occurrence
-        });
+    let remembered = editor.activity.locations.get(&destination);
+    // A standalone world shares the same session and uses the same workspace visits.
+    if let Some(location) = remembered.filter(|location| Some(&location.root) == active_root) {
+        return location.clone().restore(editor);
+    }
+    if destination == Activity::Test
+        && editor
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root().kind().is_world())
+        && !editor.occurrence.is_empty()
+        && remembered.is_none()
+    {
+        return enter_scope(editor, &[]);
+    }
     let Some(manifest) = project_manifest(editor) else {
-        if destination == Activity::Test
-            && let Some(location) = remembered
-            && Some(&location.root) == active_root
-            && editor.occurrence.starts_with(&location.visit.occurrence)
-        {
-            let depth = location.visit.occurrence.len();
-            while editor.occurrence.len() > depth {
-                if !editor.back() {
-                    return Err("Could not return to the captured test.".into());
-                }
-            }
-        }
         return Ok(());
     };
     let compatible = editor
@@ -196,11 +214,37 @@ pub(in crate::workbench) fn open_test_target(
 ) -> Result<(), String> {
     require_test_target(editor, path)?;
     let parked = crate::scenario_ui::park_for_workspace(editor);
-    if let Err(error) = editor.select_project_workspace_target(path, WORLDS) {
+    let previous = Activity::current(editor);
+    let location = Location::remember(editor, previous);
+    let same_root = editor
+        .session
+        .as_ref()
+        .is_some_and(|session| session.entry == path);
+    let remembered = editor
+        .activity
+        .locations
+        .get(&Activity::Test)
+        .filter(|location| location.root == path && location.visit.occurrence.is_empty())
+        .cloned();
+    let result = if previous != Activity::Test
+        && let Some(location) = remembered
+    {
+        location.restore(editor)
+    } else if same_root {
+        enter_scope(editor, &[])
+    } else {
+        editor.select_project_workspace_target(path, WORLDS)
+    };
+    if let Err(error) = result {
         if parked {
             crate::scenario_ui::resume_for_workspace(editor);
         }
         return Err(error);
+    }
+    if previous != Activity::Test
+        && let Some(location) = location
+    {
+        editor.activity.locations.insert(previous, location);
     }
     Activity::Test.select(editor);
     crate::scenario_ui::resume_for_workspace(editor);
@@ -263,15 +307,21 @@ pub(in crate::workbench) fn open_authored_target(
             editor.select_project_workspace_target_checked(root, destination.kinds(), &check)?;
             check(editor.resolved.as_ref().ok_or("Source is unresolved.")?)?;
         }
-        while !scope.starts_with(&editor.occurrence) {
-            if !editor.back() {
-                return Err("Could not return to the containing definition.".into());
-            }
+        let remembered = editor
+            .activity
+            .locations
+            .get(&destination)
+            .filter(|location| {
+                same_root && location.root == root && location.visit.occurrence == scope
+            })
+            .cloned();
+        if previous != destination
+            && let Some(location) = remembered
+        {
+            location.restore(editor)
+        } else {
+            enter_scope(editor, scope)
         }
-        for child in &scope[editor.occurrence.len()..] {
-            editor.enter(child)?;
-        }
-        Ok(())
     })();
     if result.is_err() {
         if parked {
@@ -285,6 +335,24 @@ pub(in crate::workbench) fn open_authored_target(
         editor.activity.locations.insert(previous, location);
     }
     destination.select(editor);
+    if previous == Activity::Test && destination != Activity::Test {
+        editor.run.pause_for_authoring()?;
+    }
+    Ok(())
+}
+
+fn enter_scope(
+    editor: &mut Editor,
+    scope: &[phoxal::model::identity::InstanceId],
+) -> Result<(), String> {
+    while !scope.starts_with(&editor.occurrence) {
+        if !editor.back() {
+            return Err("Could not return to the containing definition.".into());
+        }
+    }
+    for child in &scope[editor.occurrence.len()..] {
+        editor.enter(child)?;
+    }
     Ok(())
 }
 

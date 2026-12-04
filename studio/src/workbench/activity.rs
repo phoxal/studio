@@ -1,6 +1,7 @@
 use super::*;
 mod empty;
 mod navigation;
+pub(crate) use navigation::DESIGN_KINDS;
 pub(super) use navigation::{open_authored_target, open_test_target, project_manifest};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -111,7 +112,7 @@ impl Activity {
 
     pub(super) fn has_model(self, editor: &Editor) -> bool {
         match self {
-            Self::Design => system::active(editor) && !crate::scenario_ui::visual_active(editor),
+            Self::Design => workspace(editor) && !crate::scenario_ui::visual_active(editor),
             Self::Develop => false,
             Self::Test => {
                 !hardware_active(editor)
@@ -171,7 +172,7 @@ impl Activity {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Design => "Build Components and assemble the System.",
+            Self::Design => "Design Components, assemblies and Scene placement.",
             Self::Develop => "Compose software, configure Drivers and validate the System.",
             Self::Test => "Simulate a Scene, run a Scenario, or test a Development Host.",
         }
@@ -463,13 +464,13 @@ fn world_sources(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity) {
         })
         .collect::<Vec<_>>();
     if sources.is_empty() {
-        ui.label("This world has no Component or System to open.");
-        if ui.button("Open Definition…").clicked() {
-            editor.picker(PickerPurpose::Open);
+        ui.label("This Scene has no participants with a development context yet.");
+        if ui.button("Open Scene in Design").clicked() {
+            Activity::Design.switch_to(editor);
         }
         return;
     }
-    ui.label("Open an occurrence’s authored definition.");
+    ui.label("Choose a participant to work on its software.");
     ui.add_space(8.);
     for (id, kind, name) in sources {
         let label = format!("{name} · {}", id.as_str());

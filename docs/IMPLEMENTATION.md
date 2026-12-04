@@ -2544,6 +2544,21 @@ See the [onboard collection evidence](DESIGN_REVIEW_EVIDENCE.md#mobile-collector
 Complete the physical station guidance, lift and tray sensor Drivers, and measured actuator calibration.
 In a supervised session, qualify the physical depth stream, loaded rover stopping and hold, lift, vacuum, tray occupancy and recovery before using the complete collection cycle on the robot.
 
+### Design, Develop and Test iteration
+
+Design Workflow Review 2 makes Scene Assembly an authored Design context and keeps the captured world in Test.
+A Scene-only Project and a standalone Scene must support the same rail round trip.
+**Edit in Design** opens the current Scene, and **Open in Test** returns to its capture with the Test camera and playback position.
+Leaving Test pauses free simulation and releases held input.
+Scenario jobs and supervised hardware retain their respective lifecycle rules.
+A new in-context Component shows the other participants as modeling references, and **Finish Component** returns to its Scene as one Undo step.
+After a Design edit, **Restart with changes** captures the applied in-memory source while Save persists it independently.
+Develop exposes participant software entry points from a Scene.
+
+The [native motor-bench review](DESIGN_REVIEW_EVIDENCE.md#editing-the-motor-bench-between-simulations) covers the standalone Scene authoring round trip and the Project-backed Component-to-Test return.
+The remaining motor-bench acceptance covers creating a reusable mechanical assembly from existing participants, attaching the support to the housing and the wheel to the moving shaft, and repeating the native run after changing the wheel.
+Validate that workflow from a standalone Scene and from a Project before marking the full review complete.
+
 ### Consolidated design review
 
 The consolidated Design Workflow Review supplies the work item IDs below.

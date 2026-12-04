@@ -190,10 +190,7 @@ pub(crate) fn anchoring(
 }
 
 pub(crate) fn placement_available(editor: &Editor) -> bool {
-    editor.run.state.mode == crate::run::Mode::Stopped
-        && !editor.run.preparing
-        && !crate::scenario_ui::visual_active(editor)
-        && !crate::try_system::empty_world(editor)
+    crate::workbench::scene_authoring_setup(editor) && !crate::try_system::empty_world(editor)
 }
 
 pub(crate) fn can_edit_placement(editor: &Editor) -> bool {
@@ -287,9 +284,7 @@ pub(crate) fn open_environment(editor: &mut Editor) {
 pub(crate) fn can_edit_lighting(editor: &Editor) -> bool {
     editor.editable()
         && !has_draft(editor)
-        && editor.run.state.mode == crate::run::Mode::Stopped
-        && !editor.run.preparing
-        && !crate::scenario_ui::visual_active(editor)
+        && crate::workbench::scene_authoring_setup(editor)
         && editor
             .document()
             .is_some_and(|doc| doc.kind() == Kind::Scene)
@@ -443,10 +438,9 @@ fn check_cube(editor: &Editor) -> Result<(), String> {
         || editor
             .document()
             .is_none_or(|document| document.definition().world().is_none())
-        || editor.run.state.mode != crate::run::Mode::Stopped
-        || editor.run.preparing
+        || !crate::workbench::scene_authoring_setup(editor)
     {
-        return Err("Open an editable, Stopped Scene before adding a Box".into());
+        return Err("Open the Scene in Design before adding a Box during a run.".into());
     }
     if has_draft(editor)
         || crate::construction::has_draft(editor)
@@ -755,7 +749,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                     }
                     if form.lighting_only {
                         lighting_fields(ui, &mut environment.lighting, label_width);
-                    } else if editor.run.state.mode == crate::run::Mode::Stopped {
+                    } else if crate::workbench::scene_authoring_setup(editor) {
                         widgets::dialog::disclosure(
                             ui,
                             "Lighting",

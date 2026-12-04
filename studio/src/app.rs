@@ -1630,7 +1630,7 @@ impl Editor {
     }
 
     pub(crate) fn select_design_target(&mut self, path: &std::path::Path) -> Result<(), String> {
-        self.select_project_workspace_target(path, &[Kind::System, Kind::Component])
+        self.select_project_workspace_target(path, crate::workbench::activity::DESIGN_KINDS)
     }
 
     pub(crate) fn select_project_workspace_target(

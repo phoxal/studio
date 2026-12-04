@@ -234,7 +234,7 @@ fn scene_box_keyboard_confirmation_and_cancellation_share_one_transaction() {
             .into()
     };
     draw(&ctx, &mut editor, size);
-    click(&ctx, &mut editor, size, "Add");
+    click(&ctx, &mut editor, size, "Add to Scene");
     click(&ctx, &mut editor, size, "Box");
     assert!(editor.construction.placing.is_some());
     frame(&ctx, &mut editor, size, key(egui::Key::Escape));
@@ -245,7 +245,7 @@ fn scene_box_keyboard_confirmation_and_cancellation_share_one_transaction() {
         "Cancel does not create a package"
     );
 
-    click(&ctx, &mut editor, size, "Add");
+    click(&ctx, &mut editor, size, "Add to Scene");
     click(&ctx, &mut editor, size, "Box");
     frame(&ctx, &mut editor, size, key(egui::Key::Enter));
     assert!(editor.construction.placing.is_none());
@@ -288,8 +288,8 @@ fn empty_scene_intro_uses_the_existing_placement_flow() {
             })
             .into()
     };
-    assert!(draw(&ctx, &mut editor, size).contains_key("Add to Scene"));
-    click(&ctx, &mut editor, size, "Add to Scene");
+    assert!(draw(&ctx, &mut editor, size).contains_key("Add a participant"));
+    click(&ctx, &mut editor, size, "Add a participant");
     let menu = draw(&ctx, &mut editor, size);
     for label in [
         "From Library…",
@@ -301,23 +301,23 @@ fn empty_scene_intro_uses_the_existing_placement_flow() {
     }
     click(&ctx, &mut editor, size, "Box");
     assert!(editor.construction.placing.is_some());
-    assert!(!draw(&ctx, &mut editor, size).contains_key("Add to Scene"));
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Add a participant"));
     frame(&ctx, &mut editor, size, key(egui::Key::Escape));
-    assert!(draw(&ctx, &mut editor, size).contains_key("Add to Scene"));
+    assert!(draw(&ctx, &mut editor, size).contains_key("Add a participant"));
     assert_eq!(editor.document().unwrap().digest(), before);
     assert!(!directory.path().join("components").exists());
 
-    click(&ctx, &mut editor, size, "Add to Scene");
+    click(&ctx, &mut editor, size, "Add a participant");
     click(&ctx, &mut editor, size, "Box");
     frame(&ctx, &mut editor, size, key(egui::Key::Enter));
     assert_eq!(editor.document().unwrap().definition().children().len(), 1);
-    assert!(!draw(&ctx, &mut editor, size).contains_key("Add to Scene"));
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Add a participant"));
     editor.native_actions.push(UiAction::Undo);
-    assert!(draw(&ctx, &mut editor, size).contains_key("Add to Scene"));
+    assert!(draw(&ctx, &mut editor, size).contains_key("Add a participant"));
     assert_eq!(editor.document().unwrap().digest(), before);
     click(&ctx, &mut editor, size, "Dismiss getting started");
-    assert!(!draw(&ctx, &mut editor, size).contains_key("Add to Scene"));
-    click(&ctx, &mut editor, size, "Add");
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Add a participant"));
+    click(&ctx, &mut editor, size, "Add to Scene");
     assert!(draw(&ctx, &mut editor, size).contains_key("Box"));
 }
 
@@ -630,7 +630,7 @@ fn escape_closes_the_scene_add_menu_before_cancelling_the_underlying_task() {
     let size = egui::vec2(1280., 720.);
     let source = editor.document().unwrap().digest();
     crate::scene_ui::open_placement(&mut editor, &ObjectId::new("charger").unwrap());
-    click(&ctx, &mut editor, size, "Add to Systems");
+    click(&ctx, &mut editor, size, "Add to Participants");
     let nodes = draw(&ctx, &mut editor, size);
     assert!(!nodes["Box"].1);
     let escape = || egui::Event::Key {
@@ -960,6 +960,79 @@ fn recent_signals_survive_pause_and_stop_while_authored_setup_stays_editable() {
 }
 
 #[test]
+fn scene_design_round_trip_restarts_from_an_unsaved_component() {
+    for in_project in [false, true] {
+        let (directory, mut editor) = fixture();
+        let scene = editor.active.clone().unwrap();
+        if in_project {
+            let uid = phoxal::model::identity::DefinitionUid::from_bytes([230; 16]).unwrap();
+            std::fs::write(
+                directory.path().join("project.xml"),
+                format!(r#"<project schema="1" uid="{uid}" name="Scene workflow" entry="scene.xml"><definition path="scene.xml"/><definition path="system.xml"/></project>"#),
+            ).unwrap();
+            drop(editor);
+            editor = Editor::testing(crate::documents::DocumentSession::open(&scene).unwrap());
+        }
+        editor.resolved.as_ref().unwrap().require_valid().unwrap();
+        let original = std::fs::read(&scene).unwrap();
+        let ctx = context();
+        let size = egui::vec2(1024., 640.);
+
+        click(&ctx, &mut editor, size, "Play");
+        wait(&mut editor, |e| e.run.state.mode == Mode::Running);
+        editor.view.yaw = 0.63;
+        let captured = editor.run.state.prepared.clone().unwrap();
+        click(&ctx, &mut editor, size, "Edit in Design");
+        wait(&mut editor, |e| e.run.state.mode == Mode::Paused);
+        let design = draw(&ctx, &mut editor, size);
+        assert!(design.contains_key("Hide Scene Browser"), "{design:?}");
+        assert!(design.contains_key("Open in Test"));
+        assert!(!design.contains_key("Play"));
+        assert!(!crate::viewport::runtime(&editor));
+
+        editor.view.yaw = 0.94;
+        click(&ctx, &mut editor, size, "Add to Scene");
+        click(&ctx, &mut editor, size, "Design a Component");
+        let source = editor.active.clone().unwrap();
+        assert_ne!(source, scene);
+        assert!(crate::viewport::modeling_context::visible(&editor));
+        let body = crate::construction::new_solid(crate::source::Geometry::Box([0.04; 3]));
+        editor
+            .apply(&[
+                Edit::AddSolid(body.clone()),
+                Edit::SetPrimary(crate::source::Primary::Body(body.id)),
+            ])
+            .unwrap();
+        click(&ctx, &mut editor, size, "Finish Component");
+        assert_eq!(editor.active.as_ref(), Some(&scene));
+        assert!(editor.source_dirty());
+        assert!(!source.exists());
+        let modified = editor.document().unwrap().digest();
+        click(&ctx, &mut editor, size, "Open in Test");
+        assert!((editor.view.yaw - 0.63).abs() < 1e-6);
+        assert!(std::sync::Arc::ptr_eq(
+            &captured,
+            editor.run.state.prepared.as_ref().unwrap()
+        ));
+        assert!(!captured.root.definitions.contains_key(&source));
+
+        click(&ctx, &mut editor, size, "Restart with changes");
+        wait(&mut editor, |e| {
+            e.run.state.prepared.as_ref().is_some_and(|run| {
+                run.root.root().digest() == modified && run.root.definitions.contains_key(&source)
+            })
+        });
+        assert_eq!(editor.run.state.mode, Mode::Paused);
+        assert!(editor.source_dirty());
+        assert!(!source.exists());
+        assert_eq!(std::fs::read(&scene).unwrap(), original);
+        click(&ctx, &mut editor, size, "Design");
+        assert!((editor.view.yaw - 0.94).abs() < 1e-6);
+        assert!(editor.session.as_ref().unwrap().has_undo());
+    }
+}
+
+#[test]
 fn stale_capture_can_be_reset_or_restarted_from_the_docked_run_view() {
     let (_directory, mut editor) = fixture();
     let ctx = context();
@@ -1105,7 +1178,8 @@ fn actual_scene_play_pause_step_reset_stop_and_definition_navigation_use_the_ret
         &capture,
         editor.run.state.prepared.as_ref().unwrap()
     ));
-    assert!(editor.back());
+    click(&ctx, &mut editor, size, "Open in Test");
+    assert_eq!(editor.document().unwrap().kind(), Kind::Scene);
     click(&ctx, &mut editor, size, "Run options");
     click(&ctx, &mut editor, size, "Reset capture");
     wait(&mut editor, |e| {

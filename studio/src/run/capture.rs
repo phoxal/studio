@@ -1,9 +1,9 @@
 //! Freeze authored source and prepared assets before the simulation thread admits a Run.
-use phoxal::model::identity::{ConfigurationDigest, InstanceId};
+use phoxal::model::identity::{ConfigurationDigest, InstanceId, SourceDigest};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -83,6 +83,41 @@ fn world_anchors(root: &ResolvedRoot, graph: &Graph) -> Result<Vec<WorldAnchor>,
     }
     Ok(anchors)
 }
+/// Applied source captured from one authoring session, with the disk versions it was based on.
+pub(super) struct Sources {
+    root: ResolvedRoot,
+    drafts: BTreeMap<PathBuf, Option<SourceDigest>>,
+}
+
+impl From<ResolvedRoot> for Sources {
+    fn from(root: ResolvedRoot) -> Self {
+        Self {
+            root,
+            drafts: BTreeMap::new(),
+        }
+    }
+}
+
+impl Sources {
+    pub(super) fn from_session(
+        mut session: crate::documents::DocumentSession,
+    ) -> Result<Self, String> {
+        let root = session.resolve()?;
+        let drafts = session
+            .files()
+            .iter()
+            .filter(|(_, state)| state.is_dirty())
+            .map(|(path, state)| {
+                let baseline = state
+                    .baseline_source()
+                    .map(|text| SourceDigest::capture(text.as_bytes()));
+                (path.clone(), baseline)
+            })
+            .collect();
+        Ok(Self { root, drafts })
+    }
+}
+
 #[derive(Clone)]
 pub struct Prepared {
     pub root: ResolvedRoot,
@@ -137,6 +172,7 @@ impl Prepared {
         Self::capture_for_play(path, cancel, None, HostMode::LinuxVm, |_| {})
     }
 
+    #[cfg(test)]
     pub(crate) fn capture_for_play(
         path: &Path,
         cancel: &AtomicBool,
@@ -144,15 +180,23 @@ impl Prepared {
         host_mode: HostMode,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
-        Self::capture_world(
-            resolution::resolve(path)?,
+        Self::capture_resolved_for_play(
+            resolution::resolve(path)?.into(),
             cancel,
             report,
-            false,
             host_mode,
-            None,
             progress,
         )
+    }
+
+    pub(super) fn capture_resolved_for_play(
+        sources: Sources,
+        cancel: &AtomicBool,
+        report: Option<&SyncSender<crate::powered::PreparationUpdate>>,
+        host_mode: HostMode,
+        progress: impl Fn(PreparationStage),
+    ) -> Result<Arc<Self>, String> {
+        Self::capture_world(sources, cancel, report, false, host_mode, None, progress)
     }
 
     pub(crate) fn capture_scenario_test(
@@ -161,7 +205,7 @@ impl Prepared {
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
         Self::capture_world(
-            resolution::resolve(path)?,
+            resolution::resolve(path)?.into(),
             cancel,
             None,
             true,
@@ -178,7 +222,7 @@ impl Prepared {
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
         Self::capture_world(
-            root,
+            root.into(),
             cancel,
             None,
             false,
@@ -189,7 +233,7 @@ impl Prepared {
     }
 
     fn capture_world(
-        root: ResolvedRoot,
+        sources: Sources,
         cancel: &AtomicBool,
         report: Option<&SyncSender<crate::powered::PreparationUpdate>>,
         scenario_test: bool,
@@ -197,6 +241,7 @@ impl Prepared {
         preview_kind: Option<Kind>,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
+        let Sources { root, drafts } = sources;
         root.require_valid()?;
         let Some(scene) = &root.world else {
             return Err("Open a Scene or Scenario world to run physics".into());
@@ -345,8 +390,15 @@ impl Prepared {
             if cancel.load(Ordering::Acquire) {
                 return Err("Preparation cancelled".into());
             }
-            let current = resolution::read_source(&source.path)?;
-            if current.digest() != source.document.digest() {
+            let disk = if drafts.get(&source.path) == Some(&None)
+                && resolution::absent_component_path(&source.path)
+            {
+                None
+            } else {
+                let text = resolution::read_text(&source.path, phoxal_tooling::format::MAX_BYTES)?;
+                Some(SourceDigest::capture(text.as_bytes()))
+            };
+            if disk != Some(source.document.digest()) && drafts.get(&source.path) != Some(&disk) {
                 return Err("Source changed during capture; retry preparation".into());
             }
             hash.update(source.document.header().uid.as_ref().unwrap().as_str());

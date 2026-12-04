@@ -9,8 +9,10 @@ mod qualification;
 pub(super) fn active(editor: &Editor) -> bool {
     editor.document().is_some_and(|doc| doc.kind().is_world())
 }
-fn stopped(editor: &Editor) -> bool {
-    editor.run.state.mode == Mode::Stopped && !editor.run.preparing
+pub(crate) fn authoring_setup(editor: &Editor) -> bool {
+    !crate::scenario_ui::visual_active(editor)
+        && (!crate::run_ui::scene_visible(editor)
+            || (editor.run.state.mode == Mode::Stopped && !editor.run.preparing))
 }
 
 pub(crate) fn test_context(
@@ -98,7 +100,7 @@ pub(crate) fn test_context(
 }
 
 pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
-    if !stopped(editor)
+    if !authoring_setup(editor)
         || !editor.editable()
         || editor.edit_in_progress()
         || crate::assembly_ui::placing_reference(editor)
@@ -117,7 +119,7 @@ pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             let add = widgets::button::dropdown_action(
                 ui,
                 Icon::Plus,
-                "Add to Scene",
+                "Add a participant",
                 widgets::Action::Primary,
                 true,
             );
@@ -127,9 +129,9 @@ pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
 }
 
 pub(super) fn system_add(ui: &mut egui::Ui, editor: &mut Editor) {
-    let ready = stopped(editor) && !crate::scene_ui::has_draft(editor);
+    let ready = authoring_setup(editor) && !crate::scene_ui::has_draft(editor);
     ui.add_enabled_ui(ready, |ui| {
-        widgets::submenu::section(ui, "Place Component or System");
+        widgets::submenu::section(ui, "Participants");
         if ui.button("From Library…").clicked() {
             crate::library_ui::open(editor, crate::library_ui::Mode::AddSystem);
             ui.close();
@@ -165,7 +167,7 @@ pub(super) fn system_add(ui: &mut egui::Ui, editor: &mut Editor) {
     .on_disabled_hover_text("Apply or cancel the Scene task before adding an object.");
 }
 pub(super) fn tools(ui: &mut egui::Ui, editor: &mut Editor) {
-    if stopped(editor) {
+    if authoring_setup(editor) {
         return;
     }
     if widgets::button::toolbar_icon(
@@ -265,8 +267,8 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                 ui,
                 editor,
                 &document,
-                "Systems",
-                stopped(editor).then_some(system_add as fn(&mut egui::Ui, &mut Editor)),
+                "Participants",
+                authoring_setup(editor).then_some(system_add as fn(&mut egui::Ui, &mut Editor)),
                 |ui, editor| {
                     for child in &scene.occurrences {
                         let id = ObjectId::new(child.id.as_str()).unwrap();
@@ -297,7 +299,7 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                 editor,
                 &document,
                 "Frames",
-                stopped(editor).then_some(frame_add as fn(&mut egui::Ui, &mut Editor)),
+                authoring_setup(editor).then_some(frame_add as fn(&mut egui::Ui, &mut Editor)),
                 |ui, editor| {
                     for frame in &scene.frames {
                         object_row(ui, editor, &document, &frame.id, Icon::Transform, "");
@@ -399,7 +401,7 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
             linked_frames(ui, editor, &authored);
         }
         let tests = authored.kind() == Kind::Scenario;
-        let resources = stopped(editor) || editor.has_preview_return();
+        let resources = authoring_setup(editor) || editor.has_preview_return();
         if tests || resources {
             ui.separator();
             ui.add_space(4.);
@@ -470,7 +472,7 @@ fn environment_row(
         let scene = root.definitions.get(path)?;
         Some((path.clone(), scene.document.header().name.clone()))
     });
-    let can_edit = stopped(editor) && editor.editable() && !editor.has_editor_draft();
+    let can_edit = authoring_setup(editor) && editor.editable() && !editor.has_editor_draft();
     let scene_name = linked_scene
         .as_ref()
         .map(|(_, name)| name.as_str())
@@ -599,7 +601,7 @@ pub(super) fn object_row(
     icon: Icon,
     detail: &str,
 ) {
-    let editing = stopped(editor) && super::object_editor::prepare_name(ui, editor, id);
+    let editing = authoring_setup(editor) && super::object_editor::prepare_name(ui, editor, id);
     let was_selected = editor.selected() == Some(id);
     let name = document.object_name(id);
     let response = widgets::tree::TreeRow {
@@ -628,7 +630,7 @@ pub(super) fn object_row(
         editor.select(id.clone());
         crate::run_ui::select_root(editor);
     }
-    if stopped(editor) {
+    if authoring_setup(editor) {
         super::object_editor::row_click(ui, editor, id, was_selected, &response);
     }
     if response.double_clicked() {
@@ -645,8 +647,8 @@ pub(crate) fn open_selected(editor: &mut Editor) {
     if is_authored_frame(editor, id) {
         crate::scene_ui::frame::open(editor, Some(&id.clone()));
     } else if is_authored_occurrence(editor, id) {
-        system::open_selected(editor);
-    } else if !stopped(editor) && crate::run_ui::scene_visible(editor) {
+        open_authored_participant(editor, &id.clone());
+    } else if !authoring_setup(editor) && crate::run_ui::scene_visible(editor) {
         inspect_selected(editor);
     } else if editor
         .document()
@@ -657,6 +659,28 @@ pub(crate) fn open_selected(editor: &mut Editor) {
         editor.fail(error);
     }
 }
+fn open_authored_participant(editor: &mut Editor, id: &ObjectId) {
+    if !super::activity::test_active(editor) {
+        system::open_selected(editor);
+        return;
+    }
+    let Some(entry) = editor.session.as_ref().map(|session| session.entry.clone()) else {
+        return;
+    };
+    let Ok(instance) = phoxal::model::identity::InstanceId::new(id.as_str()) else {
+        return;
+    };
+    if let Err(error) = super::activity::open_authored_target(
+        editor,
+        super::activity::Activity::Design,
+        &entry,
+        &[instance],
+        |_| Ok(()),
+    ) {
+        editor.fail(error);
+    }
+}
+
 pub(super) fn inspect_selected(editor: &mut Editor) {
     crate::run_ui::select_root(editor);
     crate::run_ui::open_inspection(editor);
@@ -711,7 +735,7 @@ pub(crate) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
     }
     let authored = is_authored_occurrence(editor, id);
     if authored
-        && stopped(editor)
+        && authoring_setup(editor)
         && widgets::submenu::command(
             ui,
             Icon::Rename,
@@ -736,7 +760,7 @@ pub(crate) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         crate::scene_ui::open_placement(editor, id);
         ui.close();
     }
-    if !stopped(editor)
+    if !authoring_setup(editor)
         && crate::run_ui::scene_visible(editor)
         && widgets::submenu::command(
             ui,
@@ -751,21 +775,27 @@ pub(crate) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         inspect_selected(editor);
         ui.close();
     }
+    let testing = super::activity::test_active(editor);
+    let source_label = if testing {
+        "Open definition in Design"
+    } else {
+        crate::assembly_ui::open_occurrence_label(editor, id)
+    };
     if authored
         && widgets::submenu::command(
             ui,
             Icon::Folder,
-            crate::assembly_ui::open_occurrence_label(editor, id),
-            "Enter",
+            source_label,
+            if testing { "" } else { "Enter" },
             true,
-            "Open this occurrence’s source definition.",
+            "Open this occurrence’s authored definition.",
         )
     {
         editor.select(id.clone());
-        system::open_selected(editor);
+        open_authored_participant(editor, id);
         ui.close();
     }
-    if authored && stopped(editor) {
+    if authored && authoring_setup(editor) {
         widgets::submenu::branch(
             ui,
             Icon::Folder,
@@ -832,7 +862,7 @@ pub(super) fn canvas_context(response: &egui::Response, editor: &mut Editor) {
 
 pub(super) fn labels(ui: &mut egui::Ui, editor: &mut Editor) {
     if !crate::scenario_ui::visual_active(editor)
-        && stopped(editor)
+        && authoring_setup(editor)
         && let Some(pose) = crate::scene_ui::frame::selected_pose(editor)
     {
         let origin = bevy::math::DVec3::from_array(pose.position);

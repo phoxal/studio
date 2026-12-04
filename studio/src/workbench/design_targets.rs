@@ -79,7 +79,7 @@ pub(super) fn choices(
             ui.colored_label(theme::ERROR.color(), error);
         }
         Some(Ok(items)) if items.is_empty() => {
-            ui.weak("No System or Components in this Project.");
+            ui.weak("No Design definitions in this Project.");
         }
         Some(Ok(items)) => {
             let mut items = items
@@ -101,14 +101,7 @@ pub(super) fn choices(
                             .map_or(target.name.as_str(), |state| {
                                 state.document.header().name.as_str()
                             });
-                        let title = format!(
-                            "{} · {name}",
-                            if target.kind == Kind::System {
-                                "System"
-                            } else {
-                                "Component"
-                            }
-                        );
+                        let title = format!("{} · {name}", target.kind.label());
                         let current = editor.active.as_ref() == Some(&target.path)
                             && editor.occurrence.is_empty();
                         let clicked = ui
@@ -159,7 +152,7 @@ fn read_targets(manifest: &Path, cancel: &AtomicBool) -> Result<Vec<Target>, Str
             return Err("Design target loading cancelled.".into());
         }
         if let Ok(document) = crate::resolution::read_source(path)
-            && document.kind().is_assembly()
+            && super::activity::DESIGN_KINDS.contains(&document.kind())
         {
             result.push(Target {
                 name: document.header().name.clone(),

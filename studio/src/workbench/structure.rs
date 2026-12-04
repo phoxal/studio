@@ -87,6 +87,7 @@ fn title_for_document(editor: &Editor) -> &'static str {
     {
         match document.kind() {
             Kind::System => return "Assembly Browser",
+            Kind::Scene | Kind::Scenario => return "Scene Browser",
             Kind::Component if document.is_composite_component() => return "Assembly Browser",
             Kind::Component => return "Component Browser",
             _ => {}

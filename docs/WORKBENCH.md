@@ -540,12 +540,24 @@ Search includes folded groups, and selecting a new object reveals its row.
 A blank System or Component shows a small prompt directly on the viewport.
 In a saved Project, **Add Existing Component…** offers the Project's declared Components, the Library, and a Component file.
 
+## Scene Assembly
+
+Open **Design** from Test, or choose **Edit in Design** to work on that specific Scene.
+The **Scene Browser** lists the environment, participants and placement frames in the authored world.
+Use **Add to Scene → Design a Component** to create a local Component in a saved Scene.
+The surrounding participants appear as translucent modeling references while you edit the Component.
+**Finish Component** adds it to the Scene in one Undo step.
+Use **Open in Test** from the Scene or an opened participant definition to return to the same Scene capture.
+Develop uses the Scene as a navigator to participant software.
+
 ## Execution in the shell
 
 The Header identifies active execution with explicit Simulation or Hardware labels and relevant state.
-Simulation keeps running or stays paused when switching to another workspace.
-It retains its captured candidate while the user edits source.
-Test indicates when current source requires a new capture.
+Leaving Test pauses free simulation and retains its captured world and playback position.
+Design displays the authored world while the capture stays available in Test.
+Return to Test to resume the previous capture or choose **Restart with changes** when the authored setup has changed.
+Play and Restart capture applied source from the current session, including unsaved edits.
+Use **Save** separately when you want to write those changes to disk.
 Use Play, Pause, Resume, Step, Reset and Stop to control free simulation.
 When a run needs build files, the transport shows the download size before Play and the viewport reports progress after Play.
 Select a captured occurrence to inspect it in Quick View beside Structure, or open **View run data** for detailed observations.

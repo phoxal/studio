@@ -26,8 +26,8 @@ mod search;
 mod simulation_startup;
 mod status;
 pub(crate) use scene::{
-    object_actions as scene_object_actions, open_selected as open_scene_selection,
-    test_context as simulation_context,
+    authoring_setup as scene_authoring_setup, object_actions as scene_object_actions,
+    open_selected as open_scene_selection, test_context as simulation_context,
 };
 pub(crate) mod markers;
 pub(crate) mod navigation;
@@ -335,8 +335,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         && crate::construction::sketch::drawing_active(editor)
         && !crate::construction::sketch::picking_plane(editor);
     let active_properties = properties_route(editor);
-    let scene_overlays = activity == activity::Activity::Test && model_visible && !hardware;
+    let scene_overlays = model_visible && scene::active(editor) && !hardware;
     let design_overlays = activity == activity::Activity::Design
+        && !scene_overlays
         && model_visible
         && !setting_geometry
         && !crate::construction::sketch::active(editor)
@@ -467,7 +468,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             ctx.data_mut(|d| {
                 d.insert_temp(
                     egui::Id::new("viewport-panel-bottom-clearance"),
-                    if scene::active(editor) { 76_f32 } else { 0. },
+                    if crate::run_ui::scene_visible(editor) { 76_f32 } else { 0. },
                 )
             });
             {
@@ -551,7 +552,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                 let response = ui.allocate_rect(canvas_input, egui::Sense::click_and_drag());
                 let preparing = crate::construction::import_progress(ui, editor, design_overlay::frame_rect(editor))
                     || simulation_startup::show(ui, editor);
-                if !preparing && crate::try_system::empty_world(editor) {
+                if !preparing && crate::run_ui::scene_visible(editor) && crate::try_system::empty_world(editor) {
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .max_rect(editor.canvas.shrink(24.))
@@ -727,7 +728,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                                 session.selection = None;
                             }
                             editor.construction.additional.clear();
-                            if scene::active(editor) {
+                            if crate::run_ui::scene_visible(editor) {
                                 editor.run.inspector.selection = None;
                             }
                             editor.revision += 1;
@@ -1932,7 +1933,7 @@ fn keyboard(
         && !crate::viewport::measurement::active(editor)
         && !crate::viewport::section::active(editor)
     {
-        if !scene::active(editor) || editor.run.state.mode == crate::run::Mode::Stopped {
+        if !scene::active(editor) || scene::authoring_setup(editor) {
             spatial::shortcuts(ctx, editor);
         }
         if can_open_selection_with_enter(editor)
@@ -1948,7 +1949,7 @@ fn keyboard(
             i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
                 || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
         }) && editor.editable()
-            && (!scene::active(editor) || editor.run.state.mode == crate::run::Mode::Stopped)
+            && (!scene::active(editor) || scene::authoring_setup(editor))
             && let Some(id) = editor.selected().cloned()
             && editor.document().is_some_and(|doc| {
                 doc.kind() != Kind::Scenario || doc.object_element(id.as_str()).is_some()

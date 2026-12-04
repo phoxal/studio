@@ -798,6 +798,10 @@ fn workspace_rail_restores_parked_scenario_capture_after_system_edit() {
     let captured_view = editor.view.clone();
 
     click(&ctx, &mut editor, "Design");
+    assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
+    editor
+        .select_design_target(&folder.path().canonicalize().unwrap().join("system.xml"))
+        .unwrap();
     assert_eq!(editor.document().unwrap().kind(), Kind::System);
     assert!(!visual_active(&editor));
     assert!(!results_visible(&editor));
@@ -865,6 +869,7 @@ fn rerunning_an_outdated_workspace_capture_uses_applied_project_source() {
     let old_report = results::selected_report(&editor).unwrap().clone();
     let ctx = context();
     click(&ctx, &mut editor, "Design");
+    editor.select_design_target(&system).unwrap();
     editor
         .apply(&[Edit::RenameRoot("Updated test subject".into())])
         .unwrap();

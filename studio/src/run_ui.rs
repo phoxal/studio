@@ -102,13 +102,19 @@ fn launch_play(
     entry: std::path::PathBuf,
     host_mode: crate::powered::HostMode,
 ) -> Result<(), String> {
-    let revision_before_save = editor.revision;
-    editor.save()?;
+    let session = editor
+        .session
+        .as_ref()
+        .filter(|session| session.entry == entry)
+        .ok_or("The Scene is no longer open.")?;
+    if editor.recovery.is_some() {
+        return Err("Resolve the recovery prompt before starting the simulation.".into());
+    }
+    let session = session.clone();
     crate::scene_ui::cancel(editor);
     crate::workbench::spatial::cancel(editor);
     editor.clear_preview_return();
-    editor.run.prepare(entry, host_mode);
-    crate::viewport::resume_pending_frame(editor, revision_before_save);
+    editor.run.prepare_session(session, host_mode);
     Ok(())
 }
 
@@ -354,7 +360,9 @@ impl Selection {
 pub(crate) fn scene_visible(editor: &Editor) -> bool {
     let preview_running_elsewhere = editor.has_preview_return()
         && (editor.run.state.mode != Mode::Stopped || editor.run.preparing);
-    !preview_running_elsewhere && editor.document().is_some_and(|d| d.kind().is_world())
+    crate::workbench::activity::test_active(editor)
+        && !preview_running_elsewhere
+        && editor.document().is_some_and(|d| d.kind().is_world())
 }
 pub(crate) fn inspector(editor: &Editor) -> &Inspection {
     if crate::scenario_ui::visual_active(editor) {
@@ -1411,7 +1419,7 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
         return false;
     }
     if !editor.run.grab_tool
-        || !editor.document().is_some_and(|d| d.kind().is_world())
+        || !scene_visible(editor)
         || !matches!(editor.run.state.mode, Mode::Running | Mode::Paused)
     {
         return false;

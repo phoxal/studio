@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::capture::PreparationStage;
+use super::capture::{PreparationStage, Sources};
 use super::{Command, GrabSpec, Mode, Pacing, Prepared, Readout, Simulation, Worker};
 use crate::assembly::Address;
 use crate::powered::HostMode;
@@ -24,6 +24,7 @@ pub struct Controller {
     job: Option<Job<Box<Simulation>>>,
     awaiting_admission: Option<Arc<Prepared>>,
     pub preparing: bool,
+    pause_when_ready: bool,
     pub error: Option<String>,
     pub inspector: crate::run_ui::Inspection,
     contact_focus: Option<Address>,
@@ -56,6 +57,7 @@ impl Default for Controller {
             job: None,
             awaiting_admission: None,
             preparing: false,
+            pause_when_ready: false,
             error: None,
             inspector: Default::default(),
             contact_focus: None,
@@ -99,7 +101,30 @@ impl Controller {
             .map_or_else(HostMode::default, |capture| capture.host_mode)
     }
 
+    #[cfg(test)]
     pub fn prepare(&mut self, path: PathBuf, host_mode: HostMode) {
+        self.prepare_from(path.clone(), host_mode, move || {
+            crate::resolution::resolve(&path).map(Sources::from)
+        });
+    }
+
+    pub(crate) fn prepare_session(
+        &mut self,
+        session: crate::documents::DocumentSession,
+        host_mode: HostMode,
+    ) {
+        self.prepare_from(session.entry.clone(), host_mode, move || {
+            Sources::from_session(session)
+        });
+    }
+
+    fn prepare_from(
+        &mut self,
+        path: PathBuf,
+        host_mode: HostMode,
+        resolve: impl FnOnce() -> Result<Sources, String> + Send + 'static,
+    ) {
+        self.pause_when_ready = false;
         let (sender, receiver) = mpsc::sync_channel(crate::powered::PREPARATION_REPORT_CAPACITY);
         self.preparation_source = Some(path.clone());
         self.preparation_receiver = Some(Mutex::new(receiver));
@@ -111,8 +136,13 @@ impl Controller {
                 *progress.lock().unwrap_or_else(|error| error.into_inner()) = stage;
                 crate::preparation::wake();
             };
-            let prepared =
-                Prepared::capture_for_play(&path, &cancel, Some(&sender), host_mode, update)?;
+            let prepared = Prepared::capture_resolved_for_play(
+                resolve()?,
+                &cancel,
+                Some(&sender),
+                host_mode,
+                update,
+            )?;
             update(PreparationStage::Simulation);
             let simulation = Simulation::new(prepared, RunGeneration::INITIAL)?;
             Ok(Box::new(simulation))
@@ -252,11 +282,27 @@ impl Controller {
         }
         self.speed.update(&new);
         self.state = new;
+        if self.pause_when_ready && !self.preparing && !self.state.resetting {
+            self.pause_when_ready = false;
+            if let Err(error) = self.pause_for_authoring() {
+                self.error = Some(error);
+            }
+        }
         changed
     }
+
+    pub(crate) fn pause_for_authoring(&mut self) -> Result<(), String> {
+        self.pause_when_ready |= self.preparing || self.state.resetting;
+        if !self.state.resetting && self.state.mode == Mode::Running {
+            self.action(PlaybackAction::Pause)?;
+        }
+        Ok(())
+    }
+
     pub fn stop(&mut self) -> Result<(), String> {
         self.grab_tool = false;
         self.grabbed = None;
+        self.pause_when_ready = false;
         self.job = None;
         self.awaiting_admission = None;
         self.preparation_receiver = None;

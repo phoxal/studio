@@ -123,14 +123,18 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
                                 "This simulation still uses the earlier captured source.",
                             );
                     }
-                    let response =
-                        widgets::action(ui, label, widgets::Action::Ordinary, start_ready(editor))
-                            .on_hover_text(if blocked {
-                                "Review the setup issues that prevent restarting."
-                            } else {
-                                RESTART_HELP
-                            })
-                            .on_disabled_hover_text(FINISH_EDIT);
+                    let action = if blocked {
+                        widgets::Action::Ordinary
+                    } else {
+                        widgets::Action::Primary
+                    };
+                    let response = widgets::action(ui, label, action, start_ready(editor))
+                        .on_hover_text(if blocked {
+                            "Review the setup issues that prevent restarting."
+                        } else {
+                            RESTART_HELP
+                        })
+                        .on_disabled_hover_text(FINISH_EDIT);
                     response.clicked().then_some(response.id)
                 },
             )

@@ -33,6 +33,8 @@ pub(crate) fn reference_toggle(
 pub(super) fn role(doc: &crate::source::SourceDocument) -> Option<&'static str> {
     match doc.kind() {
         Kind::System => Some("System Assembly"),
+        Kind::Scene => Some("Scene Assembly"),
+        Kind::Scenario => Some("Scenario Setup"),
         Kind::Component if doc.is_composite_component() => Some("Component Assembly"),
         Kind::Component => Some("Component Design"),
         _ => None,
