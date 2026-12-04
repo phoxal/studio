@@ -819,6 +819,7 @@ impl Intent {
                         target,
                         measurements.as_deref_mut(),
                     )?;
+                    plan.retain_replacement_endpoints(original, &current, &graph, id)?;
                 }
                 let children = replacements.keys().cloned().collect::<Vec<_>>();
                 plan.include_replacement(

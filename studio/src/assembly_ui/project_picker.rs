@@ -1,5 +1,6 @@
 //! Place one Component from the saved Project index or an exact installed pin.
 use super::{Editor, Job, placement, replacement, theme, widgets};
+use crate::component_replacement::{self, Candidates};
 use crate::studio_session::ComponentReplacementRequest;
 use crate::ui::icons::Icon;
 use bevy_egui::egui;
@@ -28,10 +29,12 @@ pub(super) struct State {
     error: Option<String>,
 }
 
+#[derive(Clone)]
 struct Replacement {
     id: InstanceId,
     current_name: String,
     current_source: PathBuf,
+    candidates: Candidates,
 }
 
 enum Contents {
@@ -58,7 +61,7 @@ impl Snapshot {
     fn read(
         manifest: &Path,
         owner: &Path,
-        current: Option<&Path>,
+        replacement: Option<&Replacement>,
         cancelled: &AtomicBool,
     ) -> Result<Self, String> {
         let project = Project::open(manifest)?;
@@ -66,6 +69,8 @@ impl Snapshot {
             return Err("Open a Component from the active Project folder.".into());
         }
         let package = manifest.parent().ok_or("Project folder is unavailable")?;
+        let current = replacement.map(|selection| selection.current_source.as_path());
+        let candidates = replacement.map_or(&Candidates::Any, |selection| &selection.candidates);
         let mut components = Vec::new();
         let mut unavailable = Vec::new();
         for path in project.definitions.iter().filter(|path| *path != owner) {
@@ -78,12 +83,20 @@ impl Snapshot {
                 .unwrap_or(path)
                 .display()
                 .to_string();
-            collect(path, detail, None, &mut components, &mut unavailable);
+            collect(
+                path,
+                detail,
+                None,
+                candidates,
+                &mut components,
+                &mut unavailable,
+            );
         }
-        if let Some(library) = project
-            .library
-            .as_ref()
-            .filter(|pin| !pin.definitions.is_empty())
+        if matches!(candidates, Candidates::Any)
+            && let Some(library) = project
+                .library
+                .as_ref()
+                .filter(|pin| !pin.definitions.is_empty())
         {
             check_cancelled(cancelled)?;
             match library
@@ -107,6 +120,7 @@ impl Snapshot {
                                     &entry.path,
                                     detail,
                                     Some(alias.clone()),
+                                    candidates,
                                     &mut components,
                                     &mut unavailable,
                                 );
@@ -144,9 +158,13 @@ fn collect(
     path: &Path,
     detail: String,
     alias: Option<InstanceId>,
+    candidates: &Candidates,
     entries: &mut Vec<Entry>,
     unavailable: &mut Vec<String>,
 ) {
+    if matches!(candidates, Candidates::RequiresNamedMounts) {
+        return;
+    }
     let document = match read_source(path) {
         Ok(document) if document.kind() == Kind::Component => document,
         Ok(_) => return,
@@ -155,6 +173,11 @@ fn collect(
             return;
         }
     };
+    if let Candidates::EditableCopy(origin) = candidates
+        && document.header().origin.as_ref() != Some(origin)
+    {
+        return;
+    }
     if let Some(issue) = document.issues().first() {
         unavailable.push(format!("{detail} · {}", issue.diagnostic));
         return;
@@ -227,6 +250,7 @@ fn replace_selection(editor: &Editor, child: &InstanceId) -> Option<Replacement>
         id: child.clone(),
         current_name: definition.document.header().name.clone(),
         current_source,
+        candidates: component_replacement::candidates(root, child),
     })
 }
 
@@ -245,9 +269,7 @@ fn open_picker(editor: &mut Editor, replacement: Option<Replacement>) {
     };
     let manifest = project.join(project::MANIFEST);
     let for_job = owner.clone();
-    let excluded = replacement
-        .as_ref()
-        .map(|selection| selection.current_source.clone());
+    let selection = replacement.clone();
     super::dismiss_clean_occurrence(editor);
     editor.assembly.project_picker = Some(State {
         owner,
@@ -255,7 +277,7 @@ fn open_picker(editor: &mut Editor, replacement: Option<Replacement>) {
         owner_revision,
         replacement,
         contents: Contents::Loading(Job::spawn(move |cancelled| {
-            Snapshot::read(&manifest, &for_job, excluded.as_deref(), &cancelled)
+            Snapshot::read(&manifest, &for_job, selection.as_ref(), &cancelled)
         })),
         query: String::new(),
         selected: None,
@@ -291,8 +313,14 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 Contents::Ready(snapshot) => snapshot.project.name.as_str(),
                 _ => "Saved Project",
             };
-            widgets::dialog::header(ui, Icon::Hardware, title, project_name);
-            if matches!(state.contents, Contents::Ready(_)) {
+            let subtitle = state.replacement.as_ref().map(|selection| {
+                format!("Replacing {}", selection.current_name)
+            });
+            widgets::dialog::header(ui, Icon::Hardware, title, subtitle.as_deref().unwrap_or(project_name));
+            let candidates = state.replacement.as_ref().map_or(&Candidates::Any, |selection| &selection.candidates);
+            let compact = !matches!(candidates, Candidates::Any)
+                && matches!(&state.contents, Contents::Ready(snapshot) if snapshot.components.len() <= 1);
+            if matches!(state.contents, Contents::Ready(_)) && !compact {
                 widgets::text_field::search(
                     ui,
                     &mut state.query,
@@ -300,7 +328,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
                     "Name, path, or pin",
                 );
             }
-            widgets::dialog::body(ui, "project-components", |ui| match &state.contents {
+            let mut contents = |ui: &mut egui::Ui| match &state.contents {
                 Contents::Loading(_) => {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -314,11 +342,16 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
                     error,
                 ),
                 Contents::Ready(snapshot) => {
-                    if entries(ui, snapshot, &state.query, &mut state.selected) {
+                    if entries(ui, snapshot, candidates, &state.query, &mut state.selected) {
                         state.error = None;
                     }
                 }
-            });
+            };
+            if compact {
+                contents(ui);
+            } else {
+                widgets::dialog::body(ui, "project-components", contents);
+            }
             if let Some(error) = &state.error {
                 ui.colored_label(theme::ERROR.color(), error);
             }
@@ -347,6 +380,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
 fn entries(
     ui: &mut egui::Ui,
     snapshot: &Snapshot,
+    candidates: &Candidates,
     query: &str,
     selected: &mut Option<usize>,
 ) -> bool {
@@ -369,7 +403,11 @@ fn entries(
         ui.push_id(index, |ui| {
             widgets::choice_card::SelectionRow {
                 title: &entry.name,
-                subtitle: &entry.detail,
+                subtitle: if matches!(candidates, Candidates::EditableCopy(_)) {
+                    "Editable Project copy"
+                } else {
+                    &entry.detail
+                },
                 detail: "",
                 icon: Some(if entry.alias.is_some() {
                     Icon::Folder
@@ -383,11 +421,20 @@ fn entries(
         });
     }
     if !found {
-        ui.weak(if snapshot.components.is_empty() {
-            "This Project has no available Components."
+        let message = if snapshot.components.is_empty() {
+            match candidates {
+                Candidates::Any => "This Project has no available Components.",
+                Candidates::EditableCopy(_) => {
+                    "Create an editable copy of this Library Component to keep its direct Solid attachments."
+                }
+                Candidates::RequiresNamedMounts => {
+                    "Connect this Component through named Mounts before replacing it."
+                }
+            }
         } else {
             "No Components match this search."
-        });
+        };
+        ui.weak(message);
     }
     if !snapshot.unavailable.is_empty() {
         ui.collapsing("Unavailable Project entries", |ui| {

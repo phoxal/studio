@@ -1029,7 +1029,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
                         "",
                         editable
                             && crate::assembly_ui::can_replace_project_component(editor, &child.id),
-                        "Choose a Project Component and review the existing Mount connections.",
+                        "Choose a replacement and review the existing attachments.",
                     )
                 {
                     super::object_editor::select_for_task(editor, id.clone());

@@ -367,7 +367,10 @@ An occurrence's **Open Component** action navigates to its definition, and **Sou
 The Inspector places these actions next to the occurrence name, above its source details and relationships.
 Linked definitions show **Read-only** next to the Design mode tabs.
 For an eligible Component directly in the Project System, **Source → Replace Component…** opens saved Project definitions and installed pins.
-The review validates the replacement geometry and named Mount connections while keeping the occurrence ID, pose and attachments.
+The review validates the replacement geometry and attachment endpoints while keeping the occurrence ID, pose and connections.
+To install an editable copy of a pinned Library Component, choose that copy under **Replace Component…**.
+Existing direct Solid connections can carry over when the copy retains their endpoints, geometry and poses.
+Use named Mounts to replace a Component with a different design.
 If a Behavior or Controller setting measures the Component, the review shows the resulting length in the Project display unit before you apply.
 The replacement must still supply each referenced CAD parameter, primitive cylinder or pair of Solid origins.
 For a wired integrated Component with supported built-in simulation providers and a separate virtual Host, the review also checks the candidate System's existing typed connections.

@@ -1520,6 +1520,10 @@ pub(crate) fn reviewing_attachment(editor: &Editor) -> bool {
     editor.assembly.attach.is_some() && !picking_surfaces(editor)
 }
 
+pub(crate) fn reviewing_replacement(editor: &Editor) -> bool {
+    editor.assembly.replacement.is_some()
+}
+
 pub(crate) fn attachment_review_highlight(
     editor: &Editor,
     address: &assembly::Address,

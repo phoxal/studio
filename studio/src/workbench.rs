@@ -73,6 +73,7 @@ fn properties_route(editor: &Editor) -> Option<&'static str> {
         Some("solid-editor")
     } else if crate::assembly_ui::tentative_active(editor)
         || crate::assembly_ui::reviewing_attachment(editor)
+        || crate::assembly_ui::reviewing_replacement(editor)
         || crate::assembly_ui::editing(editor).is_some()
     {
         Some("assembly-editor")

@@ -4092,3 +4092,30 @@ Studio closed after review.
 ![Full Studio window showing the editable Collector arm and its linked members](images/design-review-2026-12-04/collector-editable-arm-copy.jpg)
 
 ![Compact Studio window showing long Project definition names with an ellipsis](images/design-review-2026-12-04/collector-copy-menu.jpg)
+
+### Installing the editable Collector chassis
+
+The CLI reproduced the refusal to replace the linked chassis because the caster and other parts attach directly to its Solid.
+Studio and the CLI now accept the editable copy when it retains the attached geometry and poses and carries the original Library UID and version.
+An imported endpoint also requires identical asset bytes after the Project copy relocates its asset.
+The CLI regression rejects changed geometry, a displaced endpoint, an unrelated source and modified imported bytes without writing the System.
+
+The first native picker listed unrelated Library parts that could never pass this review.
+The revised picker shows the current source, offers the editable copy and uses a compact window when it has one choice.
+The initial viewport review covered the selected chassis at the compact window width.
+The replacement review now shares the right-side layout and clear model framing used by the other Design inspectors.
+At 1440 × 932, 1280 × 800 and 1024 × 672 including the title bar, the selected chassis, both source names and the review actions were visible together.
+The short **Replace source** title fit beside the panel controls at the compact width.
+Apply updated the Browser to show the owned Component.
+Undo restored the Library occurrence, Redo reinstated the copy and Save wrote the same System XML as the grouped CLI.
+Studio closed after the review.
+
+The CLI dry run preserved the saved files and predicted the applied revision.
+The saved System changed only the chassis source reference.
+All 32 Solid poses and 15 attachment records matched the original System.
+The Project-owned chassis retains the camera mounting datum and exported to 3MF.
+The saved Collect and Deliver Scenario passed all ten checks at seed 7.
+
+![Full desktop window showing the eligible editable copy in the replacement picker](images/design-review-2026-12-04/collector-replacement-picker.jpg)
+
+![Full compact Studio window showing the selected chassis and its replacement review](images/design-review-2026-12-04/collector-replacement-compact.jpg)

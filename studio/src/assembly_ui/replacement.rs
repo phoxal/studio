@@ -112,7 +112,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
     draft.poll(editor);
     let mut open = true;
     let mut actions = widgets::dialog::FooterResponse::default();
-    widgets::dialog::object_editor(ctx, "Replace Component")
+    widgets::dialog::object_editor(ctx, "Replace source")
         .route("assembly-editor")
         .id(egui::Id::new((
             "replace-component",
@@ -122,10 +122,10 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
         .open(&mut open)
         .show(ctx, |ui| {
             widgets::dialog::body_with_footer(ui, "replacement-review", 48., |ui| {
-                widgets::form::row(ui, "Current Component", "", |ui, _| {
+                widgets::form::row(ui, "Current source", "", |ui, _| {
                     ui.strong(&draft.current_name);
                 });
-                widgets::form::row(ui, "Replacement Component", "", |ui, _| {
+                widgets::form::row(ui, "Replacement", "", |ui, _| {
                     ui.strong(&draft.target_name);
                 });
                 match &draft.review {
@@ -136,7 +136,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
                         });
                     }
                     Review::Ready(review) => {
-                        ui.label("Placement and Mount connections checked.");
+                        ui.label("Placement and attachments checked.");
                         if review.software_checked {
                             ui.label("The replacement compiled with the System's typed connections for its virtual Host.");
                         }

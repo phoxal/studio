@@ -1,5 +1,5 @@
 use super::{cli, copy_fixture, example};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -502,6 +502,203 @@ fn bundled_library_resolves_exact_pins_without_an_installed_cache() {
         .unwrap();
     assert!(!absent.status.success());
     assert!(String::from_utf8_lossy(&absent.stderr).contains("bundle has no offline Library"));
+}
+
+#[test]
+fn replaces_an_attached_library_component_with_its_editable_copy() {
+    let scratch = tempfile::tempdir().unwrap();
+    let repository = scratch.path().join("catalog");
+    let part = repository.join("components/chassis");
+    fs::create_dir_all(&part).unwrap();
+    let uid = "uid://fivcukrkfivcukrkfivcukrkfi";
+    fs::write(
+        part.join("component.xml"),
+        format!(
+            r#"<component schema="1" uid="{uid}" version="1.0.0" name="Chassis">
+  <solid id="body" geometry="box" size="0.03 0.02 0.01"/>
+  <solid id="cover" geometry="glb" asset="cover.glb" collider="convex"/>
+  <primary body="body"/>
+</component>"#
+        ),
+    )
+    .unwrap();
+    let model = super::test_data::path(
+        "library/components/power-and-safety/makita-bl1860b/assets/model.glb",
+    );
+    let different_model =
+        super::test_data::path("library/components/sensing/bno085-imu/assets/model.glb");
+    fs::copy(model, part.join("cover.glb")).unwrap();
+    git(&repository, &["init", "--quiet"]);
+    let commit = release(&repository, "v1.0.0");
+    let project = scratch.path().join("collector");
+    let run = |arguments: &[&str]| {
+        cli()
+            .env("PHOXAL_LIBRARY_CACHE", scratch.path().join("cache"))
+            .env("PHOXAL_STATE_DIR", scratch.path().join("state"))
+            .current_dir(if project.is_dir() {
+                &project
+            } else {
+                scratch.path()
+            })
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    decode(run(&[
+        "library",
+        "fetch",
+        "--repository",
+        repository.to_str().unwrap(),
+        "--tag",
+        "v1.0.0",
+        "--commit",
+        &commit,
+    ]));
+    decode(run(&[
+        "project",
+        "create",
+        "--name",
+        "Collector",
+        "--destination",
+        project.to_str().unwrap(),
+    ]));
+    let pin = decode(run(&[
+        "project", "pin", uid, "--tag", "v1.0.0", "--commit", &commit,
+    ]));
+    let alias = pin["alias"].as_str().unwrap();
+    let bracket = decode(run(&[
+        "component",
+        "create",
+        "--name",
+        "Bracket",
+        "--folder",
+        "bracket",
+    ]));
+    let bracket = bracket["definition"].as_str().unwrap();
+    let path = project.join(bracket);
+    let source = fs::read_to_string(&path).unwrap().replacen(
+        "/>",
+        r#">
+  <solid id="bracket" geometry="box" size="0.03 0.02 0.01"/>
+  <primary body="bracket"/>
+</component>"#,
+        1,
+    );
+    fs::write(path, source).unwrap();
+    let system = project.join("system.xml");
+    let before = fs::read_to_string(&system).unwrap().replacen(
+        "/>",
+        &format!(
+            r#">
+<include id="frame" ownership="library" dependency="{alias}" position="0.03 0 0"/>
+<include id="bracket" ownership="owned" path="{bracket}"/>
+<primary child="frame"/>
+<attachment id="frame_attachment" a="frame.solid:body" b="bracket.solid:bracket" frame_a="-0.015 0 0" frame_b="0.015 0 0"/>
+<attachment id="cover_attachment" a="frame.solid:cover" b="bracket.solid:bracket" frame_a="-0.015 0 0" frame_b="0.015 0 0"/>
+</system>"#
+        ),
+        1,
+    );
+    fs::write(&system, &before).unwrap();
+    let copied = decode(run(&["component", "copy", "--library-alias", alias]));
+    let path = PathBuf::from(copied["entry"].as_str().unwrap());
+    let copied = path
+        .strip_prefix(project.canonicalize().unwrap())
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let original_copy = fs::read_to_string(&path).unwrap();
+    let asset = original_copy
+        .split("asset=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let asset = path.parent().unwrap().join(asset);
+    let original_asset = fs::read(&asset).unwrap();
+    let apply = |dry_run: bool| {
+        let revisions = decode(run(&[
+            "project",
+            "revisions",
+            "--definition",
+            "system.xml",
+            "--definition",
+            copied,
+        ]));
+        let revision = |definition| {
+            &revisions["documents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["definition"] == definition)
+                .unwrap()["document_revision"]
+        };
+        fs::write(
+            project.join("replace.json"),
+            json!({"documents":[{
+                "definition":"system.xml", "if_revision":revision("system.xml"),
+                "edits":[{
+                    "op":"replace_component", "id":"frame", "component":copied,
+                    "component_if_revision":revision(copied)
+                }]
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut arguments = vec!["project", "apply", "--input", "replace.json"];
+        if dry_run {
+            arguments.push("--dry-run");
+        }
+        run(&arguments)
+    };
+    let rejected = |diagnostic: &str| {
+        let output = apply(false);
+        assert!(!output.status.success());
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains(diagnostic), "{message}");
+        assert_eq!(fs::read_to_string(&system).unwrap(), before);
+    };
+    for (changed, diagnostic) in [
+        (
+            original_copy.replace("0.03 0.02 0.01", "0.04 0.02 0.01"),
+            "changes the geometry of attached Solid frame/body",
+        ),
+        (
+            original_copy.replace(r#"id="body" "#, r#"id="body" position="0.0000005 0 0" "#),
+            "changes the pose of attached Solid frame/body",
+        ),
+        (
+            original_copy.replace(&format!(r#" from-uid="{uid}" from-version="1.0.0""#), ""),
+            "Choose an editable copy of the installed Library Component",
+        ),
+    ] {
+        assert_ne!(changed, original_copy);
+        fs::write(&path, changed).unwrap();
+        rejected(diagnostic);
+    }
+    let renamed = original_copy.replace(r#"name="Chassis""#, r#"name="Editable chassis""#);
+    fs::write(&path, &renamed).unwrap();
+    fs::copy(different_model, &asset).unwrap();
+    rejected("differs from the original asset");
+    fs::write(asset, original_asset).unwrap();
+
+    let preview = decode(apply(true));
+    assert_eq!(fs::read_to_string(&system).unwrap(), before);
+    let after = decode(apply(false));
+    assert_eq!(after["documents"], preview["documents"]);
+    let saved = fs::read_to_string(&system).unwrap();
+    assert!(
+        saved.contains(&format!(r#"ownership="owned" path="{copied}""#)),
+        "{saved}"
+    );
+    for attachment in before
+        .lines()
+        .filter(|line| line.starts_with("<attachment"))
+    {
+        assert!(saved.contains(attachment), "{saved}");
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), renamed);
 }
 
 #[test]

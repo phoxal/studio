@@ -1005,6 +1005,9 @@ Both application copies were closed after review.
   An offscreen workflow aligned independently placed linked Component occurrences against a local CAD face and preserved their rotations, attachment, and linked source.
 - **Source → Replace Component…** changes one eligible direct Component occurrence in the Project System using a saved Component or an exact installed pin.
   Studio and grouped CLI edits use the same source and geometry admission, including the affected named Mounts, any forwarded primary and the replacement subtree's exact geometry.
+  An editable derivative of the installed Library Component can retain direct Solid attachments when the referenced geometry, poses and attachment records are unchanged.
+  Geometry imported from a file is checked against the exact asset bytes in the original Library source.
+  The Collector trial installed an editable chassis with a new camera datum, preserved the 15 System attachments and passed all ten Scenario assertions at seed 7. [Chassis replacement review](DESIGN_REVIEW_EVIDENCE.md#installing-the-editable-collector-chassis)
   Native macOS review refused a missing connected Mount, applied a compatible Composite through the occurrence's Source menu, and showed the new geometry with the existing connection.
   Save changed the Component reference while keeping the occurrence identity, pose, primary and exact connection frames.
   One Undo followed by Save restored the original System bytes.

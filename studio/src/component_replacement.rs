@@ -1,17 +1,21 @@
 //! Preserve authored occurrence contracts when retargeting a Component.
 
 use crate::{
-    assembly::Graph,
+    assembly::{Address, Graph},
     resolution::{DefinitionSource, ResolvedRoot},
     resources::{Origin, virtual_profile},
     source::{
-        Assembly, Controller, Definition, DesignSetting, Edit, Endpoint, Kind, Primary,
-        ProgramSetting, Reference, RelativeOccurrencePath, ResourceTarget, SimulationProvider,
-        SourceDocument,
+        Assembly, Attachment, Controller, Definition, DefinitionOrigin, DesignSetting, Edit,
+        Endpoint, Kind, Primary, ProgramSetting, Reference, RelativeOccurrencePath, ResourceTarget,
+        SimulationProvider, SourceDocument,
     },
 };
 use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
-use std::{collections::BTreeMap, mem::discriminant, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem::discriminant,
+    path::PathBuf,
+};
 
 pub(crate) struct Target {
     pub(crate) path: PathBuf,
@@ -22,6 +26,44 @@ pub(crate) struct DesignMeasurement {
     pub(crate) program: ObjectId,
     pub(crate) name: String,
     pub(crate) metres: f64,
+}
+
+#[derive(Clone)]
+pub(crate) enum Candidates {
+    Any,
+    EditableCopy(DefinitionOrigin),
+    RequiresNamedMounts,
+}
+
+pub(crate) fn candidates(root: &ResolvedRoot, child: &InstanceId) -> Candidates {
+    let Definition::Assembly(system) = root.root().definition() else {
+        return Candidates::RequiresNamedMounts;
+    };
+    if !system
+        .integration
+        .attachments
+        .iter()
+        .any(|attachment| solid_endpoints(attachment, child).next().is_some())
+    {
+        return Candidates::Any;
+    }
+    let installed =
+        system.integration.children.iter().any(|include| {
+            &include.id == child && matches!(include.reference, Reference::Library(_))
+        });
+    if installed
+        && let Some(source) = root
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.path.instances == std::slice::from_ref(child))
+    {
+        let header = root.definitions[&source.source].document.header();
+        return Candidates::EditableCopy(DefinitionOrigin {
+            uid: source.definition.clone(),
+            version: header.version.clone(),
+        });
+    }
+    Candidates::RequiresNamedMounts
 }
 
 pub(crate) fn edit(
@@ -93,20 +135,79 @@ pub(crate) fn validate(
             format!("The replacement must preserve the System primary through {child}. {error}")
         })?;
     }
-    for attachment in &system.integration.attachments {
-        for endpoint in [&attachment.a, &attachment.b] {
-            if endpoint.child() == Some(child) && !matches!(endpoint, Endpoint::Mount { .. }) {
-                return Err(format!(
-                    "Attachment {} uses a Solid endpoint on {child}. Replace a Component connected through named Mounts.",
-                    attachment.id
-                ));
-            }
-        }
-    }
     graph.require_valid()?;
     require_design_settings(system, graph, child, None)?;
     require_design_settings(candidate, graph, child, measurements)?;
     Ok(requires_virtual_software)
+}
+
+/// Direct Solid endpoints identify a particular design, unlike published Mounts.
+/// A Library derivative may retain those endpoints when their geometry and poses are verified.
+pub(crate) fn retained_solid_endpoints(
+    current: &ResolvedRoot,
+    replacement: &ResolvedRoot,
+    child: &InstanceId,
+) -> Result<BTreeSet<Address>, String> {
+    let Definition::Assembly(system) = current.root().definition() else {
+        return Err("Choose a direct Component in the editable System.".into());
+    };
+    let Definition::Assembly(candidate) = replacement.root().definition() else {
+        return Err("The replacement has no owning System.".into());
+    };
+    let selection = candidates(current, child);
+    let derivative = if let Candidates::EditableCopy(origin) = selection {
+        replacement
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.path.instances == std::slice::from_ref(child))
+            .is_some_and(|after| {
+                after.source_editable
+                    && replacement.definitions[&after.source]
+                        .document
+                        .header()
+                        .origin
+                        .as_ref()
+                        == Some(&origin)
+            })
+    } else {
+        false
+    };
+    let mut solids = BTreeSet::new();
+    for attachment in &system.integration.attachments {
+        for (endpoint, path, solid) in solid_endpoints(attachment, child) {
+            if !derivative {
+                return Err(format!(
+                    "Attachment {} connects directly to {endpoint}. Choose an editable copy of the installed Library Component or connect through named Mounts.",
+                    attachment.id
+                ));
+            }
+            if !candidate.integration.attachments.contains(attachment) {
+                return Err(format!(
+                    "Keep attachment {} unchanged when replacing {child} through a Solid endpoint.",
+                    attachment.id
+                ));
+            }
+            solids.insert(Address {
+                scope: path.to_vec(),
+                object: solid.clone(),
+            });
+        }
+    }
+    Ok(solids)
+}
+
+fn solid_endpoints<'a>(
+    attachment: &'a Attachment,
+    child: &'a InstanceId,
+) -> impl Iterator<Item = (&'a Endpoint, &'a [InstanceId], &'a ObjectId)> {
+    [&attachment.a, &attachment.b]
+        .into_iter()
+        .filter_map(|endpoint| match endpoint {
+            Endpoint::Body { path, solid } if path.first() == Some(child) => {
+                Some((endpoint, path.as_slice(), solid))
+            }
+            _ => None,
+        })
 }
 
 type Subtree<'a> = BTreeMap<&'a [InstanceId], &'a Assembly>;

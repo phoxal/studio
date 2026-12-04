@@ -7,6 +7,7 @@ use crate::file_io::FileStamp as Stamp;
 use crate::{
     assembly::{Address, Body, Graph},
     assets::{self, Key},
+    component_replacement,
     imported::MAX_SOURCE_BYTES,
     source::{
         Attachment, Definition, Edit, Endpoint, Geometry, Pose, ProgramCode, Reference,
@@ -63,6 +64,7 @@ struct Candidate {
     sources: BTreeMap<PathBuf, SourceInput>,
     source_bindings: BTreeMap<PathBuf, PathBuf>,
     geometry_bindings: BTreeMap<PathBuf, PathBuf>,
+    retained_geometry: BTreeSet<(PathBuf, PathBuf)>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -231,6 +233,69 @@ impl Plan {
         if check_software {
             self.capture_build_sources(current)?;
             self.software.insert(current.entry.clone(), current.clone());
+        }
+        Ok(())
+    }
+
+    pub(super) fn retain_replacement_endpoints(
+        &mut self,
+        previous: &ResolvedRoot,
+        current: &ResolvedRoot,
+        graph: &Graph,
+        child: &InstanceId,
+    ) -> Result<(), String> {
+        let addresses = component_replacement::retained_solid_endpoints(previous, current, child)?;
+        if addresses.is_empty() {
+            return Ok(());
+        }
+        // Solid endpoint poses depend on authored placements and local Joints.
+        // CAD-linked Mount frames are only needed when resolving Mount endpoints.
+        let original = Graph::build_for_exchange(previous);
+        let mut previous_assets = None;
+        let mut current_assets = None;
+        for address in addresses {
+            let (Some(before), Some(after)) =
+                (original.bodies.get(&address), graph.bodies.get(&address))
+            else {
+                return Err(format!("The copy must retain attached Solid {address}."));
+            };
+            if before.pose != after.pose {
+                return Err(format!(
+                    "The copy changes the pose of attached Solid {address}."
+                ));
+            }
+            let old = &before.solid;
+            let new = &after.solid;
+            if !same_geometry_recipe(&old.geometry, &new.geometry)
+                || old.collider != new.collider
+                || old.collision_cylinders().ne(new.collision_cylinders())
+            {
+                return Err(format!(
+                    "The copy changes the geometry of attached Solid {address}."
+                ));
+            }
+            if old.geometry.external_asset().is_none() {
+                continue;
+            }
+            let mut input = |root: &ResolvedRoot, body: &Body, available: &mut _| {
+                self.include_geometry(
+                    root,
+                    &root.definitions[&body.source],
+                    &body.solid.id,
+                    &body.solid.geometry,
+                    available,
+                )?
+                .input_path()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| {
+                    format!("Could not verify the geometry of attached Solid {address}.")
+                })
+            };
+            let old_input = input(previous, before, &mut previous_assets)?;
+            let new_input = input(current, after, &mut current_assets)?;
+            self.candidate
+                .retained_geometry
+                .insert((old_input, new_input));
         }
         Ok(())
     }
@@ -647,6 +712,20 @@ impl Plan {
             let stamp = verify_digest(&path, digest, &mut remaining)?;
             inputs.insert(path, GeometryInput { digest, stamp });
         }
+        for (original, copy) in &self.candidate.retained_geometry {
+            let original = inputs
+                .get(original)
+                .ok_or("Could not verify the original attachment geometry.")?;
+            let geometry = inputs
+                .get(copy)
+                .ok_or("Could not verify the copied attachment geometry.")?;
+            if original.digest != geometry.digest {
+                return Err(format!(
+                    "The copy changes the geometry of an attached Solid. {} differs from the original asset.",
+                    copy.display()
+                ));
+            }
+        }
         self.candidate.verify_sources()?;
         prepared.retain(|key, _| self.retained_assets.contains(key));
         Ok(Proof {
@@ -657,6 +736,21 @@ impl Plan {
             software: BTreeMap::new(),
         })
     }
+}
+
+fn same_geometry_recipe(previous: &Geometry, current: &Geometry) -> bool {
+    if previous == current {
+        return true;
+    }
+    let Some(original_asset) = previous.external_asset() else {
+        return false;
+    };
+    let mut current = current.clone();
+    let Some(copied_asset) = current.external_asset_mut() else {
+        return false;
+    };
+    *copied_asset = original_asset.to_owned();
+    previous == &current
 }
 
 impl Candidate {

@@ -125,7 +125,8 @@ pub(super) fn inspector_route(
     match route? {
         "solid-editor" => route,
         "assembly-editor"
-            if !crate::assembly_ui::has_task_outside_occurrence_inspection(editor) =>
+            if crate::assembly_ui::reviewing_replacement(editor)
+                || !crate::assembly_ui::has_task_outside_occurrence_inspection(editor) =>
         {
             route
         }
