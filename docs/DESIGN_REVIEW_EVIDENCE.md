@@ -3980,3 +3980,22 @@ Both review instances closed with the System and Component source checksums unch
 ![Compact Light motor selected with blue edges and authored colors](images/design-review-2026-12-04/selection-motor-light.jpg)
 
 ![Dark desktop assembly with the motor selected and its authored colors visible](images/design-review-2026-12-04/selection-motor-dark.jpg)
+
+### CLI measurement against a saved reference
+
+The previous `cad measure` rejected an external reference even though Studio's Design workspace could measure against one interactively.
+The CLI now accepts a saved Component or System for either witness and maps its local hit into the active definition using the supplied reference pose.
+Each external witness names the reference root and owning definition revisions.
+
+The CLI created a Project and an owned CAD plate with a 30 × 30 mm Sketch and an 8 mm extrusion.
+An independent RS PRO motor System supplied the exact face of its vented front plate.
+With the reference root at Z = 60 mm, the motor witness resolved to Z = 68.85 mm in the active Component and the saved gap measured 60.85 mm.
+Applying a 12 mm extrusion in Studio moved the bracket witness to Z = 12 mm and measured 56.85 mm with the same motor witness before saving.
+The CLI refused a non-unit rotation and left the Project files untouched.
+
+The full-window review showed the selected plate, CAD Timeline and Geometry Inspector with the live draft visible.
+Two captures of the settled Studio window around a repeated CLI measurement were byte-identical.
+Undo restored the original measurement and the source checksums of both Projects matched their starting state.
+Studio closed after review.
+
+![Studio still focused on the bracket after measuring against the saved motor reference](images/design-review-2026-12-04/cli-reference-measurement.jpg)

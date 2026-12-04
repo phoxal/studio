@@ -1322,6 +1322,11 @@ Optional `range_m` defaults to 10 m for each ray.
 The report includes both hit points in the Solid and root frames and their captured source revisions.
 The command measures exact CAD and STEP surfaces and analytic primitives.
 When Studio owns the Project, measurement uses a snapshot of applied edits and runs in the background without changing the active view.
+To measure against geometry from a separate saved Component or System, add `from_reference` or `to_reference` at the top level of the request.
+Specify its `source` relative to the input file, plus the reference root's `position_m` and unit `rotation_xyzw` in the active definition's frame.
+The ray's `solid` address and coordinates stay local to the selected Solid.
+The reference witness reports the saved root revision and placement alongside its owner revision and surface points.
+The measurement does not add a dependency or change either source.
 
 Run `phoxal-studio cad clearance system.xml --between chassis/deck bracket-left/plate` to check two distinct Solids at their applied placements.
 Use Solid IDs in a directly edited Component and full occurrence paths in an assembly.

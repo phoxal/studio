@@ -1,10 +1,10 @@
-//! Exact two-surface measurement from one resolved authoring capture.
+//! Exact two-surface measurement in the active definition's frame.
 
 use super::{
     Key, Prepared, clearance, key, pick_planar_face, pick_surface_point, prepare, requests,
 };
 use crate::imported::Asset;
-use bevy::math::DVec3;
+use bevy::math::{DQuat, DVec3};
 use phoxal_geometry::{
     assembly::{Address, Body, Graph},
     mechanics,
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    ptr,
     sync::atomic::AtomicBool,
 };
 
@@ -23,12 +24,56 @@ use std::{
 pub(crate) struct DistanceRequest {
     from: SurfaceRay,
     to: SurfaceRay,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_reference: Option<Reference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_reference: Option<Reference>,
+}
+
+impl DistanceRequest {
+    pub(crate) fn resolve_reference_paths(&mut self, input: &Path) -> Result<(), String> {
+        let directory = input.parent().unwrap_or_else(|| Path::new("."));
+        for (side, reference) in [
+            ("from", self.from_reference.as_mut()),
+            ("to", self.to_reference.as_mut()),
+        ] {
+            if let Some(reference) = reference {
+                reference.source = crate::resolution::entry(directory.join(&reference.source))
+                    .map_err(|error| format!("{side} reference: {error}"))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    source: PathBuf,
+    position_m: [f64; 3],
+    rotation_xyzw: [f64; 4],
+}
+
+impl Reference {
+    fn pose(&self) -> Result<Pose, String> {
+        let rotation = DQuat::from_array(self.rotation_xyzw);
+        if !DVec3::from_array(self.position_m).is_finite()
+            || !rotation.is_finite()
+            || (rotation.length_squared() - 1.).abs() > 1e-9
+        {
+            return Err("Use a finite reference position and a unit XYZW quaternion.".into());
+        }
+        Ok(Pose {
+            position: self.position_m,
+            rotation: rotation.normalize().to_array(),
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Request {
-    Distance(DistanceRequest),
+    Distance(Box<DistanceRequest>),
     Clearance(clearance::Request),
 }
 
@@ -39,7 +84,7 @@ impl Request {
         cancel: &AtomicBool,
     ) -> Result<Report, String> {
         match self {
-            Self::Distance(request) => distance(root, request, cancel).map(Report::Distance),
+            Self::Distance(request) => distance(root, *request, cancel).map(Report::Distance),
             Self::Clearance(request) => {
                 clearance::report(root, request, cancel).map(Report::Clearance)
             }
@@ -109,38 +154,79 @@ struct Witness {
     local_point_m: [f64; 3],
     root_point_m: [f64; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<Box<ReferenceFrame>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     asset_input_sha256: Option<String>,
 }
 
-/// Measure between the nearest exact hit of each Solid-local ray in the common root frame.
-fn distance(
-    root: &ResolvedRoot,
-    request: DistanceRequest,
-    cancel: &AtomicBool,
-) -> Result<DistanceReport, String> {
+#[derive(Debug, Deserialize, Serialize)]
+struct ReferenceFrame {
+    root: Revision,
+    position_m: [f64; 3],
+    rotation_xyzw: [f64; 4],
+}
+
+struct Target<'a> {
+    root: &'a ResolvedRoot,
+    body: &'a Body,
+    reference: Option<Pose>,
+}
+
+fn capture_graph(root: &ResolvedRoot, cancel: &AtomicBool) -> Result<Graph, String> {
     if !root.root().kind().is_assembly() {
         return Err("CAD distance requires a Component or System definition".into());
     }
     root.require_valid()?;
     let graph = super::mount_frames::exchange_graph(root, cancel)?;
     graph.require_valid()?;
-    let [from_body, to_body] = [
-        request
-            .from
-            .body(&graph)
-            .map_err(|error| format!("from: {error}"))?,
-        request
-            .to
-            .body(&graph)
-            .map_err(|error| format!("to: {error}"))?,
-    ];
-    let (prepared, [from_key, to_key]) = prepare_pair(root, [from_body, to_body], cancel)?;
+    Ok(graph)
+}
+
+fn distance(
+    root: &ResolvedRoot,
+    request: DistanceRequest,
+    cancel: &AtomicBool,
+) -> Result<DistanceReport, String> {
+    let graph = capture_graph(root, cancel)?;
+    let mut references = BTreeMap::new();
+    for (side, reference) in [
+        ("from", &request.from_reference),
+        ("to", &request.to_reference),
+    ] {
+        if let Some(reference) = reference
+            && let std::collections::btree_map::Entry::Vacant(slot) =
+                references.entry(reference.source.as_path())
+        {
+            let capture = (|| {
+                let source = crate::resolution::resolve(&reference.source)?;
+                let graph = capture_graph(&source, cancel)?;
+                Ok::<_, String>((source, graph))
+            })();
+            slot.insert(capture.map_err(|error| format!("{side} reference: {error}"))?);
+        }
+    }
+    let target = |ray: &SurfaceRay, reference: &Option<Reference>| {
+        let (root, graph, reference) = if let Some(reference) = reference {
+            let (root, graph) = &references[reference.source.as_path()];
+            (root, graph, Some(reference.pose()?))
+        } else {
+            (root, &graph, None)
+        };
+        Ok::<_, String>(Target {
+            root,
+            body: ray.body(graph)?,
+            reference,
+        })
+    };
+    let from =
+        target(&request.from, &request.from_reference).map_err(|error| format!("from: {error}"))?;
+    let to = target(&request.to, &request.to_reference).map_err(|error| format!("to: {error}"))?;
+    let (prepared, [from_key, to_key]) =
+        prepare_surfaces([(from.root, from.body), (to.root, to.body)], cancel)?;
     let from = request
         .from
-        .hit(root, from_body, from_key.as_ref(), &prepared, cancel)?;
-    let to = request
-        .to
-        .hit(root, to_body, to_key.as_ref(), &prepared, cancel)?;
+        .hit(from, from_key.as_ref(), &prepared, cancel)?;
+    let to = request.to.hit(to, to_key.as_ref(), &prepared, cancel)?;
     let distance_m =
         DVec3::from_array(from.root_point_m).distance(DVec3::from_array(to.root_point_m));
     if !distance_m.is_finite() {
@@ -160,20 +246,34 @@ pub(super) fn prepare_pair(
     [a, b]: [&Body; 2],
     cancel: &AtomicBool,
 ) -> Result<(Prepared, [Option<Key>; 2]), String> {
+    prepare_surfaces([(root, a), (root, b)], cancel)
+}
+
+fn prepare_surfaces(
+    [(a_root, a), (b_root, b)]: [(&ResolvedRoot, &Body); 2],
+    cancel: &AtomicBool,
+) -> Result<(Prepared, [Option<Key>; 2]), String> {
     let keys = [asset_key(a)?, asset_key(b)?];
     if keys.iter().all(Option::is_none) {
         return Ok((Prepared::new(), keys));
     }
-    let mut available = requests(root);
+    let a_requests = requests(a_root);
+    let b_requests = (!ptr::eq(a_root, b_root)).then(|| requests(b_root));
     let mut selected = BTreeMap::new();
-    for key in keys.iter().flatten() {
-        if let Some(request) = available.remove(key) {
-            selected.insert(key.clone(), request);
-        } else if !selected.contains_key(key) {
-            return Err(format!(
-                "{}: Geometry is outside its admitted source package",
-                key.diagnostic_path().display()
-            ));
+    for (available, key) in [
+        (&a_requests, &keys[0]),
+        (b_requests.as_ref().unwrap_or(&a_requests), &keys[1]),
+    ] {
+        if let Some(key) = key {
+            let request = available.get(key).ok_or_else(|| {
+                format!(
+                    "{}: Geometry is outside its admitted source package",
+                    key.diagnostic_path().display()
+                )
+            })?;
+            selected
+                .entry(key.clone())
+                .or_insert_with(|| request.clone());
         }
     }
     let (assets, errors) = prepare(selected, cancel)?;
@@ -191,19 +291,32 @@ impl SurfaceRay {
 
     fn hit(
         &self,
-        root: &ResolvedRoot,
-        body: &Body,
+        Target {
+            root,
+            body,
+            reference,
+        }: Target<'_>,
         key: Option<&Key>,
         prepared: &Prepared,
         cancel: &AtomicBool,
     ) -> Result<Witness, String> {
         let asset = key.and_then(|key| prepared.get(key)).map(AsRef::as_ref);
         let local_point_m = self.point(body, asset, cancel)?;
+        let mut root_point_m = mechanics::point(body.pose, local_point_m);
+        let reference = reference.map(|pose| {
+            root_point_m = mechanics::point(pose, root_point_m);
+            Box::new(ReferenceFrame {
+                root: Revision::capture(root, &root.entry),
+                position_m: pose.position,
+                rotation_xyzw: pose.rotation,
+            })
+        });
         Ok(Witness {
             solid: body.address.to_string(),
             owner: Revision::capture(root, &body.source),
             local_point_m,
-            root_point_m: mechanics::point(body.pose, local_point_m),
+            root_point_m,
+            reference,
             asset_input_sha256: key
                 .and_then(Key::input_path)
                 .zip(asset)

@@ -215,11 +215,15 @@ enum CadCommand {
         #[arg(long)]
         solid: Option<String>,
     },
-    /// Measure the distance between two exact Solid surface hits in the same definition frame.
+    /// Measure two exact Solid surface hits in the active definition's frame.
     #[command(
         after_help = r#"Use two Solid-local rays. For example, save this JSON and run cad measure system.xml --input rays.json.
 {"from":{"solid":"left/plate","origin_m":[0,0,0.1],"direction":[0,0,-1]},"to":{"solid":"right/plate","origin_m":[0,0,0.1],"direction":[0,0,-1]}}
-Set range_m to change the 10 m default. Returns both surface hits, the distance in metres, and the source revisions."#
+Set range_m to change the 10 m default. Returns both surface hits, the distance in metres, and the source revisions.
+
+For a Solid from a separate saved Component or System, add from_reference or to_reference alongside the rays. For example:
+"to_reference":{"source":"motor/system.xml","position_m":[0,0,0.06],"rotation_xyzw":[0,0,0,1]}
+The source path is relative to the input JSON file. The pose places the reference root in the active definition's frame. References are read only."#
     )]
     Measure {
         /// Component or System definition. An open Project supplies applied source drafts.
@@ -1177,9 +1181,15 @@ fn execute(command: Command) -> Result<bool, String> {
                     use crate::assets::measurement;
                     let bytes = crate::file_io::read(&input, 40 * 1024)
                         .map_err(|error| format!("{}: {error}", input.display()))?;
-                    let request = serde_json::from_slice::<measurement::DistanceRequest>(&bytes)
-                        .map_err(|error| format!("{}: {error}", input.display()))?;
-                    cad_measurement(&source, measurement::Request::Distance(request), &cancelled)?
+                    let mut request =
+                        serde_json::from_slice::<measurement::DistanceRequest>(&bytes)
+                            .map_err(|error| format!("{}: {error}", input.display()))?;
+                    request.resolve_reference_paths(&input)?;
+                    cad_measurement(
+                        &source,
+                        measurement::Request::Distance(Box::new(request)),
+                        &cancelled,
+                    )?
                 }
                 CadCommand::Clearance { source, between } => {
                     use crate::assets::{clearance, measurement};

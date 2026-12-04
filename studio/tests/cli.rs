@@ -12,6 +12,8 @@ mod cad_finishing;
 mod cad_history;
 #[path = "cli/cad_import.rs"]
 mod cad_import;
+#[path = "cli/cad_measurement.rs"]
+mod cad_measurement;
 #[path = "cli/cad_repetition.rs"]
 mod cad_repetition;
 #[path = "cli/cad_sweep.rs"]

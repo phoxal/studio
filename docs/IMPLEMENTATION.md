@@ -1411,6 +1411,8 @@ One Undo and Save restored the original bytes.
 Grouped `move_component` and `align_origins` use Studio's placement planning for direct System occurrences and their attached bodies.
 The operations update containing placements while preserving referenced definitions and rigid attachment frames.
 The [Workbench guide](WORKBENCH.md#current-cli-workflows) records implemented entry points.
+`cad measure` accepts saved external references with an explicit placement in the active definition's frame.
+It reports the reference root and owning revisions and reads applied edits in Studio without adding a Project dependency. [Bracket and motor reference review](DESIGN_REVIEW_EVIDENCE.md#cli-measurement-against-a-saved-reference)
 The remaining edit operations and full workflow qualification are open.
 
 ## 7. Deliver the approved Workbench foundation
