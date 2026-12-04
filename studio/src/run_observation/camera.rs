@@ -4,9 +4,31 @@ use phoxal::{
     driver::SampleValue,
     physical::{CameraFrame, CameraPixels, Validity},
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{assembly::Address, run::Observation, viewport::png::MAX_PNG_BYTES};
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DepthReturns {
+    pub(crate) valid_pixels: usize,
+    pub(crate) total_pixels: usize,
+}
+
+impl DepthReturns {
+    pub(crate) fn from_frame(frame: &CameraFrame) -> Option<Self> {
+        let CameraPixels::Depth(pixels) = &frame.pixels else {
+            return None;
+        };
+        Some(Self {
+            valid_pixels: pixels
+                .iter()
+                .filter(|&&millimeters| millimeters != 0)
+                .count(),
+            total_pixels: pixels.len(),
+        })
+    }
+}
 
 pub(crate) fn capture(
     observation: &Observation,
@@ -26,16 +48,17 @@ pub(crate) fn capture(
         ));
     };
     let (png, format) = encode(frame)?;
-    Ok((
-        json!({
-            "sensor": sensor.to_string(), "width": frame.width, "height": frame.height,
-            "pixel_format": format, "validity": reading.validity,
-            "intrinsics_fx_fy_cx_cy_px": frame.intrinsics,
-            "sampled_at_ns": reading.sampled_at_ns, "delivered_at_ns": reading.delivered_at_ns,
-            "valid_until_ns": reading.valid_until_ns,
-        }),
-        png,
-    ))
+    let mut metadata = json!({
+        "sensor": sensor.to_string(), "width": frame.width, "height": frame.height,
+        "pixel_format": format, "validity": reading.validity,
+        "intrinsics_fx_fy_cx_cy_px": frame.intrinsics,
+        "sampled_at_ns": reading.sampled_at_ns, "delivered_at_ns": reading.delivered_at_ns,
+        "valid_until_ns": reading.valid_until_ns,
+    });
+    if let Some(returns) = DepthReturns::from_frame(frame) {
+        metadata["depth_returns"] = json!(returns);
+    }
+    Ok((metadata, png))
 }
 
 fn encode(frame: &CameraFrame) -> Result<(Vec<u8>, &'static str), String> {
@@ -92,8 +115,22 @@ mod tests {
         let decoded = image::load_from_memory(&png).unwrap().into_luma16();
         assert_eq!(decoded.dimensions(), (3, 1));
         assert_eq!(decoded.as_raw(), &[0, 1939, u16::MAX]);
+        assert_eq!(
+            json!(DepthReturns::from_frame(&frame)),
+            json!({"valid_pixels": 2, "total_pixels": 3})
+        );
+
+        frame.pixels = CameraPixels::Depth(Arc::from([0, 0, 0]));
+        assert_eq!(
+            DepthReturns::from_frame(&frame),
+            Some(DepthReturns {
+                valid_pixels: 0,
+                total_pixels: 3,
+            })
+        );
 
         frame.pixels = CameraPixels::Rgb(Arc::from([[255, 2, 3], [4, 5, 6], [0, 0, 0]]));
+        assert_eq!(DepthReturns::from_frame(&frame), None);
         let (png, format) = encode(&frame).unwrap();
         assert_eq!(format, "rgb8_srgb");
         assert_eq!(

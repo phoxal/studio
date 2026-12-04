@@ -2682,6 +2682,10 @@ The retained Actuation view and `studio run observe` show the final interval's i
 A separate recovery Scenario removed the near obstacle while the original request was still valid.
 Fresh clear depth moved the controller to Awaiting New Request, and the chassis stayed within a 0.088 mm position span over 500 ms.
 An explicit replacement request then advanced the chassis 45.2 mm in 560 ms at all three tested seeds.
+Another Scenario moves an opaque panel into the simulated camera's minimum range after the chassis starts driving.
+Fresh frames continue with no depth returns, and the controller reports Depth Unavailable 30 ms after occlusion at seeds 7, 11 and 13.
+All six checks pass at each seed, including a 500 ms interval with 0.064 mm of displacement span while the original request is still valid.
+The retained sensor Inspector, expanded camera window and CLI camera capture now report depth coverage alongside frame freshness.
 Qualify physical stopping and standstill under the robot's actual load and surface conditions.
 
 ### Viewport layout prototype

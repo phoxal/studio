@@ -4,11 +4,12 @@ use crate::{
     assembly::Address,
     powered::Reading,
     run::{Mode, Observation, Prepared},
+    run_observation::camera::DepthReturns,
     source::{CameraKind, PerceptionSensor},
     ui::{
         icons::Icon,
         panels, theme, widgets,
-        widgets::inspector::{caption, styled_readout},
+        widgets::inspector::{caption, readout, styled_readout},
     },
 };
 use bevy_egui::egui;
@@ -93,6 +94,28 @@ pub(super) fn timing(ui: &mut egui::Ui, phase: Phase, sample: Option<&Reading<Sa
         super::physical_capabilities::sample_times(ui, sample);
     } else {
         caption(ui, phase.missing());
+    }
+}
+
+pub(super) fn depth_returns(ui: &mut egui::Ui, frame: &CameraFrame) {
+    let Some(returns) = DepthReturns::from_frame(frame) else {
+        return;
+    };
+    if returns.valid_pixels == 0 {
+        styled_readout(
+            ui,
+            "Depth returns",
+            "No returns",
+            "",
+            theme::WARNING.color(),
+        );
+    } else {
+        readout(
+            ui,
+            "Depth returns",
+            &format!("{} of {}", returns.valid_pixels, returns.total_pixels),
+            "px",
+        );
     }
 }
 
@@ -240,6 +263,9 @@ fn content(ui: &mut egui::Ui, view: &View<'_>) {
     });
     if view.kind == CameraKind::Depth {
         super::physical_capabilities::depth_scale(ui, view.model.min_m, view.model.max_m);
+        if let Some((_, frame)) = frame {
+            depth_returns(ui, frame);
+        }
     }
     ui.separator();
 

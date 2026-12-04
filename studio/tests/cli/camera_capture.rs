@@ -68,6 +68,14 @@ fn headless_run_exports_only_fresh_sampled_camera_pixels() {
             image["intrinsics_fx_fy_cx_cy_px"],
             json!([2., 2., 1.5, 1.5])
         );
+        if sensor == "bench/depth" {
+            assert_eq!(
+                image["depth_returns"],
+                json!({"valid_pixels": 1, "total_pixels": 9})
+            );
+        } else {
+            assert!(image.get("depth_returns").is_none());
+        }
     }
 
     let depth_path = root.join("depth.png");

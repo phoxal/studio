@@ -274,6 +274,7 @@ pub(super) fn range(
                     &format!("{} × {}", image.width, image.height),
                     "px",
                 );
+                super::camera_view::depth_returns(ui, image);
                 super::camera_view::timing(ui, phase, sample);
             };
             let depth = (camera.kind == CameraKind::Depth).then_some((model.min_m, model.max_m));

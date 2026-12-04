@@ -2031,5 +2031,7 @@ The response reports the number of matches, whether results were truncated, and 
 Use `phoxal-studio studio run camera capture --sensor rover/camera/rgb --output frame.png` to save the latest fresh frame from a simulated camera.
 The JSON response identifies the sensor, resolution, intrinsics, and timing.
 RGB saves as 8-bit sRGB, and depth saves as 16-bit millimeters with zero for no return.
+Depth captures include `depth_returns.valid_pixels` and `depth_returns.total_pixels` for the whole frame.
+The sensor Inspector and expanded camera window show the same depth coverage separately from frame freshness.
 Choose a new filename for each export.
 Observation and camera commands can read a paused Run without advancing it.
