@@ -546,6 +546,9 @@ When a run needs build files, the transport shows the download size before Play 
 Select a captured occurrence to inspect it in Quick View beside Structure, or open **View run data** for detailed observations.
 In the Test Run inspector, select an independent System to see its estimated draw for the last completed interval and energy consumed in the current Run generation.
 Select the Battery to inspect its charge and storage telemetry where a modeled Battery is present.
+The saved `run` report lists each modeled Battery once in `batteries`, with its stored energy, charge fraction, and latest load and charge interval.
+In an open simulation, use `studio run observe --target subject/battery/cell` with the exact Battery occurrence address to read the same fields.
+The remaining-time estimate uses smoothed net draw and is unavailable while charging or depleted.
 Use **Grab** to apply bounded force to a captured Solid, including a spring-loaded plunger.
 Grab keeps the model clear of Quick View, and **Select** restores the card for the selected occurrence.
 Press a body to acquire its exact surface point, then drag to apply force.
@@ -1209,7 +1212,9 @@ Use `phoxal-studio check component.xml` to check a Component's simulation bindin
 Run `phoxal-studio system ports <project>` to list the saved System's Rust ports as JSON.
 Use `controller_ports` for the public addresses available to a Scenario, prefixing each path with its System occurrence ID.
 The port report includes the serialized payload shape and, for declared Rust payloads, the type path, Cargo package and version.
-An available `payload_rust.local_manifest` identifies the exact directory to use for a local path dependency.
+An available `payload_rust.local_manifest` identifies the resolved Cargo manifest.
+For a Library package, [declare the official Library Git dependency](SOURCE_AND_BINDINGS.md) so Studio resolves the exact Project pin during builds and release creation.
+For a Project-owned package, use a relative Cargo path to the directory containing its manifest.
 These commands prepare the managed builder on first use and send preparation progress to standard error.
 Driver workspace checks default to `aarch64-unknown-linux-gnu` and accept `--target armv7-unknown-linux-gnueabihf`, which prepares the Raspberry Pi builder.
 Run `phoxal-studio build system.xml --output build-output` to compile a saved System and write its simulation application, `Cargo.lock`, and `build.json` to a new directory.

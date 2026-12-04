@@ -3584,6 +3584,78 @@ fn controller_keeps_public_ports_for_external_callers() {
 }
 
 #[test]
+fn saved_run_reports_canonical_battery_debit_until_depleted() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(
+        folder.path().join("component.xml"),
+        r#"<component schema="1" uid="uid://5xznrh2synb5jnc4vguhojdpha" name="Battery and load">
+  <solid id="housing" geometry="box" size="0.1 0.1 0.1"/>
+  <primary body="housing"/>
+  <battery id="cell" body="housing" capacity_j="1" initial_j="0.005" max_w="2" voltage="12"/>
+  <contact_sensor id="load" body="housing" period_ns="2000000" freshness_ns="6000000" power_w="1"/>
+</component>"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.path().join("system.xml"),
+        r#"<system schema="1" uid="uid://swfa4qrzdd5hnxjtzmi4tgcpum" name="Battery bench">
+  <include id="pack" ownership="owned" path="component.xml"/>
+  <primary child="pack"/>
+</system>"#,
+    )
+    .unwrap();
+    let scene = folder.path().join("scene.xml");
+    fs::write(
+        &scene,
+        r#"<scene schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Battery bench scene">
+  <environment gravity="0 0 0" step_ns="2000000" ground="false"/>
+  <include id="bench" ownership="owned" path="system.xml"/>
+</scene>"#,
+    )
+    .unwrap();
+    for (steps, stored_j, interval_j, total_j) in [(1, 0.003, 0.002, 0.002), (3, 0., 0.001, 0.005)]
+    {
+        let output = cli()
+            .arg("run")
+            .arg(&scene)
+            .args(["--steps", &steps.to_string()])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let batteries = report["batteries"].as_array().unwrap();
+        assert_eq!(batteries.len(), 1, "{report}");
+        let battery = &batteries[0];
+        assert_eq!(battery["occurrence"], "bench/pack/cell");
+        assert_eq!(battery["capacity_j"], 1.);
+        assert_eq!(battery["nominal_voltage_v"], 12.);
+        assert_eq!(battery["quality"], "estimated");
+        assert_eq!(
+            battery["interval"]["started_at_ns"],
+            (steps - 1) * 2_000_000
+        );
+        assert_eq!(battery["interval"]["duration_ns"], 2_000_000);
+        assert!((battery["stored_j"].as_f64().unwrap() - stored_j).abs() < 1e-12);
+        assert!((battery["charge_fraction"].as_f64().unwrap() - stored_j).abs() < 1e-12);
+        assert!((battery["interval"]["consumed_j"].as_f64().unwrap() - interval_j).abs() < 1e-12);
+        assert!(
+            (battery["interval"]["draw_w"].as_f64().unwrap() - interval_j / 0.002).abs() < 1e-12
+        );
+        assert_eq!(
+            battery["estimated_time_remaining_s"].is_number(),
+            stored_j > 0.
+        );
+        let power = &report["system_power"][0];
+        assert_eq!(power["supply"], "modeled_battery");
+        assert!((power["energy_consumed_j"].as_f64().unwrap() - total_j).abs() < 1e-12);
+    }
+}
+
+#[test]
 #[ignore = "requires a provisioned managed build and runtime environment"]
 fn authored_blinker_drives_the_mapped_component_in_a_managed_host() {
     let folder = tempfile::tempdir().unwrap();

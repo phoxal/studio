@@ -52,7 +52,8 @@ impl ScenarioProgramPackage {
              To command or observe the System, declare ports with `#[phoxal::ports]` and set `#[phoxal::scenario(ports = Ports)]`.\n\
              Run `phoxal-studio system ports` from the Project directory and choose a public address in `controller_ports`.\n\
              Use the port's `payload_rust` package and type in your Rust program.\n\
-             If `local_manifest` is present, use its parent directory as the Cargo path dependency so the Scenario and controller share the same package identity.\n\
+             For a Library package, declare `git = \"https://github.com/phoxal/library.git\"` so Studio resolves it from the exact Project pin.\n\
+             For a Project-owned Rust package, use an ordinary relative Cargo path to the parent directory of `local_manifest`.\n\
              Add dependencies under `[dependencies]` in the test package's `Cargo.toml`.\n\
              See `phoxal-studio project edit-schema --grouped` for `export_controller_port` and `connect_scenario_port`.\n"
         );

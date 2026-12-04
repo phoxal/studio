@@ -14,8 +14,9 @@ use super::{RunStatus, Session, hex};
 use crate::{
     app::Editor,
     assembly::Address,
+    resources::Origin,
     run::{Observation, Prepared},
-    run_observation::{Diagnostic, Entry, camera, system_power_report},
+    run_observation::{Diagnostic, Entry, battery_report, camera, system_power_report},
 };
 
 const DIAGNOSTIC_BYTES: usize = 40 * 1024;
@@ -178,7 +179,20 @@ impl Published {
                     system_power_report(&self.prepared.powered.plan, &current.powered, &scope)
                 })
             });
-        if signals.is_empty() && reading.is_none() && pose.is_none() && system_power.is_none() {
+        let battery = battery_report(
+            &self.prepared.powered.plan,
+            &current.powered,
+            &Origin {
+                scope: address.scope,
+                capability: address.object,
+            },
+        );
+        if signals.is_empty()
+            && reading.is_none()
+            && pose.is_none()
+            && system_power.is_none()
+            && battery.is_none()
+        {
             return Err(format!(
                 "No observation for {target} in the published Run snapshot."
             ));
@@ -192,6 +206,9 @@ impl Published {
         });
         if let Some(power) = system_power {
             result["system_power"] = power;
+        }
+        if let Some(battery) = battery {
+            result["battery"] = battery;
         }
         Ok(result)
     }

@@ -848,6 +848,62 @@ fn charging_battery_inspection_distinguishes_transfers_from_load_consumption() {
 }
 
 #[test]
+fn selecting_a_running_scenario_battery_does_not_open_placement_editor() {
+    let folder = tempfile::tempdir().unwrap();
+    for (name, source) in [
+        (
+            "component.xml",
+            r#"<component schema="1" uid="uid://5xznrh2synb5jnc4vguhojdpha" name="Battery pack">
+  <solid id="housing" label="Pack housing" geometry="box" size="0.1 0.1 0.1"/>
+  <primary body="housing"/>
+  <battery id="cell" label="Pack charge" body="housing" capacity_j="2" initial_j="2" max_w="1" voltage="12"/>
+</component>"#,
+        ),
+        (
+            "system.xml",
+            r#"<system schema="1" uid="uid://swfa4qrzdd5hnxjtzmi4tgcpum" name="Powered subject">
+  <include id="pack" ownership="owned" path="component.xml"/>
+  <primary child="pack"/>
+</system>"#,
+        ),
+        (
+            "world.scene.xml",
+            r#"<scene schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Ground">
+  <environment gravity="0 0 0" step_ns="2000000" ground="false"/>
+</scene>"#,
+        ),
+        (
+            "scenario.xml",
+            r#"<scenario schema="1" uid="uid://bkyqxyi4szapnpmpafckrisnqy" name="Battery review">
+  <template path="world.scene.xml" uid="uid://aeaqcaibaeaqcaibaeaqcaibae"/>
+  <include id="subject" ownership="owned" path="system.xml" uid="uid://swfa4qrzdd5hnxjtzmi4tgcpum"/>
+</scenario>"#,
+        ),
+    ] {
+        std::fs::write(folder.path().join(name), source).unwrap();
+    }
+    let scenario = folder.path().join("scenario.xml");
+    let prepared = crate::run::Prepared::capture(&scenario, &AtomicBool::new(false)).unwrap();
+    let mut editor = editor(prepared);
+    editor.session.as_mut().unwrap().selection = None;
+    let ctx = context();
+    frame(&ctx, &mut editor, vec![]);
+    click(&ctx, &mut editor, "Toggle pack inspection");
+    click(&ctx, &mut editor, "Toggle Pack housing capabilities");
+    click(&ctx, &mut editor, "Pack charge");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(matches!(
+        editor.run.inspector.selection,
+        Some(Selection::Battery(_))
+    ));
+    assert!(labels.contains_key("Pack charge · Battery"));
+    assert!(!labels.contains_key("Name in this Scenario"));
+    assert!(!labels.contains_key("Finish the edit first."));
+    assert!(editor.selected().is_none());
+    assert!(!editor.edit_in_progress());
+}
+
+#[test]
 fn unused_standalone_computing_inspection_does_not_invent_a_host_or_driver() {
     use phoxal::model::identity::DefinitionUid;
     let folder = tempfile::tempdir().unwrap();

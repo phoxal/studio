@@ -40,8 +40,9 @@ fn charge_summary(ui: &mut egui::Ui, prepared: &Prepared, obs: &Observation, ori
             );
         } else if stored == 0. {
             readout(ui, "Battery", "Depleted", "");
-        } else if step.average_net_w > 0. && (stored / step.average_net_w).is_finite() {
-            let hours = stored / step.average_net_w / 3600.;
+        } else if let Some(seconds) = crate::run_observation::battery_time_remaining_s(stored, step)
+        {
+            let hours = seconds / 3600.;
             if hours >= 1. {
                 numeric_readout(ui, "Estimated time left", hours, "h");
             } else {
@@ -90,7 +91,7 @@ pub(super) fn battery(
     };
 
     numeric_readout(ui, "Nominal voltage", model.voltage, "V");
-    numeric_readout(ui, "Output limit", model.maximum_w, "W");
+    numeric_readout(ui, "Model output limit", model.maximum_w, "W");
     if mode == Mode::Faulted {
         ui.colored_label(
             theme::WARNING.color(),

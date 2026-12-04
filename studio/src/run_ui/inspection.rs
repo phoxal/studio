@@ -251,10 +251,9 @@ pub(crate) fn capture_structure(
     if selection != inspector(editor).selection {
         if !scripted
             && !retained
-            && let Some(id) = selection
-                .as_ref()
-                .and_then(|target| target.scope().first())
-                .and_then(|id| phoxal::model::identity::ObjectId::new(id.as_str()).ok())
+            && let Some(Selection::Occurrence(scope)) = &selection
+            && let [owner] = scope.as_slice()
+            && let Ok(id) = phoxal::model::identity::ObjectId::new(owner.as_str())
         {
             editor.select(id);
         }

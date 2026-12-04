@@ -10,6 +10,44 @@ use serde::{Deserialize, Serialize};
 const MAX_RECENT_EVENTS: usize = 1024;
 const MAX_RECENT_PORT_BYTES: usize = 4 * 1024 * 1024;
 
+pub(crate) fn battery_time_remaining_s(
+    stored_j: f64,
+    step: &crate::powered::BatteryStep,
+) -> Option<f64> {
+    (stored_j > 0. && step.received_j == 0. && step.average_net_w > 0.)
+        .then(|| stored_j / step.average_net_w)
+        .filter(|seconds| seconds.is_finite())
+}
+
+pub(crate) fn battery_report(
+    plan: &crate::resources::Plan,
+    observation: &crate::powered::Observation,
+    origin: &crate::resources::Origin,
+) -> Option<serde_json::Value> {
+    let battery = plan.batteries.get(origin)?;
+    let stored_j = *observation.batteries.get(origin)?;
+    let step = observation.battery_steps.get(origin);
+    Some(serde_json::json!({
+        "occurrence": origin.to_string(),
+        "capacity_j": battery.capacity_j,
+        "stored_j": stored_j,
+        "charge_fraction": (stored_j / battery.capacity_j).clamp(0., 1.),
+        "nominal_voltage_v": battery.voltage,
+        "output_limit_w": battery.maximum_w,
+        "quality": "estimated",
+        "estimated_time_remaining_s": step.and_then(|step| battery_time_remaining_s(stored_j, step)),
+        "interval": step.map(|step| serde_json::json!({
+            "started_at_ns": step.started_at_ns,
+            "duration_ns": step.duration_ns,
+            "stored_before_j": step.stored_before_j,
+            "consumed_j": step.consumed_j,
+            "received_j": step.received_j,
+            "draw_w": step.consumed_j / (step.duration_ns as f64 / 1e9),
+            "average_net_w": step.average_net_w,
+        })),
+    }))
+}
+
 pub(crate) fn system_power_report(
     plan: &crate::resources::Plan,
     observation: &crate::powered::Observation,

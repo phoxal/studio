@@ -2227,6 +2227,18 @@ fn stepped(
             )
         })
         .collect::<Vec<_>>();
+    let batteries = observed
+        .powered
+        .batteries
+        .keys()
+        .filter_map(|origin| {
+            crate::run_observation::battery_report(
+                &simulation.prepared.powered.plan,
+                &observed.powered,
+                origin,
+            )
+        })
+        .collect::<Vec<_>>();
     let mut report = json!({
         "body_layout": {
             "authored_solids": observed.bodies.len(),
@@ -2243,6 +2255,7 @@ fn stepped(
         "tick": observed.tick,
         "time_ns": observed.time_ns,
         "system_power": system_power,
+        "batteries": batteries,
         "bodies": observed.poses.iter().map(|(id, pose)| {
             let body = &observed.bodies[id];
             json!({

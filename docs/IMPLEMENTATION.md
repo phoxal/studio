@@ -689,6 +689,10 @@ Several Battery occurrences prevent simulation capture, and schema 1 rejects exp
 Standalone Component capture retains local Battery selection or inheritance, and schema 1 rejects the former `shared` and `child` power attributes.
 Systems with modeled loads and no Battery capability can capture an explicitly unmodeled external simulation supply.
 Studio and the CLI identify this supply, and Battery charge and remaining runtime are unavailable.
+Headless reports list canonical modeled Battery storage and the latest debit or charging interval.
+The live CLI reads the same Battery observation by its occurrence address.
+Captured capability inspection opens Run data without opening an unrelated authored placement editor.
+The Battery inspector labels the modeled output limit separately from nominal voltage and estimated draw.
 Per-capability power and Host limits still apply.
 Report measured, estimated and unavailable values with their provenance.
 Defer the electrical wiring editor, multiple independent supplies, computational fluid dynamics and automatic calibration beyond v1.
@@ -2666,6 +2670,7 @@ The saved edit and native Studio use the same Scene values.
 The CLI can also save a Scene linked by a Scenario through that Scene's package journal, including when the Scene sits outside the Project's declared definition list.
 Treat the depth stop decision, overrun and sustained low speed as separate Scenario checks.
 Verify braking after control authority expires independently from a renewed zero-velocity target.
+Include a no-request idle control to measure any chassis drift independently of motor demand.
 
 ### Viewport layout prototype
 
