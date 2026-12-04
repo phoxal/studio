@@ -1230,7 +1230,11 @@ Explicit replacement of the FreeCAD-edited plate retained its 60 × 30 × 12 mm 
 At 100% in Studio, Undo restored the one-bore version and Redo restored the two-bore version.
 Reviewing and saving the manual values preserved the measured 58 g mass.
 The review and exact mass field were also checked at the 1280 × 800 minimum content size.
-The saved CLI workflow refused to modify the package while it was open in Studio.
+Grouped CLI edits can author named physical materials and set a Solid's manual or calculated mass properties.
+Calculated mass uses the same geometry and material preparation as Studio, and unsupported calculations reject the full batch.
+The motor-shaft review confirmed the saved calculated result and a live manual override in the Physics Inspector.
+Undo restored the calculated values without changing the saved Component.
+The saved STEP replacement workflow refused to modify the package while it was open in Studio.
 The production macOS CLI stopped an injected worker above its 512 MiB physical-memory threshold and accepted a valid STEP on retry.
 The supervisor tests reproduced worker crashes, timeouts, cancellation, memory overruns, and outputs above the file limit and confirmed that Studio reaped the workers.
 At 100%, a worker crash during a second STEP replacement left the previous unsaved replacement intact.

@@ -1198,6 +1198,22 @@ Channels are normalized sRGB values from 0 to 1, and the imported RGB override r
 {"op":"set_solid_appearance","id":"cap","appearance":{"kind":"surface_color","rgba_srgb":[0.92,0.70,0.03,1.0]}}
 ```
 
+In a grouped edit, use `set_physical_material` to define a named physical material and `set_solid_physics` to set local Solid mass properties or select a material.
+Supply one or both fields to `set_solid_physics`.
+The material values are local to the definition, and `{"kind":"default"}` restores the generic material.
+Manual inertia has units of kg·m² about the Solid-local center of mass, in order xx, yy, zz, xy, xz, yz.
+Writing explicit mass values confirms their review against the current document revision.
+Use `{"kind":"calculated"}` to return to geometry-derived mass when the shape and collision policy support it.
+The grouped preview validates the calculated result before publishing the candidate.
+`cad inspect --solid <address>` reports the authored mass mode, material assignment and manual-review status under `physics`.
+
+```json
+[
+  {"op":"set_physical_material","id":"steel","name":"Steel","density_kg_m3":7800,"friction":0.3,"restitution":0.1},
+  {"op":"set_solid_physics","id":"shaft","material":{"kind":"local","id":"steel"},"mass":{"kind":"manual","mass_kg":0.002,"center_m":[0,0,0],"inertia_kg_m2":[4.9e-7,4.9e-7,1.3e-9,0,0,0]}}
+]
+```
+
 To save applied edits in an open Project, review `save.definitions` and get `save.save_revision` from `project revisions` or a successful live grouped `project apply`.
 Run `phoxal-studio project save --project <project> --if-revision <save_revision>` to write exactly that set through Studio's save journal.
 The reply lists the saved definition paths and returns the next save token.

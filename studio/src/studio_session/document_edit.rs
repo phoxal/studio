@@ -5,6 +5,7 @@ pub(super) mod behavior;
 pub(super) mod cad;
 mod cad_proof;
 mod host;
+pub(super) mod physics;
 pub(super) mod project_batch;
 mod scenario;
 

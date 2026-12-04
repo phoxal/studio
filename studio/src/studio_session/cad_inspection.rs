@@ -3,6 +3,7 @@
 use super::document_edit::appearance::Appearance;
 use super::document_edit::cad::history::Field as LengthField;
 use super::document_edit::cad::sketch::Sketch as EditableSketch;
+use super::document_edit::physics::Physics;
 use crate::assets::EdgeReference;
 use phoxal_geometry::assembly::{Address, Graph};
 use phoxal_tooling::{
@@ -61,6 +62,7 @@ struct Solid {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collision_cylinders: Vec<CylinderRegion>,
     appearance: Appearance,
+    physics: Physics,
     geometry: Shape,
 }
 
@@ -452,6 +454,7 @@ pub(super) fn inspect(
                 })
                 .collect(),
             appearance: Appearance::from(solid),
+            physics: Physics::from(solid),
             geometry: (&solid.geometry).into(),
         },
         findings,

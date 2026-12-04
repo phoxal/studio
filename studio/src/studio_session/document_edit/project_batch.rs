@@ -18,7 +18,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Change, DocumentSession, Editor, assembly, behavior, cad, cad_proof, hex, host, scenario,
+    Change, DocumentSession, Editor, assembly, behavior, cad, cad_proof, hex, host, physics,
+    scenario,
 };
 use crate::studio_session::project_save;
 use crate::{
@@ -62,6 +63,7 @@ struct DefinitionEdits {
 enum GroupChange {
     Basic(Change),
     Cad(CadChange),
+    Physics(physics::Change),
     Mount(assembly::mount::SetMount),
     Assembly(AssemblyChange),
     Software(SoftwareChange),
@@ -160,6 +162,7 @@ impl GroupChange {
         };
         let edits = match self {
             Self::Basic(change) => vec![change.into_edit(document)?],
+            Self::Physics(change) => vec![change.into_edit(document)?],
             Self::Mount(mount) => vec![mount.into_edit()?],
             Self::Cad(CadChange::SetCadParameter(parameter)) => {
                 vec![parameter.into_edit(document)?]
@@ -531,7 +534,8 @@ impl Group {
             .any(|edit| {
                 matches!(
                     edit,
-                    GroupChange::Cad(_)
+                    GroupChange::Physics(_)
+                        | GroupChange::Cad(_)
                         | GroupChange::Mount(_)
                         | GroupChange::Assembly(_)
                         | GroupChange::Basic(Change::BindBehaviorSetting { .. })

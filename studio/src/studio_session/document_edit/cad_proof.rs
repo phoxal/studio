@@ -9,9 +9,10 @@ use crate::{
     assets::{self, Key},
     component_replacement,
     imported::MAX_SOURCE_BYTES,
+    mechanics::{self, SolidMaterials},
     source::{
-        Attachment, Definition, Edit, Endpoint, Geometry, Pose, ProgramCode, Reference,
-        SourceDocument,
+        Attachment, Definition, Edit, Endpoint, Geometry, MassProperties, MaterialRef, Pose,
+        ProgramCode, Reference, Solid, SourceDocument,
     },
 };
 use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
@@ -77,8 +78,15 @@ struct ReplacementRevisions {
 pub(in crate::studio_session) struct Plan {
     candidate: Candidate,
     requests: BTreeMap<Key, assets::Request>,
+    mass_checks: Vec<CalculatedMass>,
     retained_assets: BTreeSet<Key>,
     software: BTreeMap<PathBuf, ResolvedRoot>,
+}
+
+struct CalculatedMass {
+    solid: Solid,
+    materials: SolidMaterials,
+    geometry: Option<Key>,
 }
 
 fn explicit_cad_solid(edit: &Edit) -> Option<&ObjectId> {
@@ -376,7 +384,25 @@ impl Plan {
     ) -> Result<(), String> {
         for change in edits {
             let shared = needs_shared_cad_baseline(&change.edits);
+            let physics = change
+                .edits
+                .iter()
+                .filter_map(|edit| match edit {
+                    Edit::ReplaceSolid(solid) => Some(&solid.id),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>();
+            let materials = change
+                .edits
+                .iter()
+                .filter_map(|edit| match edit {
+                    Edit::SetMaterial(material) => Some(&material.id),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>();
             if !shared
+                && physics.is_empty()
+                && materials.is_empty()
                 && !change
                     .edits
                     .iter()
@@ -414,6 +440,37 @@ impl Plan {
                     .map_err(|error| format!("{}: {error}", entry.display()))?;
                 let key = self.include_geometry(&root, owner, solid, geometry, &mut available)?;
                 revisions.insert(solid.clone(), key);
+            }
+            if let Definition::Assembly(component) = owner.document.definition() {
+                let uses_changed_material = |reference: &MaterialRef| matches!(reference, MaterialRef::Local(id) if materials.contains(id));
+                for solid in component.solids.iter().filter(|solid| {
+                    solid.mass == MassProperties::Derived
+                        && (physics.contains(&solid.id)
+                            || uses_changed_material(&solid.physical)
+                            || solid
+                                .regions
+                                .iter()
+                                .any(|region| uses_changed_material(&region.physical)))
+                }) {
+                    let geometry = solid
+                        .geometry
+                        .requires_preparation()
+                        .then(|| {
+                            self.include_geometry(
+                                &root,
+                                owner,
+                                &solid.id,
+                                &solid.geometry,
+                                &mut available,
+                            )
+                        })
+                        .transpose()?;
+                    self.mass_checks.push(CalculatedMass {
+                        materials: SolidMaterials::capture(solid, owner.document.materials())?,
+                        solid: solid.clone(),
+                        geometry,
+                    });
+                }
             }
             self.candidate.owners.insert(
                 entry.to_path_buf(),
@@ -674,7 +731,7 @@ impl Plan {
     }
 
     pub(in crate::studio_session) fn is_empty(&self) -> bool {
-        self.requests.is_empty() && self.software.is_empty()
+        self.requests.is_empty() && self.mass_checks.is_empty() && self.software.is_empty()
     }
 
     pub(super) fn checks_software(&self) -> bool {
@@ -690,6 +747,20 @@ impl Plan {
         let (mut prepared, errors) = assets::prepare(self.requests, cancel)?;
         if !errors.is_empty() {
             return Err(errors.join("\n"));
+        }
+        for check in self.mass_checks {
+            let asset = check
+                .geometry
+                .and_then(|key| prepared.get(&key))
+                .map(AsRef::as_ref);
+            let (properties, _) = mechanics::mass(&check.solid, &check.materials, asset)
+                .map_err(|error| format!("Solid {}: {error}", check.solid.id))?;
+            if !mechanics::manual_mass(properties).is_valid() {
+                return Err(format!(
+                    "Solid {}: Calculated mass and inertia are outside the supported range.",
+                    check.solid.id
+                ));
+            }
         }
         let mut digests = BTreeMap::new();
         for (key, asset) in &prepared {

@@ -39,6 +39,8 @@ mod published_copy;
 mod release_verify;
 #[path = "cli/solid_appearance.rs"]
 mod solid_appearance;
+#[path = "cli/solid_physics.rs"]
+mod solid_physics;
 #[path = "cli/system_inspection.rs"]
 mod system_inspection;
 #[path = "../../tests/support/test_data.rs"]
