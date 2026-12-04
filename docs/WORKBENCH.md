@@ -2014,6 +2014,9 @@ An empty sample is `null`, and a returned sample includes publication and validi
 
 Use `phoxal-studio studio run observe --target rover/left-wheel` to read a published pose, scalar signals, or a sensor reading by exact occurrence address.
 Target an independent System to read its estimated draw for the last completed interval and cumulative consumed energy.
+Target an actuated Joint, such as `subject/left_drive/axle`, to read the last interval's command target, effort, mechanical work, and electrical energy.
+A null actuation target shows that the actuator had no active command during that interval.
+The same query reads the visible Scenario test capture, including its retained final state.
 The response identifies the simulation, Run generation, configuration, tick, and logical time.
 Sensor readings include sampling, delivery, and expiry times plus their validity.
 An unavailable reading carries a null value.

@@ -2675,7 +2675,10 @@ The former box collider for built-in Ground could impart axle torque to a cylind
 Built-in Ground now uses a collision plane, and the same battery-backed Robot V1 moved 0.25 mm instead of 65.23 mm during two seconds of no-request idle with all three tires in contact.
 The sustained-stop Scenario passed the 500 ms chassis speed, displacement and independent encoder checks at seeds 7, 11 and 13 with a four-second brake hold.
 The default 350 ms hold still exceeded the chassis speed limit.
-Physical stopping and standstill after the end of control authority remain separate qualification checks.
+The level-floor Scenario also passed a separate 500 ms window after the drive request and brake hold expired.
+The chassis peaked at 4.96 mm/s and moved across 0.126 mm while encoder samples continued and the controller sent no new velocity command.
+The retained Actuation view and `studio run observe` show the final interval's inactive targets and zero applied effort.
+Qualify physical stopping and standstill under the robot's actual load and surface conditions.
 
 ### Viewport layout prototype
 

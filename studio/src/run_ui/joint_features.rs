@@ -58,12 +58,12 @@ pub(super) fn actuation(
     let supply = plan.power.get(&consumer);
     readout(
         ui,
-        "Power availability",
-        if mode == Mode::Stopped {
-            "Finished Run"
-        } else if mode == Mode::Faulted {
-            "Run faulted · retained diagnostics"
-        } else if plan.has_external_power(&consumer) {
+        if matches!(mode, Mode::Stopped | Mode::Faulted) {
+            "Captured power"
+        } else {
+            "Power availability"
+        },
+        if plan.has_external_power(&consumer) {
             "External simulation power"
         } else if supply
             .and_then(|battery| obs.powered.batteries.get(battery))
@@ -125,7 +125,7 @@ pub(super) fn actuation(
         }
         numeric_readout(ui, "Motor work", step.work_j, "J");
         if model.stall_loss_w > 0. || model.response.as_ref().is_some_and(|r| r.efficiency < 1.) {
-            numeric_readout(ui, "Electrical activity above idle", step.electrical_j, "J");
+            numeric_readout(ui, "Energy above idle", step.electrical_j, "J");
         }
     } else {
         caption(ui, "Awaiting first Actuation interval");

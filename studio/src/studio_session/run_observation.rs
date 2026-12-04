@@ -16,7 +16,9 @@ use crate::{
     assembly::Address,
     resources::Origin,
     run::{Observation, Prepared},
-    run_observation::{Diagnostic, Entry, battery_report, camera, system_power_report},
+    run_observation::{
+        Diagnostic, Entry, actuation_report, battery_report, camera, system_power_report,
+    },
 };
 
 const DIAGNOSTIC_BYTES: usize = 40 * 1024;
@@ -66,22 +68,23 @@ impl Published {
         let session = session
             .filter(|session| session.run_entry() == entry)
             .ok_or("The Studio session changed its open document. Select it again.")?;
-        let run = &editor.run;
+        let run = editor.displayed_run();
         let prepared = run
-            .state
             .prepared
             .as_ref()
             .filter(|prepared| prepared.root.entry == session.run_entry())
             .cloned()
-            .ok_or(
-                "Start a simulation in the selected Studio session before reading observations.",
-            )?;
+            .ok_or("Open a simulation or Scenario test capture before reading observations.")?;
         let observation = run
-            .state
             .observation
             .clone()
             .ok_or("The Run has not published its first observation.")?;
-        let status = RunStatus::from_readout(run.preparing, &run.state);
+        let preparing = if crate::scenario_ui::visual_active(editor) {
+            crate::scenario_ui::visual_preparation(editor).is_some()
+        } else {
+            editor.run.preparing
+        };
+        let status = RunStatus::from_readout(preparing, run);
         Ok(Self {
             session,
             status,
@@ -169,6 +172,10 @@ impl Published {
                 "rotation_xyzw": pose.rotation,
             })
         });
+        let actuation = current
+            .actuation
+            .get(&address)
+            .map(|step| actuation_report(&address, step));
         let system_power = InstanceId::new(address.object.as_str())
             .ok()
             .and_then(|id| {
@@ -192,6 +199,7 @@ impl Published {
             && pose.is_none()
             && system_power.is_none()
             && battery.is_none()
+            && actuation.is_none()
         {
             return Err(format!(
                 "No observation for {target} in the published Run snapshot."
@@ -209,6 +217,9 @@ impl Published {
         }
         if let Some(battery) = battery {
             result["battery"] = battery;
+        }
+        if let Some(actuation) = actuation {
+            result["actuation"] = actuation;
         }
         Ok(result)
     }
@@ -374,6 +385,99 @@ fn within_budget(entries: Vec<Entry>) -> Result<Vec<Entry>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finished_scenario_exposes_the_last_actuation_interval() {
+        use crate::run::{Mode, Pacing, Readout, Simulation};
+        use crate::scenario::task::{Phase, Snapshot, Target};
+        use phoxal::model::identity::{DefinitionUid, RunGeneration};
+        use std::{fs, sync::atomic::AtomicBool};
+
+        let folder = tempfile::tempdir().unwrap();
+        let write = |path: &str, kind: &str, identity: u8, content: &str| {
+            let path = folder.path().join(path);
+            let uid = DefinitionUid::from_bytes([identity; 16]).unwrap();
+            fs::write(
+                &path,
+                format!(
+                    "<{kind} schema=\"1\" uid=\"{uid}\" name=\"Actuator reading\">{content}</{kind}>"
+                ),
+            )
+            .unwrap();
+            path
+        };
+        write(
+            "motor.xml",
+            "component",
+            2,
+            r#"<solid id="housing" geometry="box" size="0.1 0.1 0.1"/>
+<solid id="shaft" geometry="box" size="0.05 0.05 0.05" position="0.1 0 0"/>
+<joint id="axle" kind="rotational" a="housing" b="shaft" frame_a="0.1 0 0">
+    <actuation max_torque="1" max_speed="4" max_w="20"/>
+</joint>
+<primary body="housing"/>"#,
+        );
+        write(
+            "system.xml",
+            "system",
+            3,
+            r#"<include id="motor" ownership="owned" path="motor.xml"/><primary child="motor"/>"#,
+        );
+        let system = DefinitionUid::from_bytes([3; 16]).unwrap();
+        let scene = DefinitionUid::from_bytes([4; 16]).unwrap();
+        write(
+            "world.xml",
+            "scene",
+            4,
+            r#"<environment ground="false" gravity="0 0 0" step_ns="2000000"/>"#,
+        );
+        let scenario = write(
+            "scenario.xml",
+            "scenario",
+            5,
+            &format!(
+                r#"<template path="world.xml" uid="{scene}"/>
+<include id="subject" ownership="owned" path="system.xml" uid="{system}"/>"#
+            ),
+        )
+        .canonicalize()
+        .unwrap();
+        let prepared = Prepared::capture(&scenario, &AtomicBool::new(false)).unwrap();
+        let mut simulation = Simulation::new(prepared.clone(), RunGeneration::INITIAL).unwrap();
+        simulation.step().unwrap();
+        let document = crate::documents::DocumentSession::open(&scenario).unwrap();
+        let mut editor = Editor::testing(document);
+        editor.scenarios.snapshot = Some(Snapshot {
+            revision: 1,
+            phase: Phase::Finished,
+            owner: scenario.clone(),
+            target: Arc::new(Target::Scenario { seeds: vec![7] }),
+            case: None,
+            seed: Some(7),
+            assertions: 0,
+            state: Readout {
+                mode: Mode::Stopped,
+                resetting: false,
+                observation: Some(Arc::new(simulation.observation())),
+                prepared: Some(prepared),
+                error: None,
+                pacing: Pacing::Realtime,
+            },
+            program_inputs: None,
+            results: None,
+        });
+        editor.scenarios.visual = true;
+        let session = Session::for_run(uuid::Uuid::new_v4(), &editor);
+        let published = Published::read(&editor, session, &scenario).unwrap();
+        let report = published.observe("subject/motor/axle").unwrap();
+        let actuation = &report["actuation"];
+        assert_eq!(actuation["occurrence"], "subject/motor/axle");
+        assert_eq!(actuation["started_at_ns"], 0);
+        assert_eq!(actuation["duration_ns"], 2_000_000);
+        assert!(actuation["target"].is_null());
+        assert_eq!(actuation["requested_effort"], 0.);
+        assert_eq!(actuation["applied_effort"], 0.);
+    }
 
     #[test]
     #[ignore = "requires a provisioned managed build and runtime environment"]

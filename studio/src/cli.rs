@@ -2266,14 +2266,8 @@ fn stepped(
         "joints": observed.coordinates.iter().map(|(id, value)| json!({
             "occurrence": id.to_string(), "coordinate": value, "velocity": observed.joint_velocities.get(id),
         })).collect::<Vec<_>>(),
-        "actuation": observed.actuation.iter().map(|(id, step)| json!({
-            "occurrence": id.to_string(),
-            "target": step.target.map(|(mode, value)| json!({"mode": mode, "value": value})),
-            "requested_effort": step.requested_effort, "applied_effort": step.applied_effort,
-            "work_j": step.work_j, "electrical_j": step.electrical_j,
-            "impulse_speeds": step.impulse_speeds,
-            "limit": step.limit.map(|limit| format!("{limit:?}")),
-        })).collect::<Vec<_>>(),
+        "actuation": observed.actuation.iter()
+            .map(|(id, step)| crate::run_observation::actuation_report(id, step)).collect::<Vec<_>>(),
         "perception": observed.powered.perception.iter().map(|(id, sample)| {
             let reading = match &sample.value {
                 Some(phoxal::driver::SampleValue::Camera(camera)) => {

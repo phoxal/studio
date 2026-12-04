@@ -10,6 +10,25 @@ use serde::{Deserialize, Serialize};
 const MAX_RECENT_EVENTS: usize = 1024;
 const MAX_RECENT_PORT_BYTES: usize = 4 * 1024 * 1024;
 
+pub(crate) fn actuation_report(
+    address: &crate::assembly::Address,
+    step: &crate::run::ActuationStep,
+) -> serde_json::Value {
+    serde_json::json!({
+        "occurrence": address.to_string(),
+        "started_at_ns": step.started_at_ns,
+        "duration_ns": step.duration_ns,
+        "target": step.target.map(|(mode, value)| serde_json::json!({"mode": mode, "value": value})),
+        "requested_effort": step.requested_effort,
+        "modeled_effort": step.modeled_effort,
+        "applied_effort": step.applied_effort,
+        "work_j": step.work_j,
+        "electrical_j": step.electrical_j,
+        "impulse_speeds": step.impulse_speeds,
+        "limit": step.limit.map(|limit| format!("{limit:?}")),
+    })
+}
+
 pub(crate) fn battery_time_remaining_s(
     stored_j: f64,
     step: &crate::powered::BatteryStep,
