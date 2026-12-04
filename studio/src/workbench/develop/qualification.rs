@@ -680,7 +680,7 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
         )
         .replace(
             "</system>",
-            r#"<wire id="gpio_signal" from="bench.pin" to="controls.signal"/></system>"#,
+            r#"<wire id="bench_gpio_control_signal" from="bench.pin" to="controls.signal"/></system>"#,
         );
     std::fs::write(&system, xml).unwrap();
     let mut editor = Editor::testing(DocumentSession::open(system).unwrap());
@@ -729,7 +729,7 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
         "System resources",
         "Physical wiring",
         "Bench board",
-        "gpio_signal",
+        "bench_gpio_control_signal",
         "bench.pin",
         "controls.signal",
         "GPIO requirements",
@@ -760,7 +760,19 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
                 .flatten()
         })
     };
-    let cable = bounds("gpio_signal").next().unwrap();
+    let cable = bounds("bench_gpio_control_signal").next().unwrap();
+    let style = ctx.style_of(ctx.theme());
+    let full_label_width = ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(
+                "bench_gpio_control_signal".into(),
+                egui::TextStyle::Monospace.resolve(&style),
+                theme::TEXT.color(),
+            )
+            .size()
+            .x
+    });
+    assert!(cable.x1 - cable.x0 + 1. >= f64::from(full_label_width));
     let endpoint = bounds("bench.pin")
         .find(|port| port.x0 > cable.x0 && (port.y0 - cable.y0).abs() < 24.)
         .expect("address in the cable row");
@@ -858,14 +870,18 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     activate(&ctx, &mut editor, "Cancel");
     assert_eq!(editor.document().unwrap().digest(), original);
 
-    activate(&ctx, &mut editor, "Edit cable gpio_signal from bench.pin");
+    activate(
+        &ctx,
+        &mut editor,
+        "Edit cable bench_gpio_control_signal from bench.pin",
+    );
     let connected = frame(&ctx, &mut editor, None);
     assert!(connected.iter().any(|(_, node)| {
         node.role() == egui::accesskit::Role::ComboBox && node.value() == Some("bench.pin")
     }));
     activate(&ctx, &mut editor, "Cancel");
     assert_eq!(editor.document().unwrap().digest(), original);
-    activate(&ctx, &mut editor, "Edit cable gpio_signal");
+    activate(&ctx, &mut editor, "Edit cable bench_gpio_control_signal");
     editor
         .apply(&[crate::source::Edit::RenameRoot("Changed System".into())])
         .unwrap();
@@ -891,7 +907,7 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     activate(&ctx, &mut editor, "Undo");
     assert_eq!(editor.document().unwrap().digest(), original);
 
-    activate(&ctx, &mut editor, "Edit cable gpio_signal");
+    activate(&ctx, &mut editor, "Edit cable bench_gpio_control_signal");
     let render_revision = editor.revision;
     editor.refresh().unwrap();
     assert_ne!(editor.revision, render_revision);
@@ -913,7 +929,7 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     activate(&ctx, &mut editor, "Undo");
     assert_eq!(editor.document().unwrap().digest(), original);
 
-    activate(&ctx, &mut editor, "Edit cable gpio_signal");
+    activate(&ctx, &mut editor, "Edit cable bench_gpio_control_signal");
     let nodes = frame(&ctx, &mut editor, None);
     let (first, _) = nodes
         .iter()

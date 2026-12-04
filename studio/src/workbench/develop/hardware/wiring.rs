@@ -172,12 +172,23 @@ pub(super) fn show(
     });
     if !wires.is_empty() {
         let edit_width = widgets::button::icon_action_size(ui, "Edit").x;
+        let cable_font = egui::TextStyle::Monospace.resolve(ui.style());
+        let label_width = wires
+            .iter()
+            .map(|wire| {
+                ui.painter()
+                    .layout_no_wrap(wire.id.to_string(), cable_font.clone(), theme::TEXT.color())
+                    .size()
+                    .x
+            })
+            .fold(0., f32::max);
+        let cable_width = (label_width + 4.).clamp(88., (ui.available_width() * 0.25).max(88.));
         let table = TableBuilder::new(ui)
             .id_salt("physical-wires")
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .striped(wires.len() > 1)
             .vscroll(false)
-            .column(Column::auto().at_least(88.).clip(true))
+            .column(Column::exact(cable_width).clip(true))
             .column(Column::remainder().clip(true))
             .column(Column::remainder().clip(true));
         let table = if writable {
