@@ -213,8 +213,17 @@ pub(super) fn collection(
         }
         _ => count != Some(0) || (browser == "Structure" && !scene::active(editor)),
     };
-    let empty_assembly = browser == "Assembly Browser" && title == "Components" && count == Some(0);
-    let mut state = (!empty_assembly).then(|| {
+    let empty_heading = count == Some(0)
+        && matches!(
+            (browser, title, mode),
+            ("Assembly Browser", "Components", _)
+                | (
+                    "Component Browser",
+                    "Sketches" | "Solids",
+                    Some(super::cad_commands::Group::Solid)
+                )
+        );
+    let mut state = (!empty_heading).then(|| {
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
             id,
@@ -661,6 +670,47 @@ mod qualification {
         let reopened = frame(&ctx, &mut editor, vec![]);
         assert!(browser_rect(&ctx).contains(reopened["First motor"]));
         assert!(browser_rect(&ctx).contains(reopened["Second motor"]));
+    }
+
+    #[test]
+    fn component_browser_reveals_the_first_solid_from_an_unselected_batch() {
+        use crate::source::{Edit, SourceDocument};
+
+        let folder = tempfile::tempdir().unwrap();
+        let entry = folder.path().join("component.xml");
+        std::fs::write(
+            &entry,
+            r#"<component schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Adapter"/>"#,
+        )
+        .unwrap();
+        let recipe = SourceDocument::parse(
+            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae">
+  <sketch id="face" label="Mounting face" plane="xy"/>
+  <solid id="adapter-plate" geometry="box" size="0.006 0.018 0.014"/>
+</component>"#,
+        )
+        .unwrap();
+        let Definition::Assembly(recipe) = recipe.definition() else {
+            panic!("expected a Component");
+        };
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(entry).unwrap());
+        let ctx = context();
+        let blank = frame(&ctx, &mut editor, vec![]);
+        assert!(blank.contains_key("Add to Sketches"));
+        assert!(blank.contains_key("Add to Solids"));
+        editor
+            .apply(&[
+                Edit::UpsertSketch(recipe.sketches[0].clone()),
+                Edit::AddSolid(recipe.solids[0].clone()),
+            ])
+            .unwrap();
+
+        let applied = frame(&ctx, &mut editor, vec![]);
+        assert!(editor.selected().is_none());
+        assert!(browser_rect(&ctx).contains(applied["adapter-plate"]));
+        assert!(!applied.contains_key("Mounting face"));
+        click(&ctx, &mut editor, "Solids");
+        assert!(!frame(&ctx, &mut editor, vec![]).contains_key("adapter-plate"));
     }
 
     #[test]

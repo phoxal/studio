@@ -1,4 +1,4 @@
-//! Exact two-surface measurement in the active definition's frame.
+//! Exact surface measurements and construction planes in the active definition's frame.
 
 use super::{
     Key, Prepared, clearance, key, pick_planar_face, pick_surface_point, prepare, requests,
@@ -32,15 +32,32 @@ pub(crate) struct DistanceRequest {
 
 impl DistanceRequest {
     pub(crate) fn resolve_reference_paths(&mut self, input: &Path) -> Result<(), String> {
-        let directory = input.parent().unwrap_or_else(|| Path::new("."));
         for (side, reference) in [
             ("from", self.from_reference.as_mut()),
             ("to", self.to_reference.as_mut()),
         ] {
             if let Some(reference) = reference {
-                reference.source = crate::resolution::entry(directory.join(&reference.source))
+                reference
+                    .resolve_path(input)
                     .map_err(|error| format!("{side} reference: {error}"))?;
             }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlaneRequest {
+    face: SurfaceRay,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<Reference>,
+}
+
+impl PlaneRequest {
+    pub(crate) fn resolve_reference_path(&mut self, input: &Path) -> Result<(), String> {
+        if let Some(reference) = &mut self.reference {
+            reference.resolve_path(input)?;
         }
         Ok(())
     }
@@ -55,6 +72,12 @@ struct Reference {
 }
 
 impl Reference {
+    fn resolve_path(&mut self, input: &Path) -> Result<(), String> {
+        let directory = input.parent().unwrap_or_else(|| Path::new("."));
+        self.source = crate::resolution::entry(directory.join(&self.source))?;
+        Ok(())
+    }
+
     fn pose(&self) -> Result<Pose, String> {
         let rotation = DQuat::from_array(self.rotation_xyzw);
         if !DVec3::from_array(self.position_m).is_finite()
@@ -74,6 +97,7 @@ impl Reference {
 #[serde(untagged)]
 pub(crate) enum Request {
     Distance(Box<DistanceRequest>),
+    Plane(PlaneRequest),
     Clearance(clearance::Request),
 }
 
@@ -85,6 +109,7 @@ impl Request {
     ) -> Result<Report, String> {
         match self {
             Self::Distance(request) => distance(root, *request, cancel).map(Report::Distance),
+            Self::Plane(request) => plane(root, request, cancel).map(Report::Plane),
             Self::Clearance(request) => {
                 clearance::report(root, request, cancel).map(Report::Clearance)
             }
@@ -114,6 +139,7 @@ fn default_range_m() -> f64 {
 #[serde(untagged)]
 pub(crate) enum Report {
     Distance(DistanceReport),
+    Plane(PlaneReport),
     Clearance(clearance::Report),
 }
 
@@ -124,6 +150,29 @@ pub(crate) struct DistanceReport {
     from: Witness,
     to: Witness,
     distance_m: f64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct PlaneReport {
+    frame: Frame,
+    root: Revision,
+    solid: String,
+    owner: Revision,
+    plane: SketchPlane,
+    normal: [f64; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<Box<ReferenceFrame>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asset_input_sha256: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SketchPlane {
+    Custom {
+        position_m: [f64; 3],
+        rotation_xyzw: [f64; 4],
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -172,9 +221,80 @@ struct Target<'a> {
     reference: Option<Pose>,
 }
 
+impl Target<'_> {
+    fn pose_in_root(&self) -> Pose {
+        self.reference.map_or(self.body.pose, |reference| {
+            mechanics::compose(reference, self.body.pose)
+        })
+    }
+
+    fn reference_frame(&self) -> Option<Box<ReferenceFrame>> {
+        self.reference.map(|pose| {
+            Box::new(ReferenceFrame {
+                root: Revision::capture(self.root, &self.root.entry),
+                position_m: pose.position,
+                rotation_xyzw: pose.rotation,
+            })
+        })
+    }
+}
+
+struct Captured<'a> {
+    root: &'a ResolvedRoot,
+    graph: Graph,
+    references: BTreeMap<&'a Path, (ResolvedRoot, Graph)>,
+}
+
+impl<'a> Captured<'a> {
+    fn new(
+        root: &'a ResolvedRoot,
+        references: impl IntoIterator<Item = (&'a str, Option<&'a Reference>)>,
+        cancel: &AtomicBool,
+    ) -> Result<Self, String> {
+        let graph = capture_graph(root, cancel)?;
+        let mut sources = BTreeMap::new();
+        for (side, reference) in references {
+            if let Some(reference) = reference
+                && let std::collections::btree_map::Entry::Vacant(slot) =
+                    sources.entry(reference.source.as_path())
+            {
+                let capture = (|| {
+                    let source = crate::resolution::resolve(&reference.source)?;
+                    let graph = capture_graph(&source, cancel)?;
+                    Ok::<_, String>((source, graph))
+                })();
+                slot.insert(capture.map_err(|error| format!("{side} reference: {error}"))?);
+            }
+        }
+        Ok(Self {
+            root,
+            graph,
+            references: sources,
+        })
+    }
+
+    fn target(
+        &self,
+        ray: &SurfaceRay,
+        reference: Option<&Reference>,
+    ) -> Result<Target<'_>, String> {
+        let (root, graph, reference) = if let Some(reference) = reference {
+            let (root, graph) = &self.references[reference.source.as_path()];
+            (root, graph, Some(reference.pose()?))
+        } else {
+            (self.root, &self.graph, None)
+        };
+        Ok(Target {
+            root,
+            body: ray.body(graph)?,
+            reference,
+        })
+    }
+}
+
 fn capture_graph(root: &ResolvedRoot, cancel: &AtomicBool) -> Result<Graph, String> {
     if !root.root().kind().is_assembly() {
-        return Err("CAD distance requires a Component or System definition".into());
+        return Err("CAD surface queries require a Component or System definition.".into());
     }
     root.require_valid()?;
     let graph = super::mount_frames::exchange_graph(root, cancel)?;
@@ -187,40 +307,20 @@ fn distance(
     request: DistanceRequest,
     cancel: &AtomicBool,
 ) -> Result<DistanceReport, String> {
-    let graph = capture_graph(root, cancel)?;
-    let mut references = BTreeMap::new();
-    for (side, reference) in [
-        ("from", &request.from_reference),
-        ("to", &request.to_reference),
-    ] {
-        if let Some(reference) = reference
-            && let std::collections::btree_map::Entry::Vacant(slot) =
-                references.entry(reference.source.as_path())
-        {
-            let capture = (|| {
-                let source = crate::resolution::resolve(&reference.source)?;
-                let graph = capture_graph(&source, cancel)?;
-                Ok::<_, String>((source, graph))
-            })();
-            slot.insert(capture.map_err(|error| format!("{side} reference: {error}"))?);
-        }
-    }
-    let target = |ray: &SurfaceRay, reference: &Option<Reference>| {
-        let (root, graph, reference) = if let Some(reference) = reference {
-            let (root, graph) = &references[reference.source.as_path()];
-            (root, graph, Some(reference.pose()?))
-        } else {
-            (root, &graph, None)
-        };
-        Ok::<_, String>(Target {
-            root,
-            body: ray.body(graph)?,
-            reference,
-        })
-    };
-    let from =
-        target(&request.from, &request.from_reference).map_err(|error| format!("from: {error}"))?;
-    let to = target(&request.to, &request.to_reference).map_err(|error| format!("to: {error}"))?;
+    let captured = Captured::new(
+        root,
+        [
+            ("from", request.from_reference.as_ref()),
+            ("to", request.to_reference.as_ref()),
+        ],
+        cancel,
+    )?;
+    let from = captured
+        .target(&request.from, request.from_reference.as_ref())
+        .map_err(|error| format!("from: {error}"))?;
+    let to = captured
+        .target(&request.to, request.to_reference.as_ref())
+        .map_err(|error| format!("to: {error}"))?;
     let (prepared, [from_key, to_key]) =
         prepare_surfaces([(from.root, from.body), (to.root, to.body)], cancel)?;
     let from = request
@@ -238,6 +338,44 @@ fn distance(
         from,
         to,
         distance_m,
+    })
+}
+
+fn plane(
+    root: &ResolvedRoot,
+    PlaneRequest { face, reference }: PlaneRequest,
+    cancel: &AtomicBool,
+) -> Result<PlaneReport, String> {
+    let captured = Captured::new(root, [("face", reference.as_ref())], cancel)?;
+    let target = captured.target(&face, reference.as_ref())?;
+    let key = asset_key(target.body)?;
+    let prepared = if let Some(key) = &key {
+        let available = requests(target.root);
+        prepare_selected(
+            BTreeMap::from([(key.clone(), admitted(&available, key)?.clone())]),
+            cancel,
+        )?
+    } else {
+        Prepared::new()
+    };
+    let asset = key
+        .as_ref()
+        .and_then(|key| prepared.get(key))
+        .map(AsRef::as_ref);
+    let plane = face.plane_at(target.body, asset, target.pose_in_root(), cancel)?;
+    let normal = DQuat::from_array(plane.rotation) * DVec3::Z;
+    Ok(PlaneReport {
+        frame: Frame::Root,
+        root: Revision::capture(root, &root.entry),
+        solid: target.body.address.to_string(),
+        owner: Revision::capture(target.root, &target.body.source),
+        plane: SketchPlane::Custom {
+            position_m: plane.position,
+            rotation_xyzw: plane.rotation,
+        },
+        normal: normal.to_array(),
+        reference: target.reference_frame(),
+        asset_input_sha256: input_digest(key.as_ref(), asset),
     })
 }
 
@@ -265,22 +403,36 @@ fn prepare_surfaces(
         (b_requests.as_ref().unwrap_or(&a_requests), &keys[1]),
     ] {
         if let Some(key) = key {
-            let request = available.get(key).ok_or_else(|| {
-                format!(
-                    "{}: Geometry is outside its admitted source package",
-                    key.diagnostic_path().display()
-                )
-            })?;
+            let request = admitted(available, key)?;
             selected
                 .entry(key.clone())
                 .or_insert_with(|| request.clone());
         }
     }
+    Ok((prepare_selected(selected, cancel)?, keys))
+}
+
+fn admitted<'a>(
+    available: &'a BTreeMap<Key, super::Request>,
+    key: &Key,
+) -> Result<&'a super::Request, String> {
+    available.get(key).ok_or_else(|| {
+        format!(
+            "{}: Geometry is outside its admitted source package",
+            key.diagnostic_path().display()
+        )
+    })
+}
+
+fn prepare_selected(
+    selected: BTreeMap<Key, super::Request>,
+    cancel: &AtomicBool,
+) -> Result<Prepared, String> {
     let (assets, errors) = prepare(selected, cancel)?;
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    Ok((assets, keys))
+    Ok(assets)
 }
 
 impl SurfaceRay {
@@ -291,36 +443,24 @@ impl SurfaceRay {
 
     fn hit(
         &self,
-        Target {
-            root,
-            body,
-            reference,
-        }: Target<'_>,
+        target: Target<'_>,
         key: Option<&Key>,
         prepared: &Prepared,
         cancel: &AtomicBool,
     ) -> Result<Witness, String> {
         let asset = key.and_then(|key| prepared.get(key)).map(AsRef::as_ref);
-        let local_point_m = self.point(body, asset, cancel)?;
-        let mut root_point_m = mechanics::point(body.pose, local_point_m);
-        let reference = reference.map(|pose| {
-            root_point_m = mechanics::point(pose, root_point_m);
-            Box::new(ReferenceFrame {
-                root: Revision::capture(root, &root.entry),
-                position_m: pose.position,
-                rotation_xyzw: pose.rotation,
-            })
-        });
+        let local_point_m = self.point(target.body, asset, cancel)?;
+        let positioned = mechanics::point(target.body.pose, local_point_m);
+        let root_point_m = target
+            .reference
+            .map_or(positioned, |pose| mechanics::point(pose, positioned));
         Ok(Witness {
-            solid: body.address.to_string(),
-            owner: Revision::capture(root, &body.source),
+            solid: target.body.address.to_string(),
+            owner: Revision::capture(target.root, &target.body.source),
             local_point_m,
             root_point_m,
-            reference,
-            asset_input_sha256: key
-                .and_then(Key::input_path)
-                .zip(asset)
-                .map(|(_, asset)| hex(&asset.input_digest())),
+            reference: target.reference_frame(),
+            asset_input_sha256: input_digest(key, asset),
         })
     }
 
@@ -348,17 +488,34 @@ impl SurfaceRay {
         asset: Option<&Asset>,
         cancel: &AtomicBool,
     ) -> Result<Pose, String> {
+        self.plane_at(body, asset, Pose::default(), cancel)
+    }
+
+    fn plane_at(
+        &self,
+        body: &Body,
+        asset: Option<&Asset>,
+        pose: Pose,
+        cancel: &AtomicBool,
+    ) -> Result<Pose, String> {
+        let direction = DQuat::from_array(pose.rotation) * DVec3::from_array(self.direction);
         pick_planar_face(
             &body.solid.geometry,
             asset,
-            Pose::default(),
-            self.origin_m,
-            self.direction,
+            pose,
+            mechanics::point(pose, self.origin_m),
+            direction.to_array(),
             self.range_m,
             cancel,
         )
         .map_err(|error| format!("{}: {error}", body.address))
     }
+}
+
+fn input_digest(key: Option<&Key>, asset: Option<&Asset>) -> Option<String> {
+    key.and_then(Key::input_path)
+        .zip(asset)
+        .map(|(_, asset)| hex(&asset.input_digest()))
 }
 
 pub(crate) fn asset_key(body: &Body) -> Result<Option<Key>, String> {

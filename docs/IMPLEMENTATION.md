@@ -1413,6 +1413,8 @@ The operations update containing placements while preserving referenced definiti
 The [Workbench guide](WORKBENCH.md#current-cli-workflows) records implemented entry points.
 `cad measure` accepts saved external references with an explicit placement in the active definition's frame.
 It reports the reference root and owning revisions and reads applied edits in Studio without adding a Project dependency. [Bracket and motor reference review](DESIGN_REVIEW_EVIDENCE.md#cli-measurement-against-a-saved-reference)
+`cad plane` uses the same saved reference placement to return a numerical custom Sketch plane in the active definition's frame.
+A CLI batch used the reported plane and revision to create the motor adapter Sketch and extrusion in Studio. [Native reference face review](DESIGN_REVIEW_EVIDENCE.md#cli-sketch-plane-from-a-saved-reference)
 The remaining edit operations and full workflow qualification are open.
 
 ## 7. Deliver the approved Workbench foundation

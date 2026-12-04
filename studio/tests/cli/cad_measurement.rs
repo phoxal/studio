@@ -2,6 +2,87 @@ use serde_json::{Value, json};
 use std::fs;
 
 #[test]
+#[ignore = "requires the Open Cascade worker"]
+fn plane_capture_uses_the_editing_frame_and_rejects_curved_faces() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let component =
+        r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Bracket"/>"#;
+    let stock = r#"<component schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Stock">
+  <solid id="plate" geometry="box" size="0.02 0.02 0.02"/>
+  <solid id="ball" geometry="sphere" radius="0.005" position="0 0.04 0"/>
+  <primary body="plate"/>
+</component>"#;
+    let system = r#"<system schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Reference">
+  <include id="stock" ownership="owned" path="stock.xml" position="0.01 0 0.02"
+    rotation="0 0.7071067811865475 0 0.7071067811865475"/>
+</system>"#;
+    for (path, xml) in [
+        ("component.xml", component),
+        ("stock.xml", stock),
+        ("system.xml", system),
+    ] {
+        fs::write(root.join(path), xml).unwrap();
+    }
+    let capture = |solid| {
+        let face = json!({
+            "face":{"solid":solid,"origin_m":[0,0,0.1],"direction":[0,0,-1]},
+            "reference":{"source":"system.xml", "position_m":[0.1,0,0],
+                "rotation_xyzw":[0,0,std::f64::consts::FRAC_1_SQRT_2,std::f64::consts::FRAC_1_SQRT_2]}
+        });
+        fs::write(root.join("face.json"), face.to_string()).unwrap();
+        super::cli()
+            .current_dir(root)
+            .env("PHOXAL_STATE_DIR", root.join("state"))
+            .args(["cad", "plane", "component.xml", "--input", "face.json"])
+            .output()
+            .unwrap()
+    };
+    let output = capture("stock/plate");
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["frame"], "root");
+    assert_eq!(report["solid"], "stock/plate");
+    assert_eq!(report["plane"]["kind"], "custom");
+    assert_eq!(
+        report["owner"]["entry"],
+        json!(root.join("stock.xml").canonicalize().unwrap())
+    );
+    assert_eq!(
+        report["reference"]["root"]["entry"],
+        json!(root.join("system.xml").canonicalize().unwrap())
+    );
+    let near = |value: &Value, want: f64| {
+        let actual = value.as_f64().unwrap();
+        assert!((actual - want).abs() < 1e-10, "{actual} != {want}");
+    };
+    for (axis, coordinate) in [0.1, 0.02, 0.02].into_iter().enumerate() {
+        near(&report["plane"]["position_m"][axis], coordinate);
+    }
+    for (axis, coordinate) in [0., 1., 0.].into_iter().enumerate() {
+        near(&report["normal"][axis], coordinate);
+    }
+    let rotation = &report["plane"]["rotation_xyzw"];
+    near(&rotation[1], 0.);
+    near(&rotation[2], 0.);
+    assert!((rotation[0].as_f64().unwrap() * rotation[3].as_f64().unwrap() + 0.5).abs() < 1e-10);
+
+    let curved = capture("stock/ball");
+    assert!(!curved.status.success(), "{curved:?}");
+    assert!(
+        String::from_utf8_lossy(&curved.stderr).contains("flat face"),
+        "{curved:?}"
+    );
+    for (path, xml) in [
+        ("component.xml", component),
+        ("stock.xml", stock),
+        ("system.xml", system),
+    ] {
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), xml);
+    }
+}
+
+#[test]
 fn exact_distance_can_measure_saved_references_in_an_editing_frame() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path();

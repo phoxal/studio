@@ -232,6 +232,23 @@ The source path is relative to the input JSON file. The pose places the referenc
         #[arg(long)]
         input: PathBuf,
     },
+    /// Capture an exact planar face as a custom Sketch plane in the active definition's frame.
+    #[command(
+        after_help = r#"Save this JSON and run cad plane component.xml --input face.json.
+{"face":{"solid":"plate","origin_m":[0,0,0.1],"direction":[0,0,-1]}}
+
+For a face on a separate saved Component or System, add this property alongside face:
+"reference":{"source":"motor/system.xml","position_m":[0,0,0.06],"rotation_xyzw":[0,0,0,1]}
+Use the reference's Solid address in face.solid. The source path is relative to the input JSON file.
+The face ray uses Solid-local metres and axes. The reported plane can be passed directly to upsert_cad_sketch."#
+    )]
+    Plane {
+        /// Component or System definition. An open Project supplies applied source drafts.
+        source: PathBuf,
+        /// JSON file with a face ray and optional saved reference placement.
+        #[arg(long)]
+        input: PathBuf,
+    },
     /// Check exact minimum clearance, contact, or interference between two Solids.
     #[command(
         after_help = "Use complete Solid addresses, for example cad clearance system.xml --between chassis/deck motor/housing. Reports root-frame witnesses or overlap volume from exact CAD geometry or primitives. An open Project supplies applied source drafts."
@@ -1190,6 +1207,16 @@ fn execute(command: Command) -> Result<bool, String> {
                         measurement::Request::Distance(Box::new(request)),
                         &cancelled,
                     )?
+                }
+                CadCommand::Plane { source, input } => {
+                    use crate::assets::measurement;
+                    let bytes = crate::file_io::read(&input, 40 * 1024)
+                        .map_err(|error| format!("{}: {error}", input.display()))?;
+                    let mut request = serde_json::from_slice::<measurement::PlaneRequest>(&bytes)
+                        .map_err(|error| format!("{}: {error}", input.display()))?;
+                    request.resolve_reference_path(&input)?;
+                    let _progress = progress::Progress::start("Capturing the exact face…")?;
+                    cad_measurement(&source, measurement::Request::Plane(request), &cancelled)?
                 }
                 CadCommand::Clearance { source, between } => {
                     use crate::assets::{clearance, measurement};

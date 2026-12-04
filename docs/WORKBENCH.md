@@ -515,6 +515,8 @@ Empty Browser groups start collapsed and retain their add controls.
 In the Assembly Browser, an empty Components heading keeps its add control visible and becomes a disclosure when it has rows.
 The first placement reveals its row automatically, including when a CLI edit places it in the open assembly.
 In Component Design, the Solid tab starts with Sketches collapsed when the definition already contains Solids.
+An empty Sketches or Solids heading keeps its add control available.
+The first Solid from a live CLI edit appears in the Browser as soon as the batch applies.
 The Mechanics tab starts with groups collapsed so the Joints and Mounts headings stay visible.
 Each tab remembers its group disclosures while you work.
 Search includes folded groups, and selecting a new object reveals its row.
@@ -1327,6 +1329,13 @@ Specify its `source` relative to the input file, plus the reference root's `posi
 The ray's `solid` address and coordinates stay local to the selected Solid.
 The reference witness reports the saved root revision and placement alongside its owner revision and surface points.
 The measurement does not add a dependency or change either source.
+
+Run `phoxal-studio cad plane <component.xml> --input face.json` to capture an exact flat face in the Component's local frame.
+Supply a `face` ray with the same Solid-local coordinates as `cad measure`.
+For a separate saved Component or System, add `reference` with `source`, `position_m` and `rotation_xyzw` using the same placement convention as the distance query.
+Copy the returned `plane` directly into `upsert_cad_sketch` and use `root.document_revision` to review the resulting grouped edit.
+The Sketch plane starts at the hit point and its positive Z follows the outward face normal.
+The reference remains a read-only input to the query, so the resulting Sketch stores only the numeric plane.
 
 Run `phoxal-studio cad clearance system.xml --between chassis/deck bracket-left/plate` to check two distinct Solids at their applied placements.
 Use Solid IDs in a directly edited Component and full occurrence paths in an assembly.

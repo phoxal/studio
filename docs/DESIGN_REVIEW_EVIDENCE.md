@@ -3999,3 +3999,21 @@ Undo restored the original measurement and the source checksums of both Projects
 Studio closed after review.
 
 ![Studio still focused on the bracket after measuring against the saved motor reference](images/design-review-2026-12-04/cli-reference-measurement.jpg)
+
+### CLI Sketch plane from a saved reference
+
+`cad plane` uses an exact planar-face ray and returns a custom Sketch plane in the active source frame.
+The saved and live queries agreed on the RS PRO motor face, located at Z = 68.85 mm with an outward normal along +X in the adapter's coordinates.
+The CLI passed that response directly into `upsert_cad_sketch` and added the 18 × 14 mm adapter with a 6 mm extrusion in one revision-checked batch.
+An independent exact measurement confirmed 6 mm between the outer face and the original motor face.
+
+The first full-window review showed the plate and Timeline but kept its row folded under **Solids**.
+The revised Component Browser keeps the add action available while the group is empty and reveals the first Solid as soon as the batch applies.
+The next review showed the row, the full plate and its Sketch and Extrude steps together.
+One Undo removed both the Sketch and Solid, and one Redo restored the batch before the CLI saved only the adapter definition.
+
+With the motor directory moved out of reach, the saved adapter validated, exported as 3MF, ran 40 passive simulation steps and reopened in Studio with its Sketch and Solid visible.
+Studio closed after the review, and restoring the reference directory confirmed the motor sources were byte-for-byte unchanged.
+The focused CAD regression also verified the plane basis across two rotations and rejected a curved surface.
+
+![Full Studio window showing the first CLI-authored Solid and the motor face Sketch in the CAD Timeline](images/design-review-2026-12-04/cli-face-plane-adapter.jpg)
