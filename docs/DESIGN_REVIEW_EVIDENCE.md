@@ -3875,3 +3875,25 @@ Returning focus to the results cleared the tooltip while keeping all three asser
 Studio closed after review.
 
 ![Full Studio window showing the Raspberry Pi System and three passing Scenario assertions](images/design-review-2026-12-04/pi-target-package-scenario.jpg)
+
+### Raspberry Pi headers and libraries in Cargo build scripts
+
+The baseline Build prepared the libusb development package but stopped because `pkg-config` could not find a configured cross-compilation sysroot.
+The updated Studio app prepared a fresh shared Linux builder, the Raspberry Pi cross-toolchain and the ARM32 simulation runtime.
+
+The same Light panel Project used `pkg-config` to discover the exact Raspberry Pi libusb 1.0.28 development files.
+A C probe compiled with the target header and required ARM hard-float compiler flags.
+An independent Cargo build dependency inspected Ubuntu's ARM64 libusb while the System compiled against the Raspberry Pi sysroot.
+The resulting ELF linked to `libusb-1.0.so.0` and `liblua5.4.so.0`.
+A disposable copy without the target development declaration failed to find `libusb-1.0.pc` even though the ARM64 builder could find it.
+
+The managed Scenario passed all three assertions and the extracted ZIP verified both the standalone Build and Scenario evidence.
+Hardware Check and the sealed hardware Build also compiled a USB Provider that discovers libusb through `pkg-config`.
+The physical manifest kept its declared runtime package, and this exercise used compilation without physical execution.
+
+In native Studio, **Develop → Build → Build Simulation** completed.
+The full-window Build Output review first showed the final freshness check and then **Current** in both the dialog and status bar.
+The dialog showed the selected Raspberry Pi OS profile, Rust target, executable size and Close action together.
+Studio closed after the completed-state review.
+
+![Full Studio window showing the completed Raspberry Pi build with its ARM32 target](images/design-review-2026-12-04/pi-sysroot-c-build.jpg)

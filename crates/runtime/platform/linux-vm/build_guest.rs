@@ -30,6 +30,7 @@ const AARCH64_TARGET: &str = "aarch64-unknown-linux-gnu";
 const ARMV7_TARGET: &str = "armv7-unknown-linux-gnueabihf";
 const PI_SYSROOT: &str = "/run/phoxal-build/pi-sysroot";
 const PI_SYSROOT_PARTITION: &str = "/dev/disk/by-id/virtio-phoxal-pi-sysroot-part2";
+const PI_LIBRARY_DIRECTORY: &str = "usr/lib/arm-linux-gnueabihf";
 const PI_LINKER: &str = "/usr/bin/arm-linux-gnueabihf-gcc";
 const LOG_LIMIT: usize = 1024 * 1024;
 const ELF_LIMIT: u64 = 64 * 1024 * 1024;
@@ -526,14 +527,7 @@ fn build() -> io::Result<ResultData> {
         cargo.args(["--features", features]);
     }
     if let Some(flags) = cross_flags {
-        // Cargo applies these flags only to the explicit target, keeping build scripts and
-        // proc macros native to the ARM64 builder.
-        cargo
-            .env(
-                "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER",
-                PI_LINKER,
-            )
-            .env("CARGO_ENCODED_RUSTFLAGS", flags);
+        configure_pi_cargo(&mut cargo, &flags);
     }
     if operation == Operation::Object {
         match fs::remove_file(OBJECT_PATH) {
@@ -654,6 +648,33 @@ fn wait_for_disk(path: &str, label: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn configure_pi_cargo(cargo: &mut Command, rust_flags: &str) {
+    let package_directories = [PI_LIBRARY_DIRECTORY, "usr/lib", "usr/share"]
+        .map(|directory| format!("{PI_SYSROOT}/{directory}/pkgconfig"))
+        .join(":");
+    // Cargo applies Rust flags to the explicit target. The target-suffixed
+    // variables let pkg-config-rs and cc-rs keep native build dependencies on ARM64.
+    cargo
+        .env(
+            "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER",
+            PI_LINKER,
+        )
+        .env("CARGO_ENCODED_RUSTFLAGS", rust_flags)
+        .env(
+            "PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf",
+            PI_SYSROOT,
+        )
+        .env(
+            "PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf",
+            package_directories,
+        )
+        .env("CC_armv7_unknown_linux_gnueabihf", PI_LINKER)
+        .env(
+            "CFLAGS_armv7_unknown_linux_gnueabihf",
+            format!("--sysroot={PI_SYSROOT}"),
+        );
+}
+
 fn prepare_pi_sysroot() -> io::Result<String> {
     wait_for_disk(PI_SYSROOT_PARTITION, "the Raspberry Pi sysroot partition")?;
     if !Path::new(PI_LINKER).is_file() {
@@ -674,7 +695,7 @@ fn prepare_pi_sysroot() -> io::Result<String> {
         ],
     )?;
     verify_pi_sysroot_requirements()?;
-    let libraries = format!("{PI_SYSROOT}/usr/lib/arm-linux-gnueabihf");
+    let libraries = format!("{PI_SYSROOT}/{PI_LIBRARY_DIRECTORY}");
     for file in ["crt1.o", "Scrt1.o", "crti.o", "crtn.o", "libc.so"] {
         if !Path::new(&libraries).join(file).is_file() {
             return Err(io::Error::other(format!(
@@ -886,7 +907,46 @@ fn capped(mut input: impl io::Read) -> io::Result<(Vec<u8>, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{apt, check_pi_packages};
+    use super::{PI_LINKER, PI_SYSROOT, apt, cargo, check_pi_packages, configure_pi_cargo};
+
+    #[test]
+    fn pi_build_tools_use_the_target_sysroot_without_overriding_native_tools() {
+        let mut command = cargo();
+        configure_pi_cargo(&mut command, "--target-only-rust-flags");
+        let environment = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            environment["PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf"],
+            PI_SYSROOT
+        );
+        let search = environment["PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf"]
+            .split(':')
+            .collect::<Vec<_>>();
+        assert_eq!(
+            search,
+            [
+                format!("{PI_SYSROOT}/usr/lib/arm-linux-gnueabihf/pkgconfig"),
+                format!("{PI_SYSROOT}/usr/lib/pkgconfig"),
+                format!("{PI_SYSROOT}/usr/share/pkgconfig"),
+            ]
+        );
+        assert_eq!(environment["CC_armv7_unknown_linux_gnueabihf"], PI_LINKER);
+        assert_eq!(
+            environment["CFLAGS_armv7_unknown_linux_gnueabihf"],
+            format!("--sysroot={PI_SYSROOT}")
+        );
+        for global in [
+            "PKG_CONFIG_ALLOW_CROSS",
+            "PKG_CONFIG_SYSROOT_DIR",
+            "PKG_CONFIG_LIBDIR",
+            "CC",
+            "CFLAGS",
+        ] {
+            assert!(!environment.contains_key(global), "{global}");
+        }
+    }
 
     #[test]
     fn sysroot_requires_installed_armhf_or_architecture_independent_packages() {

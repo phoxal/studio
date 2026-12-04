@@ -1189,6 +1189,9 @@ Declare tools run by `build.rs`, such as `gperf`, in the compiling package's `[p
 Studio automatically places requirements of build dependencies and procedural macros in the builder as well.
 The Pi profile provisions those requirements as ARM64 packages and uses the pinned Raspberry Pi OS sysroot for ARM32 linking and simulation.
 On Raspberry Pi, declare target libraries as `build` or `runtime` requirements in the Rust package that uses them.
+The managed builder includes `pkg-config`.
+Rust build scripts using the `pkg-config` crate find Raspberry Pi headers and libraries in the selected sysroot.
+The `cc` crate uses the same sysroot for ARM32 C compilation, and native ARM64 build dependencies use the Ubuntu build tools.
 Keep shared requirements in the main APT table and declare environment-specific versions in `apt.target.<environment>`.
 The supported keys are `ubuntu-24-04` for the managed virtual environment, `jetson-linux` and `raspbian-trixie`.
 

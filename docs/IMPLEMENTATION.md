@@ -2018,6 +2018,8 @@ Keep native dependency declarations in Rust package metadata.
 Resolve environment-specific APT selectors against the authored Host target for System builds and against the managed Ubuntu environment for Scenario programs and Cargo build dependencies. [Cargo requirements](WORKBENCH.md#current-cli-workflows)
 Use compact, integrity-verified VM images downloaded on demand and private temporary build and execution state.
 The current Pi setup acquires its official pinned inputs on demand and provisions ARM64 build tools separately from its read-only ARM32 sysroot.
+The managed builder includes `pkg-config` and passes Pi-specific lookup paths and C compiler flags to Rust build scripts.
+Native build scripts and procedural macros keep the shared Linux builder's paths.
 Studio checks declared ARM32 build and simulation runtime packages against the pinned image.
 For extra packages, a disposable provisioning guest uses the Raspbian and Raspberry Pi signing keyrings and installs authenticated ARM32 or architecture-independent archives in a sysroot clone with networking disabled during package installation.
 Provisioning preserves the pinned base packages and records the exact added package closure and archive hashes in the saved Project's dependency locks.
