@@ -370,12 +370,15 @@ pub(crate) enum PickKind {
     BaseEdge,
     #[value(skip)]
     PlanarFace,
+    #[value(skip)]
+    FaceAxis,
 }
 
 impl PickKind {
     fn name(self) -> &'static str {
         match self {
             Self::Face => "face",
+            Self::FaceAxis => "axis",
             Self::Edge | Self::BaseEdge => "edge",
             Self::Bore => "bore",
             Self::PlanarFace | Self::StockFace | Self::BaseFace => "plane",
@@ -391,6 +394,20 @@ pub(crate) struct PickRay {
     pub(crate) tolerance: f64,
 }
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PickAxis {
+    pub(crate) origin_m: [f64; 3],
+    pub(crate) direction: [f64; 3],
+}
+
+impl PickAxis {
+    fn valid(self) -> bool {
+        self.origin_m.into_iter().all(f64::is_finite)
+            && (DVec3::from_array(self.direction).length_squared() - 1.).abs() <= 1e-8
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum PickHit {
@@ -399,6 +416,8 @@ pub(crate) enum PickHit {
         distance_m: f64,
         point_m: [f64; 3],
         normal: Option<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<PickAxis>,
         #[serde(default, skip_serializing)]
         boundary_m: Vec<Vec<[f64; 3]>>,
         #[serde(default, skip_serializing)]
@@ -408,6 +427,8 @@ pub(crate) enum PickHit {
         curve: String,
         distance_m: f64,
         point_m: [f64; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<PickAxis>,
     },
     Bore {
         center_m: [f64; 3],
@@ -482,14 +503,25 @@ pub(super) fn pick(
             PickHit::Face {
                 distance_m,
                 boundary_m,
+                axis,
                 ..
             } => {
                 if !valid_face_boundary(boundary_m) {
                     return Err("The CAD worker returned an invalid face boundary".into());
                 }
+                if axis.is_some_and(|axis| !axis.valid()) {
+                    return Err("The CAD worker returned an invalid face axis".into());
+                }
                 (PickKind::Face, *distance_m)
             }
-            PickHit::Edge { distance_m, .. } => (PickKind::Edge, *distance_m),
+            PickHit::Edge {
+                distance_m, axis, ..
+            } => {
+                if axis.is_some_and(|axis| !axis.valid()) {
+                    return Err("The CAD worker returned an invalid edge axis".into());
+                }
+                (PickKind::Edge, *distance_m)
+            }
             PickHit::Bore {
                 distance_m,
                 radius_m,
@@ -502,7 +534,7 @@ pub(super) fn pick(
             }
         };
         let expected = match ray.kind {
-            PickKind::PlanarFace => PickKind::Face,
+            PickKind::PlanarFace | PickKind::FaceAxis => PickKind::Face,
             kind => kind,
         };
         if kind != expected || !(0. ..=ray.range + 1e-12).contains(&distance) {

@@ -9,7 +9,7 @@ pub(crate) mod step;
 use crate::imported;
 pub(crate) use export::{
     EdgeReference, PlanarFace, SolidExport, export, pick, pick_cad_base, pick_planar_face,
-    pick_stock_face, pick_surface_point, planar_face, resolve_stock_face,
+    pick_reference, pick_stock_face, pick_surface_point, planar_face, resolve_stock_face,
 };
 pub(crate) use step::PlanarCurve;
 

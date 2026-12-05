@@ -711,9 +711,11 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     if aligning {
                         spatial::alignment_input(ui, editor, &response, input_allowed);
                     }
+                    let joint_editing = crate::construction::joint_reference::canvas(ui, editor, &response, input_allowed)
+                        || crate::construction::joint_motion::canvas(ui, editor, input_allowed);
                     let primitive = crate::construction::primitive::canvas(ui, editor, &response, input_allowed)
                         || crate::construction::primitive::duplicate_canvas(ui, editor, input_allowed);
-                    if !primitive && input_allowed && (response.hovered() || response.dragged()) {
+                    if !primitive && !joint_editing && input_allowed && (response.hovered() || response.dragged()) {
                         let mods = ctx.input(|i| i.modifiers);
                         if measuring {
                             crate::viewport::measurement::pick(editor, &response, ctx);

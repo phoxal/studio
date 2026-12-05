@@ -235,6 +235,17 @@ pub(crate) fn pick(
     )
 }
 
+pub(crate) fn pick_reference(
+    geometry: &Geometry,
+    asset: Option<&Asset>,
+    pose: Pose,
+    ray: PickRay,
+    cancel: &AtomicBool,
+) -> Result<Option<PickHit>, String> {
+    let part = exact_part("Reference Solid".into(), geometry, asset, pose)?;
+    step::pick(part, ray, cancel)
+}
+
 pub(crate) fn pick_stock_face(
     source: &Path,
     target: &str,

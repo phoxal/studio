@@ -1271,7 +1271,8 @@ PickRequest read_pick_request(const fs::path& parameters) {
     std::string version, mode, trailing;
     double x{}, y{}, z{}, dx{}, dy{}, dz{}, distance{}, snap{};
     require(bool(request >> version >> mode >> x >> y >> z >> dx >> dy >> dz >> distance >> snap) &&
-            version == "step-pick-v1" && (mode == "face" || mode == "edge" || mode == "bore" || mode == "plane") &&
+            version == "step-pick-v1" && (mode == "face" || mode == "edge" || mode == "bore" ||
+                                         mode == "plane" || mode == "axis") &&
             std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
             std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz) &&
             std::isfinite(distance) && distance > 0. && std::isfinite(snap) && snap >= 0. &&

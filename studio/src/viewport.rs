@@ -297,8 +297,9 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
             .construction
             .joint_preview
             .as_ref()
-            .filter(|(id, _)| id == &body.solid.id && local.is_empty())
-            .map(|(_, p)| *p)
+            .filter(|_| !runtime && local.is_empty())
+            .and_then(|poses| poses.get(&body.solid.id))
+            .copied()
             .unwrap_or(pose);
         let placement_preview =
             !runtime && placement_child.is_some_and(|child| local.first() == Some(child));
@@ -2006,6 +2007,64 @@ fn local_authoring_body(
     Ok(displayed)
 }
 
+pub(crate) fn pick_joint_reference(
+    editor: &Editor,
+    hit: &SurfaceHit,
+    cursor: bevy_egui::egui::Pos2,
+    kind: crate::assets::step::PickKind,
+) -> Result<crate::preparation::Job<Option<crate::assets::step::PickHit>>, String> {
+    use crate::assets::step::PickRay;
+    if !editor.editable() || runtime(editor) || hit.body.scope != editor.occurrence {
+        return Err("Choose geometry on an editable Solid in this Component.".into());
+    }
+    let body = bodies(editor)
+        .into_iter()
+        .find(|body| body.address == hit.body)
+        .ok_or("The selected Solid is unavailable.")?;
+    let asset = body
+        .asset
+        .as_ref()
+        .and_then(|key| editor.assets.ready.get(key))
+        .cloned();
+    let (ray, range) = surface_ray(editor, cursor).ok_or("The viewport ray is unavailable.")?;
+    let tolerance = pick_tolerance(editor, cursor, &ray, hit.position)
+        .ok_or("The viewport scale is unavailable.")?;
+    let request = PickRay {
+        kind,
+        origin: ray.origin.to_array(),
+        direction: ray.dir.to_array(),
+        range,
+        tolerance,
+    };
+    Ok(crate::preparation::Job::spawn(move |cancel| {
+        crate::assets::pick_reference(
+            &body.geometry,
+            asset.as_deref(),
+            body.pose,
+            request,
+            &cancel,
+        )
+    }))
+}
+
+fn pick_tolerance(
+    editor: &Editor,
+    cursor: bevy_egui::egui::Pos2,
+    ray: &Ray,
+    point: [f64; 3],
+) -> Option<f64> {
+    let horizontal = if editor.canvas.right() - cursor.x >= 6. {
+        6.
+    } else {
+        -6.
+    };
+    let (adjacent, _) = surface_ray(editor, cursor + bevy_egui::egui::vec2(horizontal, 0.))?;
+    let point = Vector::from_array(point);
+    let depth = (point - ray.origin).dot(ray.dir);
+    let displacement = (adjacent.origin + depth * adjacent.dir - point).length();
+    Some(displacement.max(1e-6))
+}
+
 pub(crate) fn prepare_stock_edge(
     editor: &Editor,
     address: &crate::assembly::Address,
@@ -2097,21 +2156,10 @@ fn prepare_stock_pick<T>(
         .filter(|hit| &hit.body == address)
         .ok_or("Click the selected Solid in the viewport.")?;
     let (ray, range) = surface_ray(editor, cursor).ok_or("The viewport ray is unavailable.")?;
-    let horizontal = if editor.canvas.right() - cursor.x >= 6. {
-        6.
-    } else {
-        -6.
-    };
-    let offset_cursor = cursor + bevy_egui::egui::vec2(horizontal, 0.);
-    let (offset_ray, _) =
-        surface_ray(editor, offset_cursor).ok_or("The viewport scale is unavailable.")?;
+    let tolerance = pick_tolerance(editor, cursor, &ray, hit.position)
+        .ok_or("The viewport scale is unavailable.")?;
     let origin = DVec3::from_array(ray.origin.to_array());
     let direction = DVec3::from_array(ray.dir.to_array());
-    let world_hit = DVec3::from_array(hit.position);
-    let depth = (world_hit - origin).dot(direction);
-    let adjacent = DVec3::from_array(offset_ray.origin.to_array())
-        + depth * DVec3::from_array(offset_ray.dir.to_array());
-    let tolerance = adjacent.distance(world_hit).max(1e-6);
     let inverse = DQuat::from_array(displayed.pose.rotation).conjugate();
     let local_ray = PickRay {
         kind,

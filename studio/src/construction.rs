@@ -10,6 +10,8 @@ mod cad_shell;
 mod cad_task;
 pub(crate) mod cad_timeline;
 mod geometry_import;
+pub(crate) mod joint_motion;
+pub(crate) mod joint_reference;
 pub(crate) mod primitive;
 pub(crate) mod sketch;
 mod solid_export;
@@ -71,7 +73,7 @@ pub struct State {
     export: Option<solid_export::Task>,
     joint: Option<JointForm>,
     pub additional: BTreeSet<ObjectId>,
-    pub joint_preview: Option<(ObjectId, Pose)>,
+    pub joint_preview: Option<BTreeMap<ObjectId, Pose>>,
     pub connect_pick: Option<Option<crate::viewport::SurfaceHit>>,
     import: geometry_import::State,
     prepared_geometry: Option<PreparedGeometry>,
@@ -329,6 +331,9 @@ struct JointForm {
     limited: bool,
     precision_open: bool,
     preview_motion: Option<f64>,
+    moving_group: BTreeMap<ObjectId, Pose>,
+    motion_drag: cad_canvas::Drag,
+    reference: joint_reference::State,
     aligned: Option<Pose>,
     error: Option<String>,
 }
@@ -1822,6 +1827,7 @@ fn begin_joint(
             rotation: rotation.to_array(),
         }
     });
+    let moving_group = joint_motion::moving_group(editor, &a, &b);
     editor.construction.joint = Some(JointForm {
         source: editor.active.clone().unwrap(),
         revision: doc.digest(),
@@ -1834,6 +1840,9 @@ fn begin_joint(
         limited: false,
         precision_open: false,
         preview_motion: None,
+        moving_group,
+        motion_drag: Default::default(),
+        reference: Default::default(),
         aligned,
         error: None,
     });
@@ -3188,16 +3197,16 @@ pub(crate) fn axis_name(axis: [f64; 3]) -> &'static str {
 }
 pub(crate) fn joint_guide(editor: &Editor) -> Option<(Pose, [f64; 3], JointKind, bool)> {
     let form = editor.construction.joint.as_ref()?;
-    let parse = |key: &str, unit| {
-        form.fields
-            .values
-            .get(key)
-            .and_then(|s| widgets::numeric::Spec::new(unit, 0.01).parse(s).ok())
-    };
+    if editor.active.as_ref() != Some(&form.source)
+        || editor
+            .document()
+            .is_none_or(|document| document.digest() != form.revision)
+    {
+        return None;
+    }
     let anchor = joint_anchor(editor, form);
-    let axis =
-        std::array::from_fn(|i| parse(&format!("construction.axis{i}@"), "").unwrap_or(f64::NAN));
-    if !anchor.iter().chain(axis.iter()).all(|v| v.is_finite()) {
+    let axis = joint_motion::direction(form)?;
+    if !anchor.iter().all(|v| v.is_finite()) {
         return None;
     }
     Some((
@@ -3205,7 +3214,7 @@ pub(crate) fn joint_guide(editor: &Editor) -> Option<(Pose, [f64; 3], JointKind,
             position: anchor,
             ..Default::default()
         },
-        axis,
+        axis.to_array(),
         form.kind,
         form.kind != JointKind::Fixed && form.axis_confirmed,
     ))
@@ -3277,6 +3286,7 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                 });
                 if previous_kind != form.kind {
                     form.preview_motion = None;
+                    form.motion_drag = Default::default();
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut form.align, false, "Keep positions");
@@ -3291,6 +3301,7 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                 } else {
                     "Both Solids keep their current positions."
                 });
+                joint_reference::controls(ui, editor, &mut form);
                 let axis = std::array::from_fn(|i| {
                     form.fields
                         .values
@@ -3315,6 +3326,7 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                                     );
                                 }
                                 form.axis_confirmed = true;
+                                form.reference.use_coordinates();
                             }
                         }
                     });
@@ -3331,13 +3343,14 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                         _ => {}
                     }
                 }
-                if form.kind != JointKind::Fixed && form.axis_confirmed {
+                if let Some(range) = joint_motion::range(editor, &form) {
                     if let Some(value) = &mut form.preview_motion {
-                        let (range, suffix) = match form.kind {
-                            JointKind::Rotational => (-180. ..=180., "°"),
-                            JointKind::Linear => (-10. ..=10., " mm"),
-                            JointKind::Fixed => unreachable!(),
+                        let suffix = if form.kind == JointKind::Rotational {
+                            "°"
+                        } else {
+                            " mm"
                         };
+                        *value = value.clamp(*range.start(), *range.end());
                         let reset = ui
                             .horizontal(|ui| {
                                 let slider = ui.add(
@@ -3368,6 +3381,12 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                             _ => 2.,
                         });
                     }
+                } else if form.kind != JointKind::Fixed && form.axis_confirmed {
+                    if form.moving_group.is_empty() {
+                        ui.weak("Motion preview needs two mechanically separate groups.");
+                    } else {
+                        ui.weak("Enter valid travel limits to preview motion.");
+                    }
                 }
                 let anchor = joint_anchor(editor, &form);
                 let heading = if form.kind == JointKind::Fixed {
@@ -3381,7 +3400,7 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                     egui::Id::new("joint-precision"),
                     &mut form.precision_open,
                     |ui| {
-                        form.fields.vector(
+                        let updated_anchor = form.fields.vector(
                             ui,
                             "anchor",
                             "Anchor in Component",
@@ -3389,6 +3408,9 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                             ("m", 1.),
                             false,
                         );
+                        if updated_anchor != anchor {
+                            form.reference.use_coordinates();
+                        }
                         if form.kind != JointKind::Fixed {
                             let edited = form.fields.vector(
                                 ui,
@@ -3400,6 +3422,7 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                             );
                             if edited != axis {
                                 form.axis_confirmed = true;
+                                form.reference.use_coordinates();
                             }
                             widgets::choice_card::toggle(ui, &mut form.limited, "Limit travel");
                             if form.limited {
@@ -3435,6 +3458,7 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
             }
             widgets::dialog::footer(ui, |ui| {
                 let ready = editor.editable()
+                    && !form.reference.picking()
                     && (form.kind == JointKind::Fixed || form.axis_confirmed)
                     && form.fields.valid
                     && form.fields.all_valid()
@@ -3448,6 +3472,7 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
         cancel |=
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         commit |= (form.kind == JointKind::Fixed || form.axis_confirmed)
+            && !form.reference.picking()
             && form.fields.all_valid()
             && form.fields.valid
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
@@ -3462,34 +3487,7 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
         }
     }
     let preview = (open && !cancel)
-        .then(|| {
-            let aligned = form.aligned.filter(|_| form.align);
-            let moving = form
-                .preview_motion
-                .filter(|_| form.kind != JointKind::Fixed);
-            let mut pose = aligned.unwrap_or(form.b.pose);
-            if let Some(amount) = moving {
-                let axis = DVec3::from_array(std::array::from_fn(|i| {
-                    form.fields
-                        .values
-                        .get(&format!("construction.axis{i}@"))
-                        .and_then(|input| widgets::numeric::Spec::new("", 0.01).parse(input).ok())
-                        .unwrap_or(0.)
-                }))
-                .try_normalize()?;
-                if form.kind == JointKind::Rotational {
-                    let anchor = DVec3::from_array(joint_anchor(editor, &form));
-                    let turn = DQuat::from_axis_angle(axis, amount.to_radians());
-                    pose.position =
-                        (anchor + turn * (DVec3::from_array(pose.position) - anchor)).to_array();
-                    pose.rotation = (turn * DQuat::from_array(pose.rotation)).to_array();
-                } else {
-                    pose.position =
-                        (DVec3::from_array(pose.position) + axis * (amount * 0.001)).to_array();
-                }
-            }
-            (aligned.is_some() || moving.is_some()).then(|| (form.b.id.clone(), pose))
-        })
+        .then(|| joint_motion::poses(editor, &form))
         .flatten();
     if editor.construction.joint_preview != preview {
         editor.construction.joint_preview = preview;

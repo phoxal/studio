@@ -20,6 +20,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
 
 #include <algorithm>
@@ -46,6 +47,14 @@ inline void pick_point(std::ostream& output, const gp_Pnt& point) {
 
 inline void pick_direction(std::ostream& output, const gp_Dir& direction) {
     output << '[' << direction.X() << ',' << direction.Y() << ',' << direction.Z() << ']';
+}
+
+inline void pick_axis(std::ostream& output, const gp_Pnt& origin, const gp_Dir& direction) {
+    output << ",\"axis\":{\"origin_m\":";
+    pick_point(output, origin);
+    output << ",\"direction\":";
+    pick_direction(output, direction);
+    output << '}';
 }
 
 inline std::optional<gp_Dir> face_normal(const TopoDS_Face& face, const BRepAdaptor_Surface& surface,
@@ -181,6 +190,12 @@ inline void pick_face(std::ostream& output, const IntCurvesFace_ShapeIntersector
         output << ",\"outline_m\":";
         pick_face_outline(output, face);
     }
+    if (surface.GetType() == GeomAbs_Cylinder) {
+        const auto axis = surface.Cylinder().Axis();
+        const gp_Vec along(axis.Direction());
+        const auto offset = gp_Vec(axis.Location(), hits.Pnt(first)).Dot(along);
+        pick_axis(output, axis.Location().Translated(along * offset), axis.Direction());
+    }
     output << '}';
 }
 
@@ -258,11 +273,18 @@ inline void pick_edge(std::ostream& output, const IntCurvesFace_ShapeIntersector
         output << "null";
         return;
     }
-    const auto type = BRepAdaptor_Curve(hit->edge).GetType();
+    const BRepAdaptor_Curve curve(hit->edge);
+    const auto type = curve.GetType();
     const auto curve_name = type == GeomAbs_Line ? "line" : type == GeomAbs_Circle ? "circle" : "other";
     output << "{\"kind\":\"edge\",\"curve\":\"" << curve_name
            << "\",\"distance_m\":" << hit->distance / 1000. << ",\"point_m\":";
     pick_point(output, hit->witness);
+    if (type == GeomAbs_Line) {
+        pick_axis(output, hit->witness, curve.Line().Direction());
+    } else if (type == GeomAbs_Circle) {
+        const auto circle = curve.Circle();
+        pick_axis(output, circle.Location(), circle.Axis().Direction());
+    }
     output << '}';
 }
 
@@ -416,7 +438,8 @@ inline void pick(std::ostream& output, const TopoDS_Shape& shape, const PickRay&
     if (mode == "bore") {
         const double distance = first == 0 ? ray.distance : hits.WParameter(first);
         pick_bore(output, shape, ray, distance, tolerance);
-    } else if (first == 0 || (mode == "plane" && !unique_planar_interior(hits, first, tolerance))) {
+    } else if (first == 0 || (mode == "plane" && !unique_planar_interior(hits, first, tolerance)) ||
+               (mode == "axis" && !unique_nearest_face(hits, first, tolerance))) {
         output << "null";
     } else if (mode == "edge") {
         pick_edge(output, hits, first, ray, tolerance);
