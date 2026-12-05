@@ -11,6 +11,7 @@
 #include <BRep_Tool.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <TopAbs_State.hxx>
 #include <TopExp.hxx>
@@ -120,27 +121,46 @@ inline void pick_face_outline(std::ostream& output, const TopoDS_Face& face) {
                 }
                 const BRepAdaptor_Curve curve(edge);
                 const auto type = curve.GetType();
-                if (type != GeomAbs_Line && type != GeomAbs_Circle) {
+                const bool circle = type == GeomAbs_Circle;
+                const bool line = type == GeomAbs_Line ||
+                    ((type == GeomAbs_BezierCurve || type == GeomAbs_BSplineCurve) && curve.Degree() == 1);
+                if (!line && !circle) {
                     output << "[]";
                     return;
                 }
-                double start = curve.FirstParameter();
-                double end = curve.LastParameter();
+                const double start = curve.FirstParameter();
+                const double end = curve.LastParameter();
                 if (!std::isfinite(start) || !std::isfinite(end) || end <= start) {
                     output << "[]";
                     return;
                 }
-                const bool circle = type == GeomAbs_Circle;
-                const int parts = circle && BRep_Tool::IsClosed(edge) ? 2 : 1;
-                if (edge.Orientation() == TopAbs_REVERSED) {
-                    std::swap(start, end);
+                std::vector<double> breaks{start};
+                if (circle && BRep_Tool::IsClosed(edge)) {
+                    breaks.push_back((start + end) / 2.);
+                } else if (type == GeomAbs_BSplineCurve) {
+                    // A degree-one span traces a line, including rational spans.
+                    const auto spline = curve.BSpline();
+                    for (int knot = 1; knot <= spline->NbKnots(); ++knot) {
+                        const auto parameter = spline->Knot(knot);
+                        if (parameter > start && parameter < end) {
+                            breaks.push_back(parameter);
+                            if (count + breaks.size() > 64) {
+                                output << "[]";
+                                return;
+                            }
+                        }
+                    }
                 }
-                for (int part = 0; part < parts; ++part) {
+                breaks.push_back(end);
+                if (edge.Orientation() == TopAbs_REVERSED) {
+                    std::reverse(breaks.begin(), breaks.end());
+                }
+                for (std::size_t part = 1; part < breaks.size(); ++part) {
                     if (count++ != 0) {
                         outline << ',';
                     }
-                    const double a = start + (end - start) * part / parts;
-                    const double b = start + (end - start) * (part + 1) / parts;
+                    const double a = breaks[part - 1];
+                    const double b = breaks[part];
                     outline << '[';
                     pick_point(outline, curve.Value(a));
                     if (circle) {

@@ -165,17 +165,30 @@ pub(super) struct FaceProfile {
 }
 
 fn project_outline(face: &PlanarFace) -> Result<FaceProfile, &'static str> {
+    project_outline_on(face, face.plane)
+}
+
+pub(super) fn project_outline_on(
+    face: &PlanarFace,
+    plane: Pose,
+) -> Result<FaceProfile, &'static str> {
+    let rotation = DQuat::from_array(plane.rotation);
+    let source_normal = DQuat::from_array(face.plane.rotation) * DVec3::Z;
+    if source_normal.dot(rotation * DVec3::Z).abs() < 1. - 1e-10 {
+        return Err("Choose a face parallel to this Sketch.");
+    }
     let Some((exterior, holes)) = face.outline.split_first() else {
         return Err("Face outline projection supports closed lines and circular arcs.");
     };
     if holes.len() > SketchProfile::MAX_CUTOUTS {
         return Err("This face has too many openings for one Sketch profile.");
     }
-    let origin = DVec3::from_array(face.plane.position);
-    let inverse = DQuat::from_array(face.plane.rotation).conjugate();
+    let origin = DVec3::from_array(plane.position);
+    let inverse = rotation.conjugate();
+    let separation = (inverse * (DVec3::from_array(face.plane.position) - origin)).z;
     let local = |point| {
         let point = inverse * (DVec3::from_array(point) - origin);
-        if point.z.abs() > 1e-8 || !super::profile_fields::fits([point.x, point.y]) {
+        if (point.z - separation).abs() > 1e-8 || !super::profile_fields::fits([point.x, point.y]) {
             return Err("The outline falls outside the Sketch plane or range.");
         }
         let length = |value| CadLength::literal_metres(value).ok_or("Invalid outline coordinate.");
@@ -681,6 +694,11 @@ mod tests {
             let expected = if index == 0 { 0.005 } else { -0.005 };
             assert!((through[1].metres() - expected).abs() < 1e-12);
         }
+        let tilted = Pose {
+            rotation: DQuat::from_rotation_x(0.5).to_array(),
+            ..face.plane
+        };
+        assert!(project_outline_on(&face, tilted).is_err());
         face.outline[0].pop();
         assert!(project_outline(&face).is_err());
     }

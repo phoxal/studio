@@ -192,6 +192,10 @@ pub(super) struct PreparedSolid {
 }
 
 impl Prepared {
+    pub(super) fn solids(&self) -> impl Iterator<Item = &PreparedSolid> {
+        self.solids.iter()
+    }
+
     pub(super) fn solid(&self, id: &ObjectId) -> Option<&PreparedSolid> {
         self.solids
             .iter()
@@ -351,7 +355,7 @@ fn prepare(
             {
                 return Err("The CAD base file must remain inside its owning package.".into());
             }
-            let feature_preview = edits.iter().rev().find_map(|edit| match edit {
+            let mut previews = edits.iter().rev().filter_map(|edit| match edit {
                 Edit::AddCadBooleanSweep { solid, mode, .. } if solid == id => Some(match mode {
                     crate::source::CadBooleanMode::Add => assets::FeaturePreviewKind::Added,
                     _ => assets::FeaturePreviewKind::Removed,
@@ -361,6 +365,7 @@ fn prepare(
                 }
                 _ => None,
             });
+            let feature_preview = previews.next().filter(|_| previews.next().is_none());
             Ok((
                 solid.clone(),
                 updated.object_name(id),

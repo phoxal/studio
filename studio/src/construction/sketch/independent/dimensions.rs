@@ -100,14 +100,19 @@ impl Draft {
                 profile.dimensions.viewport_unavailable(slot)
             })
             .into_iter()
-            .map(|mut measurement| {
-                if let Profile::Contour(contour) = &profile.shape
-                    && let Some(index) = contour.segment_for_dimension(measurement.kind)
-                    && let Some(reason) = self.linked_length_unavailable(&profile.id, index)
-                {
-                    measurement.unavailable = Some(reason);
+            .filter_map(|mut measurement| {
+                if let Profile::Contour(contour) = &profile.shape {
+                    let Some(Some(Picked::Segment(index))) = selected else {
+                        return None;
+                    };
+                    if contour.dimension_kind(index) != measurement.kind {
+                        return None;
+                    }
+                    if let Some(reason) = self.linked_length_unavailable(&profile.id, index) {
+                        measurement.unavailable = Some(reason);
+                    }
                 }
-                measurement
+                Some(measurement)
             });
             entries.extend(Entry::group(
                 &profile.id,

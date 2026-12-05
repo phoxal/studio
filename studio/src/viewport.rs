@@ -162,7 +162,7 @@ pub struct ProjectionCache {
     reference_entities: Vec<Entity>,
     reference_materials: ReferenceMaterials,
     editing_sketch: bool,
-    cad_preview: Option<CadPreviewStamp>,
+    cad_preview: Vec<CadPreviewStamp>,
     edited_sketch_solids: Vec<ObjectId>,
     collision_visible: bool,
     color_by_component: bool,
@@ -499,11 +499,15 @@ pub(crate) fn fit_solid_preview(
     context: Option<&ObjectId>,
     include_other_solids: bool,
 ) {
-    let Some(preview) = cad_preview(editor) else {
+    let Some(previews) = cad_previews(editor) else {
         return;
     };
-    let (low, high) = preview.geometry.asset.bounds;
-    let mut points = Vec::from(body_corners(preview.pose, low, high));
+    let mut points = previews
+        .flat_map(|preview| {
+            let (low, high) = preview.geometry.asset.bounds;
+            body_corners(preview.pose, low, high)
+        })
+        .collect::<Vec<_>>();
     if context.is_some() || include_other_solids {
         for body in bodies(editor).into_iter().filter(|body| {
             body.address.scope == editor.occurrence
@@ -1085,6 +1089,14 @@ fn cad_preview(editor: &Editor) -> Option<crate::construction::SolidPreview<'_>>
         .or_else(|| crate::construction::cad_modifier_preview(editor))
 }
 
+fn cad_previews(
+    editor: &Editor,
+) -> Option<impl Iterator<Item = crate::construction::SolidPreview<'_>>> {
+    Some(std::iter::once(cad_preview(editor)?).chain(
+        crate::construction::sketch::additional_solid_previews(editor),
+    ))
+}
+
 fn solid_material(color: [f64; 4]) -> StandardMaterial {
     let [red, green, blue, alpha] = color.map(|channel| channel as f32);
     StandardMaterial {
@@ -1179,33 +1191,40 @@ pub fn project(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let cad = cad_preview(&editor).map(|preview| {
-        let color = if preview.replace.is_none() {
-            crate::ui::theme::ACCENT
-                .color()
-                .to_array()
-                .map(|channel| f64::from(channel) / 255.)
-        } else {
-            preview.solid.visual.color
-        };
-        (preview, color)
-    });
-    let cad_stamp = cad.as_ref().map(|(preview, color)| CadPreviewStamp {
-        key: preview.geometry.key.clone(),
-        cache_key: preview.geometry.asset.cache_key,
-        replace: preview.replace.map(|id| crate::assembly::Address {
-            scope: editor.occurrence.clone(),
-            object: id.clone(),
-        }),
-        pose: preview.pose,
-        color: *color,
-        material_change: match &preview.geometry.feature {
-            Some(FeaturePreview::Added(asset) | FeaturePreview::Removed(asset)) => {
-                Some(asset.cache_key)
-            }
-            _ => None,
-        },
-    });
+    let cad = cad_previews(&editor)
+        .into_iter()
+        .flatten()
+        .map(|preview| {
+            let color = if preview.replace.is_none() {
+                crate::ui::theme::ACCENT
+                    .color()
+                    .to_array()
+                    .map(|channel| f64::from(channel) / 255.)
+            } else {
+                preview.solid.visual.color
+            };
+            (preview, color)
+        })
+        .collect::<Vec<_>>();
+    let cad_stamp = cad
+        .iter()
+        .map(|(preview, color)| CadPreviewStamp {
+            key: preview.geometry.key.clone(),
+            cache_key: preview.geometry.asset.cache_key,
+            replace: preview.replace.map(|id| crate::assembly::Address {
+                scope: editor.occurrence.clone(),
+                object: id.clone(),
+            }),
+            pose: preview.pose,
+            color: *color,
+            material_change: match &preview.geometry.feature {
+                Some(FeaturePreview::Added(asset) | FeaturePreview::Removed(asset)) => {
+                    Some(asset.cache_key)
+                }
+                _ => None,
+            },
+        })
+        .collect();
     let edited_sketch_solids = crate::construction::sketch::edited_sketch_solids(&editor);
     let editing_sketch = crate::construction::sketch::drawing_active(&editor)
         && !crate::construction::sketch::picking_plane(&editor);
@@ -1243,7 +1262,7 @@ pub fn project(
     };
     let projected = bodies(&editor);
     if capture.is_some()
-        && previous_cad.is_none()
+        && previous_cad.is_empty()
         && cache.capture == capture
         && cache.collision_visible == editor.view.collisions
         && projected.len() == cache.bodies.len()
@@ -1283,7 +1302,7 @@ pub fn project(
     let preview = std::mem::take(&mut cache.bodies);
     let colors = color_by_component.then(|| component_colors(&editor, &preview));
     let captured = cache.capture.is_some();
-    let join_stock_visible = cad.as_ref().is_some_and(|(operation, _)| {
+    let join_stock_visible = cad.first().is_some_and(|(operation, _)| {
         matches!(&operation.geometry.feature, Some(FeaturePreview::Added(_)))
             && operation.replace.is_some_and(|id| {
                 preview.iter().any(|body| {
@@ -1300,7 +1319,7 @@ pub fn project(
     let replaces = |body: &Body| {
         !join_stock_visible
             && cad
-                .as_ref()
+                .first()
                 .and_then(|(preview, _)| preview.replace)
                 .is_some_and(|id| {
                     editor.occurrence == body.address.scope && *id == body.address.object
@@ -1463,7 +1482,8 @@ pub fn project(
             &mut materials,
         );
     }
-    if let Some((preview, color)) = cad.as_ref() {
+    for (preview, color) in &cad {
+        let join_stock_visible = join_stock_visible && preview.replace.is_some();
         let transform = Transform::from_translation(camera::point(preview.pose.position))
             .with_rotation(camera::rotation(preview.pose.rotation));
         let change = match &preview.geometry.feature {

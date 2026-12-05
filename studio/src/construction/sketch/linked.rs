@@ -168,10 +168,10 @@ impl Task {
         matches!(
             self.target,
             Target::Create {
-                mode: Some(CadBooleanMode::Cut),
+                mode: None | Some(CadBooleanMode::Add | CadBooleanMode::Cut),
                 ..
             }
-        ) && self.sweep.kind() == SweepKind::Extrusion
+        )
     }
 
     pub(super) fn toggle_additional(&mut self, key: ProfileKey) {
@@ -216,6 +216,7 @@ impl Task {
 
     pub(super) fn finish_label(&self) -> &'static str {
         match self.target {
+            Target::Create { mode: None, .. } if !self.additional.is_empty() => "Create Solids",
             Target::Create { mode: None, .. } => "Create Solid",
             Target::Create {
                 mode: Some(mode), ..
@@ -682,7 +683,7 @@ impl Task {
             });
         }
         if (*mode, *stock) != before {
-            if *mode != Some(CadBooleanMode::Cut) {
+            if *mode == Some(CadBooleanMode::Intersect) {
                 self.additional.clear();
             }
             self.preview = None;
@@ -745,7 +746,7 @@ impl Task {
             profile: profile.id.clone(),
             solid_from_component: stock.map_or(Pose::default(), |stock| stock.solid_from_component),
         };
-        let sweep = CadSweep::linked(binding, sketch, operation)?;
+        let sweep = CadSweep::linked(binding, sketch, operation.clone())?;
         if let Some((mode, stock)) = mode.zip(stock) {
             let mut edits = vec![Edit::AddCadBooleanSweep {
                 solid: stock.solid.clone(),
@@ -758,7 +759,7 @@ impl Task {
                 let mut candidate = document.clone();
                 for extra in &self.additional {
                     candidate = candidate
-                        .apply(edits.last().expect("previous cut"))
+                        .apply(edits.last().expect("previous sweep"))
                         .map_err(|error| error.to_string())?;
                     let crate::source::Definition::Assembly(updated) = candidate.definition()
                     else {
@@ -782,9 +783,13 @@ impl Task {
                         solid_from_component: stock.solid_from_component,
                     };
                     let sweep = CadSweep::linked(binding, sketch, sweep.operation.clone())?;
+                    let stem = match self.sweep.kind() {
+                        SweepKind::Extrusion => "extrusion",
+                        SweepKind::Revolution => "revolution",
+                    };
                     edits.push(Edit::AddCadBooleanSweep {
                         solid: stock.solid.clone(),
-                        feature: cad_edit::next_feature(cad, "extrusion"),
+                        feature: cad_edit::next_feature(cad, stem),
                         binding: sweep.binding,
                         operation: sweep.operation,
                         mode,
@@ -797,7 +802,7 @@ impl Task {
             return Err("The new Solid ID is no longer available.".into());
         }
         let base = ObjectId::new(sweep.operation.name()).expect("valid Solid operation ID");
-        Ok(crate::construction::new_cad_sweep_edits(
+        let mut edits = crate::construction::new_cad_sweep_edits(
             component,
             solid.clone(),
             Some(crate::construction::unused_label(
@@ -807,7 +812,46 @@ impl Task {
             )),
             base,
             sweep,
-        ))
+        );
+        if self.additional.is_empty() {
+            return Ok(edits);
+        }
+        let mut candidate = document.clone();
+        let mut next = edits.clone();
+        for extra in &self.additional {
+            for edit in &next {
+                candidate = candidate.apply(edit).map_err(|error| error.to_string())?;
+            }
+            let crate::source::Definition::Assembly(updated) = candidate.definition() else {
+                return Err("The owning Component is unavailable.".into());
+            };
+            let (sketch, profile) =
+                self::profile(updated, extra).ok_or("A selected profile was removed.")?;
+            let binding = CadSketchBinding {
+                sketch: sketch.id.clone(),
+                profile: profile.id.clone(),
+                solid_from_component: Pose::default(),
+            };
+            let sweep = CadSweep::linked(binding, sketch, operation.clone())?;
+            let base = ObjectId::new(sweep.operation.name()).expect("valid Solid operation ID");
+            let id = (1..)
+                .map(|index| ObjectId::new(format!("solid_{index}")).unwrap())
+                .find(|id| candidate.object_element(id.as_str()).is_none())
+                .expect("the Component has a bounded Solid count");
+            next = crate::construction::new_cad_sweep_edits(
+                updated,
+                id,
+                Some(crate::construction::unused_label(
+                    &candidate,
+                    label,
+                    &updated.solids,
+                )),
+                base,
+                sweep,
+            );
+            edits.extend(next.iter().cloned());
+        }
+        Ok(edits)
     }
 }
 

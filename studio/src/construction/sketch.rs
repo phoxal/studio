@@ -5,6 +5,7 @@ mod contour;
 mod cutouts;
 mod drawing;
 mod expressions;
+mod face_projection;
 mod independent;
 mod linked;
 mod open_path;
@@ -77,6 +78,7 @@ pub(super) struct Task {
     plane_choice: plane_picker::State,
     face_label: Option<String>,
     face_outline: Option<Result<plane_picker::FaceProfile, &'static str>>,
+    face_projection: Option<face_projection::Projection>,
     review: cad_edit::Review,
     error: Option<String>,
 }
@@ -462,7 +464,7 @@ pub(crate) fn edited_sketch_solids(editor: &Editor) -> Vec<ObjectId> {
         .construction
         .sketch
         .as_ref()
-        .filter(|task| task.plane_choice.ready())
+        .filter(|task| task.plane_choice.ready() && task.face_projection.is_none())
         .map(|task| &task.mode)
     else {
         return Vec::new();
@@ -508,6 +510,36 @@ pub(crate) fn solid_preview(editor: &Editor) -> Option<super::SolidPreview<'_>> 
         pose: prepared.solid.pose,
         geometry: &prepared.geometry,
     })
+}
+
+pub(crate) fn additional_solid_previews(editor: &Editor) -> Vec<super::SolidPreview<'_>> {
+    let Some(task) = &editor.construction.sketch else {
+        return Vec::new();
+    };
+    let Mode::Operation(operation) = &task.mode else {
+        return Vec::new();
+    };
+    if operation.additional.is_empty() || !task.source_current(editor) {
+        return Vec::new();
+    }
+    let Some(document) = editor.document() else {
+        return Vec::new();
+    };
+    let Some(prepared) =
+        sketch_owner(&document).and_then(|component| operation.prepared(component))
+    else {
+        return Vec::new();
+    };
+    prepared
+        .solids()
+        .filter(|solid| operation.solid() != Some(&solid.solid.id))
+        .map(|solid| super::SolidPreview {
+            replace: None,
+            solid: &solid.solid,
+            pose: solid.solid.pose,
+            geometry: &solid.geometry,
+        })
+        .collect()
 }
 
 pub(super) fn has_unapplied_changes(editor: &Editor) -> bool {
@@ -704,6 +736,24 @@ pub(crate) fn advance(ctx: &egui::Context, editor: &mut Editor) {
     }
     plane_picker::poll(&mut task, editor, ctx);
     if let Some(frame) = task.frame()
+        && let Some(projection) = &mut task.face_projection
+        && let Some(result) = projection.advance(editor, frame)
+    {
+        match result {
+            Ok(profile) => {
+                if let Mode::Sketch(draft) = &mut task.mode
+                    && draft.can_add()
+                {
+                    draft.add_face_profile(profile);
+                    task.error = None;
+                }
+                task.face_projection = None;
+            }
+            Err(error) => task.error = Some(error),
+        }
+        ctx.request_repaint();
+    }
+    if let Some(frame) = task.frame()
         && let Some(capture) = &mut task.reference_line
         && let Some([start, end]) = capture.advance(editor, frame)
     {
@@ -734,6 +784,10 @@ pub(crate) fn advance(ctx: &egui::Context, editor: &mut Editor) {
         return;
     }
     if task.busy()
+        || task
+            .face_projection
+            .as_ref()
+            .is_some_and(face_projection::Projection::pending)
         || task
             .reference_line
             .as_ref()
@@ -804,6 +858,7 @@ pub(crate) fn palette(ui: &mut egui::Ui, editor: &mut Editor) {
                     Mode::Sketch(draft) => {
                         if task.drawing_tool.is_none()
                             && task.reference_line.is_none()
+                            && task.face_projection.is_none()
                             && task.trim.is_none()
                             && let Some(outline) = &task.face_outline
                         {
@@ -838,6 +893,7 @@ pub(crate) fn palette(ui: &mut egui::Ui, editor: &mut Editor) {
                                 && task.profile_join.is_none()
                                 && task.coincident.is_none()
                                 && task.drawing_tool.is_none()
+                                && task.face_projection.is_none()
                             {
                                 ui.add_enabled_ui(task.reference_line.is_none(), |ui| {
                                     dimensions(ui, task, component)
@@ -907,6 +963,20 @@ fn sketch_tools(
     has_reference: bool,
     can_add_line: bool,
 ) {
+    if let Some(projection) = &task.face_projection {
+        if projection.pending() {
+            task_progress(ui, "Reading exact face outline…");
+        } else {
+            ui.label("Pick a flat face parallel to this Sketch.");
+        }
+        if widgets::button::action(ui, "Cancel Projection", widgets::Action::Ordinary, true)
+            .clicked()
+        {
+            task.face_projection = None;
+            task.error = None;
+        }
+        return;
+    }
     if let Some(coincident) = &mut task.coincident {
         if let Mode::Sketch(draft) = &mut task.mode {
             let sketch = draft.id().clone();
@@ -970,6 +1040,16 @@ fn sketch_tools(
         if task.profile_join.is_some() {
             return;
         }
+    }
+    if (has_reference || !component.solids.is_empty())
+        && matches!(&task.mode, Mode::Sketch(draft) if draft.can_add())
+        && widgets::button::action(ui, "Pick Face to Project…", widgets::Action::Ordinary, true)
+            .on_hover_text("Copy the exact outline of a parallel face to this Sketch.")
+            .clicked()
+    {
+        task.error = None;
+        task.face_projection = Some(face_projection::Projection::default());
+        return;
     }
     if !has_reference {
         return;
@@ -1280,6 +1360,7 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 task.drawing_tool = None;
                 task.drawing.cancel();
                 task.reference_line = None;
+                task.face_projection = None;
                 task.trim = None;
                 task.profile_join = None;
                 task.coincident = None;
@@ -1326,6 +1407,7 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 {
                     draft.region_notice = None;
                     task.reference_line = None;
+                    task.face_projection = None;
                     task.trim = None;
                     task.profile_join = None;
                     task.coincident = None;
@@ -1357,6 +1439,7 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 task.drawing_tool = None;
                 task.drawing.cancel();
                 task.reference_line = None;
+                task.face_projection = None;
                 task.profile_join = None;
                 task.coincident = None;
                 task.error = None;
@@ -1391,6 +1474,7 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
             {
                 task.drawing.cancel();
                 task.reference_line = None;
+                task.face_projection = None;
                 task.trim = None;
                 task.profile_join = None;
                 task.coincident = None;
@@ -1688,6 +1772,10 @@ pub(crate) fn escape(editor: &mut Editor) {
             return;
         }
         if task.reference_line.take().is_some() {
+            return;
+        }
+        if task.face_projection.take().is_some() {
+            task.error = None;
             return;
         }
         if task.drawing.clear_precision() {
@@ -2005,6 +2093,7 @@ pub(crate) fn remove_picked_geometry(editor: &mut Editor) {
         || !task.plane_choice.ready()
         || task.drawing_tool.is_some()
         || task.reference_line.is_some()
+        || task.face_projection.is_some()
         || task.trim.is_some()
         || task.profile_join.is_some()
         || task.coincident.is_some()
@@ -2201,6 +2290,7 @@ impl Task {
             plane_choice: plane_picker::State::Ready,
             face_label: None,
             face_outline: None,
+            face_projection: None,
             review: cad_edit::Review::default(),
             error: None,
         }
@@ -2360,6 +2450,7 @@ impl Task {
         matches!(&self.mode, Mode::Sketch(draft) if draft.valid())
             && self.plane_choice.ready()
             && !self.drawing.unfinished()
+            && self.face_projection.is_none()
             && !self
                 .reference_line
                 .as_ref()
@@ -2472,11 +2563,18 @@ impl Task {
                     &mut view,
                     self.drawing_tool.is_some()
                         || self.reference_line.is_some()
+                        || self.face_projection.is_some()
                         || self.trim.is_some(),
                     None,
                     display,
                     clear,
                 );
+                if let Some(projection) = &mut self.face_projection {
+                    if let Err(error) = projection.canvas(ui, editor, response) {
+                        self.error = Some(error);
+                    }
+                    return;
+                }
                 if let Some(trim) = &mut self.trim {
                     if ui.is_enabled()
                         && let Some(pointer) = response.hover_pos()
@@ -3455,11 +3553,30 @@ mod qualification {
         assert_ne!(&first_key, &second.geometry.key);
         let id = second.solid.id.clone();
         let key = second.geometry.key.clone();
-        let asset = Arc::clone(&second.geometry.asset);
         assert!(second.geometry.asset.bounds.0[0] > 0.10);
+        let Some(Task {
+            mode: Mode::Operation(operation),
+            ..
+        }) = &mut editor.construction.sketch
+        else {
+            panic!("expected an active sweep");
+        };
+        operation.toggle_additional(linked::ProfileKey::new(sketch, &sketch.profiles[0]));
+        assert!(solid_preview(&editor).is_none());
+        wait_for_preview(&mut editor);
+        let extra = additional_solid_previews(&editor);
+        let [extra] = extra.as_slice() else {
+            panic!("both selected profiles should produce a live preview");
+        };
+        assert_ne!(extra.solid.id, id);
+        assert!(extra.geometry.asset.bounds.1[0] < 0.1);
+        let extra_key = extra.geometry.key.clone();
+        let extra_asset = Arc::clone(&extra.geometry.asset);
+        let asset = Arc::clone(&solid_preview(&editor).unwrap().geometry.asset);
+        assert_eq!(editor.document().unwrap().digest(), document.digest());
         finish(&mut editor);
         assert!(!operation_active(&editor));
-        assert_eq!(crate::viewport::bodies(&editor).len(), 1);
+        assert_eq!(crate::viewport::bodies(&editor).len(), 2);
         assert!(
             editor
                 .document()
@@ -3468,6 +3585,7 @@ mod qualification {
                 .is_some()
         );
         assert!(Arc::ptr_eq(&editor.assets.ready[&key], &asset));
+        assert!(Arc::ptr_eq(&editor.assets.ready[&extra_key], &extra_asset));
         assert!(editor.session.as_mut().unwrap().undo().unwrap());
         editor.refresh().unwrap();
         assert_eq!(editor.document().unwrap().digest(), document.digest());

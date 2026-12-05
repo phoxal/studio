@@ -266,6 +266,9 @@ impl Cutouts {
         self.drafts
             .iter()
             .enumerate()
+            .filter(|(index, draft)| {
+                !matches!(draft.profile, Profile::Contour(_)) || selected == Some(*index)
+            })
             .flat_map(|(index, draft)| {
                 let measurements =
                     annotation::profile(&draft.profile, draft.center, view, |slot| {
