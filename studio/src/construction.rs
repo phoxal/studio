@@ -2038,16 +2038,22 @@ pub(crate) fn duplicate_and_move(editor: &mut Editor, mut solid: Solid, label: S
     editor.revision = editor.revision.wrapping_add(1);
 }
 
-fn unused_label(document: &SourceDocument, proposed: &str, solids: &[Solid]) -> String {
+fn next_solid_label(
+    document: &SourceDocument,
+    solids: &[Solid],
+    preferred: Option<&str>,
+) -> String {
     let names = solids
         .iter()
         .map(|solid| document.object_name(&solid.id))
         .collect::<BTreeSet<_>>();
-    if !names.contains(proposed) {
+    if let Some(proposed) = preferred.filter(|name| !names.contains(*name)) {
         return proposed.to_owned();
     }
-    (2..=names.len() + 1)
-        .map(|index| format!("{proposed} {index}"))
+    let first = if preferred.is_some() { 2 } else { 1 };
+    let stem = preferred.unwrap_or("Solid");
+    (first..=names.len() + 1)
+        .map(|index| format!("{stem} {index}"))
         .find(|name| !names.contains(name))
         .expect("one label per existing Solid")
 }
@@ -2096,19 +2102,15 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
         editor.fail(error);
         return;
     }
-    let geometry_label = match solid.geometry {
-        Geometry::Box(_) => "Box",
-        Geometry::Sphere(_) => "Sphere",
-        Geometry::Cylinder { .. } => "Cylinder",
-        Geometry::Capsule { .. } => "Capsule",
-        Geometry::Cad(_) => "CAD Solid",
-        Geometry::Imported { .. } => "Imported Solid",
-    };
-    let label = prepared
+    let preferred = duplicate
         .as_ref()
-        .map_or(geometry_label, |preview| preview.import_label.as_str());
-    let label = duplicate.map_or_else(|| label.to_owned(), |draft| draft.label);
-    let label = unused_label(document.as_ref().unwrap(), &label, &component.solids);
+        .map(|draft| draft.label.as_str())
+        .or_else(|| {
+            prepared
+                .as_ref()
+                .map(|preview| preview.import_label.as_str())
+        });
+    let label = next_solid_label(document.as_ref().unwrap(), &component.solids, preferred);
     let edits = solid_placement_edits(component, solid.clone(), Some(label));
     match editor.apply(&edits) {
         Ok(()) => {

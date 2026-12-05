@@ -40,7 +40,6 @@ pub(super) struct Stock {
 pub(super) enum Target {
     Create {
         solid: ObjectId,
-        label: &'static str,
         mode: Option<CadBooleanMode>,
         stocks: Vec<Stock>,
         stock: Option<usize>,
@@ -730,10 +729,7 @@ impl Task {
                 }]
             });
         }
-        let Target::Create {
-            solid, label, mode, ..
-        } = &self.target
-        else {
+        let Target::Create { solid, mode, .. } = &self.target else {
             unreachable!("operation edits returned above");
         };
         let stock = if mode.is_some() {
@@ -805,10 +801,10 @@ impl Task {
         let mut edits = crate::construction::new_cad_sweep_edits(
             component,
             solid.clone(),
-            Some(crate::construction::unused_label(
+            Some(crate::construction::next_solid_label(
                 document,
-                label,
                 &component.solids,
+                None,
             )),
             base,
             sweep,
@@ -841,10 +837,10 @@ impl Task {
             next = crate::construction::new_cad_sweep_edits(
                 updated,
                 id,
-                Some(crate::construction::unused_label(
+                Some(crate::construction::next_solid_label(
                     &candidate,
-                    label,
                     &updated.solids,
+                    None,
                 )),
                 base,
                 sweep,
@@ -1004,7 +1000,6 @@ mod tests {
             SweepKind::Extrusion,
             Target::Create {
                 solid: solid_id.clone(),
-                label: "Extrusion",
                 mode: None,
                 stocks: Vec::new(),
                 stock: None,
@@ -1082,7 +1077,6 @@ mod tests {
             SweepKind::Extrusion,
             Target::Create {
                 solid: id("new_solid"),
-                label: "Extrusion",
                 mode: None,
                 stocks,
                 stock: None,

@@ -632,6 +632,7 @@ mod tests {
                 panic!()
             };
             assert_eq!(component.solids.len(), 1);
+            assert_eq!(document.object_name(&component.solids[0].id), "Solid 1");
             let kind = Task::new(&expected).unwrap().kind;
             let dimensions = kind.dimensions(&component.solids[0].geometry).unwrap();
             for (actual, expected) in dimensions

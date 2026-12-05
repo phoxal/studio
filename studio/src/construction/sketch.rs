@@ -307,10 +307,6 @@ pub(super) fn begin_new_sweep(editor: &mut Editor, kind: SweepKind) {
         .map(|number| ObjectId::new(format!("solid_{number}")).unwrap())
         .find(|id| document.object_element(id.as_str()).is_none())
         .expect("the bounded Component source cannot occupy every Solid ID");
-    let label = match kind {
-        SweepKind::Extrusion => "Extrusion",
-        SweepKind::Revolution => "Revolution",
-    };
     let bodies = crate::viewport::bodies(editor);
     let stocks: Vec<_> = component
         .solids
@@ -340,7 +336,6 @@ pub(super) fn begin_new_sweep(editor: &mut Editor, kind: SweepKind) {
     let parameters = cad_parameter_values(&component.cad_parameters, &[]);
     let target = linked::Target::Create {
         solid,
-        label,
         mode: None,
         stocks,
         stock,
@@ -3591,6 +3586,14 @@ mod qualification {
         finish(&mut editor);
         assert!(!operation_active(&editor));
         assert_eq!(crate::viewport::bodies(&editor).len(), 2);
+        let applied = editor.document().unwrap();
+        let names: Vec<_> = sketch_owner(&applied)
+            .unwrap()
+            .solids
+            .iter()
+            .map(|solid| applied.object_name(&solid.id))
+            .collect();
+        assert_eq!(names, ["Solid 1", "Solid 2"]);
         assert!(
             editor
                 .document()
