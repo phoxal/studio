@@ -91,6 +91,8 @@ pub(super) fn canvas_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                 tool_row(ui, |ui| {
                     let label = if sketch::operation_active(editor) {
                         "Drag the handle or press Tab for an exact dimension"
+                    } else if construction::adjusting_cad_edges(editor) {
+                        "Select edges, then drag or press Tab for the size. Return applies."
                     } else {
                         "Pick geometry in the viewport"
                     };

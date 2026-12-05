@@ -94,6 +94,12 @@ pub enum Edit {
         edges: Vec<CadEdge>,
         treatment: CadEdgeTreatment,
     },
+    SetCadEdgeTreatment {
+        solid: ObjectId,
+        feature: ObjectId,
+        edges: Vec<CadEdge>,
+        treatment: CadEdgeTreatment,
+    },
     AddCadShell {
         solid: ObjectId,
         feature: ObjectId,
@@ -824,14 +830,18 @@ fn write_cad_edge_treatment(
         escape(value.expression()),
     )?;
     for edge in edges {
-        let [a, b] = edge.planes.map(Axis::name);
-        write!(content, "<edge planes=\"{a} {b}\"")?;
-        if let Some(at) = edge.at {
-            write!(content, " at=\"{at}\"")?;
-        }
-        write!(content, "/>")?;
+        write_cad_edge(content, edge)?;
     }
     write!(content, "</{name}>")
+}
+
+fn write_cad_edge(content: &mut String, edge: &CadEdge) -> core::fmt::Result {
+    let [a, b] = edge.planes.map(Axis::name);
+    write!(content, "<edge planes=\"{a} {b}\"")?;
+    if let Some(at) = edge.at {
+        write!(content, " at=\"{at}\"")?;
+    }
+    write!(content, "/>")
 }
 
 fn write_cad_shell(
@@ -2602,6 +2612,14 @@ impl SourceDocument {
             } => {
                 return self.add_cad_edge_treatment(solid, feature, edges, treatment);
             }
+            Edit::SetCadEdgeTreatment {
+                solid,
+                feature,
+                edges,
+                treatment,
+            } => {
+                return self.set_cad_edge_treatment(solid, feature, edges, treatment);
+            }
             Edit::AddCadShell {
                 solid,
                 feature,
@@ -3672,6 +3690,76 @@ impl SourceDocument {
         )
         .expect("Writing to a String cannot fail");
         self.append_cad_feature(owner, &record)
+    }
+
+    fn set_cad_edge_treatment(
+        &self,
+        id: &ObjectId,
+        feature_id: &ObjectId,
+        edges: &[CadEdge],
+        treatment: &CadEdgeTreatment,
+    ) -> Result<Self, Diagnostic> {
+        let target = self.cad_feature_target(id, feature_id, "is not an edge treatment")?;
+        let syntax = self.syntax();
+        let error = |message: &str| syntax.diagnostic(target.feature_index, message);
+        let CadOperation::EdgeTreatment {
+            edges: old_edges,
+            treatment: old_treatment,
+            ..
+        } = &target.feature.operation
+        else {
+            return Err(error("Choose an existing fillet or chamfer"));
+        };
+        if treatment.name() != old_treatment.name() {
+            return Err(error("Keep the existing edge treatment type"));
+        }
+        if !(1..=CadEdge::MAX_SELECTION).contains(&edges.len()) {
+            return Err(error(
+                "Select at least one edge within the supported selection limit",
+            ));
+        }
+        let field = match treatment {
+            CadEdgeTreatment::Fillet(_) => CadFeatureLength::FilletRadius,
+            CadEdgeTreatment::Chamfer(_) => CadFeatureLength::ChamferDistance,
+        };
+        let mut next = self.set_cad_feature_lengths(
+            id,
+            feature_id,
+            &[(field, treatment.dimension().1.expression().to_owned())],
+        )?;
+        if old_edges == edges {
+            return Ok(next);
+        }
+        let index = target.feature_index;
+        let syntax = next.syntax();
+        let existing = syntax
+            .elements()
+            .iter()
+            .filter(|element| element.parent() == Some(index) && element.name() == "edge")
+            .map(crate::format::xml::Element::span)
+            .collect::<Vec<_>>();
+        let mut replacement = String::new();
+        for edge in edges {
+            write_cad_edge(&mut replacement, edge).expect("Writing to a String cannot fail");
+        }
+        let mut records = existing.into_iter();
+        let first = records
+            .next()
+            .ok_or_else(|| error("The existing edges are unavailable"))?;
+        let mut edits = vec![(first, replacement)];
+        edits.extend(records.map(|span| (span, String::new())));
+        let mut changed = syntax.edit(&edits)?;
+        if !target.feature.suppressed
+            && !target.solid.manual_mass_review
+            && target.solid.mass != MassProperties::Derived
+        {
+            changed = changed.set_attribute(target.solid_index, "manual_mass_review", "true")?;
+        }
+        next = Self::parse(changed.source())?;
+        if let Some(issue) = solid_issue(&next, target.solid_index) {
+            return Err(issue);
+        }
+        Ok(next)
     }
 
     fn add_cad_boolean_sweep(

@@ -1322,6 +1322,38 @@ void pick_stock_face(const char* model, const fs::path& parameters, const char* 
     require(output.good(), "Could not write the CAD pick report");
 }
 
+void resolve_stock_edge(const char* model, const fs::path& parameters, const char* report,
+                        const char* base_path) {
+    require(fs::is_regular_file(parameters) && fs::file_size(parameters) <= 256,
+            "Invalid CAD stock edge request");
+    std::ifstream request(parameters);
+    request.imbue(std::locale::classic());
+    std::string version, first, second, trailing;
+    int positioned{};
+    double at{};
+    require(bool(request >> version >> first >> second >> positioned >> at) &&
+            version == "stock-edge-v1" && (positioned == 0 || positioned == 1) &&
+            std::isfinite(at) && std::abs(at) <= 1000. &&
+            !(request >> trailing) && request.eof(), "Invalid CAD stock edge reference");
+    phoxal::cad::Planes planes{phoxal::cad::side(first), phoxal::cad::side(second)};
+    require(phoxal::cad::axis(planes[0]) != phoxal::cad::axis(planes[1]),
+            "Choose two distinct CAD stock planes");
+    if (phoxal::cad::axis(planes[0]) > phoxal::cad::axis(planes[1])) {
+        std::swap(planes[0], planes[1]);
+    }
+    const auto evaluated = build_cad(model, base_path, StockTracking::AllEdges);
+    const auto edge = evaluated.references.resolve(
+        planes, positioned == 1 ? std::optional<double>{at * 1000.} : std::nullopt);
+    const BRepAdaptor_Curve curve(edge);
+    auto output = open_pick_report(report);
+    output << '[';
+    phoxal::cad::pick_point(output, curve.Value(curve.FirstParameter()));
+    output << ',';
+    phoxal::cad::pick_point(output, curve.Value(curve.LastParameter()));
+    output << "]\n";
+    require(output.good(), "Could not write the CAD stock edge report");
+}
+
 struct StockAnchorRequest {
     int side;
     std::array<double, 2> tangent_m;
@@ -1408,6 +1440,8 @@ int main(int argc, char** argv) {
             pick_stock_edge(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : nullptr);
         } else if ((argc == 5 || argc == 6) && std::string(argv[1]) == "--pick-stock-face") {
             pick_stock_face(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : nullptr);
+        } else if ((argc == 5 || argc == 6) && std::string(argv[1]) == "--resolve-stock-edge") {
+            resolve_stock_edge(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : nullptr);
         } else if (argc == 5 && std::string(argv[1]) == "--resolve-stock-anchors") {
             resolve_stock_anchors(argv[2], argv[3], argv[4]);
         } else if (((argc == 6 || argc == 7) && std::string(argv[1]) == "--evaluate") ||

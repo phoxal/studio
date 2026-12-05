@@ -363,6 +363,13 @@ fn prepare(
                 Edit::AddCadEdgeTreatment { solid, .. } if solid == id => {
                     Some(assets::FeaturePreviewKind::Edges)
                 }
+                Edit::SetCadEdgeTreatment { solid: target, feature, .. }
+                    if target == id
+                        && matches!(&solid.geometry, Geometry::Cad(cad)
+                            if cad.active_features().last().is_some_and(|last| last.id() == feature)) =>
+                {
+                    Some(assets::FeaturePreviewKind::Edges)
+                }
                 _ => None,
             });
             let feature_preview = previews.next().filter(|_| previews.next().is_none());

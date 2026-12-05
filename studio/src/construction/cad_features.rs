@@ -30,6 +30,7 @@ struct Feature {
     base: bool,
     suppressed: bool,
     linked_profile: Option<(ObjectId, ObjectId)>,
+    edit_edges_label: Option<&'static str>,
     repeated_source: Option<ObjectId>,
     lengths: Vec<Dimension>,
     references: Option<BaseReferences>,
@@ -185,6 +186,7 @@ pub(super) enum Action {
     Back,
     EditSketch(ObjectId),
     EditSweep(ObjectId),
+    EditEdges(ObjectId),
 }
 
 struct Dimension {
@@ -262,6 +264,7 @@ impl Task {
             base: true,
             suppressed: false,
             linked_profile: linked_profile(cad, cad.base.id()),
+            edit_edges_label: None,
             repeated_source: None,
             lengths: Vec::new(),
             references: None,
@@ -275,6 +278,7 @@ impl Task {
                         base: false,
                         suppressed: feature.suppressed,
                         linked_profile: linked_profile(cad, feature.id()),
+                        edit_edges_label: cad_edge_treatment::edit_label(feature),
                         repeated_source: feature.operation.repeated_source().cloned(),
                         lengths: feature
                             .operation
@@ -624,6 +628,18 @@ impl Task {
             if !matches!(action, Action::Wait) {
                 return action;
             }
+        }
+        if let Some(feature) = selected
+            && let Some(label) = feature.edit_edges_label
+            && widgets::button::action(
+                ui,
+                label,
+                widgets::Action::Ordinary,
+                source_current && !changed && valid && !self.review.busy(),
+            )
+            .clicked()
+        {
+            return Action::EditEdges(feature.id.clone());
         }
         Action::Wait
     }

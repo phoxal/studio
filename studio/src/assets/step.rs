@@ -661,6 +661,54 @@ pub(super) fn stock_edge(
     }))
 }
 
+pub(super) fn resolve_stock_edge(
+    model: &str,
+    base: Option<&[u8]>,
+    reference: &crate::source::CadEdge,
+    cancel: &AtomicBool,
+) -> Result<crate::imported::DisplaySegment, String> {
+    let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let input = scratch.path().join("model");
+    let parameters = scratch.path().join("edge");
+    let output = scratch.path().join("endpoints");
+    let [first, second] = reference.planes.map(Axis::name);
+    let positioned = u8::from(reference.at.is_some());
+    let at = reference.at.unwrap_or_default();
+    fs::write(&input, model).map_err(|error| error.to_string())?;
+    fs::write(
+        &parameters,
+        format!("stock-edge-v1 {first} {second} {positioned} {at}"),
+    )
+    .map_err(|error| error.to_string())?;
+    let base = base
+        .map(|bytes| {
+            let path = scratch.path().join("base.step");
+            fs::write(&path, bytes).map_err(|error| error.to_string())?;
+            Ok::<_, String>(path.into_os_string())
+        })
+        .transpose()?;
+    run(
+        scratch.path(),
+        [
+            OsString::from("--resolve-stock-edge"),
+            input.into_os_string(),
+            parameters.into_os_string(),
+            output.clone().into_os_string(),
+        ]
+        .into_iter()
+        .chain(base),
+        Duration::from_secs(30),
+        cancel,
+    )?;
+    let bytes = crate::file_io::read(&output, 4096).map_err(|error| error.to_string())?;
+    let endpoints: crate::imported::DisplaySegment =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if endpoints[0] == endpoints[1] || !endpoints.iter().flatten().all(|value| value.is_finite()) {
+        return Err("The CAD worker returned invalid edge endpoints.".into());
+    }
+    Ok(endpoints)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StockFaceReport {

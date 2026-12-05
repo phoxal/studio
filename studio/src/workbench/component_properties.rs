@@ -190,22 +190,26 @@ fn tune(
         spec.precision = 4;
         spec.hard_range = Some(f64::MIN_POSITIVE..=1e15);
         ui.label("Target mass");
-        widgets::numeric::show(ui, ui.id().with("target-mass"), "Target mass", None, &mut draft.mass_g, &spec, ui.available_width());
-        let target_mass = spec.parse(&draft.mass_g).map(|grams| grams / 1000.);
+        let mass_edit = widgets::numeric::show(ui, ui.id().with("target-mass"), "Target mass", None, &mut draft.mass_g, &spec, ui.available_width());
+        let mut submit = mass_edit.apply && !mass_edit.drag_stopped;
+        let mut discard = mass_edit.cancel;
+        let target_mass = spec.parse(&draft.mass_g);
         spec.unit = unit;
         spec.hard_range = Some(-1000. / factor..=1000. / factor);
         ui.label("Target center in Component");
         for (index, label) in ["X", "Y", "Z"].into_iter().enumerate() {
-            widgets::numeric::show(ui, ui.id().with(label), label, Some((label, theme::AXES[index])),
+            let edit = widgets::numeric::show(ui, ui.id().with(label), label, Some((label, theme::AXES[index])),
                 &mut draft.center[index], &spec, ui.available_width());
+            submit |= edit.apply && !edit.drag_stopped;
+            discard |= edit.cancel;
         }
         let center = draft.center.each_ref().map(|value| spec.parse(value));
-        let result = if let (Ok(mass), [Ok(x), Ok(y), Ok(z)]) = (target_mass, center) {
+        let result = if let (Ok(grams), [Ok(x), Ok(y), Ok(z)]) = (target_mass, center) {
             let center = [x * factor, y * factor, z * factor];
-            if [x, y, z] == total.center.map(|value| value / factor) && draft.mass_g == (total.mass * 1000.).to_string() {
+            if [x, y, z] == total.center.map(|value| value / factor) && grams == total.mass * 1000. {
                 Ok(None)
             } else {
-                adjust_mass(editor, primary, total, mass, center).map(Some)
+                adjust_mass(editor, primary, total, grams / 1000., center).map(Some)
             }
         } else {
             Err("Enter a positive mass and valid center coordinates.".into())
@@ -213,9 +217,13 @@ fn tune(
         if let Err(message) = &result {
             ui.colored_label(theme::ERROR.color(), message);
         }
-        let accept = widgets::action(ui, "Apply mass tuning", widgets::Action::Primary, matches!(&result, Ok(Some(_)))).clicked();
-        let reset = ui.small_button("Reset draft").clicked();
-        if accept || reset {
+        let ready = matches!(&result, Ok(Some(_)));
+        let (clicked, reset) = ui.horizontal_wrapped(|ui| (
+            widgets::action(ui, "Apply mass tuning", widgets::Action::Primary, ready).clicked(),
+            ui.small_button("Reset draft").clicked(),
+        )).inner;
+        let accept = ready && (clicked || submit) && !discard;
+        if accept || reset || discard {
             ui.data_mut(|data| data.remove::<Tuning>(key));
         } else {
             ui.data_mut(|data| data.insert_temp(key, draft));

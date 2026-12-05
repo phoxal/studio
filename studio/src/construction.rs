@@ -1380,6 +1380,13 @@ pub(crate) fn hovered_cad_segments(editor: &Editor) -> &[[[f64; 3]; 2]] {
     }
 }
 
+pub(crate) fn cad_edge_guide(editor: &Editor) -> Option<crate::imported::DisplaySegment> {
+    let (_, CadPanel::EdgeTreatment(task)) = cad_modifier(editor)? else {
+        return None;
+    };
+    task.guide_segment()
+}
+
 fn pick_cad_geometry(editor: &mut Editor, pointer: egui::Pos2) {
     let Some((form, panel)) = cad_modifier(editor) else {
         return;
@@ -1469,6 +1476,21 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
     if let Some(status) = crate::workbench::spatial::draft_status(editor) {
         return Some(status);
     }
+    if let Some((_, panel)) = cad_modifier(editor) {
+        let preview = match panel {
+            CadPanel::Hole(task) => &task.preview,
+            CadPanel::EdgeTreatment(task) => &task.preview,
+            CadPanel::Shell(task) => &task.preview,
+            CadPanel::Repetition(task) => &task.preview,
+            _ => unreachable!("a CAD modifier owns a preview"),
+        };
+        if preview.building() {
+            return Some("Preparing CAD preview…");
+        }
+        if preview.ready() {
+            return Some("Exact CAD preview");
+        }
+    }
     let fields = editor
         .construction
         .solid
@@ -1482,6 +1504,10 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+pub(crate) fn adjusting_cad_edges(editor: &Editor) -> bool {
+    cad_modifier(editor).is_some_and(|(_, panel)| matches!(panel, CadPanel::EdgeTreatment(_)))
 }
 pub(crate) fn length_display(editor: &Editor) -> (&'static str, f64) {
     let unit = editor.length_display_unit();
@@ -1708,6 +1734,50 @@ fn cad_panel(editor: &Editor, form: &SolidForm, tool: CadTool) -> Option<CadPane
             cad_repetition::Task::new(cad, parameters(), mirror, unit),
         )),
     })
+}
+
+fn begin_cad_edge_edit(editor: &mut Editor, solid: &Solid, feature: &ObjectId) -> bool {
+    if !feature_history_available(editor, &solid.id) {
+        return false;
+    }
+    let Geometry::Cad(cad) = &solid.geometry else {
+        return false;
+    };
+    let Some(crate::source::CadOperation::EdgeTreatment {
+        edges, treatment, ..
+    }) = cad
+        .active_features()
+        .find(|item| item.id() == feature)
+        .map(|item| &item.operation)
+    else {
+        return false;
+    };
+    let Some(document) = editor.document() else {
+        return false;
+    };
+    let Definition::Assembly(component) = document.definition() else {
+        return false;
+    };
+    let parameters = cad_parameter_values(&component.cad_parameters, &cad.parameters);
+    let task = cad_edge_treatment::Task::edit(
+        cad,
+        feature,
+        edges,
+        treatment,
+        parameters,
+        editor.length_display_unit(),
+    );
+    if current_feature_history(editor, &solid.id).is_none() {
+        open_solid(editor, solid.clone());
+    }
+    let Some(form) = &mut editor.construction.solid else {
+        return false;
+    };
+    if form.solid.id != solid.id {
+        return false;
+    }
+    form.cad_panel = Some(CadPanel::EdgeTreatment(Box::new(task)));
+    true
 }
 
 pub(crate) fn reveal_cad_feature(
@@ -2217,9 +2287,17 @@ pub(crate) fn feature_task(root: &mut egui::Ui, editor: &mut Editor) {
         CadPanel::Repetition(task) => task.poll(editor, &form.source, form.revision),
         _ => unreachable!("only modeling operations use this Task Panel"),
     };
+    let history = if let CadPanel::EdgeTreatment(task) = panel {
+        task.editing_feature().cloned()
+    } else {
+        None
+    };
     if applied {
         clear_preview(editor);
         form.camera.restore(editor);
+        if let Some(feature) = history {
+            let _ = reveal_cad_feature(editor, &form.solid.id, &feature);
+        }
         root.ctx().request_repaint();
         return;
     }
@@ -2238,6 +2316,11 @@ pub(crate) fn feature_task(root: &mut egui::Ui, editor: &mut Editor) {
     });
     if cancel {
         clear_preview(editor);
+        if let Some(feature) = history {
+            form.camera.restore(editor);
+            let _ = reveal_cad_feature(editor, &form.solid.id, &feature);
+            return;
+        }
         form.cad_panel = None;
     }
     editor.construction.solid = Some(form);
@@ -2297,6 +2380,7 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
     let mut apply = false;
     let mut cancel = false;
     let mut edit_sweep = None;
+    let mut edit_edges = None;
     let mut edit_sketch = None;
     let mut cad_tool = None;
     let mut back_from_cad = false;
@@ -2357,6 +2441,10 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
                     cad_features::Action::Back => true,
                     cad_features::Action::EditSweep(feature) => {
                         edit_sweep = Some((feature, true));
+                        true
+                    }
+                    cad_features::Action::EditEdges(feature) => {
+                        edit_edges = Some(feature);
                         true
                     }
                     cad_features::Action::EditSketch(sketch) => {
@@ -2596,11 +2684,17 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
     if back_from_cad {
         form.cad_panel = None;
     }
-    if (edit_sketch.is_some() || edit_sweep.is_some()) && open && !cancel && !form.has_draft() {
+    if (edit_sketch.is_some() || edit_sweep.is_some() || edit_edges.is_some())
+        && open
+        && !cancel
+        && !form.has_draft()
+    {
         form.camera.restore(editor);
         clear_preview(editor);
         if let Some((feature, return_to_history)) = edit_sweep {
             sketch::begin_edit(editor, &form.solid, &feature, return_to_history);
+        } else if let Some(feature) = edit_edges {
+            begin_cad_edge_edit(editor, &form.solid, &feature);
         } else if let Some(id) = edit_sketch {
             open_sketch(editor, &id);
         }

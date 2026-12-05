@@ -794,8 +794,7 @@ pub(crate) fn prepare_stock_edge(
         cad,
         displayed,
         prepared,
-        ray,
-        step::stock_edge,
+        move |model, bytes, cancel| step::stock_edge(model, bytes, ray, cancel),
     )
 }
 
@@ -814,8 +813,39 @@ pub(crate) fn prepare_stock_face(
         cad,
         displayed,
         prepared,
-        ray,
-        move |model, bytes, ray, cancel| step::stock_face(model, &id, bytes, ray, cancel),
+        move |model, bytes, cancel| step::stock_face(model, &id, bytes, ray, cancel),
+    )
+}
+
+pub(crate) fn resolve_stock_edge(
+    root: &ResolvedRoot,
+    source: &Path,
+    cad: &CadGeometry,
+    displayed: &Key,
+    prepared: &imported::Asset,
+    reference: CadEdge,
+    before: Option<&ObjectId>,
+) -> Result<StockPick<imported::DisplaySegment>, String> {
+    let earlier = before.and_then(|id| {
+        let index = cad.features.iter().position(|feature| feature.id() == id)?;
+        let mut earlier = cad.clone();
+        earlier.features.truncate(index);
+        Some(cad_model(&earlier))
+    });
+    prepare_stock_pick(
+        root,
+        source,
+        cad,
+        displayed,
+        prepared,
+        move |model, bytes, cancel| {
+            step::resolve_stock_edge(
+                earlier.as_deref().unwrap_or(model),
+                bytes,
+                &reference,
+                cancel,
+            )
+        },
     )
 }
 
@@ -825,10 +855,7 @@ fn prepare_stock_pick<T: Send + 'static>(
     cad: &CadGeometry,
     displayed: &Key,
     prepared: &imported::Asset,
-    ray: step::PickRay,
-    query: impl FnOnce(&str, Option<&[u8]>, step::PickRay, &AtomicBool) -> Result<T, String>
-    + Send
-    + 'static,
+    query: impl FnOnce(&str, Option<&[u8]>, &AtomicBool) -> Result<T, String> + Send + 'static,
 ) -> Result<StockPick<T>, String> {
     let owner = root
         .definitions
@@ -863,7 +890,7 @@ fn prepare_stock_pick<T: Send + 'static>(
                 Ok::<_, String>(bytes)
             })
             .transpose()?;
-        query(&model, bytes.as_deref(), ray, &cancel)
+        query(&model, bytes.as_deref(), &cancel)
     });
     Ok(StockPick { job, base_digest })
 }

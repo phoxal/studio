@@ -3,6 +3,7 @@ use crate::source::{Geometry, Pose};
 use crate::{app::Editor, assets::FeaturePreview, camera};
 use bevy::{
     camera::{ScalingMode, Viewport},
+    gizmos::config::GizmoLineStyle,
     light::cluster::ClusterConfig,
     prelude::*,
 };
@@ -41,6 +42,9 @@ struct CadSelectionGizmos;
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct CadHoverGizmos;
 
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct CadReferenceGizmos;
+
 pub(crate) struct CadSelectionOverlayPlugin;
 
 impl Plugin for CadSelectionOverlayPlugin {
@@ -68,6 +72,21 @@ impl Plugin for CadSelectionOverlayPlugin {
                 ..default()
             },
         )
+        .insert_gizmo_config(
+            CadReferenceGizmos,
+            GizmoConfig {
+                depth_bias: -1.,
+                line: GizmoLineConfig {
+                    width: 2.,
+                    style: GizmoLineStyle::Dashed {
+                        line_scale: 3.,
+                        gap_scale: 2.,
+                    },
+                    ..default()
+                },
+                ..default()
+            },
+        )
         .add_systems(
             Update,
             (draw_cad_selection, draw_cad_hover).after(update_camera),
@@ -75,7 +94,11 @@ impl Plugin for CadSelectionOverlayPlugin {
     }
 }
 
-fn draw_cad_hover(editor: Res<Editor>, mut gizmos: Gizmos<CadHoverGizmos>) {
+fn draw_cad_hover(
+    editor: Res<Editor>,
+    mut gizmos: Gizmos<CadHoverGizmos>,
+    mut references: Gizmos<CadReferenceGizmos>,
+) {
     let color = Color::srgba(0.10, 0.63, 0.92, 0.92);
     for &[start, end] in crate::construction::hovered_cad_segments(&editor) {
         gizmos.line(camera::point(start), camera::point(end), color);
@@ -87,6 +110,11 @@ fn draw_cad_hover(editor: Res<Editor>, mut gizmos: Gizmos<CadHoverGizmos>) {
         for pair in edge.windows(2) {
             gizmos.line(camera::point(pair[0]), camera::point(pair[1]), color);
         }
+    }
+    if !section::active(&editor)
+        && let Some([start, end]) = crate::construction::cad_edge_guide(&editor)
+    {
+        references.line(camera::point(start), camera::point(end), color);
     }
 }
 
@@ -2103,6 +2131,42 @@ pub(crate) fn prepare_stock_edge(
         crate::assets::step::PickKind::Edge,
         crate::assets::prepare_stock_edge,
     )
+}
+
+pub(crate) fn resolve_stock_edge(
+    editor: &Editor,
+    solid: &ObjectId,
+    reference: crate::source::CadEdge,
+    before: Option<&ObjectId>,
+) -> Result<
+    (
+        crate::assets::StockPick<crate::imported::DisplaySegment>,
+        Pose,
+    ),
+    String,
+> {
+    let address = crate::assembly::Address {
+        scope: editor.occurrence.clone(),
+        object: solid.clone(),
+    };
+    let displayed = local_authoring_body(editor, &address)?;
+    let inputs = || {
+        let Geometry::Cad(cad) = &displayed.geometry else {
+            return None;
+        };
+        let key = displayed.asset.as_ref()?;
+        Some((
+            editor.resolved.as_ref()?,
+            editor.active.as_deref()?,
+            cad,
+            key,
+            editor.assets.ready.get(key)?.as_ref(),
+        ))
+    };
+    let (root, owner, cad, key, asset) =
+        inputs().ok_or("Wait for the Solid's exact geometry to finish rebuilding.")?;
+    let pick = crate::assets::resolve_stock_edge(root, owner, cad, key, asset, reference, before)?;
+    Ok((pick, displayed.pose))
 }
 
 pub(crate) fn prepare_stock_face(

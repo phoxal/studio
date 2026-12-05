@@ -198,7 +198,7 @@ pub(super) fn focus_exact(ui: &egui::Ui, id: egui::Id) {
     if ui.is_enabled()
         && !egui::Popup::is_any_open(ui.ctx())
         && (ui.memory(|memory| memory.has_focus(id)) || !ui.ctx().text_edit_focused())
-        && take_dimension_tab(ui, false).is_some()
+        && take_dimension_tab(ui, true).is_some()
     {
         ui.memory_mut(|memory| {
             memory.move_focus(egui::FocusDirection::None);

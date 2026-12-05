@@ -203,7 +203,13 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                                     action = Some(Action::Feature(solid, id.clone(), false));
                                                     ui.close();
                                                 }
-                                                if cad.sweep(id).is_some() && ui.button("Edit sweep").clicked() {
+                                                let edit_label = if cad.sweep(id).is_some() {
+                                                    Some("Edit sweep")
+                                                } else {
+                                                    cad.features.iter().find(|entry| entry.id() == id)
+                                                        .and_then(super::cad_edge_treatment::edit_label)
+                                                };
+                                                if can_change && let Some(label) = edit_label && ui.button(label).clicked() {
                                                     action = Some(Action::Feature(solid, id.clone(), true));
                                                     ui.close();
                                                 }
@@ -260,6 +266,9 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
             super::open_sketch(editor, &sketch);
         }
         Some(Action::Feature(solid, feature, edit)) => {
+            if edit && super::begin_cad_edge_edit(editor, solid, &feature) {
+                return;
+            }
             if edit
                 && let Geometry::Cad(cad) = &solid.geometry
                 && cad.sweep(&feature).is_some()
@@ -589,6 +598,109 @@ mod tests {
         documents::DocumentSession,
         ui_qualification::{click, context, frame, frame_size},
     };
+
+    #[test]
+    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
+    fn existing_edge_treatment_uses_its_viewport_tool_and_applies_on_return() {
+        use std::{
+            sync::atomic::AtomicBool,
+            time::{Duration, Instant},
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        std::fs::write(&path, r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Plate">
+  <solid id="plate" geometry="cad"><cad>
+    <box id="stock" size="0.08 0.06 0.04"/>
+    <fillet id="round" label="Rounded corner" feature="stock" radius="2 mm"><edge planes="-Y +Z"/></fillet>
+    <hole id="bore" center="0 0" diameter="4 mm" side="+Z" depth="through"/>
+  </cad></solid>
+  <primary body="plate"/>
+</component>"#).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
+        editor.preferences.length_unit = "mm".into();
+        let root = editor.resolved.as_ref().unwrap();
+        let (ready, errors) =
+            crate::assets::prepare(crate::assets::requests(root), &AtomicBool::new(false)).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        editor.assets.ready = ready;
+        let ctx = context();
+        let original = editor.document().unwrap().digest();
+        let press = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        click(&ctx, &mut editor, "Fillet · Rounded corner");
+        click(&ctx, &mut editor, "Edit Fillet…");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while super::super::cad_edge_guide(&editor).is_none() {
+            let labels = frame(&ctx, &mut editor, vec![]);
+            assert!(Instant::now() < deadline, "{labels:?}");
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        let endpoints = super::super::cad_edge_guide(&editor).unwrap();
+        for endpoint in endpoints {
+            assert!((endpoint[1] + 0.03).abs() < 1e-10);
+            assert!((endpoint[2] - 0.02).abs() < 1e-10);
+        }
+        frame(
+            &ctx,
+            &mut editor,
+            vec![press(egui::Key::Tab, egui::Modifiers::NONE)],
+        );
+        frame(
+            &ctx,
+            &mut editor,
+            vec![
+                press(egui::Key::A, egui::Modifiers::COMMAND),
+                egui::Event::Text("3 mm".into()),
+            ],
+        );
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("3 mm"));
+        assert_eq!(editor.document().unwrap().digest(), original);
+        frame(
+            &ctx,
+            &mut editor,
+            vec![press(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while editor.document().unwrap().digest() == original {
+            let labels = frame(&ctx, &mut editor, vec![]);
+            assert!(Instant::now() < deadline, "{labels:?}");
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        let result = editor.document().unwrap();
+        let Definition::Assembly(component) = result.definition() else {
+            panic!()
+        };
+        let Geometry::Cad(cad) = &component.solids[0].geometry else {
+            panic!()
+        };
+        let [first, second] = cad.features.as_slice() else {
+            panic!()
+        };
+        let CadOperation::EdgeTreatment {
+            treatment: CadEdgeTreatment::Fillet(radius),
+            ..
+        } = &first.operation
+        else {
+            panic!()
+        };
+        assert!((radius.metres() - 0.003).abs() < 1e-12);
+        assert_eq!(first.id().as_str(), "round");
+        assert_eq!(second.id().as_str(), "bore");
+        assert_eq!(
+            result.cad_feature_labels(&component.solids[0].id).next(),
+            Some(("round", "Rounded corner"))
+        );
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(editor.document().unwrap().digest(), original);
+        assert!(!editor.session.as_mut().unwrap().undo().unwrap());
+    }
 
     #[test]
     fn timeline_feature_name_has_its_own_scope_and_undo() {
