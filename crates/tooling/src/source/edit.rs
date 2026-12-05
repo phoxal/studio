@@ -122,6 +122,11 @@ pub enum Edit {
         solid: ObjectId,
         feature: ObjectId,
     },
+    RenameCadFeature {
+        solid: ObjectId,
+        feature: ObjectId,
+        label: String,
+    },
     SetCadFeatureLengths {
         solid: ObjectId,
         feature: ObjectId,
@@ -2622,6 +2627,27 @@ impl SourceDocument {
             Edit::RemoveCadFeature { solid, feature } => {
                 return self.remove_cad_feature(solid, feature);
             }
+            Edit::RenameCadFeature {
+                solid,
+                feature,
+                label,
+            } => {
+                let owner = self.cad_feature_owner(solid)?;
+                let elements = self.syntax().elements();
+                let index = elements
+                    .iter()
+                    .position(|element| {
+                        element.parent() == Some(owner.cad_index)
+                            && element
+                                .attribute("id")
+                                .is_some_and(|id| id.value() == feature.as_str())
+                    })
+                    .ok_or_else(|| {
+                        self.syntax()
+                            .diagnostic(owner.cad_index, format!("Unknown CAD feature '{feature}'"))
+                    })?;
+                self.syntax().set_attribute(index, "label", label.trim())?
+            }
             Edit::SetCadFeatureLengths {
                 solid,
                 feature,
@@ -3496,6 +3522,22 @@ impl SourceDocument {
             cad_index,
             solid,
             cad,
+        })
+    }
+
+    /// CAD display labels are scoped to a Solid and do not enter its geometry recipe.
+    pub fn cad_feature_labels(&self, solid: &ObjectId) -> impl Iterator<Item = (&str, &str)> {
+        let parent = self
+            .cad_feature_owner(solid)
+            .ok()
+            .map(|owner| owner.cad_index);
+        self.syntax().elements().iter().filter_map(move |element| {
+            if element.parent()? != parent? {
+                return None;
+            }
+            let label = element.attribute("label")?.value();
+            let id = element.attribute("id")?.value();
+            (!label.is_empty()).then_some((id, label))
         })
     }
 

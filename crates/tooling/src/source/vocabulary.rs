@@ -104,27 +104,42 @@ pub(super) fn rule(
         ),
         "material_region" => (&["solid"], &["material", "physical_material"]),
         "cad" => (&["solid"], &[]),
-        "box" => (&["cad"], &["id", "size"]),
-        "step" => (&["cad"], &["id", "asset"]),
+        "box" => (&["cad"], &["id", "label", "size"]),
+        "step" => (&["cad"], &["id", "label", "asset"]),
         "hole" => (
             &["cad"],
-            &["id", "center", "diameter", "depth", "side", "suppressed"],
+            &[
+                "id",
+                "label",
+                "center",
+                "diameter",
+                "depth",
+                "side",
+                "suppressed",
+            ],
         ),
-        "chamfer" => (&["cad"], &["id", "feature", "distance", "suppressed"]),
-        "fillet" => (&["cad"], &["id", "feature", "radius", "suppressed"]),
+        "chamfer" => (
+            &["cad"],
+            &["id", "label", "feature", "distance", "suppressed"],
+        ),
+        "fillet" => (
+            &["cad"],
+            &["id", "label", "feature", "radius", "suppressed"],
+        ),
         "edge" => (&["chamfer", "fillet"], &["planes", "at"]),
         "shell" => (
             &["cad"],
-            &["id", "feature", "open", "thickness", "suppressed"],
+            &["id", "label", "feature", "open", "thickness", "suppressed"],
         ),
         "mirror" => (
             &["cad"],
-            &["id", "feature", "plane", "offset", "suppressed"],
+            &["id", "label", "feature", "plane", "offset", "suppressed"],
         ),
         "linear_pattern" => (
             &["cad"],
             &[
                 "id",
+                "label",
                 "feature",
                 "axis",
                 "count",
@@ -139,6 +154,7 @@ pub(super) fn rule(
             &["cad"],
             &[
                 "id",
+                "label",
                 "feature",
                 "axis",
                 "count",
@@ -186,6 +202,7 @@ pub(super) fn rule(
             &["cad"],
             &[
                 "id",
+                "label",
                 "sketch",
                 "profile",
                 "binding_position",
@@ -199,6 +216,7 @@ pub(super) fn rule(
             &["cad"],
             &[
                 "id",
+                "label",
                 "sketch",
                 "profile",
                 "binding_position",

@@ -1146,13 +1146,13 @@ fn section_cap(
     cut: Option<section::Cut>,
     address: &crate::assembly::Address,
     transform: Transform,
-    color: [u8; 3],
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
     if let Some(cap) = cut.and_then(section::Cut::finish) {
-        let [red, green, blue] = color.map(|channel| f32::from(channel) / 255.);
+        let [red, green, blue] = crate::construction::cad_timeline::solid_color(&address.object)
+            .map(|channel| f32::from(channel) / 255.);
         let material = StandardMaterial {
             base_color: Color::srgb(red, green, blue),
             unlit: true,
@@ -1319,28 +1319,10 @@ pub fn project(
             true,
         )
     });
-    let section_document = section_projection.and_then(|_| editor.document());
-    let section_solids =
-        section_document
-            .as_ref()
-            .and_then(|document| match document.definition() {
-                crate::source::Definition::Assembly(component) => Some(component.solids.as_slice()),
-                _ => None,
-            });
-    for (index, body) in preview
+    for body in preview
         .iter()
-        .enumerate()
-        .filter(|(_, body)| !replaces(body) && !hides_linked_solid(body))
+        .filter(|body| !replaces(body) && !hides_linked_solid(body))
     {
-        let color_index = section_solids
-            .filter(|_| body.address.scope == editor.occurrence)
-            .and_then(|solids| {
-                solids
-                    .iter()
-                    .position(|solid| solid.id == body.address.object)
-            })
-            .unwrap_or(index);
-        let section_color = crate::construction::cad_timeline::solid_color(color_index);
         let transform = Transform::from_translation(camera::point(body.pose.position))
             .with_rotation(camera::rotation(body.pose.rotation));
         let inspection_color = colors
@@ -1439,7 +1421,6 @@ pub fn project(
                 cut,
                 &body.address,
                 transform,
-                section_color,
                 &mut commands,
                 &mut meshes,
                 &mut materials,
@@ -1476,7 +1457,6 @@ pub fn project(
             cut,
             &body.address,
             transform,
-            section_color,
             &mut commands,
             &mut meshes,
             &mut materials,

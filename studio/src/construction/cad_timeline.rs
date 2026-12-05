@@ -1,14 +1,16 @@
 //! Show the active Component's Solids and modeling features on one timeline.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_egui::egui;
 use phoxal::model::identity::ObjectId;
+use sha2::{Digest, Sha256};
 
+use super::cad_features::HistoryChange;
 use crate::{
     app::Editor,
     source::{
-        CadBase, CadBooleanMode, CadEdgeTreatment, CadOperation, CadRepetition, CadSweepOperation,
-        Definition, Geometry, Kind, Solid,
+        CadBase, CadBooleanMode, CadEdgeTreatment, CadGeometry, CadOperation, CadRepetition,
+        CadSweepOperation, Definition, Geometry, Kind, Solid,
     },
     ui::{icons::Icon, theme, widgets},
     workbench::cad_commands::Mark,
@@ -16,29 +18,43 @@ use crate::{
 
 const HEIGHT: f32 = 38.;
 
-// The same sRGB values identify a Solid on the timeline and on its cut surface.
-pub(crate) fn solid_color(index: usize) -> [u8; 3] {
-    const COLORS: [[u8; 3]; 12] = [
-        [67, 166, 220],
-        [213, 130, 195],
-        [215, 156, 66],
-        [56, 170, 143],
-        [148, 143, 226],
-        [225, 123, 108],
-        [143, 165, 73],
-        [88, 189, 203],
-        [220, 147, 104],
-        [184, 142, 223],
-        [223, 113, 146],
-        [97, 166, 112],
-    ];
-    COLORS[index % COLORS.len()]
+// Keep the underline and cut-surface color attached to the authored identity.
+pub(crate) fn solid_color(id: &ObjectId) -> [u8; 3] {
+    let hash = Sha256::digest(id.as_str().as_bytes());
+    let hue = f32::from(u16::from_be_bytes([hash[0], hash[1]])) / 65536.;
+    let saturation = 0.53 + 0.24 * f32::from(hash[2]) / 255.;
+    let color = egui::Rgba::from(egui::ecolor::Hsva {
+        h: hue,
+        s: saturation,
+        v: 1.,
+        a: 1.,
+    });
+    let [red, green, blue, _] = color.to_array();
+    // Keep thin stripes legible against light and dark chrome.
+    let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    let target = 0.23 + 0.045 * f32::from(hash[3]) / 255.;
+    let scale = target / luminance;
+    let [red, green, blue, _] = egui::Color32::from(egui::Rgba::from_rgb(
+        red * scale,
+        green * scale,
+        blue * scale,
+    ))
+    .to_array();
+    [red, green, blue]
 }
 
 enum Action<'a> {
     Solid(&'a Solid),
     Sketch(ObjectId),
     Feature(&'a Solid, ObjectId, bool),
+    Change(&'a Solid, ObjectId, HistoryChange),
+    Rename(&'a Solid, ObjectId, String),
+}
+
+#[derive(Clone, Default)]
+struct RenameDraft {
+    label: String,
+    focus: bool,
 }
 
 pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
@@ -76,7 +92,7 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                 if index > 0 {
                                     ui.add_space(8.);
                                 }
-                                let [r, g, b] = solid_color(index);
+                                let [r, g, b] = solid_color(&solid.id);
                                 let stripe = egui::Color32::from_rgb(r, g, b);
                                 let owner = document.object_name(&solid.id);
                                 ui.push_id(&solid.id, |ui| {
@@ -112,17 +128,10 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                             return;
                                         };
                                         let selected = super::selected_history_feature(editor, &solid.id);
+                                        let labels: BTreeMap<_, _> = document.cad_feature_labels(&solid.id).collect();
                                         let failed = super::failed_history_feature(editor, &solid.id);
-                                        let fail_key = timeline.with((&solid.id, "failed"));
-                                        let previous = ui.data_mut(|data| {
-                                            let previous = data.get_temp::<ObjectId>(fail_key);
-                                            data.remove::<ObjectId>(fail_key);
-                                            if let Some(failed) = failed {
-                                                data.insert_temp(fail_key, failed.clone());
-                                            }
-                                            previous
-                                        });
-                                        let newly_failed = failed != previous.as_ref();
+                                        let first_failure = changed_id(ui, timeline.with((&solid.id, "failed")), failed);
+                                        let selection_changed = changed_id(ui, timeline.with((&solid.id, "selected")), selected);
                                         let tail = cad.features.last().map_or_else(|| cad.base.id(), |feature| feature.id());
                                         let tail_key = timeline.with((&solid.id, "tail"));
                                         let previous_tail = ui.data_mut(|data| {
@@ -157,13 +166,17 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                             let is_failed = failed == Some(id);
                                             let can_inspect_failure = is_failed && editor.editable()
                                                 && editor.construction.additional.is_empty();
+                                            let can_change = disabled.is_none();
                                             let disabled = if can_inspect_failure { None } else { disabled };
-                                            let heading = feature_heading(kind, id);
+                                            let label = labels.get(id.as_str()).copied();
+                                            let heading = label.map_or_else(|| feature_heading(kind, id), |label| format!("{kind} · {label}"));
                                             let response = step(ui, ("feature", id), Step {
                                                 heading: &heading, owner: &owner, details, mark, suppressed,
                                                 failed: is_failed,
                                             }, selected == Some(id), disabled);
-                                            if is_failed && newly_failed {
+                                            if (is_failed && first_failure)
+                                                || (!first_failure && selected == Some(id) && selection_changed)
+                                            {
                                                 response.scroll_to_me(Some(egui::Align::Center));
                                             } else if appended && id == tail && failed.is_none() {
                                                 response.scroll_to_me(Some(egui::Align::Max));
@@ -171,7 +184,21 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                             if response.clicked() {
                                                 action = Some(Action::Feature(solid, id.clone(), response.double_clicked()));
                                             }
-                                            response.context_menu(|ui| {
+                                            let rename_key = response.id.with("rename-feature");
+                                            if !response.context_menu_opened() {
+                                                ui.data_mut(|data| data.remove::<RenameDraft>(rename_key));
+                                            }
+                                            egui::Popup::context_menu(&response)
+                                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                                .show(|ui| {
+                                                if let Some(draft) = ui.data_mut(|data| data.remove_temp::<RenameDraft>(rename_key)) {
+                                                    if let Some(name) = rename_field(ui, rename_key, draft)
+                                                        && name.trim() != label.unwrap_or_default()
+                                                    {
+                                                        action = Some(Action::Rename(solid, id.clone(), name));
+                                                    }
+                                                    return;
+                                                }
                                                 if ui.button("Inspect feature").clicked() {
                                                     action = Some(Action::Feature(solid, id.clone(), false));
                                                     ui.close();
@@ -180,22 +207,33 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                                     action = Some(Action::Feature(solid, id.clone(), true));
                                                     ui.close();
                                                 }
+                                                if can_change
+                                                    && let Some(change) = history_menu(ui, cad, id)
+                                                {
+                                                    action = Some(Action::Change(solid, id.clone(), change));
+                                                }
+                                                if can_change && ui.button("Rename Feature…").clicked() {
+                                                    ui.data_mut(|data| data.insert_temp(rename_key, RenameDraft {
+                                                        label: label.unwrap_or_default().into(),
+                                                        focus: true,
+                                                    }));
+                                                }
                                             });
                                         };
-                                        let (kind, mark) = match &cad.base {
-                                            CadBase::Box { .. } => ("Base box", Mark::Icon(Icon::Box)),
-                                            CadBase::Step { .. } => ("STEP base", Mark::Icon(Icon::Folder)),
-                                            CadBase::Sweep { sweep, .. } => match sweep.operation {
-                                                CadSweepOperation::Extrude { .. } => ("Base extrusion", Mark::Extrude),
-                                                CadSweepOperation::Revolve { .. } => ("Base revolution", Mark::Icon(Icon::Rotate)),
+                                        let (kind, mark, details) = match &cad.base {
+                                            CadBase::Box { size, .. } => ("Base box", Mark::Icon(Icon::Box),
+                                                size.map(|length| crate::ui::quantity::display_length(ui.ctx(), length)).join(" × ")),
+                                            CadBase::Step { asset, .. } => ("STEP base", Mark::Icon(Icon::Folder), asset.clone()),
+                                            CadBase::Sweep { sweep, .. } => match &sweep.operation {
+                                                CadSweepOperation::Extrude { .. } => ("Base extrusion", Mark::Extrude, sweep_parameters(&sweep.operation)),
+                                                CadSweepOperation::Revolve { .. } => ("Base revolution", Mark::Icon(Icon::Rotate), sweep_parameters(&sweep.operation)),
                                             },
                                         };
-                                        show_entry(ui, cad.base.id(), kind, mark, false, None);
+                                        show_entry(ui, cad.base.id(), kind, mark, false, Some(&details));
                                         for feature in &cad.features {
                                             let kind = feature_kind(&feature.operation);
                                             let (_, mark) = operation_mark(&feature.operation, &kind);
-                                            let values = feature.operation.lengths().into_iter()
-                                                .map(|(_, length)| length.expression()).collect::<Vec<_>>().join(" · ");
+                                            let values = feature_parameters(&feature.operation);
                                             show_entry(ui, feature.id(), &kind, mark, feature.suppressed,
                                                 (!values.is_empty()).then_some(values.as_str()));
                                         }
@@ -234,8 +272,160 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                 super::open_feature_history(editor, solid.clone(), Some(&feature));
             }
         }
-        None => {}
+        Some(Action::Change(solid, feature, change)) => {
+            super::change_feature_history(editor, solid.clone(), &feature, change);
+        }
+        Some(Action::Rename(solid, feature, label))
+            if super::feature_history_available(editor, &solid.id) =>
+        {
+            match editor.apply(&[crate::source::Edit::RenameCadFeature {
+                solid: solid.id.clone(),
+                feature,
+                label,
+            }]) {
+                Ok(()) => super::refresh_clean(editor),
+                Err(error) => editor.fail(error),
+            }
+        }
+        Some(Action::Rename(..)) | None => {}
     }
+}
+
+fn changed_id(ui: &egui::Ui, key: egui::Id, current: Option<&ObjectId>) -> bool {
+    ui.data_mut(|data| {
+        let previous = data.get_temp::<ObjectId>(key);
+        if current == previous.as_ref() {
+            return false;
+        }
+        if let Some(current) = current {
+            data.insert_temp(key, current.clone());
+        } else {
+            data.remove::<ObjectId>(key);
+        }
+        true
+    })
+}
+
+fn sweep_parameters(operation: &CadSweepOperation) -> String {
+    match operation {
+        CadSweepOperation::Extrude { depth } => format!("Depth {}", depth.expression()),
+        CadSweepOperation::Revolve {
+            axis,
+            offset,
+            angle,
+        } => format!(
+            "Axis {} · Offset {} · Angle {}",
+            axis.name(),
+            offset.expression(),
+            angle.expression(),
+        ),
+    }
+}
+
+fn feature_parameters(operation: &CadOperation) -> String {
+    match operation {
+        CadOperation::Sweep { sweep, .. } => sweep_parameters(&sweep.operation),
+        CadOperation::Repeat {
+            placement: CadRepetition::Mirror { plane, offset },
+            ..
+        } => {
+            format!("Plane {} · Offset {}", plane.name(), offset.expression())
+        }
+        CadOperation::Repeat {
+            placement:
+                CadRepetition::Circular {
+                    axis, count, angle, ..
+                },
+            ..
+        } => {
+            format!(
+                "{count} instances · Axis {} · Angle {}",
+                axis.name(),
+                angle.expression()
+            )
+        }
+        _ => operation
+            .lengths()
+            .into_iter()
+            .map(|(field, length)| format!("{} {}", field.label(), length.expression()))
+            .collect::<Vec<_>>()
+            .join(" · "),
+    }
+}
+
+fn rename_field(ui: &mut egui::Ui, key: egui::Id, mut draft: RenameDraft) -> Option<String> {
+    let id = key.with("field");
+    let canceled =
+        ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    ui.label("Feature name");
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut draft.label)
+            .id(id)
+            .desired_width(176.),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, ui.is_enabled(), "Feature name")
+    });
+    if std::mem::take(&mut draft.focus) {
+        widgets::tree::select_name(&response, &draft.label);
+    }
+    let enter = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let apply = ui.button("Apply Name").clicked() || enter;
+    if canceled || ui.button("Cancel").clicked() {
+        ui.close();
+        return None;
+    }
+    if apply {
+        ui.close();
+        return Some(draft.label);
+    }
+    ui.data_mut(|data| data.insert_temp(key, draft));
+    None
+}
+
+fn history_menu(ui: &mut egui::Ui, cad: &CadGeometry, id: &ObjectId) -> Option<HistoryChange> {
+    let feature = cad.features.iter().find(|feature| feature.id() == id)?;
+    let mut copies = cad
+        .features
+        .iter()
+        .filter(|copy| copy.operation.repeated_source() == Some(id));
+    let has_copies = copies.clone().next().is_some();
+    let active_copies = copies.any(|copy| !copy.suppressed);
+    let source_suppressed = feature.operation.repeated_source().is_some_and(|source| {
+        cad.features
+            .iter()
+            .any(|entry| entry.id() == source && entry.suppressed)
+    });
+    ui.separator();
+    if ui
+        .add_enabled(
+            !active_copies && !source_suppressed,
+            egui::Button::new(if feature.suppressed {
+                "Restore Feature"
+            } else {
+                "Suppress Feature"
+            }),
+        )
+        .on_disabled_hover_text(if source_suppressed {
+            "Restore the source feature first."
+        } else {
+            "Suppress the active copies first."
+        })
+        .clicked()
+    {
+        ui.close();
+        return Some(HistoryChange::ToggleSuppression);
+    }
+    if ui
+        .add_enabled(!has_copies, egui::Button::new("Remove Feature"))
+        .on_disabled_hover_text("Remove the copies before removing their source.")
+        .on_hover_text("Remove this operation from the Solid's CAD history. Undo restores it.")
+        .clicked()
+    {
+        ui.close();
+        return Some(HistoryChange::Remove);
+    }
+    None
 }
 
 pub(super) fn feature_kind(operation: &CadOperation) -> String {
@@ -387,6 +577,8 @@ fn step(
     .flatten()
     .collect::<Vec<_>>()
     .join("\n");
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_description(hint.as_str()));
     response.on_hover_text(&hint).on_disabled_hover_text(hint)
 }
 
@@ -397,6 +589,60 @@ mod tests {
         documents::DocumentSession,
         ui_qualification::{click, context, frame, frame_size},
     };
+
+    #[test]
+    fn timeline_feature_name_has_its_own_scope_and_undo() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        std::fs::write(
+            &path,
+            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Plate">
+  <solid id="plate" geometry="cad"><cad>
+    <box id="stock" size="0.06 0.03 0.012"/>
+    <hole id="bore" center="0 0" diameter="0.004" depth="through"/>
+  </cad></solid>
+  <primary body="plate"/>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
+        let ctx = context();
+        let document = editor.document().unwrap();
+        let nodes = frame(&ctx, &mut editor, vec![]);
+        let point = nodes["Hole · bore"];
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        click(&ctx, &mut editor, "Rename Feature…");
+        frame(&ctx, &mut editor, vec![]);
+        frame(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::Text("Mounting bore".into())],
+        );
+        assert_eq!(editor.document().unwrap().digest(), document.digest());
+        click(&ctx, &mut editor, "Apply Name");
+        let renamed = editor.document().unwrap();
+        assert_eq!(renamed.definition(), document.definition());
+        let labels = frame(&ctx, &mut editor, vec![]);
+        assert!(labels.contains_key("Hole · Mounting bore"));
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(editor.document().unwrap().digest(), document.digest());
+        assert!(!editor.session.as_mut().unwrap().undo().unwrap());
+    }
 
     #[test]
     fn global_timeline_keeps_both_histories_visible_and_opens_the_chosen_feature() {
@@ -596,7 +842,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
-    fn opening_history_and_narrowing_the_window_keep_the_solid_between_panels() {
+    fn timeline_open_and_window_resize_preserve_the_camera_until_frame() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
         std::fs::write(
@@ -623,7 +869,8 @@ mod tests {
         frame_size(&ctx, &mut editor, vec![], desktop);
         crate::viewport::fit(&mut editor);
         editor.view.distance *= 0.65;
-        let before = editor.frame_request;
+        let camera_before = editor.view.clone();
+        let request_before = editor.frame_request;
         click(&ctx, &mut editor, "Hole · bore");
 
         for size in [desktop, egui::vec2(1024., 640.)] {
@@ -634,14 +881,18 @@ mod tests {
             let browser = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
                 .unwrap()
                 .rect();
-            let bodies = crate::viewport::bodies(&editor);
-            let bounds = crate::viewport::projected_bounds(&editor, &bodies[0]).unwrap();
             assert!(editor.canvas.contains_rect(inspector));
             assert!(clear.left() > browser.right() && clear.right() < inspector.left());
-            assert!(clear.contains_rect(bounds), "{bounds:?} outside {clear:?}");
             assert!(inspector.contains(labels["Back"]));
+            assert!(editor.view == camera_before);
+            assert_eq!(editor.frame_request, request_before);
         }
-        assert!(editor.frame_request > before);
+        crate::viewport::fit(&mut editor);
+        let clear = crate::workbench::design_overlay::frame_rect(&editor);
+        let bodies = crate::viewport::bodies(&editor);
+        let bounds = crate::viewport::projected_bounds(&editor, &bodies[0]).unwrap();
+        assert!(clear.contains_rect(bounds), "{bounds:?} outside {clear:?}");
+        assert!(editor.frame_request > request_before);
         assert!(!editor.source_dirty());
     }
 

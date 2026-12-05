@@ -35,6 +35,28 @@ struct Feature {
     references: Option<BaseReferences>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum HistoryChange {
+    ToggleSuppression,
+    Remove,
+}
+
+impl HistoryChange {
+    fn edit(self, solid: &ObjectId, feature: &Feature) -> Edit {
+        match self {
+            Self::ToggleSuppression => Edit::SetCadFeatureSuppressed {
+                solid: solid.clone(),
+                feature: feature.id.clone(),
+                suppressed: !feature.suppressed,
+            },
+            Self::Remove => Edit::RemoveCadFeature {
+                solid: solid.clone(),
+                feature: feature.id.clone(),
+            },
+        }
+    }
+}
+
 #[derive(Default)]
 struct Dependencies<'a> {
     source: Option<&'a Feature>,
@@ -322,6 +344,24 @@ impl Task {
                 .any(Dimension::changed)
     }
 
+    pub(super) fn start_history_change(
+        &mut self,
+        editor: &Editor,
+        owner: &Path,
+        solid: &ObjectId,
+        change: HistoryChange,
+    ) {
+        if self.clean()
+            && let Some(feature) = self
+                .features
+                .get(self.selected)
+                .filter(|feature| !feature.base)
+        {
+            self.review
+                .start(editor, owner, solid, vec![change.edit(solid, feature)]);
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -391,19 +431,15 @@ impl Task {
         if let Some(feature) =
             selected.filter(|_| actions.accept || actions.secondary || actions.remove)
         {
-            let edits = if actions.remove {
-                vec![Edit::RemoveCadFeature {
-                    solid: solid.clone(),
-                    feature: feature.id.clone(),
-                }]
-            } else if changed {
+            let edits = if changed {
                 self.dimension_edits(solid)
             } else {
-                vec![Edit::SetCadFeatureSuppressed {
-                    solid: solid.clone(),
-                    feature: feature.id.clone(),
-                    suppressed: !feature.suppressed,
-                }]
+                let change = if actions.remove {
+                    HistoryChange::Remove
+                } else {
+                    HistoryChange::ToggleSuppression
+                };
+                vec![change.edit(solid, feature)]
             };
             self.review.start(editor, owner, solid, edits);
         }

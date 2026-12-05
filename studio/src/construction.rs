@@ -1632,6 +1632,29 @@ fn open_feature_history(editor: &mut Editor, solid: Solid, selected: Option<&Obj
     }
 }
 
+fn change_feature_history(
+    editor: &mut Editor,
+    solid: Solid,
+    feature: &ObjectId,
+    change: cad_features::HistoryChange,
+) {
+    if !feature_history_available(editor, &solid.id) {
+        return;
+    }
+    let id = solid.id.clone();
+    open_feature_history(editor, solid, Some(feature));
+    let Some(mut form) = editor.construction.solid.take() else {
+        return;
+    };
+    if form.solid.id == id
+        && let Some(CadPanel::Features(task)) = &mut form.cad_panel
+        && task.selection() == Some(feature)
+    {
+        task.start_history_change(editor, &form.source, &id, change);
+    }
+    editor.construction.solid = Some(form);
+}
+
 fn cad_parameter_values(
     component: &[CadParameter],
     solid: &[CadParameter],
