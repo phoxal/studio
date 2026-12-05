@@ -143,6 +143,51 @@ fn dragging_properties_moves_the_panel_without_panning_the_model() {
     assert_eq!(editor.document().unwrap().digest(), source);
     assert!(editor.native_modal.is_none());
 }
+
+#[test]
+fn design_panel_headers_reset_saved_position_and_size_without_moving_the_model() {
+    let (_dir, mut editor, ctx) = fixture();
+    let source = editor.document().unwrap().digest();
+    let camera = editor.view.clone();
+    for (panel, offset) in [
+        (DesignPanel::Browser, [100., 60.]),
+        (DesignPanel::Inspector, [-120., -70.]),
+    ] {
+        let preference = panel.preference();
+        editor
+            .preferences
+            .panel_layouts
+            .update(preference, |layout| {
+                layout.position = Some(offset);
+                layout.size = Some([310., 380.]);
+            });
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, vec![], false);
+        }
+        let at = panel.bounds(&ctx, editor.canvas).min + egui::vec2(90., 20.);
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                false,
+            );
+        }
+        click(&ctx, &mut editor, "Reset panel position and size", false);
+        let layout = editor.preferences.panel_layouts.get(preference);
+        assert!(layout.position.is_none() && layout.size.is_none());
+        assert!(editor.view == camera);
+        assert_eq!(editor.document().unwrap().digest(), source);
+    }
+}
 #[test]
 fn integrated_solid_draft_stays_in_design_with_a_saved_detached_preference() {
     let (_dir, mut editor, ctx) = fixture();

@@ -242,7 +242,7 @@ impl DesignPanel {
             let header = ui.interact(
                 header,
                 egui::Id::new((preference, "move")),
-                egui::Sense::drag(),
+                egui::Sense::click_and_drag(),
             );
             if header.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
