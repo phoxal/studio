@@ -372,6 +372,8 @@ pub(crate) enum PickKind {
     PlanarFace,
     #[value(skip)]
     FaceAxis,
+    #[value(skip)]
+    Vertex,
 }
 
 impl PickKind {
@@ -379,6 +381,7 @@ impl PickKind {
         match self {
             Self::Face => "face",
             Self::FaceAxis => "axis",
+            Self::Vertex => "vertex",
             Self::Edge | Self::BaseEdge => "edge",
             Self::Bore => "bore",
             Self::PlanarFace | Self::StockFace | Self::BaseFace => "plane",
@@ -429,6 +432,13 @@ pub(crate) enum PickHit {
         point_m: [f64; 3],
         #[serde(default, skip_serializing_if = "Option::is_none")]
         axis: Option<PickAxis>,
+    },
+    Vertex {
+        distance_m: f64,
+        point_m: [f64; 3],
+    },
+    AmbiguousVertex {
+        distance_m: f64,
     },
     Bore {
         center_m: [f64; 3],
@@ -521,6 +531,9 @@ pub(super) fn pick(
                     return Err("The CAD worker returned an invalid edge axis".into());
                 }
                 (PickKind::Edge, *distance_m)
+            }
+            PickHit::Vertex { distance_m, .. } | PickHit::AmbiguousVertex { distance_m } => {
+                (PickKind::Vertex, *distance_m)
             }
             PickHit::Bore {
                 distance_m,

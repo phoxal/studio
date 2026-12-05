@@ -14,6 +14,7 @@ use bevy_egui::egui;
 #[derive(Clone, Copy)]
 enum Pick {
     Point,
+    Vertex,
     Face,
     Edge,
 }
@@ -22,6 +23,7 @@ impl Pick {
     fn kind(self) -> PickKind {
         match self {
             Self::Point => PickKind::Face,
+            Self::Vertex => PickKind::Vertex,
             Self::Face => PickKind::FaceAxis,
             Self::Edge => PickKind::Edge,
         }
@@ -30,6 +32,7 @@ impl Pick {
     fn prompt(self) -> &'static str {
         match self {
             Self::Point => "Pick a point on either Solid",
+            Self::Vertex => "Click near a visible vertex on either Solid",
             Self::Face => "Pick a planar or cylindrical face",
             Self::Edge => "Pick a straight or circular edge",
         }
@@ -40,6 +43,13 @@ impl Pick {
             (Self::Point, Some(PickHit::Face { point_m, .. })) => {
                 Reference::point(point_m, "Surface point")
             }
+            (Self::Vertex, Some(PickHit::Vertex { point_m, .. })) => {
+                Reference::point(point_m, "Vertex")
+            }
+            (Self::Vertex, Some(PickHit::AmbiguousVertex { .. })) => {
+                return Err("More than one vertex is equally close. Zoom in or pick closer to one vertex.".into());
+            }
+            (Self::Vertex, _) => return Err("Click closer to a visible vertex.".into()),
             (Self::Face, Some(PickHit::Face { surface, axis: Some(axis), .. }))
                 if surface == "cylinder" =>
             {
@@ -167,6 +177,9 @@ pub(super) fn controls(ui: &mut egui::Ui, editor: &Editor, form: &mut JointForm)
             .show_ui(ui, |ui| {
                 if ui.button("Point on surface…").clicked() {
                     pick = Some(Pick::Point);
+                }
+                if ui.button("Vertex…").clicked() {
+                    pick = Some(Pick::Vertex);
                 }
                 if form.kind != JointKind::Fixed {
                     if ui.button("Face normal or cylinder axis…").clicked() {
@@ -392,5 +405,43 @@ mod tests {
             );
         }
         assert!(Pick::Edge.candidate(None).err().unwrap().contains("corner"));
+    }
+
+    #[test]
+    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
+    fn joint_vertex_picks_an_exact_visible_corner_and_explains_ties() {
+        let geometry = Geometry::Box([0.02; 3]);
+        let pick = |origin, tolerance| {
+            crate::assets::pick_reference(
+                &geometry,
+                None,
+                Pose::default(),
+                PickRay {
+                    kind: Pick::Vertex.kind(),
+                    origin,
+                    direction: [0., 0., -1.],
+                    range: 0.1,
+                    tolerance,
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let anchor = Pick::Vertex
+            .candidate(pick([0.00995, 0.00995, 0.05], 0.0002))
+            .expect("a unique front corner");
+        assert_eq!(anchor.label, "Vertex");
+        assert!(DVec3::from_array(anchor.origin).distance(DVec3::splat(0.01)) < 1e-8);
+        assert!(anchor.axis.is_none());
+        assert!(pick([0., 0., 0.05], 0.0002).is_none());
+        let tie = pick([0., 0., 0.05], 0.015);
+        assert!(matches!(tie, Some(PickHit::AmbiguousVertex { .. })));
+        assert!(
+            Pick::Vertex
+                .candidate(tie)
+                .err()
+                .unwrap()
+                .contains("equally close")
+        );
     }
 }

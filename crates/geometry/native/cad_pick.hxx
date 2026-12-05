@@ -308,6 +308,43 @@ inline void pick_edge(std::ostream& output, const IntCurvesFace_ShapeIntersector
     output << '}';
 }
 
+inline void pick_vertex(std::ostream& output, const IntCurvesFace_ShapeIntersector& hits, int first,
+                        const PickRay& ray, double tolerance) {
+    const double distance = hits.WParameter(first);
+    TopTools_IndexedMapOfShape vertices;
+    for (int i = 1; i <= hits.NbPnt(); ++i) {
+        if (std::abs(hits.WParameter(i) - distance) <= tolerance) {
+            TopExp::MapShapes(hits.Face(i), TopAbs_VERTEX, vertices);
+        }
+    }
+    double nearest = std::numeric_limits<double>::infinity();
+    double next = nearest;
+    std::optional<gp_Pnt> selected;
+    for (int i = 1; i <= vertices.Extent(); ++i) {
+        const auto point = BRep_Tool::Pnt(TopoDS::Vertex(vertices(i)));
+        const auto offset = point.Distance(hits.Pnt(first));
+        if (offset > ray.tolerance || (selected && point.Distance(*selected) <= tolerance)) {
+            continue;
+        }
+        if (offset < nearest) {
+            next = nearest;
+            nearest = offset;
+            selected = point;
+        } else {
+            next = std::min(next, offset);
+        }
+    }
+    if (!selected) {
+        output << "null";
+    } else if (next - nearest <= tolerance) {
+        output << "{\"kind\":\"ambiguous_vertex\",\"distance_m\":" << distance / 1000. << '}';
+    } else {
+        output << "{\"kind\":\"vertex\",\"distance_m\":" << distance / 1000. << ",\"point_m\":";
+        pick_point(output, *selected);
+        output << '}';
+    }
+}
+
 struct BoreOpening {
     gp_Pnt center;
     gp_Dir outward;
@@ -463,6 +500,8 @@ inline void pick(std::ostream& output, const TopoDS_Shape& shape, const PickRay&
         output << "null";
     } else if (mode == "edge") {
         pick_edge(output, hits, first, ray, tolerance);
+    } else if (mode == "vertex") {
+        pick_vertex(output, hits, first, ray, tolerance);
     } else {
         pick_face(output, hits, first, tolerance, mode == "plane");
     }
