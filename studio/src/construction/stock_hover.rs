@@ -295,10 +295,15 @@ mod tests {
                 viewport::projected_bounds(&editor, &body)
                     .is_none_or(|bounds| !editor.canvas.contains_rect(bounds))
             );
+            let camera = editor.view.clone();
+            let frame_request = editor.frame_request;
             ui::click(&ctx, &mut editor, action);
             for _ in 0..4 {
                 ui::frame(&ctx, &mut editor, Vec::new());
             }
+            assert!(editor.view == camera, "{action} moved the camera");
+            assert_eq!(editor.frame_request, frame_request);
+            ui::click(&ctx, &mut editor, "Frame selection");
             let bounds = viewport::projected_bounds(&editor, &body).unwrap();
             assert!(
                 editor.canvas.contains_rect(bounds),
