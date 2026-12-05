@@ -31,6 +31,8 @@ pub struct RunReport {
     pub reason: RunEnd,
     pub boundaries: u64,
     pub callbacks: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ddsm115_brake_acknowledgements: Option<usize>,
 }
 
 struct Schedule {
@@ -73,7 +75,12 @@ impl Application {
         if let Some(observations) = observations {
             observations.end(Instant::now());
         }
-        self.stop().finish(result)
+        let released = self.stop();
+        let acknowledgements = released.ddsm115_brake_acknowledgements;
+        released.finish(result).map(|mut report| {
+            report.ddsm115_brake_acknowledgements = acknowledgements;
+            report
+        })
     }
 }
 
@@ -232,6 +239,7 @@ fn report(reason: RunEnd, boundaries: u64, callbacks: u64) -> RunReport {
         reason,
         boundaries,
         callbacks,
+        ddsm115_brake_acknowledgements: None,
     }
 }
 

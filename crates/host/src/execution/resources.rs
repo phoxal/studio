@@ -75,10 +75,14 @@ impl Worker {
             .spawn(move || match reserve() {
                 Ok(mut broker) => {
                     let fault = serve(socket, control, &mut broker, &send, &revoked, &clock).err();
+                    let release_failures = broker.stop();
+                    let (serial_release_failures, ddsm115_brake_acknowledgements) =
+                        broker.release_serial_buses();
                     StopReport {
                         resource_fault: fault,
-                        release_failures: broker.stop(),
-                        serial_release_failures: broker.release_serial_buses(),
+                        release_failures,
+                        serial_release_failures,
+                        ddsm115_brake_acknowledgements,
                     }
                 }
                 Err(error) => StopReport {
