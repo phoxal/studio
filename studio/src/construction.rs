@@ -1113,11 +1113,39 @@ pub(crate) fn begin_connect(editor: &mut Editor) {
         editor.fail("Apply or cancel the current editor draft before connecting objects".into());
         return;
     }
+    if let Some((first, second)) = selected_joint_solids(editor) {
+        begin_joint(editor, first, second, None);
+        return;
+    }
     cancel(editor);
     crate::mechanism_edit::cancel(editor);
     crate::integration_ui::cancel(editor);
     crate::assembly_ui::cancel(editor);
     editor.construction.connect_pick = Some(None);
+}
+
+fn selected_joint_solids(editor: &Editor) -> Option<(Solid, Solid)> {
+    let second = editor.selected()?;
+    let mut additional = editor.construction.additional.iter();
+    let first = additional.next()?;
+    if additional.next().is_some() {
+        return None;
+    }
+    let document = editor.document()?;
+    if document.kind() != Kind::Component || document.is_composite_component() {
+        return None;
+    }
+    let Definition::Assembly(component) = document.definition() else {
+        return None;
+    };
+    let solid = |id| {
+        component
+            .solids
+            .iter()
+            .find(|solid| &solid.id == id)
+            .cloned()
+    };
+    Some((solid(first)?, solid(second)?))
 }
 
 pub(crate) fn can_begin_sketch(editor: &Editor) -> bool {
@@ -3998,6 +4026,22 @@ mod qualification {
                 .assets
                 .contains(&path.canonicalize().unwrap())
         );
+    }
+
+    #[test]
+    fn a_joint_opens_from_two_selected_solids_at_their_existing_positions() {
+        let (_temp, mut editor, first, second) = fixture(0.4);
+        let original = editor.document().unwrap().digest();
+        select(&mut editor, first.id.clone(), false);
+        select(&mut editor, second.id.clone(), true);
+        begin_connect(&mut editor);
+        assert!(editor.construction.connect_pick.is_none());
+        let form = editor.construction.joint.as_ref().unwrap();
+        assert_eq!((&form.a.id, &form.b.id), (&first.id, &second.id));
+        assert_eq!(form.kind, JointKind::Fixed);
+        assert!(!form.align);
+        assert_eq!(form.b.pose, second.pose);
+        assert_eq!(editor.document().unwrap().digest(), original);
     }
 
     #[test]

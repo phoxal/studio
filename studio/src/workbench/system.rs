@@ -1492,7 +1492,7 @@ fn joint_add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         if ready { "C" } else { "" },
         ready,
         prerequisite.unwrap_or(
-            "Choose a surface on each local Solid, then review the Joint type, axis and alignment.",
+            "Use two selected local Solids or choose a surface on each. Then review the Joint.",
         ),
     ) {
         crate::construction::begin_connect(editor);

@@ -376,7 +376,7 @@ fn mechanics(ui: &mut egui::Ui, editor: &mut Editor) {
             Mark::Icon(Icon::Connect),
             connect,
             if connect {
-                "Pick surfaces on two local Solids to create a Joint. Shortcut: C."
+                "Use two selected local Solids or pick two surfaces. Shortcut: C."
             } else {
                 "Two editable local Solids are needed to create a Joint."
             },
