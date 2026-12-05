@@ -604,10 +604,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                 } else if crate::construction::sketch::active(editor) {
                     let input_allowed = !popup_owned_input
                         && ui.is_enabled()
-                        && !over_panel
                         && ctx.input(|input| input.focused)
                         && !egui::Popup::is_any_open(ctx);
-                    crate::construction::sketch::canvas(ui, editor, &response, input_allowed);
+                    crate::construction::sketch::canvas(ui, editor, &response, input_allowed, over_panel);
                 } else if crate::scenario_ui::visual_active(editor) {
                     let controls_blocked = viewport_tools::canvas_controls(ui, editor) || over_panel;
                     let markers_blocked = markers::show(

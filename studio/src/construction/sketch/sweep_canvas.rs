@@ -51,6 +51,11 @@ impl Shape {
     }
 }
 
+pub(super) struct Input {
+    pub(super) pointer: bool,
+    pub(super) keyboard: bool,
+}
+
 pub(super) fn show(
     ui: &mut egui::Ui,
     editor: &Editor,
@@ -58,7 +63,7 @@ pub(super) fn show(
     (sketch, profile): (&ComponentSketch, &SketchProfile),
     clear: egui::Rect,
     exact_ready: bool,
-    enabled: bool,
+    input: Input,
 ) -> (bool, bool) {
     let exterior = outline(&profile.exterior);
     let Some(&first) = exterior.first() else {
@@ -120,7 +125,7 @@ pub(super) fn show(
             } else {
                 -1e3..=1e3
             },
-            enabled: enabled && task.can_drag(),
+            enabled: input.pointer && task.can_drag(),
         };
         let (anchor, value, _) =
             handle.show(ui, editor, handle_bounds, &mut task.manipulator, control);
@@ -142,7 +147,7 @@ pub(super) fn show(
         "sweep-exact-entry",
         Some(anchor),
         field_size,
-        |ui| keys = task.show_exact(ui, enabled),
+        |ui| keys = task.show_exact(ui, input.keyboard),
     );
     keys
 }

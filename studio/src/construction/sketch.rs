@@ -1799,11 +1799,13 @@ pub(crate) fn canvas(
     editor: &mut Editor,
     response: &egui::Response,
     input_allowed: bool,
+    over_panel: bool,
 ) {
     if operation_active(editor) {
-        operation_canvas(ui, editor, response, input_allowed);
+        operation_canvas(ui, editor, response, input_allowed, over_panel);
         return;
     }
+    let input_allowed = input_allowed && !over_panel;
     let Some(mut task) = editor.construction.sketch.take() else {
         return;
     };
@@ -1847,6 +1849,7 @@ fn operation_canvas(
     editor: &mut Editor,
     response: &egui::Response,
     input_allowed: bool,
+    over_panel: bool,
 ) {
     let ready = solid_preview(editor).is_some();
     let Some(task) = editor.construction.sketch.as_ref() else {
@@ -1860,7 +1863,7 @@ fn operation_canvas(
         return;
     };
     let orientation = crate::ui::widgets::orientation::show(ui, &mut editor.view, editor.canvas);
-    let pointer_free = input_allowed && !orientation;
+    let pointer_free = input_allowed && !over_panel && !orientation;
     crate::workbench::navigate_preview(ui, editor, response, pointer_free);
     let task = editor.construction.sketch.as_ref().unwrap();
     let Mode::Operation(operation) = &task.mode else {
@@ -1900,13 +1903,24 @@ fn operation_canvas(
         let Some(mut task) = editor.construction.sketch.take() else {
             return;
         };
-        let editable = pointer_free && task.source_current(editor) && !task.busy();
+        let editable = task.source_current(editor) && !task.busy();
         let Mode::Operation(operation) = &mut task.mode else {
             unreachable!()
         };
-        let keys = operation
-            .bound_profile(component)
-            .map(|bound| sweep_canvas::show(ui, editor, operation, bound, clear, ready, editable));
+        let keys = operation.bound_profile(component).map(|bound| {
+            sweep_canvas::show(
+                ui,
+                editor,
+                operation,
+                bound,
+                clear,
+                ready,
+                sweep_canvas::Input {
+                    pointer: pointer_free && editable,
+                    keyboard: input_allowed && editable,
+                },
+            )
+        });
         let ready = operation.prepared(component).is_some();
         editor.construction.sketch = Some(task);
         if let Some((accept, cancel)) = keys {
@@ -3630,6 +3644,60 @@ mod qualification {
         assert_eq!(editor.document().unwrap().digest(), document.digest());
         // The original authored body list remains empty throughout both previews.
         assert!(crate::viewport::bodies(&editor).is_empty());
+    }
+
+    #[test]
+    fn revolve_tab_focuses_the_viewport_angle_with_the_pointer_over_the_inspector() {
+        use crate::ui_qualification::{context, frame};
+
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("component.xml");
+        std::fs::write(
+            &source,
+            r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Sweep owner">
+  <sketch id="section" plane="xy" offset="0 m">
+    <profile id="profile"><rectangle x="0 m" y="0.02 m" width="0.01 m" height="0.01 m"/></profile>
+  </sketch>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(source).unwrap());
+        let document = editor.document().unwrap();
+        let ctx = context();
+        frame(&ctx, &mut editor, vec![]);
+        begin_new_sweep(&mut editor, SweepKind::Revolution);
+        frame(&ctx, &mut editor, vec![]);
+        let labels = frame(&ctx, &mut editor, vec![]);
+        let over_inspector = labels["Axis offset"];
+        frame(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::PointerMoved(over_inspector)],
+        );
+        frame(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let angle = ctx
+            .data(|data| {
+                data.get_temp::<std::collections::BTreeMap<String, u64>>(egui::Id::new(
+                    "control-test-focusable-ids",
+                ))
+            })
+            .and_then(|nodes| nodes.get("360").copied())
+            .expect("the viewport angle must stay editable");
+        assert_eq!(
+            ctx.memory(|memory| memory.focused().map(|id| id.accesskit_id().0)),
+            Some(angle)
+        );
+        assert_eq!(editor.document().unwrap().digest(), document.digest());
     }
 
     #[test]
