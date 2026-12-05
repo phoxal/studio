@@ -959,11 +959,13 @@ fn dependencies(ui: &mut egui::Ui, snapshot: &Snapshot, update: &mut Option<Libr
                 let release = candidate.clone();
                 *update = Some(LibraryUpdateForm::Checking(Job::spawn(move |cancelled| {
                     check_cancelled(&cancelled)?;
-                    phoxal_project::plan_library_update(
-                        &project,
-                        &release,
-                        crate::powered::build::settings::validate_source,
-                    )
+                    phoxal_project::plan_library_update(&project, &release, |source| {
+                        check_cancelled(&cancelled)?;
+                        crate::powered::build::settings::validated_graph_with_cancel(
+                            source, &cancelled,
+                        )
+                        .map(drop)
+                    })
                 })));
             }
         }
@@ -1114,5 +1116,58 @@ mod tests {
         click(&ctx, &mut editor, "Cancel");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Currently open"));
         assert_eq!(Project::open(manifest).unwrap().definitions.len(), 1);
+    }
+
+    #[test]
+    fn cancelling_library_preparation_returns_to_the_current_snapshot() {
+        use std::{sync::mpsc, time::Duration};
+
+        let directory = tempfile::tempdir().unwrap();
+        let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
+        let mut session =
+            DocumentSession::create(directory.path(), Kind::System, uid, "Library review").unwrap();
+        crate::project_seed::save(&mut session, Kind::System, "Library review").unwrap();
+        let manifest = directory.path().join("project.xml").canonicalize().unwrap();
+        let original = std::fs::read(&manifest).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(manifest.clone()).unwrap());
+        let ctx = context();
+        open(&mut editor, &manifest);
+        let mut snapshot = Snapshot::read(&manifest, &AtomicBool::new(false)).unwrap();
+        snapshot.library = Some(LibrarySnapshot {
+            release: Release::new("v1.0.0", &"01".repeat(20)).unwrap(),
+            bundled: false,
+            dependencies: Vec::new(),
+            error: None,
+            candidate: Ok(Some(Release::new("v1.1.0", &"02".repeat(20)).unwrap())),
+        });
+        let (resume, worker) = mpsc::channel();
+        let (result, observed) = mpsc::channel();
+        let settings = editor.project_settings.as_mut().unwrap();
+        settings.section = Section::Dependencies;
+        settings.contents = Contents::Ready(Box::new(snapshot));
+        settings.library_update = Some(LibraryUpdateForm::Checking(Job::spawn(move |cancel| {
+            worker.recv_timeout(Duration::from_secs(2)).unwrap();
+            let check = check_cancelled(&cancel);
+            result.send(check.clone()).unwrap();
+            check?;
+            unreachable!("cancelled review must stop before producing an update")
+        })));
+
+        let compact = egui::vec2(1024., 640.);
+        let controls = frame_size(&ctx, &mut editor, vec![], compact);
+        assert!(controls.contains_key("Checking the installed snapshot and pinned dependencies…"));
+        assert!(controls.contains_key("Cancel"));
+        click(&ctx, &mut editor, "Cancel");
+        resume.send(()).unwrap();
+        assert!(
+            observed
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .is_err()
+        );
+        let controls = frame_size(&ctx, &mut editor, vec![], compact);
+        assert!(controls.contains_key("Library v1.0.0"));
+        assert!(controls.contains_key("Review Library Update…"));
+        assert_eq!(std::fs::read(manifest).unwrap(), original);
     }
 }

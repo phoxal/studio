@@ -1,16 +1,101 @@
 //! Edit Solid-local and shared Component CAD length parameters.
 
 use crate::ui::quantity::display_length;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use phoxal::model::identity::{ObjectId, SourceDigest};
+use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
 
 use super::{Editor, cad_edit, egui, theme, widgets};
-use crate::source::{CadGeometry, CadParameter, Edit};
+use crate::source::{Assembly, CadGeometry, CadParameter, Definition, Edit, Geometry};
+
+pub(super) struct EditorTask {
+    owner: PathBuf,
+    scope: Vec<InstanceId>,
+    revision: SourceDigest,
+    solid: Option<ObjectId>,
+    title: String,
+    task: Task,
+}
+
+pub(super) fn begin(editor: &mut Editor, solid: Option<&ObjectId>) {
+    let Some((owner, document)) = editor.active.clone().zip(editor.document()) else {
+        return;
+    };
+    let Definition::Assembly(component) = document.definition() else {
+        return;
+    };
+    if !editor.editable() || editor.edit_in_progress() {
+        return;
+    }
+    let cad = solid.and_then(|id| {
+        component
+            .solids
+            .iter()
+            .find_map(|solid| match &solid.geometry {
+                Geometry::Cad(cad) if &solid.id == id => Some(cad.as_ref()),
+                _ => None,
+            })
+    });
+    if solid.is_some() && cad.is_none() {
+        return;
+    }
+    editor.construction.parameters = Some(EditorTask {
+        owner,
+        scope: editor.occurrence.clone(),
+        revision: document.digest(),
+        solid: solid.cloned(),
+        title: solid.map_or_else(
+            || document.header().name.clone(),
+            |id| document.object_name(id),
+        ),
+        task: Task::new(cad, &component.cad_parameters),
+    });
+}
+
+pub(super) fn has_changes(editor: &Editor) -> bool {
+    editor
+        .construction
+        .parameters
+        .as_ref()
+        .is_some_and(|form| form.task.has_changes())
+}
+
+pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
+    let Some(mut form) = editor.construction.parameters.take() else {
+        return;
+    };
+    if editor.active.as_ref() != Some(&form.owner) || editor.occurrence != form.scope {
+        return;
+    }
+    if form
+        .task
+        .review
+        .poll_definition(editor, &form.owner, form.revision)
+    {
+        return;
+    }
+    let current = editor.editable()
+        && editor
+            .document()
+            .is_some_and(|doc| doc.digest() == form.revision);
+    let mut dismiss = false;
+    let response =
+        widgets::dialog::show(ctx, super::CAD_PARAMETERS_ROUTE, "CAD Parameters", |ui| {
+            ui.heading("CAD Parameters");
+            ui.weak(&form.title);
+            dismiss = form
+                .task
+                .show(ui, editor, &form.owner, form.solid.as_ref(), current);
+        });
+    if !response.should_close() && !dismiss {
+        editor.construction.parameters = Some(form);
+    }
+}
 
 pub(super) struct Task {
     parameters: Vec<Parameter>,
-    can_add_solid_parameter: bool,
+    can_add: bool,
+    shared_owner: bool,
     selected: usize,
     name: String,
     expression: String,
@@ -32,9 +117,9 @@ impl Parameter {
 }
 
 impl Task {
-    pub(super) fn new(cad: &CadGeometry, component: &[CadParameter]) -> Self {
-        let parameters = cad
-            .parameters
+    fn new(cad: Option<&CadGeometry>, component: &[CadParameter]) -> Self {
+        let local = cad.map_or(&[][..], |cad| cad.parameters.as_slice());
+        let parameters = local
             .iter()
             .map(|value| Parameter {
                 parameter: value.clone(),
@@ -47,7 +132,10 @@ impl Task {
             .collect();
         let mut task = Self {
             parameters,
-            can_add_solid_parameter: cad.parameters.len() < CadGeometry::MAX_PARAMETERS,
+            can_add: cad.map_or(component.len() < Assembly::MAX_CAD_PARAMETERS, |_| {
+                local.len() < CadGeometry::MAX_PARAMETERS
+            }),
+            shared_owner: cad.is_none(),
             selected: 0,
             name: String::new(),
             expression: String::new(),
@@ -81,19 +169,23 @@ impl Task {
         ui: &mut egui::Ui,
         editor: &Editor,
         owner: &Path,
-        solid: &ObjectId,
+        solid: Option<&ObjectId>,
         source_current: bool,
     ) -> bool {
-        ui.heading("CAD Parameters");
         if self.review.busy() {
             self.review.progress(ui);
         } else {
             ui.add_enabled_ui(source_current, |ui| {
                 let mut selected = self.selected;
-                let shown = self.parameters.get(selected).map_or_else(
-                    || "New Solid Parameter…".to_owned(),
-                    Parameter::choice_label,
-                );
+                let add = if self.shared_owner {
+                    "New Component Parameter…"
+                } else {
+                    "New Solid Parameter…"
+                };
+                let shown = self
+                    .parameters
+                    .get(selected)
+                    .map_or_else(|| add.to_owned(), Parameter::choice_label);
                 widgets::form::stacked_choice(ui, "cad-parameter", "Parameter", &shown, |ui| {
                     for (index, parameter) in self.parameters.iter().enumerate() {
                         widgets::form::menu_choice(
@@ -103,13 +195,8 @@ impl Task {
                             &parameter.choice_label(),
                         );
                     }
-                    if self.can_add_solid_parameter {
-                        widgets::form::menu_choice(
-                            ui,
-                            &mut selected,
-                            self.parameters.len(),
-                            "New Solid Parameter…",
-                        );
+                    if self.can_add {
+                        widgets::form::menu_choice(ui, &mut selected, self.parameters.len(), add);
                     }
                 });
                 if selected != self.selected {
@@ -136,7 +223,7 @@ impl Task {
         if !source_current {
             ui.colored_label(
                 theme::WARNING.color(),
-                "Source changed. Reopen the Solid to edit its parameters.",
+                "Source changed. Reopen CAD Parameters to see the current values.",
             );
         }
         self.review.diagnostic(ui);
@@ -155,17 +242,14 @@ impl Task {
         .show(ui);
         if actions.accept {
             match self.edit(solid) {
-                Ok(edit @ Edit::SetComponentCadParameter { .. }) => {
-                    self.review.start_for_definition(editor, owner, vec![edit])
-                }
-                Ok(edit) => self.review.start(editor, owner, solid, vec![edit]),
+                Ok(edit) => self.review.start_for_definition(editor, owner, vec![edit]),
                 Err(error) => self.review.error = Some(error.into()),
             }
         }
         actions.dismiss
     }
 
-    fn edit(&self, solid: &ObjectId) -> Result<Edit, String> {
+    fn edit(&self, solid: Option<&ObjectId>) -> Result<Edit, String> {
         let name = self.name.trim();
         if self.selected == self.parameters.len()
             && self
@@ -177,29 +261,20 @@ impl Task {
         }
         let name = name.into();
         let expression = self.expression.trim().into();
-        if self
-            .parameters
-            .get(self.selected)
-            .is_some_and(|parameter| parameter.shared)
+        if self.shared_owner
+            || self
+                .parameters
+                .get(self.selected)
+                .is_some_and(|parameter| parameter.shared)
         {
             Ok(Edit::SetComponentCadParameter { name, expression })
         } else {
             Ok(Edit::SetCadParameter {
-                solid: solid.clone(),
+                solid: solid.ok_or("Choose a CAD Solid.")?.clone(),
                 name,
                 expression,
             })
         }
-    }
-
-    pub(super) fn poll(
-        &mut self,
-        editor: &mut Editor,
-        owner: &Path,
-        solid: &ObjectId,
-        revision: SourceDigest,
-    ) -> bool {
-        self.review.poll(editor, owner, solid, revision)
     }
 }
 
@@ -213,7 +288,7 @@ mod tests {
             app::Intent,
             documents::DocumentSession,
             source::Definition,
-            ui_qualification::{click, context, frame},
+            ui_qualification::{context, frame},
         };
 
         let directory = tempfile::tempdir().unwrap();
@@ -238,15 +313,10 @@ mod tests {
             panic!("expected an integrated Component");
         };
         let solid_id = component.solids[0].id.clone();
-        super::super::open_solid(&mut editor, component.solids[0].clone());
         let ctx = context();
-        click(&ctx, &mut editor, "Edit CAD Parameters…");
+        begin(&mut editor, Some(&solid_id));
         fn task(editor: &mut Editor) -> &mut Task {
-            let form = editor.construction.solid.as_mut().unwrap();
-            let Some(super::super::CadPanel::Parameters(task)) = form.cad_panel.as_mut() else {
-                panic!("expected the CAD parameter panel");
-            };
-            task
+            &mut editor.construction.parameters.as_mut().unwrap().task
         }
         task(&mut editor).select(1);
         let labels = frame(&ctx, &mut editor, vec![]);
@@ -255,12 +325,12 @@ mod tests {
             labels.contains_key("Shared Component parameter. Applying can rebuild other Solids.")
         );
         assert!(
-            matches!(task(&mut editor).edit(&solid_id), Ok(Edit::SetComponentCadParameter { name, expression })
+            matches!(task(&mut editor).edit(Some(&solid_id)), Ok(Edit::SetComponentCadParameter { name, expression })
             if name == "stock_width" && expression == "60 mm")
         );
         task(&mut editor).select(0);
         assert!(
-            matches!(task(&mut editor).edit(&solid_id), Ok(Edit::SetCadParameter { name, expression, .. })
+            matches!(task(&mut editor).edit(Some(&solid_id)), Ok(Edit::SetCadParameter { name, expression, .. })
             if name == "thickness" && expression == "8 mm")
         );
         task(&mut editor).select(1);

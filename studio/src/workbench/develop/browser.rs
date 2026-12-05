@@ -1,6 +1,4 @@
 use super::*;
-use crate::workbench::system::connections::driver_occurrence_name;
-use std::{borrow::Cow, collections::BTreeMap};
 
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -133,26 +131,25 @@ pub(super) fn show(
                     }
                 });
                 if !collapsed {
-                    let mut titles = BTreeMap::new();
-                    for node in &nodes {
-                        *titles.entry(node.title.as_str()).or_insert(0_usize) += 1;
-                    }
                     ui.indent(("occurrences", title), |ui| {
                         for node in nodes {
                             ui.push_id(&node.key, |ui| {
                                 let selected = Selection::Node(node.key.clone());
-                                let repeated = titles[node.title.as_str()] > 1;
-                                let label = occurrence_label(editor, node, repeated);
-                                let entry = tree_row(icon, &label, state.selection == selected);
-                                let response = if repeated && drivers {
+                                let entry = tree_row(
+                                    icon,
+                                    node.display_title(),
+                                    state.selection == selected,
+                                );
+                                let response = if node.occurrence_title.is_some() && drivers {
                                     entry.show_wrapped(ui)
                                 } else {
                                     entry.show(ui)
                                 };
-                                if response
-                                    .on_hover_text(format!("{}\n{}", node.title, node.subtitle))
-                                    .clicked()
-                                {
+                                let mut help = format!("{}\n{}", node.title, node.subtitle);
+                                if let Some(owner) = &node.owner {
+                                    help.push_str(&format!("\n{owner}"));
+                                }
+                                if response.on_hover_text(help).clicked() {
                                     state.select(editor, ui.ctx(), selected);
                                 }
                             });
@@ -164,20 +161,6 @@ pub(super) fn show(
     if popup && state.selection != before {
         ui.close();
     }
-}
-
-pub(super) fn occurrence_label<'a>(
-    editor: &'a Editor,
-    node: &'a Node,
-    repeated: bool,
-) -> Cow<'a, str> {
-    if repeated && let Some(occurrence) = &node.owner {
-        if let Some(name) = driver_occurrence_name(editor, occurrence) {
-            return Cow::Borrowed(name);
-        }
-        return Cow::Owned(format!("{occurrence} · {}", node.title));
-    }
-    Cow::Borrowed(&node.title)
 }
 
 fn row(ui: &mut egui::Ui, icon: Icon, title: &str, detail: &str, selected: bool) -> egui::Response {

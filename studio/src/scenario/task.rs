@@ -51,6 +51,16 @@ pub struct Snapshot {
     /// Captured source for the Scenario program associated with this readout.
     pub(crate) program_inputs: Option<Arc<ProgramInputs>>,
     pub results: Option<Arc<BatchReport>>,
+    pub(crate) folder_failures: Arc<Vec<FailedCapture>>,
+}
+
+// Keep a bounded set of viewport-ready states. Every case still has its report.
+const FOLDER_FAILURE_CAPTURES: usize = 16;
+
+#[derive(Clone)]
+pub(crate) struct FailedCapture {
+    state: Readout,
+    program_inputs: Arc<ProgramInputs>,
 }
 
 impl Snapshot {
@@ -88,6 +98,46 @@ impl Snapshot {
             }),
         }
     }
+
+    pub(crate) fn matches_case(&self, case: &Report) -> bool {
+        self.seed == Some(case.seed) && Self::state_matches_case(&self.state, case)
+    }
+
+    fn state_matches_case(state: &Readout, case: &Report) -> bool {
+        state
+            .prepared
+            .as_ref()
+            .is_some_and(|prepared| prepared.root.entry == Path::new(&case.scenario_source))
+            && state
+                .observation
+                .as_ref()
+                .is_some_and(|observation| case.matches_execution(&observation.identity))
+    }
+
+    pub(crate) fn case_state(&self, case: &Report) -> Option<&Readout> {
+        if self.matches_case(case) {
+            return Some(&self.state);
+        }
+        self.failed_capture(case).map(|capture| &capture.state)
+    }
+
+    fn failed_capture(&self, case: &Report) -> Option<&FailedCapture> {
+        self.folder_failures
+            .iter()
+            .find(|capture| Self::state_matches_case(&capture.state, case))
+    }
+
+    pub(crate) fn review_case(&self, case: &Report) -> Option<Self> {
+        let capture = self.failed_capture(case)?;
+        Some(Self {
+            case: Some(case.scenario.clone()),
+            seed: Some(case.seed),
+            assertions: case.assertions.len(),
+            state: capture.state.clone(),
+            program_inputs: Some(capture.program_inputs.clone()),
+            ..self.clone()
+        })
+    }
 }
 
 #[derive(Default)]
@@ -124,6 +174,7 @@ impl TaskState {
                 state: Readout::default(),
                 program_inputs: None,
                 results: None,
+                folder_failures: Arc::default(),
             },
             capture: None,
         }
@@ -151,14 +202,28 @@ impl Task {
                 cancel: &signals.cancelled,
                 progress: &update,
             };
+            let mut failed_cases = Vec::new();
+            let folder = matches!(target.as_ref(), Target::Folder { .. });
             let (results, capture) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let parameters = [CaseParameters::default()];
                 let drive_session = |session: &mut Session, prepared: &Prepared| {
                     drive(session, prepared, visual, &readout, &signals);
+                    if folder
+                        && session.report.status == Status::Failed
+                        && let Some(observation) = session.last.as_ref()
+                        && failed_cases.len() < FOLDER_FAILURE_CAPTURES
+                    {
+                        failed_cases.push(FailedCapture {
+                            state: Readout {
+                                prepared: Some(prepared.scene.clone()),
+                                observation: Some(observation.clone()),
+                                ..Readout::default()
+                            },
+                            program_inputs: prepared.program_inputs.clone(),
+                        });
+                    }
                 };
-                if !matches!(target.as_ref(), Target::Folder { .. })
-                    && let [path] = paths
-                {
+                if !folder && let [path] = paths {
                     execute_captured(path, seeds, &parameters, execution, drive_session)
                 } else {
                     (
@@ -183,6 +248,7 @@ impl Task {
             snapshot.phase = Phase::Finished;
             snapshot.state.mode = Mode::Stopped;
             snapshot.results = Some(results.clone());
+            snapshot.folder_failures = Arc::new(failed_cases);
             task.capture = capture.map(|capture| (Arc::new(capture), results));
             crate::preparation::wake();
         });

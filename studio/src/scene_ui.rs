@@ -64,10 +64,13 @@ impl EnvironmentForm {
 }
 
 fn form_footer(ui: &mut egui::Ui, changed: bool, valid: bool) -> (bool, bool) {
+    if !changed {
+        return (false, false);
+    }
     let actions = widgets::dialog::Footer {
-        accept: if changed { "Apply" } else { "" },
+        accept: "Apply",
         enabled: valid,
-        dismiss: if changed { "Cancel" } else { "Done" },
+        dismiss: "Cancel",
         remove: None,
     }
     .show(ui);

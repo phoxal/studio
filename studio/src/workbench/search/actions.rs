@@ -72,7 +72,7 @@ pub(in crate::workbench) fn workspace_shortcuts(ctx: &egui::Context, editor: &mu
 
 pub(in crate::workbench) const NEW_PROJECT: Action = Action {
     label: "New Project",
-    detail: "Start with a Robot, Component, or Behavior.",
+    detail: "Start with a System, Component, or Behavior.",
     icon: Icon::Plus,
     shortcut: None,
     enabled: can_open_source,

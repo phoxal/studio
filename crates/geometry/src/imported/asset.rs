@@ -27,6 +27,11 @@ pub struct Asset {
     pub(super) cad_base_digest: Option<[u8; 32]>,
 }
 impl Asset {
+    /// Exact volume reported by the CAD evaluator, in cubic metres.
+    pub fn volume(&self) -> Option<f64> {
+        self.step_mass.map(StepMass::volume)
+    }
+
     /// Digest of the authored file used to prepare this asset.
     pub fn input_digest(&self) -> [u8; 32] {
         self.cad_base_digest.unwrap_or(self.source_digest)

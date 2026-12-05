@@ -1,4 +1,5 @@
 //! Explicit Solid authoring gestures. A completed gesture is one source transaction.
+mod cad_canvas;
 mod cad_edge_treatment;
 mod cad_edit;
 mod cad_features;
@@ -64,6 +65,7 @@ pub struct State {
     sketch: Option<sketch::Task>,
     pub(crate) sketch_profile: Option<sketch::ProfileSelection>,
     solid: Option<SolidForm>,
+    parameters: Option<cad_parameters::EditorTask>,
     export: Option<solid_export::Task>,
     joint: Option<JointForm>,
     pub additional: BTreeSet<ObjectId>,
@@ -116,8 +118,7 @@ struct SolidForm {
     replacement: Option<step_replacement::Task>,
 }
 enum CadPanel {
-    Parameters(cad_parameters::Task),
-    Features(cad_features::Task),
+    Features(Box<cad_features::Task>),
     Hole(Box<cad_hole::Task>),
     EdgeTreatment(Box<cad_edge_treatment::Task>),
     Shell(Box<cad_shell::Task>),
@@ -125,20 +126,26 @@ enum CadPanel {
 }
 
 impl CadPanel {
+    fn uses_viewport(&self) -> bool {
+        match self {
+            Self::Hole(_) | Self::EdgeTreatment(_) | Self::Shell(_) => true,
+            Self::Repetition(task) => task.uses_viewport(),
+            Self::Features(_) => false,
+        }
+    }
+
     fn feature_title(&self) -> Option<&'static str> {
         match self {
             Self::Hole(_) => Some("Hole"),
             Self::EdgeTreatment(task) => Some(task.title()),
             Self::Shell(_) => Some("Shell"),
             Self::Repetition(task) => Some(task.label()),
-            Self::Parameters(_) | Self::Features(_) => None,
+            Self::Features(_) => None,
         }
     }
 }
 
 enum CadTool {
-    Parameters,
-    Features,
     Hole,
     EdgeTreatment(cad_edge_treatment::Kind),
     Shell,
@@ -260,7 +267,6 @@ impl SolidForm {
 
     fn has_unapplied_changes(&self) -> bool {
         let cad_changes = match self.cad_panel.as_ref() {
-            Some(CadPanel::Parameters(task)) => task.has_changes(),
             Some(CadPanel::Features(task)) => !task.clean(),
             Some(CadPanel::Repetition(task)) => task.has_changes(),
             Some(CadPanel::Hole(task)) => task.has_changes(),
@@ -321,6 +327,8 @@ struct JointForm {
     limited: bool,
     precision_open: bool,
     frame_pending: bool,
+    frame_manipulator: crate::workbench::spatial::FrameManipulator,
+    aiming: bool,
     aligned: Option<Pose>,
     error: Option<String>,
 }
@@ -943,7 +951,20 @@ pub fn new_solid(g: Geometry) -> Solid {
     }
 }
 
+pub(crate) fn next_solid_name(document: &SourceDocument, component: &Assembly) -> String {
+    let names = component
+        .solids
+        .iter()
+        .map(|solid| document.object_name(&solid.id))
+        .collect::<BTreeSet<_>>();
+    (1..)
+        .map(|number| format!("Solid {number}"))
+        .find(|name| !names.contains(name))
+        .expect("a finite Component always leaves a Solid name available")
+}
+
 pub(crate) fn new_cad_sweep_edits(
+    document: &SourceDocument,
     component: &Assembly,
     id: ObjectId,
     label: Option<String>,
@@ -957,7 +978,8 @@ pub(crate) fn new_cad_sweep_edits(
     })));
     solid.id = id;
     solid.collider = Collider::Convex;
-    solid_placement_edits(component, solid, label)
+    let label = label.unwrap_or_else(|| next_solid_name(document, component));
+    solid_placement_edits(component, solid, Some(label))
 }
 
 pub(crate) fn solid_placement_edits(
@@ -1264,13 +1286,17 @@ pub(crate) fn cad_modifier_preview(editor: &Editor) -> Option<SolidPreview<'_>> 
     if !preview.ready() {
         return None;
     }
+    preview.solid(&form.solid.id, modifier_pose(editor, &form.solid.id)?)
+}
+
+fn modifier_pose(editor: &Editor, solid: &ObjectId) -> Option<Pose> {
     let graph = editor.graph.as_ref()?;
     let body = graph.bodies.get(&crate::assembly::Address {
         scope: editor.occurrence.clone(),
-        object: form.solid.id.clone(),
+        object: solid.clone(),
     })?;
     let frame = graph.placements.get(&editor.occurrence)?;
-    preview.solid(&form.solid.id, mechanics::relative(*frame, body.pose))
+    Some(mechanics::relative(*frame, body.pose))
 }
 
 pub(crate) fn selected_cad_segments(editor: &Editor) -> impl Iterator<Item = [[f64; 3]; 2]> + '_ {
@@ -1399,6 +1425,7 @@ pub(crate) fn has_draft(editor: &Editor) -> bool {
     sketch::active(editor)
         || crate::workbench::spatial::has_draft(editor)
         || has_other_draft(editor)
+        || editor.construction.parameters.is_some()
         || editor
             .construction
             .solid
@@ -1409,6 +1436,7 @@ pub(crate) fn has_unapplied_changes(editor: &Editor) -> bool {
     sketch::has_unapplied_changes(editor)
         || crate::workbench::spatial::has_unapplied_changes(editor)
         || has_other_draft(editor)
+        || cad_parameters::has_changes(editor)
         || editor
             .construction
             .solid
@@ -1589,7 +1617,7 @@ fn open_feature_history(editor: &mut Editor, solid: Solid, selected: Option<&Obj
     if let Some(form) = &mut editor.construction.solid
         && form.solid.id == id
     {
-        form.cad_panel = Some(CadPanel::Features(task));
+        form.cad_panel = Some(CadPanel::Features(Box::new(task)));
         if frame_when_ready {
             // Opening the history selects the Solid, so renew the frame request for that selection.
             crate::viewport::fit(editor);
@@ -1608,6 +1636,89 @@ fn cad_parameter_values(
         .collect()
 }
 
+pub(crate) fn component_cad_parameters(ui: &mut egui::Ui, editor: &mut Editor) {
+    let Some(document) = editor.document() else {
+        return;
+    };
+    let Definition::Assembly(component) = document.definition() else {
+        return;
+    };
+    let enabled = editor.editable() && !editor.edit_in_progress();
+    if widgets::submenu::command(
+        ui,
+        Icon::Settings,
+        "Shared Component parameters…",
+        "",
+        enabled,
+        "Add or edit named dimensions shared by this Component's Sketches and Solids.",
+    ) {
+        cad_parameters::begin(editor, None);
+        ui.close();
+    }
+    for solid in component
+        .solids
+        .iter()
+        .filter(|solid| matches!(solid.geometry, Geometry::Cad(_)))
+    {
+        let name = document.object_name(&solid.id);
+        if widgets::submenu::command(
+            ui,
+            Icon::Solid,
+            &name,
+            "",
+            enabled,
+            "Edit this Solid's parameters and view shared Component parameters.",
+        ) {
+            cad_parameters::begin(editor, Some(&solid.id));
+            ui.close();
+        }
+    }
+}
+
+pub(crate) fn solid_geometry_actions(ui: &mut egui::Ui, editor: &mut Editor, solid: &Solid) {
+    let exporting = crate::assets::SolidExport::supports(&solid.geometry);
+    let clean = !editor.edit_in_progress();
+    if widgets::submenu::command(
+        ui,
+        Icon::Save,
+        "Export Solid…",
+        "",
+        exporting && clean && editor.design_draft.is_none() && !exporting_solid(editor),
+        if exporting {
+            "Export the applied geometry as STEP, STL or 3MF."
+        } else {
+            "Export needs a primitive, CAD Solid or STEP source."
+        },
+    ) && let Err(error) = export_solid(ui.ctx(), editor, &solid.id)
+    {
+        editor.fail(error);
+    }
+    let replace = clean && editor.editable() && solid.regions.is_empty();
+    if widgets::submenu::command(
+        ui,
+        Icon::Folder,
+        "Replace geometry…",
+        "",
+        replace,
+        if solid.regions.is_empty() {
+            "Review an external STEP as the new base for this Solid."
+        } else {
+            "Clear surface region assignments before replacing this Solid's geometry."
+        },
+    ) {
+        open_solid(editor, solid.clone());
+        if let Some(form) = &mut editor.construction.solid {
+            form.replacement = Some(step_replacement::Task::start());
+            crate::workbench::design_overlay::reveal_inspector(editor, "solid-editor");
+        }
+    }
+}
+
+fn export_solid(ctx: &egui::Context, editor: &mut Editor, id: &ObjectId) -> Result<(), String> {
+    let owner = editor.active.clone().ok_or("Open the Solid's Component.")?;
+    solid_export::begin(ctx, editor, &owner, id)
+}
+
 fn cad_panel(editor: &Editor, form: &SolidForm, tool: CadTool) -> Option<CadPanel> {
     let Geometry::Cad(cad) = &form.solid.geometry else {
         return None;
@@ -1619,10 +1730,6 @@ fn cad_panel(editor: &Editor, form: &SolidForm, tool: CadTool) -> Option<CadPane
     let parameters = || cad_parameter_values(&component.cad_parameters, &cad.parameters);
     let unit = editor.length_display_unit();
     Some(match tool {
-        CadTool::Parameters => {
-            CadPanel::Parameters(cad_parameters::Task::new(cad, &component.cad_parameters))
-        }
-        CadTool::Features => CadPanel::Features(cad_features::Task::new(cad, parameters(), unit)),
         CadTool::Hole => {
             let center = crate::assets::key(&form.source, &form.solid.geometry)
                 .and_then(|key| editor.assets.ready.get(&key))
@@ -1766,6 +1873,8 @@ fn begin_joint(
         limited: false,
         precision_open: false,
         frame_pending: true,
+        frame_manipulator: Default::default(),
+        aiming: false,
         aligned,
         error: None,
     });
@@ -1879,8 +1988,11 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
     let document = editor.document().filter(|document| {
         document.kind() == Kind::Component && !document.is_composite_component()
     });
-    let Some(Definition::Assembly(component)) = document.as_ref().map(|doc| doc.definition())
-    else {
+    let Some(document) = document.as_deref() else {
+        editor.fail("Open an editable integrated Component to place a Solid.".into());
+        return;
+    };
+    let Definition::Assembly(component) = document.definition() else {
         editor.fail("Open an editable integrated Component to place a Solid.".into());
         return;
     };
@@ -1892,18 +2004,12 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
         editor.fail(error);
         return;
     }
-    let geometry_label = match solid.geometry {
-        Geometry::Box(_) => "Box",
-        Geometry::Sphere(_) => "Sphere",
-        Geometry::Cylinder { .. } => "Cylinder",
-        Geometry::Capsule { .. } => "Capsule",
-        Geometry::Cad(_) => "CAD Solid",
-        Geometry::Imported { .. } => "Imported Solid",
-    };
     let label = prepared
         .as_ref()
-        .map_or(geometry_label, |preview| preview.import_label.as_str());
-    let edits = solid_placement_edits(component, solid.clone(), Some(label.to_owned()));
+        .map(|preview| preview.import_label.clone())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| next_solid_name(document, component));
+    let edits = solid_placement_edits(component, solid.clone(), Some(label));
     match editor.apply(&edits) {
         Ok(()) => {
             if prepared.is_some() {
@@ -2057,6 +2163,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         return;
     }
     solid_window(ctx, editor);
+    cad_parameters::show(ctx, editor);
     joint_window(ctx, editor);
     solid_export::show(ctx, editor);
 }
@@ -2073,9 +2180,63 @@ pub(crate) fn feature_task_active(editor: &Editor) -> bool {
         })
 }
 
+pub(crate) fn feature_uses_canvas(editor: &Editor) -> bool {
+    editor.construction.solid.as_ref().is_some_and(|form| {
+        editor.active.as_ref() == Some(&form.source)
+            && form.cad_panel.as_ref().is_some_and(CadPanel::uses_viewport)
+    })
+}
+
+pub(crate) fn feature_canvas(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
+    if ui.is_enabled()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && ui.input_mut(|input| {
+            input.focused && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+        })
+    {
+        self::cancel(editor);
+        ui.ctx().request_repaint();
+        return true;
+    }
+    let Some(mut form) = editor.construction.solid.take() else {
+        return false;
+    };
+    let editable = editor.editable()
+        && editor
+            .document()
+            .is_some_and(|doc| doc.digest() == form.revision);
+    let (rect, cancel, handling) = match &mut form.cad_panel {
+        Some(CadPanel::Hole(task)) => {
+            task.show_canvas(ui, editor, &form.source, &form.solid.id, editable)
+        }
+        Some(CadPanel::EdgeTreatment(task)) => {
+            task.show_canvas(ui, editor, &form.source, &form.solid.id, editable)
+        }
+        Some(CadPanel::Shell(task)) => {
+            task.show_canvas(ui, editor, &form.source, &form.solid.id, editable)
+        }
+        Some(CadPanel::Repetition(task)) if task.uses_viewport() => {
+            let pose = modifier_pose(editor, &form.solid.id).unwrap_or(form.solid.pose);
+            task.show_canvas(ui, editor, &form.source, &form.solid, pose, editable)
+        }
+        _ => (egui::Rect::NOTHING, false, false),
+    };
+    editor.construction.solid = Some(form);
+    if cancel {
+        self::cancel(editor);
+        ui.ctx().request_repaint();
+    }
+    handling
+        || ui.input(|input| {
+            input
+                .pointer
+                .interact_pos()
+                .is_some_and(|at| rect.contains(at))
+        })
+}
+
 pub(crate) fn feature_task(root: &mut egui::Ui, editor: &mut Editor) {
     if sketch::operation_active(editor) {
-        sketch::operation_panel(root, editor);
         return;
     }
     let Some(mut form) = editor.construction.solid.take() else {
@@ -2102,17 +2263,18 @@ pub(crate) fn feature_task(root: &mut egui::Ui, editor: &mut Editor) {
         root.ctx().request_repaint();
         return;
     }
+    if panel.uses_viewport() {
+        editor.construction.solid = Some(form);
+        return;
+    }
     let editable = editor.editable()
         && editor
             .document()
             .is_some_and(|doc| doc.digest() == form.revision);
     let cancel = cad_task::panel(root, title, &form.original_name, |ui| match panel {
-        CadPanel::Hole(task) => task.show(ui, editor, &form.source, &form.solid.id, editable),
-        CadPanel::EdgeTreatment(task) => {
-            task.show(ui, editor, &form.source, &form.solid.id, editable)
+        CadPanel::Repetition(task) => {
+            task.show_mirror(ui, editor, &form.source, &form.solid.id, editable)
         }
-        CadPanel::Shell(task) => task.show(ui, editor, &form.source, &form.solid.id, editable),
-        CadPanel::Repetition(task) => task.show(ui, editor, &form.source, &form.solid.id, editable),
         _ => unreachable!("only modeling operations use this Task Panel"),
     });
     if cancel {
@@ -2126,6 +2288,12 @@ pub(crate) fn exporting_solid(editor: &Editor) -> bool {
     editor.construction.export.is_some()
 }
 
+pub(crate) const CAD_PARAMETERS_ROUTE: &str = "cad-parameters";
+
+pub(crate) fn cancel_cad_parameters(editor: &mut Editor) {
+    editor.construction.parameters = None;
+}
+
 pub(crate) fn cancel_solid_export(editor: &mut Editor) {
     editor.construction.export = None;
 }
@@ -2137,6 +2305,7 @@ fn clear_preview(editor: &mut Editor) {
 pub fn cancel(editor: &mut Editor) -> bool {
     let mut changed = sketch::cancel(editor);
     changed |= editor.construction.import.cancel();
+    changed |= editor.construction.parameters.take().is_some();
     if let Some(form) = editor.construction.solid.take() {
         if form.fields.has_changes() {
             clear_fields(editor, &form.source, &form.solid.id);
@@ -2177,7 +2346,6 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
     let mut cancel = false;
     let mut edit_sweep = None;
     let mut edit_sketch = None;
-    let mut cad_tool = None;
     let mut back_from_cad = false;
     let mut assign_material = None;
     let mut replacement_action = step_replacement::Action::Wait;
@@ -2188,9 +2356,6 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
         }
     }
     let cad_applied = match &mut form.cad_panel {
-        Some(CadPanel::Parameters(task)) => {
-            task.poll(editor, &form.source, &form.solid.id, form.revision)
-        }
         Some(CadPanel::Features(task)) => {
             task.poll(editor, &form.source, &form.solid.id, form.revision)
         }
@@ -2209,7 +2374,7 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
     let source_current = editor
         .document()
         .is_some_and(|doc| doc.digest() == form.revision);
-    let footer = 64.
+    let footer = if form.has_draft() { 64. } else { 0. }
         + if !source_current { 48. } else { 0. }
         + if form.error.is_some() { 80. } else { 0. }
         + if !form.fields_valid() { 48. } else { 0. }
@@ -2230,7 +2395,6 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
         let editable=editor.editable() && editor.construction.sketch.is_none();
         if let Some(panel) = &mut form.cad_panel {
             back_from_cad = match panel {
-                CadPanel::Parameters(task) => task.show(ui, editor, &form.source, &form.solid.id, editable && source_current),
                 CadPanel::Features(task) => match task.show(ui, editor, &form.source, &form.solid.id, editable && source_current) {
                     cad_features::Action::Wait => false,
                     cad_features::Action::Back => true,
@@ -2273,29 +2437,6 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
             return;
         }
         widgets::tabs::select(ui, egui::Id::new(("solid-section", &form.solid.id)), &mut form.section, &["Geometry", "Appearance", "Physics"]);
-        if form.section == 0 {
-            let disabled = if editor.design_draft.is_some() {
-                Some("Finish the Component before exporting its Solid.")
-            } else if !source_current || form.has_draft() {
-                Some("Apply or cancel the current Solid edits before exporting.")
-            } else if !crate::assets::SolidExport::supports(&form.original.geometry) {
-                Some("GLB is a display mesh. Choose a primitive, CAD Solid or STEP source.")
-            } else {
-                None
-            };
-            let response = widgets::button::icon_action(
-                ui, Icon::Save, "Export Solid…", widgets::Action::Ordinary,
-                disabled.is_none() && !exporting_solid(editor),
-            );
-            let response = if let Some(reason) = disabled {
-                response.on_disabled_hover_text(reason)
-            } else {
-                response.on_hover_text("Export this Solid’s applied geometry as STEP, STL or 3MF.")
-            };
-            if response.clicked() {
-                form.error = solid_export::begin(ctx, editor, &form.source, &form.solid.id).err();
-            }
-        }
         ui.add_enabled_ui(editable,|ui| {
             let compact = form.section == 2;
             let fields = |ui: &mut egui::Ui| {
@@ -2343,66 +2484,26 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
                         }
                     }
                 }
-                Geometry::Cad(cad) => {
-                    let has_features = !cad.features.is_empty();
-                    let can_add_feature = cad.features.len() < CadGeometry::MAX_FEATURES;
-                    let can_repeat = cad.active_features().any(|feature| feature.operation.can_repeat());
-                    if let Some(kind) = sketch::edit_kind(cad) {
-                        let base = cad.base.id().clone();
-                        if ui
-                            .add_enabled(source_current && !form.has_draft(), egui::Button::new(kind.edit_label()))
-                            .on_hover_text("Review the operation using its linked Sketch profile.")
-                            .clicked()
-                        {
-                            edit_sweep = Some((base, false));
+                Geometry::Cad(_) => {
+                    if let Some(asset) = crate::assets::key(&form.source, &form.solid.geometry)
+                        .and_then(|key| editor.assets.ready.get(&key))
+                    {
+                        let (low, high) = asset.bounds;
+                        let dimensions: [String; 3] = std::array::from_fn(|axis|
+                            crate::ui::quantity::compact((high[axis] - low[axis]) / factor, 3));
+                        widgets::inspector::readout(ui, "Mesh bounds", &dimensions.join(" × "), unit)
+                            .on_hover_text("Approximate dimensions measured from the displayed CAD mesh.");
+                        if let Some(volume) = asset.volume() {
+                            widgets::inspector::readout(
+                                ui, "Volume",
+                                &crate::ui::quantity::compact(volume / factor.powi(3), 3),
+                                &format!("{unit}³"),
+                            );
                         }
-                    }
-                    if ui
-                        .add_enabled(source_current && !form.has_draft(), egui::Button::new("Edit CAD Parameters…"))
-                        .clicked() {
-                        cad_tool = Some(CadTool::Parameters);
-                    }
-                    if has_features && ui
-                            .add_enabled(source_current && !form.has_draft(), egui::Button::new("Edit CAD Features…"))
-                            .clicked() {
-                        cad_tool = Some(CadTool::Features);
-                    }
-                    if ui.add_enabled(source_current && !form.has_draft() && can_add_feature, egui::Button::new("Add Hole…"))
-                        .on_disabled_hover_text(if can_add_feature {
-                            "Finish the current Solid edit before adding a hole."
-                        } else {
-                            "A CAD Solid can contain up to 64 features."
-                        })
-                        .clicked() {
-                        cad_tool = Some(CadTool::Hole);
-                    }
-                    for (label, treatment) in [
-                        ("Add Fillet…", cad_edge_treatment::Kind::Fillet),
-                        ("Add Chamfer…", cad_edge_treatment::Kind::Chamfer),
-                    ] {
-                        if ui.add_enabled(source_current && !form.has_draft() && can_add_feature, egui::Button::new(label)).clicked() {
-                            cad_tool = Some(CadTool::EdgeTreatment(treatment));
-                        }
-                    }
-                    if ui.add_enabled(source_current && !form.has_draft() && can_add_feature, egui::Button::new("Add Shell…")).clicked() {
-                        cad_tool = Some(CadTool::Shell);
-                    }
-                    if can_repeat {
-                        ui.horizontal_wrapped(|ui| {
-                            for (label, mirror) in [("Pattern…", false), ("Mirror…", true)] {
-                                if ui.add_enabled(source_current && !form.has_draft() && can_add_feature, egui::Button::new(label)).clicked() {
-                                    cad_tool = Some(CadTool::Repetition { mirror });
-                                }
-                            }
-                        });
+                    } else {
+                        ui.weak("Derived dimensions appear when geometry is ready.");
                     }
                 }
-            }
-            if ui.add_enabled(source_current && !form.has_draft() && form.solid.regions.is_empty(), egui::Button::new("Replace geometry…"))
-                .on_hover_text("Review an external STEP as the new base for this Solid.")
-                .clicked() {
-                form.error = None;
-                form.replacement = Some(step_replacement::Task::start());
             }
             }
             if form.section==0 {
@@ -2446,9 +2547,9 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
                 ui.weak("Review mass and collision settings in Physics before applying.");
             }
         });
-        let draft = form.has_draft();
+        if form.has_draft() {
         let actions = widgets::dialog::Footer {
-            accept: if draft { "Apply" } else { "" },
+            accept: "Apply",
             enabled: editable
                 && form.changed()
                 && source_current
@@ -2457,20 +2558,15 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
                 && form.materials.valid()
                 && form.numeric_valid
                 && form.physics_valid(),
-            dismiss: if draft { "Cancel" } else { "Done" },
+            dismiss: "Cancel",
             remove: None,
         }.show(ui);
         apply = actions.accept;
         cancel = actions.dismiss;
+        }
     }));
     if let Some(window) = window {
         form.camera.update_panel(editor, window.response.rect);
-    }
-    if open
-        && !form.has_draft()
-        && let Some(tool) = cad_tool
-    {
-        form.cad_panel = cad_panel(editor, &form, tool);
     }
     if back_from_cad {
         form.cad_panel = None;
@@ -3080,15 +3176,8 @@ pub(crate) fn axis_name(axis: [f64; 3]) -> &'static str {
 }
 pub(crate) fn joint_guide(editor: &Editor) -> Option<(Pose, [f64; 3], JointKind, bool)> {
     let form = editor.construction.joint.as_ref()?;
-    let parse = |key: &str, unit| {
-        form.fields
-            .values
-            .get(key)
-            .and_then(|s| widgets::numeric::Spec::new(unit, 0.01).parse(s).ok())
-    };
     let anchor = joint_anchor(editor, form);
-    let axis =
-        std::array::from_fn(|i| parse(&format!("construction.axis{i}@"), "").unwrap_or(f64::NAN));
+    let axis = joint_axis(form);
     if !anchor.iter().chain(axis.iter()).all(|v| v.is_finite()) {
         return None;
     }
@@ -3101,6 +3190,90 @@ pub(crate) fn joint_guide(editor: &Editor) -> Option<(Pose, [f64; 3], JointKind,
         form.kind,
         form.kind != JointKind::Fixed && form.axis_confirmed,
     ))
+}
+
+fn joint_axis(form: &JointForm) -> [f64; 3] {
+    std::array::from_fn(|i| {
+        form.fields
+            .values
+            .get(&format!("construction.axis{i}@"))
+            .and_then(|input| widgets::numeric::Spec::new("", 0.01).parse(input).ok())
+            .unwrap_or(f64::NAN)
+    })
+}
+
+pub(crate) fn joint_frame_active(editor: &Editor) -> bool {
+    editor
+        .construction
+        .joint
+        .as_ref()
+        .is_some_and(|form| editor.active.as_ref() == Some(&form.source))
+}
+
+pub(crate) fn joint_frame_input(ui: &mut egui::Ui, editor: &mut Editor, allowed: bool) -> bool {
+    use crate::workbench::spatial::FrameControl;
+    let Some(mut form) = editor.construction.joint.take() else {
+        return false;
+    };
+    let position = joint_anchor(editor, &form);
+    let axis = DVec3::from_array(joint_axis(&form));
+    let axis = axis
+        .try_normalize()
+        .filter(|axis| axis.is_finite())
+        .unwrap_or(DVec3::Z);
+    let orientation = DQuat::from_rotation_arc(DVec3::Z, axis);
+    let aiming = form.aiming && form.kind != JointKind::Fixed;
+    let mut owns = false;
+    if editor
+        .document()
+        .is_some_and(|document| document.digest() == form.revision)
+        && position.iter().all(|coordinate| coordinate.is_finite())
+    {
+        let (pose, consumed) = form.frame_manipulator.show(
+            ui,
+            editor,
+            Pose {
+                position,
+                rotation: if aiming {
+                    orientation.to_array()
+                } else {
+                    Pose::default().rotation
+                },
+            },
+            if aiming {
+                FrameControl::Aim
+            } else {
+                FrameControl::Move
+            },
+            allowed && editor.editable(),
+        );
+        owns = consumed;
+        if let Some(pose) = pose {
+            let (field, values, unit, factor) = if aiming {
+                (
+                    "axis",
+                    (DQuat::from_array(pose.rotation) * DVec3::Z).to_array(),
+                    "",
+                    1.,
+                )
+            } else {
+                let (unit, factor) = length_display(editor);
+                ("anchor", pose.position, unit, factor)
+            };
+            for (index, value) in values.into_iter().enumerate() {
+                let key = format!("construction.{field}{index}@{unit}");
+                form.fields.invalid.remove(&key);
+                form.fields.baselines.remove(&key);
+                form.fields.dirty.insert(key.clone());
+                form.fields.values.insert(key, (value / factor).to_string());
+            }
+            form.axis_confirmed |= aiming;
+            form.error = None;
+            ui.ctx().request_repaint();
+        }
+    }
+    editor.construction.joint = Some(form);
+    owns
 }
 pub(crate) fn frame_joint_review(editor: &mut Editor) {
     if let Some(form) = &mut editor.construction.joint
@@ -3179,12 +3352,12 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                 } else {
                     "Both Solids keep their current positions."
                 });
-                let axis = std::array::from_fn(|i| {
-                    form.fields
-                        .values
-                        .get(&format!("construction.axis{i}@"))
-                        .and_then(|input| widgets::numeric::Spec::new("", 0.01).parse(input).ok())
-                        .unwrap_or(0.)
+                let axis = joint_axis(&form);
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut form.aiming, false, "Move anchor");
+                    if form.kind != JointKind::Fixed {
+                        ui.selectable_value(&mut form.aiming, true, "Orient axis");
+                    }
                 });
                 if form.kind != JointKind::Fixed {
                     ui.add_space(6.);
@@ -3329,12 +3502,7 @@ pub(crate) fn imported_solid_label(path: &Path) -> String {
             }
         })
         .collect();
-    let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
-    if label.is_empty() {
-        "Imported Solid".into()
-    } else {
-        label
-    }
+    label.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn stage_import(editor: &mut Editor, owner: PathBuf, imported: ImportedFile) -> Result<(), String> {
@@ -3488,12 +3656,12 @@ mod qualification {
 
     #[test]
     fn solid_geometry_export_opens_the_format_and_destination_task() {
-        use crate::ui_qualification::{click, context, frame};
+        use crate::ui_qualification::{context, frame};
 
         let (_temp, mut editor, housing, _) = fixture(0.4);
         open_solid(&mut editor, housing.clone());
         let ctx = context();
-        click(&ctx, &mut editor, "Export Solid…");
+        export_solid(&ctx, &mut editor, &housing.id).unwrap();
         let labels = frame(&ctx, &mut editor, vec![]);
         assert!(exporting_solid(&editor));
         assert!(labels.contains_key("Format"));
@@ -3799,11 +3967,10 @@ mod qualification {
         let ctx = context();
 
         let labels = frame(&ctx, &mut editor, vec![]);
-        assert!(labels.contains_key("Done"));
+        assert!(!labels.contains_key("Done"));
         let status = labels["Applied settings"];
         let fields = labels["Position & Rotation"];
         assert!((0. ..48.).contains(&(status.y - fields.y)));
-        assert!(labels["Done"].y > status.y);
         assert!(!labels.contains_key("Apply"));
         editor
             .construction
@@ -3815,6 +3982,7 @@ mod qualification {
         let labels = frame(&ctx, &mut editor, vec![]);
         assert!(labels.contains_key("Apply"));
         assert!(labels.contains_key("Cancel"));
+        assert!(labels["Cancel"].y > status.y);
         assert_eq!(labels["Unapplied changes"].y, status.y);
         click(&ctx, &mut editor, "Cancel");
         assert!(editor.construction.solid.is_none());

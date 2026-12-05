@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use bevy::math::{DQuat, DVec3};
 use bevy_egui::egui;
 use phoxal::model::identity::{DefinitionUid, InstanceId, ObjectId, SourceDigest};
 
@@ -20,6 +21,7 @@ use crate::{
         MountPlacement, Pose, SourceDocument,
     },
     ui::{theme, widgets},
+    workbench::spatial::{FrameControl, FrameManipulator},
 };
 
 pub(super) struct Draft {
@@ -32,6 +34,9 @@ pub(super) struct Draft {
     value: Value,
     error: Option<String>,
     checking: Option<FaceCheck>,
+    manipulator: FrameManipulator,
+    control: FrameControl,
+    picking: bool,
 }
 
 enum Value {
@@ -304,6 +309,9 @@ impl Draft {
             value,
             error: None,
             checking: None,
+            manipulator: FrameManipulator::default(),
+            control: FrameControl::Move,
+            picking: false,
         })
     }
 
@@ -755,6 +763,121 @@ fn duplicate_names<'a>(names: impl Iterator<Item = &'a str>) -> BTreeSet<String>
         .collect()
 }
 
+pub(crate) fn viewport_active(editor: &Editor) -> bool {
+    editor.assembly.mount.as_ref().is_some_and(|draft| {
+        matches!(draft.value, Value::Frame { .. }) && editor.active.as_ref() == Some(&draft.source)
+    })
+}
+
+fn stock_box(solid: &crate::assembly::Body) -> Option<(&ObjectId, [f64; 3])> {
+    let Geometry::Cad(cad) = &solid.solid.geometry else {
+        return None;
+    };
+    match &cad.base {
+        CadBase::Box { id, size } => Some((id, *size)),
+        _ => None,
+    }
+}
+
+pub(crate) fn viewport(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    response: &egui::Response,
+    allowed: bool,
+) -> bool {
+    let Some(mut draft) = editor.assembly.mount.take() else {
+        return false;
+    };
+    let editable = draft.current(editor) && editor.editable() && draft.checking.is_none();
+    let mut consumed = false;
+    if let Value::Frame {
+        body,
+        placement,
+        solids,
+        ..
+    } = &mut draft.value
+        && let Some(graph) = &editor.graph
+    {
+        let body_frame = |object: &ObjectId| {
+            graph.bodies.get(&crate::assembly::Address {
+                scope: draft.scope.clone(),
+                object: object.clone(),
+            })
+        };
+        let scope = graph
+            .placements
+            .get(&draft.scope)
+            .copied()
+            .unwrap_or_default();
+        let body_pose =
+            |owner: &crate::assembly::Body| crate::mechanics::relative(scope, owner.pose);
+        if draft.picking && editable {
+            if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                draft.picking = false;
+                draft.error = None;
+                consumed = true;
+            } else if allowed
+                && response.clicked()
+                && !ui.input(|input| input.modifiers.alt)
+                && let Some(position) = response.interact_pointer_pos()
+            {
+                consumed = true;
+                match crate::viewport::surface(editor, position) {
+                    Some(hit)
+                        if hit.body.scope == draft.scope
+                            && current_solid(solids, Some(&hit.body.object)).is_some() =>
+                    {
+                        if let Some(owner) = body_frame(&hit.body.object) {
+                            let pose = body_pose(owner);
+                            let point = crate::mechanics::rigid(pose).inverse()
+                                * DVec3::from_array(hit.position);
+                            let normal = DQuat::from_array(pose.rotation).conjugate()
+                                * DVec3::from_array(hit.normal);
+                            match placement.pick_viewport_surface(point, normal, stock_box(owner)) {
+                                Ok(()) => {
+                                    *body = Some(hit.body.object);
+                                    draft.picking = false;
+                                    draft.error = None;
+                                }
+                                Err(error) => draft.error = Some(error.to_owned()),
+                            }
+                        }
+                    }
+                    _ => draft.error = Some("Pick a surface on a Solid in this Component.".into()),
+                }
+            }
+        } else if let Some(owner) = body.as_ref().and_then(body_frame)
+            && let Some(local) = placement.viewport_pose(stock_box(owner))
+        {
+            let body = body_pose(owner);
+            let mut handle = crate::mechanics::compose(body, local);
+            if draft.control == FrameControl::Move {
+                handle.rotation = body.rotation;
+            }
+            let (changed, owns) = draft.manipulator.show(
+                ui,
+                editor,
+                handle,
+                draft.control,
+                allowed && editable && placement.valid(stock_box(owner).map(|(id, _)| id)),
+            );
+            consumed = owns;
+            if let Some(world) = changed {
+                let mut pose = crate::mechanics::relative(body, world);
+                if draft.control == FrameControl::Move {
+                    pose.rotation = local.rotation;
+                }
+                let size = stock_box(owner).map_or([0.; 3], |(_, size)| size);
+                placement.set_viewport_pose(pose, size);
+                draft.error = None;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    editor.assembly.mount = Some(draft);
+    consumed
+}
+
 pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
     let Some(mut draft) = editor.assembly.mount.take() else {
         return;
@@ -769,7 +892,6 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
     let mut open = true;
     let mut apply = false;
     let mut dismiss = false;
-    let mut remove = false;
     widgets::dialog::object_editor(ctx, draft.value.title())
         .route("assembly-editor")
         .id(egui::Id::new(("mount-editor", &draft.source, &draft.id)))
@@ -792,6 +914,42 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 }
                 ui.add_enabled_ui(editable && !checking, |ui| {
                     widgets::text_field::labeled(ui, "Name", &mut draft.name);
+                    if let Value::Frame { body, .. } = &draft.value {
+                        if widgets::action(
+                            ui,
+                            if draft.picking {
+                                "Cancel Surface Pick"
+                            } else {
+                                "Pick Mount Surface"
+                            },
+                            widgets::Action::Ordinary,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            draft.picking = !draft.picking;
+                            draft.manipulator = FrameManipulator::default();
+                            draft.error = None;
+                        }
+                        if draft.picking {
+                            ui.weak(
+                                "Select a surface in the viewport to place and orient the Mount.",
+                            );
+                        } else if body.is_some() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.selectable_value(
+                                    &mut draft.control,
+                                    FrameControl::Move,
+                                    "Move anchor",
+                                );
+                                ui.selectable_value(
+                                    &mut draft.control,
+                                    FrameControl::Rotate,
+                                    "Orient Mount",
+                                );
+                            });
+                        }
+                    }
                     draft.value.fields(ui, editor, saved.as_ref());
                 });
                 if !current {
@@ -813,36 +971,26 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 }
             });
             let dirty = draft.dirty();
-            let actions = widgets::dialog::Footer {
-                accept: if dirty && !checking { "Apply" } else { "" },
-                enabled: editable
-                    && !checking
-                    && dirty
-                    && !draft.name.trim().is_empty()
-                    && draft.value.valid()
-                    && widgets::numeric::form_valid(ctx),
-                dismiss: if dirty || checking { "Cancel" } else { "Done" },
-                remove: (!draft.value.new_record()).then_some(widgets::dialog::Removal {
-                    label: "Remove",
-                    enabled: editable && !dirty && !checking,
-                    help: "Remove this Mount from its owning Component. Undo restores it.",
-                }),
+            if dirty || checking {
+                let actions = widgets::dialog::Footer {
+                    accept: if checking { "" } else { "Apply" },
+                    enabled: editable
+                        && !checking
+                        && !draft.name.trim().is_empty()
+                        && draft.value.valid()
+                        && widgets::numeric::form_valid(ctx),
+                    dismiss: "Cancel",
+                    remove: None,
+                }
+                .show(ui);
+                apply = actions.accept;
+                dismiss = actions.dismiss;
             }
-            .show(ui);
-            apply = actions.accept;
-            dismiss = actions.dismiss;
-            remove = actions.remove;
         });
     if !open || dismiss {
         return;
     }
-    if remove {
-        if let Err(error) = super::remove(editor, draft.id.clone()) {
-            draft.error = Some(error);
-        } else {
-            return;
-        }
-    } else if apply {
+    if apply {
         draft.error = None;
         match draft.check_face(editor) {
             Ok(Some(check)) => draft.checking = Some(check),

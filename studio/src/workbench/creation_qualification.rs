@@ -161,6 +161,7 @@ fn new_project_form_survives_idle_frames_in_the_complete_welcome_workbench() {
     let form = editor.new_root.as_ref().unwrap();
     assert!(form.project);
     assert_eq!(form.kind, Kind::System);
+    assert_eq!(form.parent_location, "~/phoxal");
     assert!(
         editor.session.is_none(),
         "creation waits for the form to be submitted"
@@ -190,8 +191,7 @@ fn creation_opens_each_independent_empty_editor_from_only_name_and_location() {
         let location = nodes
             .iter()
             .find(|(_, n)| {
-                n.role() == egui::accesskit::Role::TextInput
-                    && n.value() == Some("~/Projects/Phoxal")
+                n.role() == egui::accesskit::Role::TextInput && n.value() == Some("~/phoxal")
             })
             .unwrap()
             .1

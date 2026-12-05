@@ -635,6 +635,8 @@ mod tests {
                 movement,
             }),
             notice: None,
+            manipulator: Default::default(),
+            handle: None,
         });
         let ctx = crate::ui_qualification::context();
         let size = egui::vec2(1024., 640.);

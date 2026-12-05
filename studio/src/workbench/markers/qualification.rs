@@ -51,6 +51,21 @@ fn physical_badges_use_distinct_symbols_and_actual_frames_without_invented_mount
     let battery = markers.iter().find(|m| m.kind == "Battery").unwrap();
     assert_eq!(battery.pose.position, [0., 0., 0.]);
     assert!(!battery.located);
+    let joint = markers.iter().find(|m| m.kind == "Linear Joint").unwrap();
+    let endpoints = joint.endpoints.as_ref().unwrap();
+    assert_eq!(
+        endpoints,
+        &[
+            editor
+                .document()
+                .unwrap()
+                .object_name(&ObjectId::new("housing").unwrap()),
+            editor
+                .document()
+                .unwrap()
+                .object_name(&ObjectId::new("slider").unwrap()),
+        ]
+    );
     let icons = markers
         .iter()
         .map(|m| m.icon)
@@ -661,7 +676,8 @@ fn captions_do_not_show_through_panels_and_return_as_soon_as_the_panel_closes() 
                         .galley
                         .job
                         .text
-                        .eq_ignore_ascii_case("drive · rotational joint") =>
+                        .to_lowercase()
+                        .starts_with("drive · rotational joint") =>
                 {
                     result.push(text.galley.rect.translate(text.pos.to_vec2()))
                 }

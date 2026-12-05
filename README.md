@@ -1,6 +1,6 @@
 # Phoxal Studio
 
-Design and assemble robots, connect Rust software, simulate behavior, and run repeatable tests in one desktop application.
+Design and assemble Systems, connect Rust software, simulate behavior, and run repeatable tests in one desktop application.
 The included `phoxal-studio` CLI uses the same authored Projects, Scenes, and Scenarios.
 
 ## Open a project
@@ -10,12 +10,43 @@ Studio is currently in V1 alpha development.
 Clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Project or File**.
 Start with `getting-started/button-indicator/project.xml` or open the `robotics/controlled-rover` Scene to exercise a complete robot.
 Browse the bundled Library for reusable Components, Systems, Behaviors, and Scenes.
+Studio suggests `~/phoxal/` for new Projects.
+Change the default work folder in **Settings → Files & editors** or choose a different parent when creating a Project.
 
 Use **Play** in a Scene for interactive simulation.
 Open a Scenario and run it independently for repeatable assertions.
 The first managed run may prepare an isolated Linux environment.
 Progress and failures appear in the startup view and Build Output.
 Later runs reuse the prepared environment.
+
+## Design in the viewport
+
+In Component Design, select a Sketch profile in the viewport and choose **Extrude** or **Revolve** from the Solid toolbar.
+Drag the handle or enter an exact distance or angle beside the geometry.
+Use the tool options to choose direction, symmetry, Boolean operation, and target Solid where applicable.
+Press Enter or use the visible confirmation to apply the validated result.
+Press Escape to cancel the task.
+
+Pick a face for a Hole, edges for a Fillet or Chamfer, and an opening for Shell.
+Adjust the feature's primary dimension in the viewport and use its options for the remaining references and settings.
+Select a feature in the CAD Timeline to create a Pattern, then set the direction, spacing, and quantity in the viewport.
+To revise a feature, use its edit action in the Timeline, such as **Edit Sweep…**, to open the existing values in the same viewport controls.
+Use **Edit Sketch** to change the source profile.
+Studio names unnamed new bodies **Solid 1**, **Solid 2**, and so on within each Component.
+The Timeline shows operation names separately, and later features preserve the Solid's name.
+
+| Area | Responsibility |
+| --- | --- |
+| Browser | Select Solids, Sketches, occurrences, and relationships in their owning definition |
+| Toolbar | Start authoring tools and choose viewport modes |
+| Viewport | Pick geometry and physical references, edit modeling dimensions, and review the candidate |
+| Inspector | Read entity properties and references and edit authored settings |
+| CAD Timeline | Navigate feature history, edit a feature, or open its source Sketch |
+| Context menu | Act on a selected object, including rename, remove, and source actions |
+
+For assembly work, **Align** moves parts while preserving their existing connections.
+**Attach** creates a rigid relationship with the reviewed placement.
+Joint and Mount tasks keep changes to anchors and orientation in the draft until you apply the task.
 
 ## Use the CLI
 
@@ -69,6 +100,17 @@ cargo run --release --locked -- library fetch
 The application lives in [studio/](studio/) and builds one binary, `phoxal-studio`.
 [crates/project](crates/project/) owns source sessions and recovery, [crates/geometry](crates/geometry/) mechanical geometry, [crates/tooling](crates/tooling/) source resolution and binding preparation, and [crates/runtime](crates/runtime/) managed execution and supervision.
 [crates/host](crates/host/) contains Development Host tooling.
+
+### Viewport modeling implementation
+
+[CAD canvas controls](studio/src/construction/cad_canvas.rs) share anchored numeric entry, viewport handles, and candidate feedback.
+[Sweep controls](studio/src/construction/sketch/sweep_canvas.rs) expose Extrude and Revolve through their common create and Timeline edit workflow.
+[Feature editing](studio/src/construction/cad_edit.rs) preserves the operation and its references when opening an existing feature.
+Typing and dragging update the same draft dimension.
+The exact CAD worker rebuilds the latest candidate asynchronously and the task admits only a result that still matches the draft.
+Failed rebuilds identify a feature or reference when the worker reports one and leave the last applied geometry available.
+Successful application writes the operation and its dependent geometry in one Undo step.
+[Spatial controls](studio/src/workbench/spatial.rs) share handle drawing and hit detection across part placement and assembly frame editing.
 
 ### Build the macOS package
 

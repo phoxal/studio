@@ -379,7 +379,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                             if !show_inspector
                                 && widgets::button::toolbar_icon(
                                     ui,
-                                    Icon::Info,
+                                    Icon::PanelRight,
                                     "Show Inspector",
                                     "Inspect the selected object.",
                                     None,
@@ -394,18 +394,24 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                                 state.filters.menu(ui, &state.selection, &composition);
                             }
                             if writable
-                                && widgets::button::toolbar_icon(
+                                && widgets::button::icon_action(
                                     ui,
                                     Icon::Plus,
                                     "Add connection",
-                                    "Choose an output and compatible input.",
-                                    None,
+                                    widgets::Action::Ordinary,
                                     !editor.edit_in_progress(),
+                                )
+                                .on_hover_text("Choose an output and compatible input.")
+                                .on_disabled_hover_text(
+                                    "Finish the current task before adding a connection.",
                                 )
                                 .clicked()
                             {
                                 state.select(editor, ui.ctx(), Selection::NewConnection);
                                 connections::begin_add(ui.ctx(), editor, &doc, None, None);
+                            }
+                            if writable && matches!(state.selection, Selection::Connection(_)) {
+                                connections::selected_actions(ui, editor, &doc);
                             }
                         });
                     });

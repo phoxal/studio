@@ -2,7 +2,7 @@
 use phoxal::model::identity::{ConfigurationDigest, InstanceId, SourceDigest};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,6 +83,37 @@ fn world_anchors(root: &ResolvedRoot, graph: &Graph) -> Result<Vec<WorldAnchor>,
     }
     Ok(anchors)
 }
+
+fn fixed_solids(graph: &Graph, anchors: &[WorldAnchor]) -> BTreeSet<Address> {
+    let mut neighbors = BTreeMap::<_, Vec<_>>::new();
+    for constraint in graph
+        .constraints
+        .iter()
+        .filter(|constraint| super::physics::is_rigid(constraint))
+    {
+        neighbors
+            .entry(&constraint.a)
+            .or_default()
+            .push(&constraint.b);
+        neighbors
+            .entry(&constraint.b)
+            .or_default()
+            .push(&constraint.a);
+    }
+    let mut pending = anchors
+        .iter()
+        .map(|anchor| &anchor.support)
+        .collect::<Vec<_>>();
+    let mut fixed = BTreeSet::new();
+    while let Some(address) = pending.pop() {
+        if fixed.insert(address.clone())
+            && let Some(neighbors) = neighbors.get(address)
+        {
+            pending.extend(neighbors);
+        }
+    }
+    fixed
+}
 /// Applied source captured from one authoring session, with the disk versions it was based on.
 pub(super) struct Sources {
     root: ResolvedRoot,
@@ -132,6 +163,7 @@ pub struct Prepared {
     pub powered: crate::powered::Prepared,
     pub(crate) setup_warnings: Vec<String>,
     pub(super) anchors: Vec<WorldAnchor>,
+    pub(crate) fixed_solids: BTreeSet<Address>,
     pub(super) charging: Vec<charging::Port>,
     pub(super) vacuums: Vec<vacuum::Model>,
 }
@@ -266,6 +298,7 @@ impl Prepared {
             return Err("Scene exceeds 4096 bodies / 16384 constraints".into());
         }
         let anchors = world_anchors(&root, &graph)?;
+        let fixed_solids = fixed_solids(&graph, &anchors);
         let fixed = anchors
             .iter()
             .filter(|anchor| anchor.lone_solid)
@@ -444,6 +477,7 @@ impl Prepared {
             powered,
             setup_warnings,
             anchors,
+            fixed_solids,
             charging,
             vacuums,
         }))

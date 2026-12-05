@@ -16,6 +16,7 @@ mod profile_selection;
 mod reference_line;
 mod snap;
 mod sweep;
+mod sweep_canvas;
 mod trim;
 mod viewport_plane;
 
@@ -24,8 +25,7 @@ use crate::{
     app::Editor,
     source::{
         Assembly, CadContourAxis, CadGeometry, CadLength, CadPlane, CadProfile, CadSketchPlane,
-        CadSweepOperation, Definition, Edit, Geometry, Kind, Pose, SketchLineRelation,
-        SketchProfile, Solid, SourceDocument,
+        Definition, Edit, Geometry, Kind, Pose, SketchLineRelation, Solid, SourceDocument,
     },
     ui::{
         icons::{self, Icon},
@@ -88,8 +88,7 @@ enum Mode {
 
 #[derive(PartialEq, Eq)]
 enum OperationFrame {
-    Preview(linked::ProfileKey, ObjectId),
-    AxisCheck(linked::ProfileKey),
+    Profile(linked::ProfileKey),
 }
 
 enum Profile {
@@ -311,10 +310,6 @@ pub(super) fn begin_new_sweep(editor: &mut Editor, kind: SweepKind) {
         .map(|number| ObjectId::new(format!("solid_{number}")).unwrap())
         .find(|id| document.object_element(id.as_str()).is_none())
         .expect("the bounded Component source cannot occupy every Solid ID");
-    let label = match kind {
-        SweepKind::Extrusion => "Extrusion",
-        SweepKind::Revolution => "Revolution",
-    };
     let bodies = crate::viewport::bodies(editor);
     let stocks: Vec<_> = component
         .solids
@@ -344,7 +339,6 @@ pub(super) fn begin_new_sweep(editor: &mut Editor, kind: SweepKind) {
     let parameters = cad_parameter_values(&component.cad_parameters, &[]);
     let target = linked::Target::Create {
         solid,
-        label,
         mode: None,
         stocks,
         stock,
@@ -394,11 +388,15 @@ pub(super) fn begin_edit(
         return;
     };
     let parameters = cad_parameter_values(&component.cad_parameters, &cad.parameters);
+    let pose = crate::viewport::bodies(editor)
+        .iter()
+        .find(|body| body.address.scope == editor.occurrence && body.address.object == solid.id)
+        .map_or(solid.pose, |body| body.pose);
     enter_operation(
         editor,
         owner,
         &document,
-        linked::Task::edit(solid, feature, sweep, parameters, return_to_history),
+        linked::Task::edit(solid, feature, sweep, pose, parameters, return_to_history),
     );
 }
 
@@ -418,11 +416,6 @@ fn enter_operation(
         name,
         Mode::Operation(Box::new(operation)),
     ));
-}
-
-pub(super) fn edit_kind(cad: &CadGeometry) -> Option<SweepKind> {
-    cad.sweep(cad.base.id())
-        .map(|sweep| SweepKind::from_cad(&sweep.operation))
 }
 
 pub(crate) fn sweep_available(editor: &Editor, kind: SweepKind) -> bool {
@@ -592,7 +585,7 @@ pub(crate) fn picking_operation_profile(editor: &Editor) -> bool {
 pub(crate) fn frame_operation(editor: &mut Editor) {
     if picking_operation_profile(editor) {
         frame_operation_profiles(editor, false);
-    } else if operation_axis_crosses_profile(editor) {
+    } else if operation_axis_crosses_profile(editor) || solid_preview(editor).is_none() {
         frame_operation_profiles(editor, true);
     } else if let Some(Task {
         mode: Mode::Operation(operation),
@@ -679,18 +672,6 @@ pub(crate) fn paint_selected(
         }
         profile_selection::Pick::Overlap => true,
         profile_selection::Pick::None => false,
-    }
-}
-
-fn paint_projected_profile(
-    painter: &egui::Painter,
-    editor: &Editor,
-    frame: Pose,
-    profile: &SketchProfile,
-    stroke: egui::Stroke,
-) {
-    for shape in std::iter::once(&profile.exterior).chain(&profile.cutouts) {
-        paint_projected_outline(painter, editor, frame, &outline(shape), stroke);
     }
 }
 
@@ -836,49 +817,6 @@ pub(crate) fn palette(ui: &mut egui::Ui, editor: &mut Editor) {
             task.review.diagnostic(ui);
         });
     });
-}
-
-pub(super) fn operation_panel(root: &mut egui::Ui, editor: &mut Editor) {
-    let document = editor.document();
-    let Some(component) = document.as_deref().and_then(sketch_owner) else {
-        return;
-    };
-    let editable = editor.editable()
-        && editor
-            .construction
-            .sketch
-            .as_ref()
-            .is_some_and(|task| task.source_current(editor) && !task.busy());
-    let Some(Task {
-        name,
-        mode: Mode::Operation(operation),
-        ..
-    }) = &mut editor.construction.sketch
-    else {
-        return;
-    };
-    let target = operation
-        .context_solid()
-        .and_then(|id| document.as_ref().map(|doc| doc.object_name(id)))
-        .unwrap_or_else(|| operation.destination_label().into());
-    let actions = cad_task::panel(root, name, &target, |ui| {
-        cad_task::body(ui, |ui| {
-            ui.add_enabled_ui(editable, |ui| operation.show(ui, component));
-            ui.add_space(theme::GAP);
-            if editable {
-                operation.show_preview(ui, component);
-            } else {
-                ui.weak("The source changed. Cancel and reopen this operation.");
-            }
-        });
-        let ready = editable && operation.prepared(component).is_some();
-        cad_task::actions(ui, operation.finish_label(), ready)
-    });
-    if actions.accept {
-        finish(editor);
-    } else if actions.cancel {
-        leave(editor);
-    }
 }
 
 fn sketch_tools(
@@ -1742,110 +1680,169 @@ fn operation_canvas(
     response: &egui::Response,
     input_allowed: bool,
 ) {
-    let ready = solid_preview(editor).is_some();
-    let Some(task) = editor.construction.sketch.as_ref() else {
+    let Some(document) = editor.document() else {
         return;
     };
-    let Mode::Operation(operation) = &task.mode else {
+    let Some(component) = sketch_owner(&document) else {
         return;
     };
-    let document = editor.document();
-    let Some(component) = document.as_deref().and_then(sketch_owner) else {
-        return;
-    };
-    let profile = operation.bound_profile(component);
-    let crossing_axis = operation.crossing_axis(component);
-    if operation.picking_profile() && !task.profile_picker_framed {
+    if picking_operation_profile(editor)
+        && editor
+            .construction
+            .sketch
+            .as_ref()
+            .is_some_and(|task| !task.profile_picker_framed)
+    {
         frame_operation_profiles(editor, false);
-    } else if let Some(key) = &operation.key {
-        let frame = if ready {
-            operation
-                .solid()
-                .map(|solid| OperationFrame::Preview(key.clone(), solid.clone()))
-        } else {
-            crossing_axis.map(|_| OperationFrame::AxisCheck(key.clone()))
-        };
-        if frame.is_some() && frame != task.operation_frame {
-            if crossing_axis.is_some() {
-                frame_operation_profiles(editor, true);
-            } else if let Some((sketch, _)) = profile {
-                let context = operation.context_solid().cloned();
-                viewport_plane::orient_preview(&mut editor.view, sketch.plane.frame());
-                crate::viewport::fit_solid_preview(editor, context.as_ref(), true);
+    }
+    let Some(mut task) = editor.construction.sketch.take() else {
+        return;
+    };
+    let editable = ui.is_enabled() && task.source_current(editor) && !task.busy();
+    let Mode::Operation(operation) = &mut task.mode else {
+        unreachable!("operation canvas requires a sweep");
+    };
+    let open_profile = operation.key.clone().map(OperationFrame::Profile);
+    if open_profile.is_some() && open_profile != task.operation_frame {
+        if let Some((sketch, profile)) = operation.bound_profile(component) {
+            sweep_canvas::frame(editor, operation, sketch, profile);
+        }
+        task.operation_frame = open_profile;
+    }
+    let orientation = widgets::orientation::show(ui, &mut editor.view, editor.canvas);
+    let mut clear = editor.canvas.shrink(8.);
+    let panel_bounds = egui::Rect::from_min_size(
+        clear.min,
+        egui::vec2(clear.width().min(426.), clear.height().min(205.)),
+    );
+    let mut confirm = false;
+    let mut cancel = false;
+    let panel = crate::ui::panels::anchored(
+        ui.ctx(),
+        egui::Id::new("sweep-commands"),
+        panel_bounds,
+        ui.is_enabled(),
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(operation.label());
+                let pick = widgets::button::action(
+                    ui,
+                    "Tool options",
+                    widgets::Action::Ordinary,
+                    editable,
+                )
+                .on_hover_text("Choose the profile, direction and target for this feature.");
+                if pick.clicked() {
+                    operation.options_open = !operation.options_open;
+                }
+                cancel = widgets::button::action(ui, "Cancel", widgets::Action::Ordinary, true)
+                    .on_hover_text("Discard this feature (Escape).")
+                    .clicked();
+                confirm = widgets::button::action(
+                    ui,
+                    operation.finish_label(),
+                    widgets::Action::Primary,
+                    editable && operation.prepared(component).is_some(),
+                )
+                .on_hover_text("Apply the validated feature (Enter).")
+                .clicked();
+            });
+            if !editable {
+                ui.weak("The source changed. Cancel and reopen this operation.");
+            } else if operation.picking_profile() {
+                ui.label("Select a closed profile in the viewport.");
+            } else {
+                operation.show_preview(ui, component);
             }
-            editor.construction.sketch.as_mut().unwrap().operation_frame = frame;
+        },
+    );
+    let mut options = egui::Rect::NOTHING;
+    if operation.options_open {
+        let options_area = egui::Rect::from_min_max(
+            egui::pos2(clear.left(), panel.bottom() + 6.),
+            egui::pos2((clear.left() + 248.).min(clear.right()), clear.bottom()),
+        );
+        options = crate::ui::panels::anchored(
+            ui.ctx(),
+            egui::Id::new("sweep-options"),
+            options_area,
+            editable,
+            |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    widgets::numeric::form_scope(ui, |ui| operation.show(ui, &document, component));
+                });
+            },
+        );
+        if clear.width() > 425. {
+            clear.min.x = options.right() + 8.;
         }
     }
-    let orientation = crate::ui::widgets::orientation::show(ui, &mut editor.view, editor.canvas);
-    let pointer_free = input_allowed && !orientation;
-    crate::workbench::navigate_preview(ui, editor, response, pointer_free);
-    let task = editor.construction.sketch.as_ref().unwrap();
-    let Mode::Operation(operation) = &task.mode else {
-        return;
-    };
+    let over_controls = ui.input(|input| {
+        input
+            .pointer
+            .interact_pos()
+            .is_some_and(|pointer| panel.contains(pointer) || options.contains(pointer))
+    });
+    let pointer_free = input_allowed && !orientation && !over_controls;
+    let ready = operation.prepared(component).is_some();
     if operation.picking_profile() {
         let hit = profile_selection::paint(
             editor,
             response,
             operation.profiles(component),
             None,
-            pointer_free && !task.busy(),
+            pointer_free && editable,
             &ui.painter_at(editor.canvas),
         );
         if let profile_selection::Pick::Profile(key) = hit
             && let Some((sketch, _)) = linked::profile(component, &key)
-            && let Some(Task {
-                mode: Mode::Operation(operation),
-                ..
-            }) = &mut editor.construction.sketch
         {
             operation.choose(key, sketch, component);
+            operation.options_open = false;
             ui.ctx().request_repaint();
         }
-    } else if ready {
-        if let Some(preview) = solid_preview(editor)
-            && let Some(sweep) = operation.preview_sweep(preview.solid)
-            && let CadSweepOperation::Revolve { offset, .. } = &sweep.operation
-            && let Some(axis) = sweep.evaluated_axis()
-        {
-            let sketch = sweep.evaluated_sketch();
-            let frame = crate::mechanics::compose(
-                preview.pose,
-                offset_plane(sketch.plane, sketch.offset.metres()),
-            );
-            let direction = usize::from(sketch.plane.axes()[1] == axis);
-            paint_rotation_axis(
-                &ui.painter_at(editor.canvas),
-                editor,
-                frame,
-                &sketch.profile,
-                direction,
-                offset.metres(),
-                theme::ACCENT.color(),
-            );
-        }
-    } else if let Some((sketch, profile)) = profile {
-        let painter = ui.painter_at(editor.canvas);
-        let frame = offset_plane(sketch.plane, sketch.offset.metres());
-        paint_projected_profile(
-            &painter,
+    }
+    clear.min.y = panel.bottom() + 6.;
+    if clear.width() > 154.
+        && clear.height() > 62.
+        && let Some((sketch, profile)) = operation.bound_profile(component)
+    {
+        let (enter, escape) = sweep_canvas::show(
+            ui,
             editor,
-            frame,
-            profile,
-            egui::Stroke::new(2.5, theme::ACCENT.color()),
+            operation,
+            (sketch, profile),
+            clear,
+            ready,
+            editable && input_allowed,
         );
-        if let Some((axis, offset)) = crossing_axis {
-            let direction = usize::from(sketch.plane.axes()[1] == axis);
-            paint_rotation_axis(
-                &painter,
-                editor,
-                frame,
-                &profile.exterior,
-                direction,
-                offset,
-                theme::ERROR.color(),
-            );
+        confirm |= enter;
+        cancel |= escape;
+    }
+    crate::workbench::navigate_preview(
+        ui,
+        editor,
+        response,
+        pointer_free && !operation.manipulator.active(),
+    );
+    if ui.is_enabled() && !egui::Popup::is_any_open(ui.ctx()) {
+        cancel |= ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if !ui.ctx().egui_wants_keyboard_input() {
+            confirm |=
+                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
+    }
+    if editable && confirm {
+        operation.request_confirmation(component);
+    }
+    let apply = editable && operation.confirmation_ready(component);
+    editor.construction.sketch = Some(task);
+    if cancel {
+        leave(editor);
+        ui.ctx().request_repaint();
+    } else if apply {
+        finish(editor);
+        ui.ctx().request_repaint();
     }
 }
 
@@ -2029,7 +2026,9 @@ pub(crate) fn remove_picked_geometry(editor: &mut Editor) {
             return;
         }
         let sketch = draft.id().clone();
-        if draft.remove_picked(|profile| profile_is_in_use(component, &sketch, profile)) {
+        if draft.remove_constraint()
+            || draft.remove_picked(|profile| profile_is_in_use(component, &sketch, profile))
+        {
             task.error = None;
             task.review.error = None;
         }
@@ -3169,6 +3168,80 @@ mod qualification {
     }
 
     #[test]
+    fn click_and_delete_a_constraint_keeps_geometry_and_finishes_as_one_undo() {
+        use crate::ui_qualification::{click, context, frame};
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("component.xml");
+        std::fs::write(
+            &path,
+            r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Linked circles">
+  <sketch id="layout" plane="xy">
+    <profile id="first"><circle x="-30 mm" diameter="20 mm"/></profile>
+    <profile id="second"><circle x="30 mm" diameter="20 mm"/></profile>
+    <equal_diameters first="first" second="second"/>
+  </sketch>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
+        let source = editor.document().unwrap().digest();
+        let plane = CadSketchPlane::Principal(CadPlane::Xy);
+        begin_existing(&mut editor, &ObjectId::new("layout").unwrap());
+        let ctx = context();
+        let sketch = |editor: &Editor| {
+            let Mode::Sketch(draft) = &editor.construction.sketch.as_ref().unwrap().mode else {
+                panic!("expected a sketch draft");
+            };
+            draft.authored(plane).unwrap()
+        };
+        let original = sketch(&editor);
+        assert_eq!(original.equal_diameters.len(), 1);
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, vec![]);
+        }
+        let pos = viewport_plane::project(&editor, plane.frame(), [-0.03, 0.]).unwrap()
+            + egui::vec2(0., 16.);
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Remove Constraint"));
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut editor,
+                vec![egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let edited = sketch(&editor);
+        assert!(edited.equal_diameters.is_empty());
+        assert_eq!(edited.profiles, original.profiles);
+        assert_eq!(editor.document().unwrap().digest(), source);
+        click(&ctx, &mut editor, "Finish Sketch");
+        assert_ne!(editor.document().unwrap().digest(), source);
+        click(&ctx, &mut editor, "Undo");
+        assert_eq!(editor.document().unwrap().digest(), source);
+    }
+
+    #[test]
     fn backspace_removes_only_the_picked_profile_and_finishing_undoes_as_one_edit() {
         use crate::ui_qualification::{click, context, frame};
 
@@ -3396,6 +3469,105 @@ mod qualification {
     }
 
     #[test]
+    fn sweep_handles_feed_exact_fields_and_escape_discards_the_draft() {
+        use crate::ui_qualification::{context, frame_size};
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("component.xml");
+        std::fs::write(
+            &source,
+            r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Sweep">
+  <sketch id="section" plane="xy">
+    <profile id="main"><circle x="0 m" y="32 mm" diameter="40 mm"/></profile>
+  </sketch>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(source).unwrap());
+        editor.preferences.length_unit = "mm".into();
+        let digest = editor.document().unwrap().digest();
+        let exact_value = |editor: &Editor| {
+            let Mode::Operation(operation) = &editor.construction.sketch.as_ref().unwrap().mode
+            else {
+                panic!("expected viewport sweep");
+            };
+            operation.exact_number()
+        };
+        let draw = |ctx: &egui::Context, editor: &mut Editor, events| {
+            frame_size(ctx, editor, events, egui::vec2(1024., 640.))
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (kind, handle, field, drag) in [
+            (
+                SweepKind::Extrusion,
+                "Drag depth",
+                "Depth",
+                egui::vec2(0., -36.),
+            ),
+            (
+                SweepKind::Revolution,
+                "Drag angle",
+                "Angle",
+                egui::vec2(0., 36.),
+            ),
+        ] {
+            let ctx = context();
+            begin_new_sweep(&mut editor, kind);
+            draw(&ctx, &mut editor, vec![]);
+            draw(&ctx, &mut editor, vec![]);
+            let controls = draw(&ctx, &mut editor, vec![]);
+            assert!(editor.canvas.contains(controls[field]));
+            assert!(editor.canvas.contains(controls["Create Solid"]));
+            let handle = controls[handle];
+            let before = exact_value(&editor);
+            draw(&ctx, &mut editor, vec![egui::Event::PointerMoved(handle)]);
+            let release = [
+                egui::Event::PointerMoved(handle + drag),
+                button(handle + drag, false),
+            ];
+            if kind == SweepKind::Extrusion {
+                draw(&ctx, &mut editor, vec![button(handle, true)]);
+                for part in [0.35, 0.6, 1.] {
+                    draw(
+                        &ctx,
+                        &mut editor,
+                        vec![egui::Event::PointerMoved(handle + drag * part)],
+                    );
+                }
+                draw(&ctx, &mut editor, Vec::from(release));
+            } else {
+                draw(
+                    &ctx,
+                    &mut editor,
+                    std::iter::once(button(handle, true))
+                        .chain(release)
+                        .collect(),
+                );
+            }
+            assert_ne!(
+                exact_value(&editor),
+                before,
+                "{field} did not follow the handle"
+            );
+            assert_eq!(editor.document().unwrap().digest(), digest);
+            draw(&ctx, &mut editor, vec![key(egui::Key::Escape)]);
+            assert!(!operation_active(&editor));
+            assert_eq!(editor.document().unwrap().digest(), digest);
+        }
+    }
+
+    #[test]
     #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
     fn exact_sweep_preview_replaces_stale_results_and_applies_in_one_edit() {
         let folder = tempfile::tempdir().unwrap();
@@ -3460,6 +3632,7 @@ mod qualification {
             sketch,
             sketch_owner(&document).unwrap(),
         );
+        operation.set_exact_number(0.040).unwrap();
         assert!(solid_preview(&editor).is_none());
         finish(&mut editor);
         assert_eq!(editor.document().unwrap().digest(), document.digest());
@@ -3469,10 +3642,13 @@ mod qualification {
         let id = second.solid.id.clone();
         let key = second.geometry.key.clone();
         let asset = Arc::clone(&second.geometry.asset);
-        assert!(second.geometry.asset.bounds.0[0] > 0.10);
+        let (low, high) = second.geometry.asset.bounds;
+        assert!(low[0] > 0.10);
+        assert!(((high[2] - low[2]) - 0.040).abs() < 1e-5);
         finish(&mut editor);
         assert!(!operation_active(&editor));
         assert_eq!(crate::viewport::bodies(&editor).len(), 1);
+        assert_eq!(editor.document().unwrap().object_name(&id), "Solid 1");
         assert!(
             editor
                 .document()
@@ -3525,6 +3701,85 @@ mod qualification {
         assert_eq!(editor.document().unwrap().digest(), document.digest());
         // The original authored body list remains empty throughout both previews.
         assert!(crate::viewport::bodies(&editor).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
+    fn timeline_sweep_preserves_a_dependent_cut_after_failed_rebuild() {
+        use crate::ui_qualification::{click, context};
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("component.xml");
+        std::fs::write(
+            &source,
+            r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Cut review">
+  <sketch id="blank" label="Blank outline" plane="xy">
+    <profile id="main"><rectangle width="48 mm" height="32 mm"/></profile>
+  </sketch>
+  <sketch id="bore" plane="xy" offset="8 mm">
+    <profile id="main"><circle diameter="6 mm"/></profile>
+  </sketch>
+  <solid id="plate" label="Fixture plate" geometry="cad"><cad>
+    <extrude id="stock" sketch="blank" profile="main" depth="12 mm"/>
+    <extrude id="opening" sketch="bore" profile="main" depth="9 mm" mode="cut"/>
+  </cad></solid>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(source).unwrap());
+        let before = editor.document().unwrap().digest();
+        let ctx = context();
+        click(&ctx, &mut editor, "Base extrusion · stock");
+        click(&ctx, &mut editor, "Edit Sweep…");
+        let operation = |editor: &mut Editor, depth| {
+            let Mode::Operation(task) = &mut editor.construction.sketch.as_mut().unwrap().mode
+            else {
+                panic!("expected the Timeline to open the viewport sweep");
+            };
+            task.set_exact_number(depth).unwrap();
+        };
+        operation(&mut editor, 0.004);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let failed = loop {
+            advance(&ctx, &mut editor);
+            let Mode::Operation(task) = &editor.construction.sketch.as_ref().unwrap().mode else {
+                panic!("failed regeneration must preserve the viewport draft");
+            };
+            if let Some(feature) = task.failed_feature() {
+                break feature.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "dependent cut did not report a failure"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(failed.as_str(), "opening");
+        finish(&mut editor);
+        assert!(operation_active(&editor));
+        assert_eq!(editor.document().unwrap().digest(), before);
+
+        operation(&mut editor, 0.015);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while solid_preview(&editor).is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "corrected extrusion did not build"
+            );
+            advance(&ctx, &mut editor);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        finish(&mut editor);
+        assert!(!operation_active(&editor));
+        let updated = editor.document().unwrap();
+        assert_ne!(updated.digest(), before);
+        assert_eq!(
+            updated.object_name(&ObjectId::new("plate").unwrap()),
+            "Fixture plate"
+        );
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        assert_eq!(editor.document().unwrap().digest(), before);
+        assert!(editor.session.as_mut().unwrap().redo().unwrap());
+        assert_eq!(editor.document().unwrap().digest(), updated.digest());
     }
 
     #[test]

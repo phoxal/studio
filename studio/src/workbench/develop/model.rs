@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     powered::build::composition::CheckedPayload,
     source::{Controller, Definition, PortPath, PortReference, RelativeOccurrencePath},
+    workbench::system::connections::driver_occurrence_name,
 };
 use phoxal::port::{Direction, Kind as PortKind};
 use std::{collections::BTreeMap, sync::Arc};
@@ -59,6 +60,7 @@ impl Port {
 pub(super) struct Node {
     pub key: NodeKey,
     pub title: String,
+    pub(super) occurrence_title: Option<String>,
     pub subtitle: String,
     pub ports: Vec<Port>,
     pub source: Option<std::path::PathBuf>,
@@ -66,6 +68,10 @@ pub(super) struct Node {
 }
 
 impl Node {
+    pub(super) fn display_title(&self) -> &str {
+        self.occurrence_title.as_deref().unwrap_or(&self.title)
+    }
+
     pub(super) fn exposes_public_mappings(&self) -> bool {
         self.key == NodeKey::Controller && self.owner.is_none()
     }
@@ -170,6 +176,7 @@ impl Composition {
                 let mut node = Node {
                     key: NodeKey::Driver(path.instances().cloned().collect()),
                     title,
+                    occurrence_title: None,
                     subtitle: context
                         .map_or_else(|| "Driver".into(), |name| format!("Driver · {name}")),
                     ports: Vec::new(),
@@ -223,6 +230,7 @@ impl Composition {
                 subtitle: format!("{} · {}", key.label(), program.id),
                 key,
                 title,
+                occurrence_title: None,
                 ports: Vec::new(),
                 source,
                 owner: Some(id),
@@ -292,13 +300,58 @@ impl Composition {
             nodes.push(Node {
                 key: NodeKey::Controller,
                 title: "Controller".into(),
+                occurrence_title: None,
                 subtitle: "Public port mappings".into(),
                 ports,
                 source: editor.active.clone(),
                 owner: None,
             });
         }
-        for node in &mut nodes {
+        let occurrence_titles = {
+            let mut titles = BTreeMap::new();
+            for node in &nodes {
+                *titles
+                    .entry((node.key.label(), node.title.as_str()))
+                    .or_insert(0_usize) += 1;
+            }
+            let mut candidates = nodes
+                .iter()
+                .map(|node| {
+                    let owner = node.owner.as_ref()?;
+                    (titles[&(node.key.label(), node.title.as_str())] > 1).then(|| {
+                        if matches!(node.key, NodeKey::Driver(_)) {
+                            driver_occurrence_name(editor, owner)
+                                .filter(|name| *name != node.title)
+                                .map_or_else(|| owner.to_string(), str::to_owned)
+                        } else {
+                            format!("{owner} · {}", node.title)
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut qualified = BTreeMap::new();
+            for (node, title) in nodes.iter().zip(&candidates) {
+                *qualified
+                    .entry((
+                        node.key.label(),
+                        title.as_deref().unwrap_or(&node.title).to_owned(),
+                    ))
+                    .or_insert(0_usize) += 1;
+            }
+            for (node, title) in nodes.iter().zip(&mut candidates) {
+                if qualified[&(
+                    node.key.label(),
+                    title.as_deref().unwrap_or(&node.title).to_owned(),
+                )] > 1
+                    && let Some(owner) = &node.owner
+                {
+                    *title = Some(owner.to_string());
+                }
+            }
+            candidates
+        };
+        for (node, occurrence_title) in nodes.iter_mut().zip(occurrence_titles) {
+            node.occurrence_title = occurrence_title;
             node.ports.sort_by(|a, b| a.path.cmp(&b.path));
         }
         Self { nodes, edges }

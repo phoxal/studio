@@ -102,15 +102,16 @@ fn launch_play(
     entry: std::path::PathBuf,
     host_mode: crate::powered::HostMode,
 ) -> Result<(), String> {
+    if editor.recovery.is_some() {
+        return Err("Resolve the recovery prompt before starting the simulation.".into());
+    }
+    crate::try_system::refresh_draft(editor)?;
     let session = editor
         .session
         .as_ref()
         .filter(|session| session.entry == entry)
-        .ok_or("The Scene is no longer open.")?;
-    if editor.recovery.is_some() {
-        return Err("Resolve the recovery prompt before starting the simulation.".into());
-    }
-    let session = session.clone();
+        .ok_or("The Scene is no longer open.")?
+        .clone();
     crate::scene_ui::cancel(editor);
     crate::workbench::spatial::cancel(editor);
     editor.clear_preview_return();
@@ -161,7 +162,7 @@ pub(crate) fn source_changed(editor: &Editor) -> bool {
     let Some(capture) = &editor.run.state.prepared else {
         return false;
     };
-    if editor.run.code_out_of_date {
+    if editor.run.code_out_of_date || crate::try_system::draft_changed(editor) {
         return true;
     }
     !changed_dependencies(editor, capture).is_empty()
@@ -1432,12 +1433,29 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
         release_grab(editor);
         return true;
     }
+    let primary = egui::PointerButton::Primary;
+    let pressed = editor.run.grabbed.is_none()
+        && ctx.input(|i| !i.modifiers.alt)
+        && (response.is_pointer_button_down_on()
+            && ctx.input(|i| i.pointer.button_pressed(primary))
+            || response.drag_started_by(primary));
+    let position = if pressed {
+        ctx.input(|i| i.pointer.press_origin())
+    } else {
+        response.hover_pos()
+    };
+    let hit = position
+        .filter(|_| editor.run.grabbed.is_none())
+        .and_then(|pos| crate::viewport::surface(editor, pos));
+    if editor.run.grabbed.is_none() {
+        editor.run.grab_target = hit.as_ref().map(|hit| hit.body.clone());
+    }
     // Keep the exact captured surface from the press. Playback may move it
     // before egui recognizes the drag.
-    if response.is_pointer_button_down_on()
-        && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary) && !i.modifiers.alt)
-        && let Some(pos) = ctx.input(|i| i.pointer.press_origin())
-        && let Some(hit) = crate::viewport::surface(editor, pos)
+    if pressed
+        && let Some(pos) = position
+        && let Some(hit) = hit
+        && let Some(prepared) = &editor.run.state.prepared
         && let Some(obs) = &editor.run.state.observation
         && let Some(pose) = obs.poses.get(&hit.body)
     {
@@ -1447,6 +1465,7 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
         );
         let (_, ray) = editor.view.ray(editor.canvas, pos);
         editor.run.grabbed = Some(crate::run::ViewportGrab {
+            movable: !prepared.fixed_solids.contains(&hit.body),
             spec: crate::run::GrabSpec {
                 body: hit.body,
                 local,
@@ -1463,6 +1482,7 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
     if response.dragged_by(egui::PointerButton::Primary)
         && let Some(pos) = response.interact_pointer_pos()
         && let Some(gesture) = editor.run.grabbed.as_mut()
+        && gesture.movable
         && let Some(obs) = &editor.run.state.observation
         // Egui also starts a drag after a long, stationary press.
         && (gesture.dragging

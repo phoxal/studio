@@ -112,7 +112,7 @@ pub(super) fn rule(
         ),
         "chamfer" => (&["cad"], &["id", "feature", "distance", "suppressed"]),
         "fillet" => (&["cad"], &["id", "feature", "radius", "suppressed"]),
-        "edge" => (&["chamfer", "fillet"], &["planes", "at"]),
+        "edge" => (&["chamfer", "fillet"], &["planes", "at", "rim"]),
         "shell" => (
             &["cad"],
             &["id", "feature", "open", "thickness", "suppressed"],

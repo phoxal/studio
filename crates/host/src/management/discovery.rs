@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mdns_sd::{ResolvedService, ScopedIp, ServiceDaemon, ServiceEvent};
+use mdns_sd::{IfKind, ResolvedService, ScopedIp, ServiceDaemon, ServiceEvent};
 use serde::Serialize;
 
 use crate::enrollment::{valid_fingerprint, validate_name};
@@ -42,6 +42,10 @@ impl NearbyHost {
 /// Browse the local DNS-SD service type for a bounded interval without opening a connection.
 pub fn browse(cancelled: &AtomicBool) -> Result<Vec<NearbyHost>, String> {
     let daemon = DiscoveryDaemon::start()?;
+    daemon
+        .0
+        .disable_interface(vec![IfKind::LoopbackV4, IfKind::LoopbackV6])
+        .map_err(discovery_error)?;
     let events = daemon.0.browse(SERVICE).map_err(discovery_error)?;
     let expires = Instant::now() + SEARCH_TIME;
     let mut resolved = BTreeMap::new();
@@ -84,7 +88,11 @@ fn candidates(service: &ResolvedService) -> Option<Vec<NearbyHost>> {
             ScopedIp::V6(scoped) => {
                 let ip = *scoped.addr();
                 let scope = if ip.is_unicast_link_local() {
-                    scoped.scope_id().index
+                    let interface = scoped.scope_id();
+                    if interface.get_addrs().iter().any(IpAddr::is_loopback) {
+                        return None;
+                    }
+                    interface.index
                 } else {
                     0
                 };
@@ -164,7 +172,7 @@ impl Advertisement {
         name: &str,
         fingerprint: &str,
     ) -> Result<Option<Self>, String> {
-        use mdns_sd::{IfKind, ServiceInfo};
+        use mdns_sd::ServiceInfo;
 
         if address.ip().is_loopback() {
             return Ok(None);

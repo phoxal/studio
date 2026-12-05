@@ -392,7 +392,7 @@ mod tests {
         );
         assert!(minimum["Editing Mounting Bracket"].x < minimum["Rename Component"].x);
         assert!(minimum["Rename Component"].x < minimum["Cancel design"].x);
-        assert!(minimum.contains_key("Sketch"));
+        assert!(minimum.contains_key("Create Sketch"));
         assert!(minimum["Cancel design"].x < minimum["Finish Component"].x);
         assert!(minimum["Finish Component"].x < 1280.);
         assert!(!minimum.contains_key("Done"));

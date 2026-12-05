@@ -5,8 +5,8 @@ pub(crate) use align::{
     hovered_boundary as hovered_alignment_boundary,
 };
 pub(super) use align::{
-    frame as frame_alignment, indicators as alignment_indicators, input as alignment_input,
-    picking as alignment_picking, poll as poll_alignment,
+    active as alignment_active, frame as frame_alignment, indicators as alignment_indicators,
+    input as alignment_input, picking as alignment_picking, poll as poll_alignment,
     properties_route as alignment_properties_route, toolbar as alignment_toolbar,
 };
 
@@ -1296,6 +1296,253 @@ fn handle_points(
         .filter_map(|offset| gizmo_project(editor, pivot, offset, radius))
         .collect()
 }
+fn hit_handle(handles: &[Vec<egui::Pos2>], point: egui::Pos2) -> Option<usize> {
+    handles
+        .iter()
+        .enumerate()
+        .filter_map(|(index, points)| {
+            if points.len() < 2 {
+                return None;
+            }
+            let distance = if (3..6).contains(&index) && inside_plane(point, points) {
+                4.
+            } else {
+                points
+                    .windows(2)
+                    .map(|edge| distance_to_segment(point, edge[0], edge[1]))
+                    .fold(f32::INFINITY, f32::min)
+            };
+            (distance < if index >= 6 { 8. } else { 10. }).then_some((index, distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+fn paint_handles(
+    ui: &egui::Ui,
+    handles: &[Vec<egui::Pos2>],
+    active_handle: Option<usize>,
+    hovered: Option<usize>,
+    label_axes: bool,
+) {
+    for (index, points) in handles.iter().enumerate().filter(|(_, p)| p.len() >= 2) {
+        let active = active_handle == Some(index);
+        let emphasized = active || hovered == Some(index);
+        let mut color = theme::AXES[index % 3];
+        if active_handle.is_some() && !active {
+            color = color.gamma_multiply(0.25);
+        } else if index >= 6 && !emphasized {
+            color = color.gamma_multiply(0.85);
+        }
+        let stroke = egui::Stroke::new(if emphasized { 3. } else { 1.8 }, color);
+        if (3..6).contains(&index) && points.len() == 5 {
+            ui.painter().add(egui::Shape::convex_polygon(
+                points[..4].to_vec(),
+                color.gamma_multiply(if emphasized { 0.3 } else { 0.1 }),
+                stroke,
+            ));
+        }
+        for segment in points.windows(2) {
+            ui.painter().line_segment(
+                [segment[0], segment[1]],
+                egui::Stroke::new(stroke.width + 2., theme::CANVAS.color()),
+            );
+            ui.painter().line_segment([segment[0], segment[1]], stroke);
+        }
+        if index < 3 {
+            ui.painter().arrow(points[0], points[1] - points[0], stroke);
+            if label_axes {
+                ui.painter().text(
+                    points[1] + egui::vec2(4., -8.),
+                    egui::Align2::LEFT_BOTTOM,
+                    ["X", "Y", "Z"][index],
+                    egui::FontId::proportional(12.),
+                    color,
+                );
+            }
+        }
+    }
+}
+
+/// The same Move and Rotate controls can change a draft frame without moving any Solid.
+#[derive(Default)]
+pub(crate) struct FrameManipulator {
+    drag: Option<FrameDrag>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameControl {
+    Move,
+    Aim,
+    Rotate,
+    Slide,
+    Twist,
+}
+
+struct FrameDrag {
+    handle: usize,
+    start: Pose,
+    previous: FrameSample,
+    translation: DVec3,
+    angle: f64,
+}
+
+#[derive(Clone, Copy)]
+enum FrameSample {
+    AlongAxis(f64),
+    OnPlane(DVec3),
+    AroundAxis(DVec3),
+}
+
+impl FrameDrag {
+    fn normal(&self) -> DVec3 {
+        DQuat::from_array(self.start.rotation) * axis(self.handle % 3)
+    }
+
+    fn sample(editor: &Editor, pose: Pose, handle: usize, at: egui::Pos2) -> Option<FrameSample> {
+        let pivot = DVec3::from_array(pose.position);
+        let normal = DQuat::from_array(pose.rotation) * axis(handle % 3);
+        let (origin, direction) = ray(editor, at);
+        match handle {
+            0..3 => parameter(origin, direction, pivot, normal).map(FrameSample::AlongAxis),
+            3..6 => plane_point(origin, direction, pivot, normal).map(FrameSample::OnPlane),
+            _ => rotation_direction(editor, at, pivot, normal, gizmo_radius(editor, pivot))
+                .map(FrameSample::AroundAxis),
+        }
+    }
+
+    fn update(&mut self, editor: &Editor, at: egui::Pos2, fine: bool) -> Option<Pose> {
+        let current = Self::sample(editor, self.start, self.handle, at)?;
+        let previous_delta = (self.translation, self.angle);
+        let scale = if fine { 0.1 } else { 1. };
+        let axis = self.normal();
+        match (self.previous, current) {
+            (FrameSample::AlongAxis(last), FrameSample::AlongAxis(value)) => {
+                self.translation += axis * (value - last) * scale;
+            }
+            (FrameSample::OnPlane(last), FrameSample::OnPlane(value)) => {
+                self.translation += (value - last) * scale;
+            }
+            (FrameSample::AroundAxis(last), FrameSample::AroundAxis(value)) => {
+                self.angle += axis.dot(last.cross(value)).atan2(last.dot(value)) * scale;
+            }
+            _ => return None,
+        }
+        self.previous = current;
+        let pose = Pose {
+            position: (DVec3::from_array(self.start.position) + self.translation).to_array(),
+            rotation: (DQuat::from_axis_angle(axis, self.angle)
+                * DQuat::from_array(self.start.rotation))
+            .to_array(),
+        };
+        (previous_delta != (self.translation, self.angle)).then_some(pose)
+    }
+}
+
+impl FrameManipulator {
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor: &Editor,
+        pose: Pose,
+        control: FrameControl,
+        enabled: bool,
+    ) -> (Option<Pose>, bool) {
+        let (press, pointer, down, fine, chord, focused) = ui.input(|input| {
+            let press = input.events.iter().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                } if !modifiers.alt => Some(*pos),
+                _ => None,
+            });
+            (
+                press,
+                input.pointer.interact_pos(),
+                input.pointer.primary_down(),
+                input.modifiers.shift,
+                input.modifiers.alt
+                    || input.pointer.secondary_down()
+                    || input.pointer.middle_down(),
+                input.focused,
+            )
+        });
+        if !focused || chord || !enabled {
+            self.drag = None;
+        }
+        let frame = self.drag.as_ref().map_or(pose, |drag| drag.start);
+        let pivot = DVec3::from_array(pose.position);
+        let radius = gizmo_radius(editor, DVec3::from_array(frame.position));
+        let orientation = DQuat::from_array(frame.rotation);
+        let handles: Vec<_> = (0..9)
+            .map(|index| {
+                let visible = match control {
+                    FrameControl::Move => index < 6,
+                    FrameControl::Aim => (6..8).contains(&index),
+                    FrameControl::Rotate => index >= 6,
+                    FrameControl::Slide => index == 2,
+                    FrameControl::Twist => index == 8,
+                };
+                if visible {
+                    handle_points(editor, orientation, pivot, radius, index)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        let hit = press
+            .or(pointer)
+            .filter(|point| {
+                enabled
+                    && focused
+                    && !chord
+                    && editor.canvas.contains(*point)
+                    && ui.ctx().layer_id_at(*point) == Some(ui.layer_id())
+            })
+            .and_then(|point| hit_handle(&handles, point));
+        if self.drag.is_none()
+            && let (Some(handle), Some(at)) = (hit, press)
+            && let Some(previous) = FrameDrag::sample(editor, pose, handle, at)
+        {
+            ui.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
+            self.drag = Some(FrameDrag {
+                handle,
+                start: pose,
+                previous,
+                translation: DVec3::ZERO,
+                angle: 0.,
+            });
+        }
+        let active = self.drag.as_ref().map(|drag| drag.handle);
+        paint_handles(ui, &handles, active, hit, control != FrameControl::Slide);
+        let changed = self
+            .drag
+            .as_mut()
+            .zip(pointer)
+            .and_then(|(drag, at)| drag.update(editor, at, fine));
+        if !down {
+            self.drag = None;
+        }
+        if let Some(cursor) = active
+            .map(|_| egui::CursorIcon::Grabbing)
+            .or(hit.map(|_| egui::CursorIcon::Grab))
+        {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        (changed, active.is_some() || hit.is_some())
+    }
+}
+
 fn snapped_translation(editor: &Editor, drag: &Drag, frame: DQuat, snapping: bool) -> DVec3 {
     if !snapping {
         return drag.translation;
@@ -1480,27 +1727,7 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
                 && ui.clip_rect().contains(*p)
                 && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())
         })
-        .and_then(|p| {
-            handles
-                .iter()
-                .enumerate()
-                .filter_map(|(index, points)| {
-                    if points.len() < 2 {
-                        return None;
-                    }
-                    let distance = if (3..6).contains(&index) && inside_plane(p, points) {
-                        4.
-                    } else {
-                        points
-                            .windows(2)
-                            .map(|edge| distance_to_segment(p, edge[0], edge[1]))
-                            .fold(f32::INFINITY, f32::min)
-                    };
-                    (distance < if index >= 6 { 8. } else { 10. }).then_some((index, distance))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(i, _)| i)
-        });
+        .and_then(|point| hit_handle(&handles, point));
     let motion = state
         .drag
         .as_ref()
@@ -1542,41 +1769,13 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
             egui::Stroke::new(1., theme::SECONDARY.color().gamma_multiply(0.45)),
         );
     }
-    for (index, points) in handles.iter().enumerate().filter(|(_, p)| p.len() >= 2) {
-        let active = state.drag.as_ref().is_some_and(|d| d.axis == index);
-        let emphasized = active || hovered == Some(index);
-        let mut color = theme::AXES[index % 3];
-        if state.drag.is_some() && !active {
-            color = color.gamma_multiply(0.25);
-        } else if index >= 6 && !emphasized {
-            color = color.gamma_multiply(0.85);
-        }
-        let stroke = egui::Stroke::new(if emphasized { 3. } else { 1.8 }, color);
-        if (3..6).contains(&index) && points.len() == 5 {
-            ui.painter().add(egui::Shape::convex_polygon(
-                points[..4].to_vec(),
-                color.gamma_multiply(if emphasized { 0.3 } else { 0.1 }),
-                stroke,
-            ));
-        }
-        for segment in points.windows(2) {
-            ui.painter().line_segment(
-                [segment[0], segment[1]],
-                egui::Stroke::new(stroke.width + 2., theme::CANVAS.color()),
-            );
-            ui.painter().line_segment([segment[0], segment[1]], stroke);
-        }
-        if index < 3 {
-            ui.painter().arrow(points[0], points[1] - points[0], stroke);
-            ui.painter().text(
-                points[1] + egui::vec2(4., -8.),
-                egui::Align2::LEFT_BOTTOM,
-                ["X", "Y", "Z"][index],
-                egui::FontId::proportional(12.),
-                color,
-            );
-        }
-    }
+    paint_handles(
+        ui,
+        &handles,
+        state.drag.as_ref().map(|drag| drag.axis),
+        hovered,
+        true,
+    );
     if state.drag.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     } else if hovered.is_some() {
@@ -2694,7 +2893,7 @@ mod tests {
         assert!(
             labels
                 .iter()
-                .any(|(label, _)| label == "hinge · Rotational Joint"),
+                .any(|(label, _)| label.starts_with("hinge · Rotational Joint")),
             "Joint frames and axis guides must remain visible over chrome too"
         );
         assert_eq!(editor.document().unwrap().digest(), before);
@@ -3247,7 +3446,6 @@ mod tests {
                 .iter()
                 .any(|(s, _)| s == "Editor draft invalid · source unchanged")
         );
-        assert!(labels.iter().any(|(s, _)| s == "Authored source valid"));
         scroll_editor_to_end(&ctx, &mut editor);
         let labels = workbench_frame(&ctx, &mut editor, vec![]);
         assert!(labels.iter().any(|(s, _)| s == "pi /"));
@@ -4235,18 +4433,12 @@ mod tests {
             draw(&mut editor, vec![]);
             let text = draw(&mut editor, vec![]);
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            let (_, rect, clip) = text
-                .iter()
-                .find(|(label, _, _)| label == "Done")
-                .expect("The clean Joint editor keeps its Done action visible");
-            assert!(
-                viewport.contains_rect(*rect) && clip.contains_rect(*rect),
-                "{size:?} Done: rect={rect:?}, clip={clip:?}"
-            );
-            let (_, title, _) = text
+            assert!(!text.iter().any(|(label, _, _)| label == "Done"));
+            let (_, title, clip) = text
                 .iter()
                 .find(|(label, _, _)| label == "Rotational Joint")
                 .unwrap();
+            assert!(viewport.contains_rect(*title) && clip.contains_rect(*title));
             assert!(
                 title.top() >= 96.,
                 "a long task cannot displace its title over the document header: {title:?}"

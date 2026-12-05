@@ -184,6 +184,10 @@ fn within_package(package: &Path, path: &Path) -> Result<bool, String> {
     if relative
         .components()
         .any(|part| ignored_name(part.as_os_str()))
+        || cargo_credentials(path)
+        || relative.ancestors().any(|ancestor| {
+            phoxal_tooling::project::is_dependency_lock_directory(&package.join(ancestor))
+        })
     {
         return Ok(false);
     }
@@ -255,14 +259,77 @@ pub(super) fn workspace_manifest(package: &Path) -> Result<Option<PathBuf>, Stri
         }
         return Ok(Some(workspace));
     }
+    let inheritance = |item: &toml_edit::Item| {
+        item.get("workspace").and_then(toml_edit::Item::as_bool) == Some(true)
+    };
+    let inherited_in = |table: &dyn toml_edit::TableLike| {
+        table.iter().any(|(section, value)| {
+            matches!(
+                section,
+                "package"
+                    | "dependencies"
+                    | "dev-dependencies"
+                    | "build-dependencies"
+                    | "dev_dependencies"
+                    | "build_dependencies"
+            ) && value
+                .as_table_like()
+                .is_some_and(|fields| fields.iter().any(|(_, item)| inheritance(item)))
+        })
+    };
+    let inherits = inherited_in(document.as_table())
+        || document.get("lints").is_some_and(inheritance)
+        || document
+            .get("target")
+            .and_then(toml_edit::Item::as_table_like)
+            .is_some_and(|targets| {
+                targets
+                    .iter()
+                    .any(|(_, target)| target.as_table_like().is_some_and(inherited_in))
+            });
     for ancestor in package.ancestors().skip(1).take_while(|ancestor| {
         snapshot
             .as_ref()
             .is_none_or(|root| ancestor.starts_with(root))
     }) {
         let candidate = ancestor.join("Cargo.toml");
-        if candidate.is_file() && super::workspace::declared(&read(&candidate)?) {
-            return Ok(Some(candidate));
+        if candidate.is_file() {
+            let parent = read(&candidate)?;
+            if let Some(workspace) = parent
+                .get("workspace")
+                .and_then(toml_edit::Item::as_table_like)
+            {
+                let relative = package.strip_prefix(ancestor).expect("workspace ancestor");
+                let matches = |section| {
+                    workspace
+                        .get(section)
+                        .and_then(toml_edit::Item::as_array)
+                        .is_some_and(|patterns| {
+                            patterns
+                                .iter()
+                                .filter_map(toml_edit::Value::as_str)
+                                .any(|pattern| {
+                                    glob::Pattern::new(
+                                        pattern.trim_start_matches("./").trim_end_matches('/'),
+                                    )
+                                    .is_ok_and(|pattern| {
+                                        pattern.matches_path_with(
+                                            relative,
+                                            glob::MatchOptions {
+                                                require_literal_separator: true,
+                                                ..glob::MatchOptions::new()
+                                            },
+                                        )
+                                    })
+                                })
+                        })
+                };
+                // Prepared applications own profiles and patches. Retain the
+                // parent when it declares this member or supplies its inputs.
+                return Ok(
+                    (inherits || matches("members") && !matches("exclude")).then_some(candidate)
+                );
+            }
         }
     }
     Ok(None)
@@ -280,6 +347,13 @@ fn selected_extra_files(
     let mut record = |role: PathBuf, package: &Path, spelling: &Path| -> Result<(), String> {
         let staged = absolute_path(spelling)?;
         let resolved = canonical(spelling)?;
+        if staged == resolved {
+            for (input, (_, directory)) in &directories {
+                if absolute_path(input)? == *directory && within_package(directory, &resolved)? {
+                    return Ok(());
+                }
+            }
+        }
         let common = package
             .ancestors()
             .find(|ancestor| staged.starts_with(ancestor))
@@ -297,13 +371,6 @@ fn selected_extra_files(
                 "{} is excluded from captured Cargo source.",
                 spelling.display()
             ));
-        }
-        if staged == resolved {
-            for (input, (_, directory)) in &directories {
-                if absolute_path(input)? == *directory && within_package(directory, &resolved)? {
-                    return Ok(());
-                }
-            }
         }
         if !files.contains_key(spelling) && files.len() >= MAX_FILES {
             return Err(format!("Portable source closure exceeds {MAX_FILES} files"));
@@ -787,6 +854,34 @@ mod tests {
     }
 
     #[test]
+    fn enclosing_workspace_is_captured_only_when_it_owns_or_supplies_the_package() {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = directory.path().canonicalize().unwrap();
+        let package = owner.join("target/review/program");
+        fs::create_dir_all(&package).unwrap();
+        let parent = owner.join("Cargo.toml");
+        fs::write(&parent, "[workspace]\nmembers = ['crates/*']\n").unwrap();
+        let manifest = package.join("Cargo.toml");
+        fs::write(&manifest, "[package]\nname = 'review'\nversion = '0.1.0'\n").unwrap();
+        assert_eq!(workspace_manifest(&package).unwrap(), None);
+
+        fs::write(
+            &manifest,
+            "[package]\nname = 'review'\nversion.workspace = true\n",
+        )
+        .unwrap();
+        assert_eq!(workspace_manifest(&package).unwrap(), Some(parent.clone()));
+
+        fs::write(&manifest, "[package]\nname = 'review'\nversion = '0.1.0'\n").unwrap();
+        fs::write(
+            &parent,
+            "[workspace]\nmembers = ['target/review/*']\nexclude = ['target/review/program']\n",
+        )
+        .unwrap();
+        assert_eq!(workspace_manifest(&package).unwrap(), None);
+    }
+
+    #[test]
     fn cargo_inputs_track_named_external_targets_and_the_inherited_workspace() {
         use serde_json::json;
 
@@ -882,6 +977,43 @@ mod tests {
         fs::remove_file(&alias).unwrap();
         symlink(owner.join("second"), &alias).unwrap();
         assert!(checked.changed());
+    }
+
+    #[test]
+    fn relocated_packages_capture_source_from_selected_roots_under_target() {
+        use serde_json::json;
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = directory.path().canonicalize().unwrap();
+        let relocated = owner.join("prepared");
+        let authored = owner.join("target/library-cache/collector/test");
+        fs::create_dir(&relocated).unwrap();
+        fs::create_dir_all(authored.join("src")).unwrap();
+        let manifest = relocated.join("Cargo.toml");
+        let source = authored.join("src/lib.rs");
+        fs::write(&manifest, "[package]\nname = 'scenario'\n").unwrap();
+        fs::write(&source, "pub fn value() {}\n").unwrap();
+        let mut metadata = json!({
+            "resolve": {"root": "wrapper"},
+            "packages": [{
+                "id": "scenario", "name": "scenario", "version": "0.1.0",
+                "source": null, "manifest_path": manifest,
+                "metadata": {"phoxal-program-source": authored},
+                "targets": [{"name": "scenario", "kind": ["lib"], "src_path": source}]
+            }],
+        });
+        let checked = CheckedInputs::capture(&metadata).unwrap();
+        assert_eq!(checked.extra_files().count(), 0);
+        fs::write(&source, "pub fn changed() {}\n").unwrap();
+        assert!(checked.changed());
+
+        let excluded = authored.join("target/output.rs");
+        fs::create_dir(excluded.parent().unwrap()).unwrap();
+        fs::write(&excluded, "pub fn generated() {}\n").unwrap();
+        metadata["packages"][0]["targets"][0]["src_path"] = json!(excluded);
+        assert!(
+            matches!(CheckedInputs::capture(&metadata), Err(error) if error.contains("excluded from captured Cargo source"))
+        );
     }
 
     #[cfg(unix)]

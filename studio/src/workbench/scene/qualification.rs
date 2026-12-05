@@ -67,7 +67,7 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
         assert!(browser.height() < editor.canvas.height());
         assert!(frame.left() > browser.right());
         assert!(frame.right() < inspector.left());
-        assert!(nodes.contains_key("Hide Inspector") && nodes.contains_key("Done"));
+        assert!(nodes.contains_key("Hide Inspector") && !nodes.contains_key("Done"));
         crate::viewport::fit_all(&mut editor);
         for body in crate::viewport::bodies(&editor) {
             let bounds = crate::viewport::projected_bounds(&editor, &body).unwrap();
@@ -92,7 +92,7 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
     assert!(draw(&ctx, &mut editor, desktop).contains_key("Show Inspector"));
     assert!(crate::scene_ui::environment_open(&editor));
     click(&ctx, &mut editor, desktop, "Show Inspector");
-    assert!(draw(&ctx, &mut editor, desktop).contains_key("Done"));
+    assert!(draw(&ctx, &mut editor, desktop).contains_key("Hide Inspector"));
     assert_eq!(editor.document().unwrap().digest(), before);
 }
 
@@ -504,7 +504,8 @@ fn a_clean_placement_form_can_close_when_entering_the_authored_definition() {
     let size = egui::vec2(1280., 720.);
     let object = ObjectId::new("robot").unwrap();
     crate::scene_ui::open_placement(&mut editor, &object);
-    assert!(draw(&ctx, &mut editor, size).contains_key("Done"));
+    let clean = draw(&ctx, &mut editor, size);
+    assert!(clean.contains_key("Fixed to Environment") && !clean.contains_key("Done"));
     assert!(crate::scene_ui::draft_status(&editor).is_none());
     editor.select(object);
     open_selected(&mut editor);
@@ -1185,7 +1186,7 @@ fn stale_capture_can_be_reset_or_restarted_from_the_docked_run_view() {
 
     draw(&ctx, &mut editor, size);
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-    let message = labels["Setup changed"];
+    let message = labels["Capture out of date"];
     let restart = draw(&ctx, &mut editor, size)["Restart with changes"].0;
     assert!(
         f64::from(message.x) < restart.x0

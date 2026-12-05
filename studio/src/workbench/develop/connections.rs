@@ -94,12 +94,17 @@ pub(super) fn table(
     ui.data_mut(|data| data.insert_temp(search_id, search));
 
     let selected = editor.selected().cloned();
-    let verified = software_check::last_check_passed_for_source(editor);
     let outputs = software_check::displayed_ports(editor)
         .iter()
         .filter(|port| port.public && port.direction == Direction::Output)
         .map(|port| (port.reference.clone(), port.payload.label()))
         .collect::<BTreeMap<_, _>>();
+    let show_payload = connections
+        .iter()
+        .any(|route| outputs.contains_key(&route.from));
+    if !show_payload && editor.editable() && !software_check::building(editor) {
+        ui.weak("Validate to see payload types.");
+    }
     let mut rows = Vec::new();
     for connection in connections {
         let from = endpoint_label(editor, composition, &connection.from);
@@ -128,35 +133,40 @@ pub(super) fn table(
         return None;
     }
 
-    let horizontal_gap = ui.spacing().item_spacing.x;
-    let width = (ui.available_width() - 3. * horizontal_gap - 14.).max(0.);
+    let columns = if show_payload { 3 } else { 2 };
+    let width =
+        (ui.available_width() - (columns - 1) as f32 * ui.spacing().item_spacing.x - 14.).max(0.);
+    let endpoint_width = width * if show_payload { 0.39 } else { 0.5 };
     let mut chosen = None;
-    TableBuilder::new(ui)
+    let table = TableBuilder::new(ui)
         .id_salt("connections-table")
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .striped(true)
         .sense(egui::Sense::click())
-        .column(Column::exact(width * 0.31).clip(true))
-        .column(Column::exact(width * 0.31).clip(true))
-        .column(Column::exact(width * 0.23).clip(true))
-        .column(Column::remainder().clip(true))
+        .column(Column::exact(endpoint_width).clip(true));
+    let table = if show_payload {
+        table
+            .column(Column::exact(endpoint_width).clip(true))
+            .column(Column::remainder().clip(true))
+    } else {
+        table.column(Column::remainder().clip(true))
+    };
+    table
         .header(theme::CONTROL_HEIGHT, |mut header| {
-            for label in ["Output", "Input", "Payload", "Check"] {
+            for label in ["Output", "Input", "Payload"].into_iter().take(columns) {
                 header.col(|ui| {
                     ui.strong(label);
                 });
             }
         })
         .body(|body| {
-            body.rows(42., rows.len(), |mut row| {
+            body.rows(theme::CONTROL_HEIGHT, rows.len(), |mut row| {
                 let (id, from, to, from_path, to_path, payload) = &rows[row.index()];
                 let active = selected.as_ref() == Some(*id);
                 row.set_selected(active);
-                let payload = payload.unwrap_or("Unavailable");
                 for (text, path) in [
                     (from.as_str(), from_path.as_str()),
                     (to.as_str(), to_path.as_str()),
-                    (payload, payload),
                 ] {
                     row.col(|ui| {
                         let tooltip = if text == path {
@@ -164,14 +174,20 @@ pub(super) fn table(
                         } else {
                             format!("{text}\n{path}")
                         };
-                        ui.add(egui::Label::new(text).wrap()).on_hover_text(tooltip);
+                        ui.add(egui::Label::new(text).truncate())
+                            .on_hover_text(tooltip);
                     });
                 }
-                row.col(|ui| {
-                    ui.add(
-                        egui::Label::new(if verified { "Passed" } else { "Unchecked" }).truncate(),
-                    );
-                });
+                if show_payload {
+                    row.col(|ui| {
+                        if let Some(payload) = payload {
+                            ui.add(egui::Label::new(*payload).truncate())
+                                .on_hover_text(*payload);
+                        } else {
+                            ui.weak("Unknown");
+                        }
+                    });
+                }
                 let response = row.response();
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
@@ -249,8 +265,6 @@ pub(super) fn inspector(
     }) else {
         return false;
     };
-    let editable = editor.editable() && !editor.edit_in_progress();
-
     ui.strong("Connection");
     let verified = software_check::last_check_passed_for_source(editor);
     let output_name = endpoint_label(editor, composition, &connection.from);
@@ -284,40 +298,56 @@ pub(super) fn inspector(
     if connection.confirmation.is_some() {
         ui.weak("Semantic confirmation recorded");
     }
-    if !editor.editable() {
-        return true;
-    }
-    ui.add_space(theme::GAP);
-    ui.horizontal_wrapped(|ui| {
+    true
+}
+
+pub(super) fn selected_actions(ui: &mut egui::Ui, editor: &mut Editor, document: &SourceDocument) {
+    let Some(connection) = system(document).and_then(|connections| {
+        let selected = editor.selected()?;
+        connections
+            .iter()
+            .find(|connection| &connection.id == selected)
+    }) else {
+        return;
+    };
+    let button = widgets::button::chrome_menu(
+        ui,
+        crate::ui::icons::Icon::Connect,
+        "Connection actions",
+        "Review or change the selected connection.",
+    );
+    widgets::submenu::popup(&button, |ui| {
+        let editable = !editor.edit_in_progress();
         if connection.confirmation.is_some()
-            && widgets::button::action(
-                ui,
-                "Review Confirmation",
-                widgets::Action::Ordinary,
-                editable,
-            )
-            .clicked()
+            && ui
+                .add_enabled(editable, egui::Button::new("Review confirmation"))
+                .clicked()
             && let Some(form) = Form::new(
                 editor,
                 Draft::new(document.digest(), Some(connection)).review_current(),
             )
         {
             form.store(ui.ctx());
+            ui.close();
         }
-        if widgets::button::action(ui, "Replace endpoint", widgets::Action::Ordinary, editable)
+        if ui
+            .add_enabled(editable, egui::Button::new("Replace endpoint"))
             .clicked()
             && let Some(form) = Form::new(editor, Draft::new(document.digest(), Some(connection)))
         {
             form.store(ui.ctx());
+            ui.close();
         }
-        if widgets::button::action(ui, "Remove connection", widgets::Action::Ordinary, editable)
+        if ui
+            .add_enabled(editable, egui::Button::new("Remove connection"))
             .clicked()
-            && let Err(error) = editor.apply(&[Edit::Remove(connection.id.clone())])
         {
-            editor.fail(error);
+            if let Err(error) = editor.apply(&[Edit::Remove(connection.id.clone())]) {
+                editor.fail(error);
+            }
+            ui.close();
         }
     });
-    true
 }
 
 fn endpoint_label(editor: &Editor, composition: &Composition, port: &PortReference) -> String {
@@ -329,14 +359,7 @@ fn endpoint_label(editor: &Editor, composition: &Composition, port: &PortReferen
         })
         .map_or_else(
             || connections::endpoint_label(editor, port),
-            |node| {
-                let repeated = composition
-                    .nodes
-                    .iter()
-                    .any(|other| other.key != node.key && other.title == node.title);
-                let title = super::browser::occurrence_label(editor, node, repeated);
-                format!("{title} · {}", port.port)
-            },
+            |node| format!("{} · {}", node.display_title(), port.port),
         )
 }
 

@@ -799,7 +799,7 @@ mod tests {
         assert_eq!(size[0].expression(), "usable");
         assert!((size[0].metres() - 0.052).abs() < 1e-12);
         assert_eq!(size[1].metres(), 0.03);
-        let CadSweepOperation::Extrude { depth } = &sweep.operation else {
+        let CadSweepOperation::Extrude { depth, .. } = &sweep.operation else {
             panic!("expected extrusion")
         };
         assert_eq!(depth.metres(), 0.005);
@@ -901,7 +901,7 @@ mod tests {
                 panic!("expected rectangle");
             };
             assert_eq!(size[0].metres(), 0.06);
-            if let CadSweepOperation::Extrude { depth } = &sweep.operation {
+            if let CadSweepOperation::Extrude { depth, .. } = &sweep.operation {
                 assert_eq!(depth.metres(), 0.015);
             } else {
                 let CadSketchPlane::Custom(frame) = sweep.evaluated_sketch().plane else {

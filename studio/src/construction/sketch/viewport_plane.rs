@@ -32,9 +32,19 @@ pub(super) fn orient_preview(view: &mut View, frame: Pose) {
 }
 
 pub(super) fn project(editor: &Editor, frame: Pose, [x, y]: [f64; 2]) -> Option<egui::Pos2> {
+    projector(editor, frame)?(DVec3::new(x, y, 0.))
+}
+
+pub(super) fn projector(
+    editor: &Editor,
+    frame: Pose,
+) -> Option<impl Fn(DVec3) -> Option<egui::Pos2> + use<>> {
     let (view, origin) = relative_view(editor, frame)?;
-    let point = origin + DQuat::from_array(frame.rotation) * DVec3::new(x, y, 0.);
-    crate::workbench::spatial::project_view(&view, editor.canvas, point)
+    let rotation = DQuat::from_array(frame.rotation);
+    let canvas = editor.canvas;
+    Some(move |point| {
+        crate::workbench::spatial::project_view(&view, canvas, origin + rotation * point)
+    })
 }
 
 pub(super) fn unproject(editor: &Editor, frame: Pose, cursor: egui::Pos2) -> Option<[f64; 2]> {

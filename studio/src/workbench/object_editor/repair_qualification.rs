@@ -278,19 +278,30 @@ fn joint_footer_clears_the_workbench_status_bar() {
     let (_dir, mut editor, ctx) = fixture("");
     let hinge = ObjectId::new("hinge").unwrap();
     editor.select(hinge.clone());
+    let session = editor.session.as_mut().unwrap();
+    session
+        .set_draft(
+            &session.entry.clone(),
+            crate::documents::DraftKey {
+                object: Some(hinge.clone()),
+                field: "construction.frame_a.position0@m".into(),
+            },
+            "1 +".into(),
+        )
+        .unwrap();
     crate::mechanism_edit::edit_joint(&mut editor, &hinge);
     for size in [egui::vec2(1440., 900.), egui::vec2(1024., 640.)] {
         frame_at_size(&ctx, &mut editor, vec![], size);
         let nodes = frame_at_size(&ctx, &mut editor, vec![], size);
-        let done = nodes
+        let cancel = nodes
             .iter()
-            .find(|node| node.label() == Some("Done"))
+            .find(|node| node.label() == Some("Cancel"))
             .unwrap();
         let status =
             egui::containers::panel::PanelState::load(&ctx, egui::Id::new("workbench-status"))
                 .unwrap()
                 .outer_rect;
-        assert!(done.bounds().unwrap().y1 <= f64::from(status.top()) - 4.);
+        assert!(cancel.bounds().unwrap().y1 <= f64::from(status.top()) - 4.);
     }
 }
 

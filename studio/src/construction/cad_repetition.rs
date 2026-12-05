@@ -2,14 +2,15 @@
 
 use std::{collections::BTreeMap, path::Path};
 
+use bevy::math::{DQuat, DVec3};
 use phoxal::model::identity::{ObjectId, SourceDigest};
 
 use super::cad_edit::{LengthDisplayUnit, LengthInput};
-use super::{Editor, Fields, cad_edit, cad_task, cad_timeline, egui, theme, widgets};
+use super::{Editor, Fields, cad_canvas, cad_edit, cad_task, cad_timeline, egui, theme, widgets};
 use crate::{
     source::{
         CadAngle, CadAxis, CadGeometry, CadLength, CadPatternDirection, CadPlane, CadRepetition,
-        Edit,
+        Edit, Pose,
     },
     ui::quantity,
 };
@@ -33,20 +34,6 @@ impl Kind {
             Self::Linear | Self::Circular => "Pattern",
         }
     }
-
-    fn preview_label(self) -> &'static str {
-        match self {
-            Self::Mirror => "Preview Mirror",
-            Self::Linear | Self::Circular => "Preview Pattern",
-        }
-    }
-
-    fn apply_label(self) -> &'static str {
-        match self {
-            Self::Mirror => "Add Mirror",
-            Self::Linear | Self::Circular => "Add Pattern",
-        }
-    }
 }
 
 pub(super) struct Task {
@@ -68,7 +55,8 @@ pub(super) struct Task {
     parameters: BTreeMap<String, f64>,
     pub(super) preview: cad_edit::Preview,
     feedback: Option<cad_edit::PreviewError>,
-    reveal_feedback: bool,
+    latest: cad_canvas::Latest<(ObjectId, CadRepetition)>,
+    drag: cad_canvas::Drag,
 }
 
 struct DirectionDraft {
@@ -161,7 +149,8 @@ impl Task {
             parameters,
             preview: cad_edit::Preview::default(),
             feedback: None,
-            reveal_feedback: false,
+            latest: cad_canvas::Latest::default(),
+            drag: cad_canvas::Drag::default(),
         }
     }
 
@@ -191,7 +180,132 @@ impl Task {
             || self.fields.has_changes()
     }
 
-    pub(super) fn show(
+    pub(super) fn uses_viewport(&self) -> bool {
+        self.kind != Kind::Mirror
+    }
+
+    pub(super) fn show_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor: &Editor,
+        owner: &Path,
+        solid: &crate::source::Solid,
+        pose: Pose,
+        source_current: bool,
+    ) -> (egui::Rect, bool, bool) {
+        let origin = DVec3::from_array(pose.position);
+        let project_origin = || crate::workbench::spatial::project(editor, origin);
+        let axis = match self.linear_axis {
+            CadAxis::X => DVec3::X,
+            CadAxis::Y => DVec3::Y,
+            CadAxis::Z => DVec3::Z,
+        };
+        let mut handling = false;
+        let mut anchor = project_origin();
+        if self.kind == Kind::Linear {
+            let spacing = self
+                .spacing
+                .parse(&self.parameters)
+                .ok()
+                .map_or(INITIAL_SPACING, |n| n.metres());
+            let (handle, value, blocked) = cad_canvas::length_handle(
+                ui,
+                editor,
+                (origin, DQuat::from_array(pose.rotation) * axis),
+                &mut self.drag,
+                cad_canvas::Control {
+                    id: egui::Id::new("viewport-pattern-spacing"),
+                    label: "Drag spacing",
+                    value: spacing,
+                    range: -1e3..=1e3,
+                    enabled: source_current
+                        && ui.is_enabled()
+                        && !egui::Popup::is_any_open(ui.ctx()),
+                },
+            );
+            anchor = handle.or(anchor);
+            handling = blocked;
+            if let Some(value) = value {
+                self.spacing.set_metres(if value.abs() < 1e-6 {
+                    1e-6_f64.copysign(value)
+                } else {
+                    value
+                });
+                self.feedback = None;
+            }
+        } else {
+            self.drag = cad_canvas::Drag::default();
+        }
+        let mut cancel = false;
+        let rect = cad_canvas::anchored(
+            ui,
+            editor,
+            "viewport-pattern",
+            anchor,
+            egui::vec2(306., 340.),
+            |ui| {
+                ui.strong("Pattern");
+                let (length, second) = ui
+                    .add_enabled_ui(source_current, |ui| {
+                        self.show_placement(ui);
+                        let length = self.show_dimensions(ui);
+                        if self.kind == Kind::Linear {
+                            self.show_direction_toggle(ui);
+                        }
+                        (length, self.show_second_direction(ui))
+                    })
+                    .inner;
+                let input = self
+                    .placement(length, second)
+                    .filter(|_| source_current)
+                    .and_then(|placement| {
+                        self.sources
+                            .get(self.source)
+                            .map(|(id, _)| (id.clone(), placement))
+                    });
+                self.latest.refresh(
+                    ui,
+                    &mut self.preview,
+                    &mut self.feedback,
+                    input,
+                    |(source, placement)| {
+                        cad_edit::prepare_solid(
+                            editor,
+                            owner,
+                            &solid.id,
+                            None,
+                            vec![Edit::AddCadRepetition {
+                                solid: solid.id.clone(),
+                                feature: self.feature.clone(),
+                                source: source.clone(),
+                                placement: placement.clone(),
+                            }],
+                        )
+                    },
+                );
+                if !source_current {
+                    ui.colored_label(
+                        theme::WARNING.color(),
+                        "Source changed. Reopen Pattern to continue.",
+                    );
+                }
+                self.latest.status(ui, &self.preview);
+                self.show_feedback(ui);
+                if let Some(cad_edit::PreviewError::Build(diagnostic)) = &self.feedback {
+                    widgets::diagnostics::disclosure(ui, "Details", diagnostic);
+                }
+                let (apply, discard) =
+                    cad_canvas::actions(ui, "Add Pattern", source_current && self.preview.ready());
+                if apply && !discard {
+                    self.preview.apply();
+                }
+                cancel = discard;
+            },
+        );
+        (rect, cancel, handling)
+    }
+
+    pub(super) fn show_mirror(
         &mut self,
         ui: &mut egui::Ui,
         editor: &Editor,
@@ -199,71 +313,52 @@ impl Task {
         solid: &ObjectId,
         source_current: bool,
     ) -> bool {
-        let (editable, ready, placement) = cad_task::body(ui, |ui| {
+        let placement = cad_task::body(ui, |ui| {
             if self.preview.ready() {
                 ui.horizontal(|ui| {
                     ui.colored_label(theme::SUCCESS.color(), "Exact preview");
-                    let label = if self.kind == Kind::Mirror {
-                        "Edit Mirror"
-                    } else {
-                        "Edit Pattern"
-                    };
-                    if widgets::button::action(ui, label, widgets::Action::Ordinary, source_current)
-                        .clicked()
+                    if widgets::button::action(
+                        ui,
+                        "Edit Mirror",
+                        widgets::Action::Ordinary,
+                        source_current,
+                    )
+                    .clicked()
                     {
                         self.preview = cad_edit::Preview::Editing;
                     }
                 });
             }
-            let building = self.preview.building();
             self.preview.progress(ui);
             if !source_current {
                 ui.colored_label(
                     theme::WARNING.color(),
-                    format!("Source changed. Reopen {} to continue.", self.label()),
+                    "Source changed. Reopen Mirror to continue.",
                 );
             }
-            let editable = source_current && !building;
-            let ready = self.preview.ready();
-            let placement = if ready {
+            self.show_feedback(ui);
+            if self.preview.ready() {
                 self.show_summary(ui);
-                None
-            } else {
-                let kind = self.kind;
-                let (length, second) = ui
-                    .add_enabled_ui(editable, |ui| {
-                        if self.kind == Kind::Linear {
-                            self.show_direction_toggle(ui);
-                        }
-                        let length = self.show_dimensions(ui);
-                        (length, self.show_second_direction(ui))
-                    })
-                    .inner;
-                let grid = self.kind == Kind::Linear && self.second.is_some();
-                if grid && std::mem::take(&mut self.reveal_feedback) {
-                    ui.scroll_to_cursor(Some(egui::Align::Min));
-                }
-                self.show_feedback(ui);
-                ui.add_enabled_ui(editable, |ui| self.show_placement(ui));
-                if let Some(cad_edit::PreviewError::Build(diagnostic)) = &self.feedback {
-                    widgets::diagnostics::disclosure(ui, "Details", diagnostic);
-                }
-                (self.kind == kind)
-                    .then(|| self.placement(length, second))
-                    .flatten()
-            };
-            (editable, ready, placement)
+                return None;
+            }
+            let editable = source_current && !self.preview.building();
+            ui.add_enabled_ui(editable, |ui| {
+                self.show_placement(ui);
+                let offset = self.show_dimensions(ui);
+                self.placement(offset, None)
+            })
+            .inner
         });
+        let ready = self.preview.ready();
         let actions = cad_task::actions(
             ui,
             if ready {
-                self.kind.apply_label()
+                "Add Mirror"
             } else {
-                self.kind.preview_label()
+                "Preview Mirror"
             },
-            editable && (ready || placement.is_some()),
+            source_current && !self.preview.building() && (ready || placement.is_some()),
         );
-
         if actions.accept && ready {
             self.preview.apply();
         } else if actions.accept
@@ -279,10 +374,7 @@ impl Task {
             };
             match cad_edit::prepare_solid(editor, owner, solid, None, vec![edit]) {
                 Ok(job) => self.preview = cad_edit::Preview::Building(job),
-                Err(message) => {
-                    self.feedback = Some(cad_edit::PreviewError::Action(message));
-                    self.reveal_feedback = true;
-                }
+                Err(message) => self.feedback = Some(cad_edit::PreviewError::Action(message)),
             }
         }
         actions.cancel
@@ -631,7 +723,6 @@ impl Task {
             Ok(applied) => applied,
             Err(error) => {
                 self.feedback = Some(error);
-                self.reveal_feedback = true;
                 false
             }
         }
@@ -727,7 +818,6 @@ mod tests {
             };
             assert_eq!(task.sources[task.source].0.as_str(), "mount");
             assert!(!editor.has_unapplied_editor_draft());
-            click(&ctx, &mut editor, "Preview Pattern");
             let deadline = std::time::Instant::now() + Duration::from_secs(8);
             while super::super::cad_modifier_preview(&editor).is_none() {
                 let labels = frame(&ctx, &mut editor, vec![]);

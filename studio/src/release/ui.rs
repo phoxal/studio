@@ -2,7 +2,10 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use bevy_egui::egui;
@@ -30,6 +33,7 @@ pub(crate) struct State {
     source_error: Option<String>,
     job: Option<Pending<Option<PathBuf>>>,
     outcome: Option<Result<PathBuf, String>>,
+    export_cancelled: bool,
     reveal_error: Option<String>,
 }
 
@@ -69,6 +73,7 @@ impl Stage {
 struct Pending<T> {
     job: Job<T>,
     stage: Arc<Mutex<Stage>>,
+    cancellation: Arc<AtomicBool>,
 }
 
 impl<T: Send + 'static> Pending<T> {
@@ -78,15 +83,23 @@ impl<T: Send + 'static> Pending<T> {
     ) -> Self {
         let stage = Arc::new(Mutex::new(initial));
         let worker_stage = Arc::clone(&stage);
-        let job = Job::spawn(move |cancel| {
-            work(cancel, &|stage| {
+        // Keep receiving the export's outcome after requesting cancellation.
+        // An archive that was already published must still be reported.
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let worker_cancellation = Arc::clone(&cancellation);
+        let job = Job::spawn(move |_| {
+            work(worker_cancellation, &|stage| {
                 *worker_stage
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = stage;
                 crate::preparation::wake();
             })
         });
-        Self { job, stage }
+        Self {
+            job,
+            stage,
+            cancellation,
+        }
     }
 
     fn poll(&mut self) -> Option<Result<T, String>> {
@@ -94,11 +107,27 @@ impl<T: Send + 'static> Pending<T> {
     }
 
     fn show(&self, ui: &mut egui::Ui) {
+        if self.cancellation.load(Ordering::Acquire) {
+            widgets::progress::status(
+                ui,
+                "Cancelling export",
+                None,
+                "Waiting for the export to stop…",
+                14.,
+            );
+            return;
+        }
         let stage = *self.stage.lock().unwrap_or_else(|error| error.into_inner());
         let (heading, detail) = stage.labels();
         widgets::progress::status(ui, heading, None, detail, 14.);
         ui.add_space(crate::ui::theme::GAP);
         ui.separator();
+    }
+}
+
+impl<T> Drop for Pending<T> {
+    fn drop(&mut self) {
+        self.cancellation.store(true, Ordering::Release);
     }
 }
 
@@ -297,6 +326,7 @@ pub(crate) fn open(editor: &mut Editor, path: &Path) {
             source_error: None,
             job: None,
             outcome: None,
+            export_cancelled: false,
             reveal_error: None,
         })
     })();
@@ -348,6 +378,11 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
         }
     }
     if let Some(result) = state.job.as_mut().and_then(Pending::poll) {
+        state.export_cancelled = state
+            .job
+            .as_ref()
+            .is_some_and(|job| job.cancellation.load(Ordering::Acquire))
+            && matches!(result, Ok(None));
         state.job = None;
         state.outcome = match result {
             Ok(Some(path)) => Some(Ok(path)),
@@ -430,6 +465,9 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                         error,
                     );
                 }
+                if state.export_cancelled {
+                    ui.weak("Export cancelled. Save Release again to retry.");
+                }
             });
             if done && let Some(Ok(path)) = &state.outcome {
                 widgets::dialog::footer(ui, |ui| {
@@ -453,11 +491,21 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
             let actions = widgets::dialog::Footer {
                 accept: if state.job.is_some() { "" } else { "Save Release…" },
                 enabled: can_export,
-                dismiss: if state.job.is_some() { "Cancel export" } else { "Cancel" },
+                dismiss: match &state.job {
+                    Some(job) if job.cancellation.load(Ordering::Acquire) => "",
+                    Some(_) => "Cancel export",
+                    None => "Cancel",
+                },
                 remove: None,
             }
             .show(ui);
-            close = actions.dismiss;
+            if actions.dismiss {
+                if let Some(job) = &state.job {
+                    job.cancellation.store(true, Ordering::Release);
+                } else {
+                    close = true;
+                }
+            }
             if actions.accept {
                 choose_output(state);
             }
@@ -557,6 +605,7 @@ fn choose_output(state: &mut State) {
         .map(|choice| choice.artifact.clone())
         .collect::<Vec<_>>();
     state.outcome = None;
+    state.export_cancelled = false;
     #[cfg(target_os = "macos")]
     let lease = crate::native_menu::begin_dialog();
     let picker = rfd::AsyncFileDialog::new()
@@ -574,7 +623,7 @@ fn choose_output(state: &mut State) {
                     .map(|file| file.path().to_path_buf())
             };
             if let Some(path) = &path {
-                export(
+                let result = export(
                     &project,
                     &name,
                     &artifacts,
@@ -585,9 +634,53 @@ fn choose_output(state: &mut State) {
                         cancel: &cancel,
                         progress: &|stage| progress(Stage::Export(stage)),
                     },
-                )?;
+                );
+                if result.is_err() && cancel.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
+                result?;
             }
             Ok(path)
         },
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_export_can_report_publication_after_a_cancellation_request() {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+
+        let (resume, worker) = mpsc::channel();
+        let publication = PathBuf::from("review.zip");
+        let expected = publication.clone();
+        let mut pending = Pending::start(
+            Stage::Export(ExportStage::VerifyInputs),
+            move |cancel, _| {
+                worker.recv_timeout(Duration::from_secs(2)).unwrap();
+                assert!(cancel.load(Ordering::Acquire));
+                Ok(Some(publication))
+            },
+        );
+        pending.cancellation.store(true, Ordering::Release);
+        resume.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(result) = pending.poll() {
+                assert_eq!(result.unwrap(), Some(expected));
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "release worker did not report its outcome"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }

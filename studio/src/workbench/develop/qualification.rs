@@ -228,6 +228,18 @@ fn graph_browser_and_table_share_selection_without_an_authored_change() {
     assert_eq!(editor.selected(), Some(&connection));
     activate(&ctx, &mut editor, "Table");
     assert!(editor.activity.develop.table);
+    let nodes = frame(&ctx, &mut editor, None);
+    let table = nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+        .collect::<Vec<_>>();
+    assert!(
+        table.contains(&"Validate to see payload types."),
+        "Table controls: {table:?}"
+    );
+    for label in ["Unchecked", "Unavailable", "Payload"] {
+        assert!(!table.contains(&label), "Table controls: {table:?}");
+    }
     assert_eq!(
         editor.activity.develop.selection,
         Selection::Connection(connection)
@@ -450,9 +462,11 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
         assert!(Instant::now() < deadline, "Validation did not finish");
         std::thread::sleep(Duration::from_millis(16));
     }
-    assert!(crate::software_check::last_check_passed_for_source(
-        &mut editor
-    ));
+    assert!(
+        crate::software_check::last_check_passed_for_source(&mut editor),
+        "Expected a successful Rust validation, got {:?}",
+        crate::software_check::validation_status(&mut editor)
+    );
     activate(&ctx, &mut editor, "System validation");
     let validation = frame(&ctx, &mut editor, None);
     assert!(validation.iter().any(|(_, node)| {
@@ -531,11 +545,53 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
     assert!(nodes.iter().any(|(_, node)| {
         node.value().or_else(|| node.label()) == Some("Enter a finite number.")
     }));
-    assert!(
-        nodes
-            .iter()
-            .any(|(_, node)| { node.label() == Some("Apply") && node.is_disabled() })
+    assert!(!nodes.iter().any(|(_, node)| node.label() == Some("Apply")));
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        frame(
+            &ctx,
+            &mut editor,
+            Some(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }),
+        );
+        assert_eq!(editor.document().unwrap().digest(), original);
+    }
+    activate(&ctx, &mut editor, "Edit Maximum wheel speed");
+    frame(
+        &ctx,
+        &mut editor,
+        Some(egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }),
     );
+    frame(&ctx, &mut editor, Some(egui::Event::Text("21".into())));
+    frame(
+        &ctx,
+        &mut editor,
+        Some(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }),
+    );
+    let updated = editor.document().unwrap();
+    assert_eq!(
+        updated.definition().integration().unwrap().behaviors[0].settings["maximum_wheel_speed"],
+        crate::source::ProgramSetting::Literal("21".into())
+    );
+    activate(&ctx, &mut editor, "Undo");
+    assert_eq!(editor.document().unwrap().digest(), original);
+    activate(&ctx, &mut editor, "Edit Maximum wheel speed");
     activate(&ctx, &mut editor, "Use default");
     assert_ne!(editor.document().unwrap().digest(), original);
     let nodes = frame(&ctx, &mut editor, None);
@@ -568,8 +624,8 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
     assert!(
         nodes
             .iter()
-            .any(|(_, node)| node.label() == Some("Value (mm)")
-                || node.value() == Some("Value (mm)"))
+            .any(|(_, node)| node.label() == Some("Wheel radius (mm)")
+                || node.value() == Some("Wheel radius (mm)"))
     );
     assert!(nodes.iter().any(|(_, node)| node.value() == Some("70")));
     frame(
@@ -594,7 +650,18 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
     );
     assert!(nodes.iter().any(|(_, node)| node.value() == Some("0.072")));
     activate(&ctx, &mut editor, "Edit value");
-    activate(&ctx, &mut editor, "Apply");
+    frame(&ctx, &mut editor, None);
+    frame(
+        &ctx,
+        &mut editor,
+        Some(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }),
+    );
     let document = editor.document().unwrap();
     let motion = &document.definition().integration().unwrap().behaviors[0];
     assert_eq!(
@@ -1304,7 +1371,7 @@ fn a_composite_keeps_its_driver_paths_separate_across_workspace_changes() {
         editor.activity.develop.selection,
         Selection::Component(InstanceId::new("pair").unwrap())
     );
-    activate(&ctx, &mut editor, "Button and indicator · pair/second");
+    activate(&ctx, &mut editor, "pair / second · pair/second");
     activate(&ctx, &mut editor, "Design");
     assert_eq!(editor.selected().unwrap().as_str(), "pair");
     activate(&ctx, &mut editor, "Develop");
@@ -1348,8 +1415,8 @@ fn browser_and_graph_show_driver_occurrence_names_and_disambiguate_repeated_beha
         "indicator-2 · Indicator",
         "Button and indicator",
         "Backup controls",
-        "Indicator · Behavior · indicator",
-        "Indicator · Behavior · indicator-2",
+        "indicator · Indicator · Behavior",
+        "indicator-2 · Indicator · Behavior",
         "Button and indicator · Driver",
         "Backup controls · Driver · Button and indicator",
     ] {
@@ -1369,4 +1436,27 @@ fn browser_and_graph_show_driver_occurrence_names_and_disambiguate_repeated_beha
     );
     activate(&ctx, &mut editor, "Backup controls");
     assert_eq!(editor.activity.develop.selection, Selection::Node(driver));
+}
+
+#[test]
+fn graph_labels_two_unlabeled_copies_of_the_same_driver_by_occurrence() {
+    let (_directory, mut editor) = fixture();
+    let mut copy = editor.document().unwrap().definition().children()[0].clone();
+    copy.id = InstanceId::new("spare_controls").unwrap();
+    copy.label = None;
+    copy.pose.position[0] += 0.3;
+    editor
+        .apply(&[crate::source::Edit::AddInclude(copy)])
+        .unwrap();
+    let ctx = egui::Context::default();
+    crate::ui::install(&ctx);
+    ctx.enable_accesskit();
+    activate(&ctx, &mut editor, "Develop");
+    for (label, occurrence) in [
+        ("controls · Driver", "controls"),
+        ("spare_controls · Driver", "spare_controls"),
+    ] {
+        activate(&ctx, &mut editor, label);
+        assert_eq!(editor.selected().unwrap().as_str(), occurrence);
+    }
 }

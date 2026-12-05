@@ -80,7 +80,7 @@ impl Draft {
         }
     }
 
-    fn show(&mut self, ui: &mut egui::Ui) -> egui::Response {
+    fn show(&mut self, ui: &mut egui::Ui, diameter_driven: bool) -> egui::Response {
         ui.push_id(self.id, |ui| {
             let previous = self.profile.kind();
             let mut selected = previous;
@@ -100,8 +100,12 @@ impl Draft {
             if centered(selected) {
                 super::show_center(ui, &mut self.fields, &mut self.center);
             }
-            self.profile
-                .show_fields(ui, &mut self.fields, None, false, false);
+            if diameter_driven && selected == ProfileKind::Circle {
+                ui.weak("Diameter follows the reference circle.");
+            } else {
+                self.profile
+                    .show_fields(ui, &mut self.fields, None, false, false);
+            }
             match &mut self.profile {
                 Profile::Polygon(polygon) => polygon.thumbnail(ui),
                 Profile::Contour(contour) => contour.thumbnail(ui),
@@ -339,7 +343,13 @@ impl Cutouts {
         self.next_id += 1;
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, outer: &Profile, center: [f64; 2]) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        outer: &Profile,
+        center: [f64; 2],
+        driven_diameters: &[Option<usize>],
+    ) {
         // Adding the first cutout also adds its picker, which can wrap the row.
         let reveal_selected = std::mem::take(&mut self.reveal_selected);
         let controls = ui.horizontal_wrapped(|ui| {
@@ -386,7 +396,7 @@ impl Cutouts {
             controls.response.scroll_to_me(None);
         }
         if let Some(draft) = self.drafts.get_mut(self.selected) {
-            let fields = draft.show(ui);
+            let fields = draft.show(ui, driven_diameters.contains(&Some(draft.id)));
             if reveal_selected == Some(Reveal::Fields) && !ui.clip_rect().contains_rect(fields.rect)
             {
                 fields.scroll_to_me(None);
@@ -536,7 +546,7 @@ mod tests {
                         .animated(false)
                         .show(ui, |ui| {
                             ui.add_space(220.);
-                            cutouts.show(ui, &Profile::Rectangle([0.06, 0.04]), [0.; 2]);
+                            cutouts.show(ui, &Profile::Rectangle([0.06, 0.04]), [0.; 2], &[]);
                         })
                         .inner_rect;
                 },

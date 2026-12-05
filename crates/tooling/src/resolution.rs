@@ -360,7 +360,15 @@ pub fn resolve(path: impl AsRef<Path>) -> Result<ResolvedRoot, String> {
     resolve_with(path, &Overlay::new())
 }
 pub fn resolve_with(path: impl AsRef<Path>, overlay: &Overlay) -> Result<ResolvedRoot, String> {
-    resolve_entry(entry(path)?, overlay, None, &mut LibraryIndexes::new())
+    let path = path.as_ref();
+    let entry = entry(path).or_else(|error| {
+        overlay
+            .get(path)
+            .filter(|document| absent_definition_path(path, document.kind()))
+            .map(|_| path.to_path_buf())
+            .ok_or(error)
+    })?;
+    resolve_entry(entry, overlay, None, &mut LibraryIndexes::new())
 }
 
 /// Resolve a direct relative reference from a canonical source location without requiring
@@ -393,12 +401,15 @@ pub fn relative_reference_candidate(source: &Path, relative: &str) -> Option<Pat
 
 /// Confirm that a staged Component XML can be created at an ordinary, absent path.
 pub fn absent_component_path(path: &Path) -> bool {
+    absent_definition_path(path, Kind::Component)
+}
+
+/// A typed draft can resolve at its intended XML path before publication.
+pub fn absent_definition_path(path: &Path, kind: Kind) -> bool {
     use std::{io::ErrorKind, path::Component};
 
     if !path.is_absolute()
-        || path
-            .file_name()
-            .is_none_or(|name| name != Kind::Component.entry())
+        || path.file_name().is_none_or(|name| name != kind.entry())
         || !path
             .components()
             .skip(1)

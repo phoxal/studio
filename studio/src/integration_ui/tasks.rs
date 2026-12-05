@@ -1407,7 +1407,8 @@ mod qualification {
         assert!(labels.contains_key(delay_action));
         click(&ctx, &mut editor, delay_action);
         assert_eq!(editor.selected().map(ObjectId::as_str), Some("range"));
-        click(&ctx, &mut editor, "Done");
+        frame(&mut editor);
+        assert!(super::cancel(&mut editor));
         click(&ctx, &mut editor, "Bench · Spring switch fixture");
         click(&ctx, &mut editor, "Back to Timing bench");
         open_resources(&mut editor);

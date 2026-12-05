@@ -327,7 +327,7 @@ The face ray uses Solid-local metres and axes. The reported plane can be passed 
     },
     /// Review an external STEP as the new CAD base of one Solid.
     #[command(
-        after_help = "For example, run phoxal-studio cad replace components/mount/component.xml --solid adapter --with revised.step. Run without --accept to compare the old and new local dimensions and review the new frame. Repeat with the returned review token to write the saved package. If the source is open, use Replace geometry in the Solid properties."
+        after_help = "For example, run phoxal-studio cad replace components/mount/component.xml --solid adapter --with revised.step. Run without --accept to compare the old and new local dimensions and review the new frame. Repeat with the returned review token to write the saved package. If the source is open, use Replace geometry in the Solid context menu."
     )]
     Replace {
         /// XML file of the integrated Component that owns the Solid.

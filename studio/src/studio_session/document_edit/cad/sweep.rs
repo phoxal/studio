@@ -50,6 +50,9 @@ enum Operation {
     Extrude {
         /// Signed length expression. Negative depths extrude opposite the Sketch normal.
         depth: String,
+        /// Extend equally on both sides of the Sketch plane. Depth is the total thickness.
+        #[serde(default)]
+        symmetric: bool,
     },
     Revolve {
         /// In-plane axis. Use x or y for custom planes.
@@ -98,6 +101,7 @@ impl NewSolid {
         let (sketch, binding) = binding(component, self.sketch, self.profile, Pose::default())?;
         let sweep = CadSweep::linked(binding, sketch, operation)?;
         Ok(crate::construction::new_cad_sweep_edits(
+            document,
             component,
             solid,
             self.label.map(super::super::name_for_edit).transpose()?,
@@ -153,7 +157,8 @@ impl SetOperation {
 impl Operation {
     fn authored(self, values: &BTreeMap<String, f64>) -> Result<CadSweepOperation, String> {
         Ok(match self {
-            Self::Extrude { depth } => CadSweepOperation::Extrude {
+            Self::Extrude { depth, symmetric } => CadSweepOperation::Extrude {
+                symmetric,
                 depth: feature_length(&depth, values, CadFeatureLength::ExtrusionDepth)?,
             },
             Self::Revolve {

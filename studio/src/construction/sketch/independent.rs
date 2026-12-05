@@ -1,6 +1,7 @@
 //! A Component-owned plane with independently editable, stable closed profiles.
 
 mod coincident;
+mod constraints;
 mod dimensions;
 mod drag;
 mod equal_diameters;
@@ -39,6 +40,7 @@ pub(super) struct Draft {
     open_paths: Vec<open_path::Draft>,
     equal_diameters: Vec<[equal_diameters::Circle; 2]>,
     lines: Box<line_constraints::Relationships>,
+    constraint: Option<constraints::Constraint>,
     selection: Vec<Pick>,
     point_drag: Option<PointDrag<Pick>>,
     drag_notice: Option<String>,
@@ -77,6 +79,7 @@ impl Draft {
             open_paths: Vec::new(),
             equal_diameters: Vec::new(),
             lines: Box::default(),
+            constraint: None,
             selection: Vec::new(),
             point_drag: None,
             drag_notice: None,
@@ -443,7 +446,7 @@ impl Draft {
         selecting: bool,
         linked: impl Fn(&ObjectId) -> bool,
     ) {
-        if !show_geometry || self.is_empty() {
+        if !show_geometry || self.is_empty() || self.show_constraint(ui, selecting) {
             return;
         }
 
@@ -575,17 +578,12 @@ impl Draft {
                         .is_some_and(|(segment, _)| {
                             self.driven_length(&self.profiles[index].id, segment)
                         });
-                let circle = self
-                    .circle_from_pick(Pick { item, part })
-                    .and_then(|circle| {
-                        let (diameter, _) = self.circle(&circle)?;
-                        Some((circle, diameter))
-                    });
+                let driven_diameters = self.driven_diameters(&self.profiles[index].id);
                 let profile = &mut self.profiles[index];
                 let previous = profile.segment_selection();
                 let cutouts = profile.cutouts.len();
                 ui.push_id(profile.id.clone(), |ui| {
-                    profile.show(ui, part, topology_locked, length_driven)
+                    profile.show(ui, part, topology_locked, length_driven, &driven_diameters)
                 });
                 if cutouts != profile.cutouts.len() {
                     self.focus(Some(item));
@@ -601,10 +599,8 @@ impl Draft {
                 } else if matches!(part, Some(Picked::Cutout(_))) {
                     self.selection[0].part = Some(Picked::Cutout(profile.cutouts.selected()));
                 }
-                if let Some((circle, previous)) = circle {
-                    self.update_linked_diameter(&circle, &previous);
-                }
                 self.prune_diameters();
+                self.synchronize_equal_diameters();
             }
             Selection::ConstructionLine(index) => {
                 let line = &mut self.construction_lines[index];
@@ -663,6 +659,7 @@ impl Draft {
     }
 
     fn reset_selection_feedback(&mut self) {
+        self.constraint = None;
         self.removal_notice = None;
         self.lines.notice = None;
         self.cancel_dimension();
@@ -766,7 +763,18 @@ impl Draft {
         display: SketchDisplay,
         label_editor_bounds: egui::Rect,
     ) {
-        let hover = self.viewport_selection(ui, view, !drawing && !self.editing_dimension());
+        let glyphs = if !drawing && display.constraints {
+            self.constraint_glyphs(view)
+        } else {
+            Vec::new()
+        };
+        let (occupied, glyph_hover, glyph_owns_input) =
+            self.interact_constraints(ui, view, &glyphs);
+        let hover = self.viewport_selection(
+            ui,
+            view,
+            !drawing && !glyph_owns_input && !self.editing_dimension(),
+        );
         if display.profiles {
             for profile in &mut self.profiles {
                 let exterior = profile.outline();
@@ -776,16 +784,7 @@ impl Draft {
             }
         }
         self.paint_geometry(view, drawing, hover, join);
-        let mut occupied = Vec::new();
-        if !drawing && display.constraints {
-            self.paint_diameter_relationships(view, &mut occupied);
-            self.paint_line_constraints(view, &mut occupied);
-            for profile in &self.profiles {
-                if let Profile::Contour(contour) = &profile.shape {
-                    contour.paint_constraints(view, |bounds| occupied.push(bounds));
-                }
-            }
-        }
+        self.paint_constraints(view, glyphs, &occupied, glyph_hover);
         if !drawing && (display.dimensions || self.viewport_dimension.needs_canvas()) {
             self.show_viewport_dimensions(
                 ui,
@@ -876,6 +875,7 @@ impl ProfileDraft {
         part: Option<Picked>,
         topology_locked: bool,
         length_driven: bool,
+        driven_diameters: &[Option<usize>],
     ) {
         if let Some(Picked::CutoutPoint { index, point }) = part {
             Self::show_parameters(ui, &mut self.dimensions);
@@ -896,7 +896,8 @@ impl ProfileDraft {
             return;
         }
         if matches!(part, Some(Picked::Cutout(_))) {
-            self.cutouts.show(ui, &self.shape, self.center);
+            self.cutouts
+                .show(ui, &self.shape, self.center, driven_diameters);
             return;
         }
         if matches!(self.shape, Profile::Contour(_))
@@ -908,15 +909,26 @@ impl ProfileDraft {
                 ui.id().with("exterior"),
                 false,
                 |ui| {
-                    self.show_exterior(ui, topology_locked, length_driven);
+                    self.show_exterior(
+                        ui,
+                        topology_locked,
+                        length_driven,
+                        driven_diameters.contains(&None),
+                    );
                 },
             );
         } else {
-            self.show_exterior(ui, topology_locked, length_driven);
+            self.show_exterior(
+                ui,
+                topology_locked,
+                length_driven,
+                driven_diameters.contains(&None),
+            );
         }
         if !matches!(part, Some(Picked::Segment(_))) {
             ui.separator();
-            self.cutouts.show(ui, &self.shape, self.center);
+            self.cutouts
+                .show(ui, &self.shape, self.center, driven_diameters);
         }
         if !self.valid() {
             ui.colored_label(
@@ -926,13 +938,23 @@ impl ProfileDraft {
         }
     }
 
-    fn show_exterior(&mut self, ui: &mut egui::Ui, topology_locked: bool, length_driven: bool) {
+    fn show_exterior(
+        &mut self,
+        ui: &mut egui::Ui,
+        topology_locked: bool,
+        length_driven: bool,
+        diameter_driven: bool,
+    ) {
         if !matches!(self.shape, Profile::Contour(_)) {
             super::PaletteTarget::Dimensions.reveal(ui);
         }
         self.fields.valid = true;
         if matches!(self.shape, Profile::Rectangle(_) | Profile::Circle(_)) {
             show_center(ui, &mut self.fields, &mut self.center);
+        }
+        if diameter_driven {
+            ui.weak("Diameter follows the reference circle.");
+            return;
         }
         Self::show_parameters(ui, &mut self.dimensions);
         if !self.dimensions.show_profile(ui, &mut self.shape) {

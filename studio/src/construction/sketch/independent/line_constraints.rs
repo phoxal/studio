@@ -1,6 +1,10 @@
-use super::{Draft, Outline, Pick, Picked, Profile, Selection, egui, theme, widgets};
+use super::{
+    Draft, Outline, Pick, Picked, Profile, Selection,
+    constraints::{Constraint, Glyph},
+    egui, theme, widgets,
+};
 use crate::source::{ComponentSketch, SketchLineConstraint, SketchLineRelation, SketchSegmentRef};
-use crate::ui::icons::{self, Icon};
+use crate::ui::icons::Icon;
 use phoxal::model::identity::ObjectId;
 
 #[derive(Default)]
@@ -246,7 +250,7 @@ impl Draft {
         }
     }
 
-    pub(super) fn paint_line_constraints(&self, view: &Outline, occupied: &mut Vec<egui::Rect>) {
+    pub(super) fn line_constraint_glyphs(&self, view: &Outline, glyphs: &mut Vec<Glyph>) {
         let mut placed = Vec::<(&SketchSegmentRef, usize)>::new();
         for constraint in &self.lines.constraints {
             for key in [&constraint.reference, &constraint.driven] {
@@ -270,22 +274,10 @@ impl Draft {
                 let shift = offset.div_ceil(2) as f32 * 19.;
                 let along = if offset % 2 == 0 { -shift } else { shift };
                 let center = a.lerp(b, 0.55) + direction * along + normal * 12.;
-                let icon = match constraint.relation {
-                    SketchLineRelation::Parallel => Icon::Parallel,
-                    SketchLineRelation::Perpendicular => Icon::Perpendicular,
-                    SketchLineRelation::Equal => Icon::Equal,
-                };
-                let color = theme::ACCENT.color();
-                let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(16.));
-                occupied.push(rect);
-                view.painter.rect(
-                    rect,
-                    3.,
-                    theme::CANVAS.color(),
-                    egui::Stroke::new(1., color),
-                    egui::StrokeKind::Inside,
-                );
-                icons::paint_sized(&view.painter, center, icon, color, 12.);
+                glyphs.push(Glyph {
+                    constraint: Constraint::Lines(constraint.clone()),
+                    center,
+                });
             }
         }
     }

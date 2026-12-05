@@ -235,6 +235,40 @@ mod tests {
             )
         };
         export().unwrap();
+        let original_zip = fs::read(&output).unwrap();
+        let retry = owner.join("retry.zip");
+        let candidate = super::super::Candidate::ImportedHardware(std::sync::Arc::new(
+            super::super::import::ImportedHardware::read(&directory, &cancel).unwrap(),
+        ));
+        let attempt = |progress: &dyn Fn(super::super::ExportStage)| {
+            super::super::export(
+                &project,
+                "Pi candidate",
+                std::slice::from_ref(&candidate),
+                &[],
+                &retry,
+                super::super::ExportContext {
+                    reviewed_source: None,
+                    cancel: &cancel,
+                    progress,
+                },
+            )
+        };
+        assert!(
+            attempt(&|stage| {
+                if stage == super::super::ExportStage::VerifyInputs {
+                    cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
+            })
+            .unwrap_err()
+            .to_lowercase()
+            .contains("cancel")
+        );
+        assert!(!retry.exists());
+        assert_eq!(fs::read(&output).unwrap(), original_zip);
+        cancel.store(false, std::sync::atomic::Ordering::Release);
+        attempt(&|_| {}).unwrap();
+        assert!(retry.is_file());
         let mut archive = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
         let manifest: serde_json::Value =
             serde_json::from_reader(archive.by_name("release.json").unwrap()).unwrap();

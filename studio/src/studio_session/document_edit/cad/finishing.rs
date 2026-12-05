@@ -8,7 +8,7 @@ use phoxal::model::identity::ObjectId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Round or bevel a selection of surviving straight base edges in one operation.
+/// Round or bevel surviving straight edges or circular rims of the CAD base.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(in crate::studio_session) struct EdgeTreatment {
@@ -24,13 +24,19 @@ pub(in crate::studio_session) struct EdgeTreatment {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Edge {
-    /// Two signed local planes on different axes, such as ["+X", "-Y"].
-    planes: [SignedSide; 2],
-    /// Interior position along the remaining local axis in metres. Required when the reference is split.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    at_m: Option<f64>,
+#[serde(untagged, deny_unknown_fields)]
+enum Edge {
+    Line {
+        /// Two signed local planes on different axes, such as ["+X", "-Y"].
+        planes: [SignedSide; 2],
+        /// Interior position along the remaining local axis in metres. Required when the reference is split.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_m: Option<f64>,
+    },
+    Rim {
+        /// The signed side containing one complete circular rim.
+        rim: SignedSide,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -69,9 +75,12 @@ impl EdgeTreatment {
         let edges = self
             .edges
             .into_iter()
-            .map(|edge| CadEdge {
-                planes: edge.planes.map(SignedSide::axis),
-                at: edge.at_m,
+            .map(|edge| match edge {
+                Edge::Line { planes, at_m } => CadEdge::Planes {
+                    planes: planes.map(SignedSide::axis),
+                    at: at_m,
+                },
+                Edge::Rim { rim } => CadEdge::Rim(rim.axis()),
             })
             .collect();
         Ok(Edit::AddCadEdgeTreatment {

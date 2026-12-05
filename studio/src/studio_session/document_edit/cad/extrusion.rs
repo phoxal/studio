@@ -120,9 +120,17 @@ impl Extrusion {
             equal_diameters: Vec::new(),
             line_constraints: Vec::new(),
         };
-        let sweep = CadSweep::linked(binding, &sketch, CadSweepOperation::Extrude { depth })?;
+        let sweep = CadSweep::linked(
+            binding,
+            &sketch,
+            CadSweepOperation::Extrude {
+                depth,
+                symmetric: false,
+            },
+        )?;
         edits.push(Edit::UpsertSketch(sketch));
         edits.extend(crate::construction::new_cad_sweep_edits(
+            document,
             component,
             id,
             self.label.map(super::super::name_for_edit).transpose()?,

@@ -127,11 +127,11 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     let label = if following.is_some() {
         "Following"
     } else {
-        "Robot"
+        "System"
     };
     let help = following.as_ref().map_or_else(
         || "Frame or follow a System in the simulation.".to_owned(),
-        |(_, name)| format!("Following {name}. Open robot camera actions."),
+        |(_, name)| format!("Following {name}. Open System camera actions."),
     );
     let contents = |ui: &mut egui::Ui| {
         use widgets::submenu as menu;
@@ -140,7 +140,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
             if menu::command(
                 ui,
                 Icon::Focus,
-                "Frame Robot",
+                "Frame System",
                 "",
                 true,
                 "Fit this System in the viewport and stop following.",
@@ -154,7 +154,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                 && menu::command(
                     ui,
                     Icon::Navigation,
-                    "Follow Robot",
+                    "Follow System",
                     "",
                     *can_follow,
                     if *can_follow {

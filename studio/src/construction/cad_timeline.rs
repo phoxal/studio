@@ -109,6 +109,7 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     let solid_width = if compact { 110. } else { 148. };
     let mut selected_sketch = None;
     let mut selected_feature = None;
+    let mut direct_edit = None;
     egui::Panel::bottom("cad-timeline")
         .exact_size(HEIGHT)
         .frame(
@@ -209,7 +210,9 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                             if base_failed && newly_failed {
                                 base.scroll_to_me(Some(egui::Align::Center));
                             }
-                            if base.clicked() {
+                            if base.double_clicked() && base_sketch.is_some() {
+                                direct_edit = Some(cad.base.id().clone());
+                            } else if base.clicked() {
                                 selected_feature = Some(cad.base.id().clone());
                             }
                             for feature in &cad.features {
@@ -239,7 +242,11 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                 } else if appended && feature.id() == tail {
                                     response.scroll_to_me(Some(egui::Align::Max));
                                 }
-                                if response.clicked() {
+                                if response.double_clicked()
+                                    && matches!(feature.operation, CadOperation::Sweep { .. })
+                                {
+                                    direct_edit = Some(feature.id().clone());
+                                } else if response.clicked() {
                                     selected_feature = Some(feature.id().clone());
                                 }
                             }
@@ -254,6 +261,9 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     } else if let Some(sketch) = selected_sketch {
         super::cancel(editor);
         super::open_sketch(editor, &sketch);
+    } else if let Some(feature) = direct_edit {
+        super::cancel(editor);
+        super::sketch::begin_edit(editor, solid, &feature, true);
     } else if let Some(feature) = selected_feature {
         super::open_feature_history(editor, solid.clone(), Some(&feature));
     }

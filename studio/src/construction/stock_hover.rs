@@ -103,12 +103,12 @@ impl Hover {
             Check::Edge(job, pose) => {
                 if let Some(result) = job.poll() {
                     *check = Check::Resolved(match result {
-                        Ok(Some(hit)) => Feedback::Available(vec![
-                            hit.endpoints.map(|point| mechanics::point(*pose, point)),
-                        ]),
-                        Ok(None) => {
-                            Feedback::Unavailable("Move to a visible straight base edge.".into())
+                        Ok(Some(hit)) => {
+                            Feedback::Available(hit.shape.world_segments(*pose).collect())
                         }
+                        Ok(None) => Feedback::Unavailable(
+                            "Move to a visible base edge or circular rim.".into(),
+                        ),
                         Err(error) => Feedback::Unavailable(error),
                     });
                     ctx.request_repaint();
@@ -136,7 +136,7 @@ impl Hover {
         let (text, color, cursor) = match feedback {
             Feedback::Available(_) => (
                 match target.tool {
-                    Tool::Edge => "Straight base edge available",
+                    Tool::Edge => "Base edge available",
                     Tool::Hole => "Hole entry face available",
                     Tool::Shell => "Shell opening face available",
                 },
@@ -328,9 +328,17 @@ mod tests {
                 hit.position
             );
             if matches!(action, "Fillet" | "Chamfer") {
-                hover(&mut editor, center, "Move to a visible straight base edge.");
+                assert!(
+                    ui::frame(&ctx, &mut editor, Vec::new())
+                        .contains_key("Hover over an edge or rim. Click when it highlights.")
+                );
+                hover(
+                    &mut editor,
+                    center,
+                    "Move to a visible base edge or circular rim.",
+                );
                 assert!(construction::hovered_cad_segments(&editor).is_empty());
-                hover(&mut editor, edge, "Straight base edge available");
+                hover(&mut editor, edge, "Base edge available");
                 assert_eq!(construction::hovered_cad_segments(&editor).len(), 1);
             } else {
                 hover(

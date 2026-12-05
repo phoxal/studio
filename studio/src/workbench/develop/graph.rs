@@ -4,7 +4,7 @@ use super::{Composition, Edge, EdgeId, Node, NodeKey, Port, Selection};
 use crate::ui::{
     icons::{self, Icon},
     theme, typography,
-    widgets::button::toolbar_icon,
+    widgets::button::{toolbar_glyph, toolbar_icon},
 };
 use bevy_egui::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use phoxal::port::{Direction, Kind};
@@ -208,11 +208,11 @@ pub(super) fn show(
         )
         .clicked();
         ui.separator();
-        if zoom_control(ui, "−", "Zoom out", available) {
+        if zoom_control(ui, false, available) {
             zoom_button = 0.8;
         }
         ui.weak(format!("{:.0}%", state.zoom * 100.));
-        if zoom_control(ui, "+", "Zoom in", available) {
+        if zoom_control(ui, true, available) {
             zoom_button = 1.25;
         }
         if composition
@@ -399,10 +399,28 @@ pub(super) fn show(
     None
 }
 
-fn zoom_control(ui: &mut egui::Ui, symbol: &str, name: &str, enabled: bool) -> bool {
-    let response = ui.add_enabled(enabled, egui::Button::new(symbol).min_size(vec2(28., 28.)));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
-    response.on_hover_text(name).clicked()
+fn zoom_control(ui: &mut egui::Ui, closer: bool, enabled: bool) -> bool {
+    let name = if closer { "Zoom in" } else { "Zoom out" };
+    toolbar_glyph(
+        ui,
+        name,
+        if enabled {
+            name
+        } else {
+            "Add a software node before zooming the graph."
+        },
+        None,
+        enabled,
+        vec2(30., 30.),
+        |painter, center, color| {
+            let stroke = Stroke::new(1.6, color);
+            painter.line_segment([center - vec2(6., 0.), center + vec2(6., 0.)], stroke);
+            if closer {
+                painter.line_segment([center - vec2(0., 6.), center + vec2(0., 6.)], stroke);
+            }
+        },
+    )
+    .clicked()
 }
 
 fn wire_selection(id: &EdgeId) -> Selection {
@@ -642,13 +660,12 @@ fn keyboard_targets(
         let header = Rect::from_min_size(bounds.min, vec2(bounds.width(), HEADER * state.zoom));
         let id = ui.make_persistent_id(("develop-node", &node.key));
         let is_selected = matches!(selected, Some(Selection::Node(key)) if key == &node.key);
-        if target(
-            ui,
-            header,
-            id,
-            &format!("{} · {}", node.title, node.subtitle),
-            Some(is_selected),
-        ) {
+        let label = if let Some(title) = &node.occurrence_title {
+            format!("{title} · {}", node.key.label())
+        } else {
+            format!("{} · {}", node.title, node.subtitle)
+        };
+        if target(ui, header, id, &label, Some(is_selected)) {
             action = Some(Action::Select(Selection::Node(node.key.clone())));
         }
         if !connect {
@@ -919,17 +936,23 @@ fn paint_node(
         label(
             painter,
             header_label(if show_subtitle { 15. } else { HEADER / 2. }),
-            &node.title,
+            node.display_title(),
             None,
             typography::semibold((14. * scale).max(10.5).min(header.height() - 1.)),
             false,
             theme::TEXT.color(),
         );
         if show_subtitle {
+            let subtitle =
+                if node.occurrence_title.is_some() && matches!(node.key, NodeKey::Driver(_)) {
+                    &node.title
+                } else {
+                    &node.subtitle
+                };
             label(
                 painter,
                 header_label(32.),
-                &node.subtitle,
+                subtitle,
                 None,
                 egui::FontId::proportional((10.5 * scale).max(8.)),
                 false,
@@ -1115,7 +1138,10 @@ fn node_tooltip(response: &egui::Response, node: &Node, placed: &PlacedNode, poi
         egui::Tooltip::for_enabled(response)
             .at_pointer()
             .show(|ui| {
-                ui.strong(&node.title);
+                ui.strong(node.display_title());
+                if node.occurrence_title.is_some() {
+                    ui.label(&node.title);
+                }
                 ui.weak(&node.subtitle);
             });
     }
@@ -1142,7 +1168,7 @@ fn wire_tooltip(response: &egui::Response, composition: &Composition, edge: &Edg
             .nodes
             .iter()
             .find(|node| &node.key == key)
-            .map_or("", |node| node.title.as_str())
+            .map_or("", Node::display_title)
     };
     egui::Tooltip::for_enabled(response)
         .at_pointer()
@@ -1261,6 +1287,7 @@ mod tests {
         let node = Node {
             key: NodeKey::Controller,
             title: "Controller".into(),
+            occurrence_title: None,
             subtitle: String::new(),
             ports: ["motor.velocity", "left.state", "right.state", "drive"]
                 .map(port)

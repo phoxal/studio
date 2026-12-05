@@ -487,7 +487,7 @@ mod tests {
         let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
         let context = ui_qualification::context();
         let revision = editor.document().unwrap().digest();
-        ui_qualification::click(&context, &mut editor, "Sketch");
+        ui_qualification::click(&context, &mut editor, "Create Sketch");
         ui_qualification::click(&context, &mut editor, "Planar face");
         editor.view.axis(0, 1.);
         editor.view.distance = 0.55;
@@ -576,7 +576,7 @@ mod tests {
         let view = editor.view.clone();
         let revision = editor.document().unwrap().digest();
 
-        ui_qualification::click(&context, &mut editor, "Sketch");
+        ui_qualification::click(&context, &mut editor, "Create Sketch");
         let labels = ui_qualification::frame(&context, &mut editor, Vec::new());
         assert!(labels.contains_key("Choose Sketch Plane"));
         assert!(!labels.contains_key("Finish Sketch"));

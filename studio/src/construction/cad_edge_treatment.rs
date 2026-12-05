@@ -1,13 +1,14 @@
 //! Add one fillet or chamfer across selected base edges.
 
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path};
 
+use bevy::math::{DQuat, DVec3};
 use phoxal::model::identity::{ObjectId, SourceDigest};
 
 use super::cad_edit::{LengthDisplayUnit, LengthInput};
-use super::{Editor, Fields, PendingStockPick, axes, cad_edit, cad_task, egui, theme, widgets};
+use super::{Editor, Fields, PendingStockPick, axes, cad_canvas, cad_edit, egui, theme, widgets};
 use crate::{
-    assets::{StockEdgeHit, StockPick},
+    assets::{StockEdgeHit, StockEdgeShape, StockPick},
     model::Axis,
     source::{CadEdge, CadEdgeTreatment, CadGeometry, Edit, Pose},
     ui::quantity,
@@ -34,10 +35,10 @@ impl Kind {
         }
     }
 
-    fn preview(self) -> &'static str {
+    fn dimension(self) -> (&'static str, &'static str) {
         match self {
-            Self::Fillet => "Preview Fillet",
-            Self::Chamfer => "Preview Chamfer",
+            Self::Fillet => ("Radius", "Drag radius"),
+            Self::Chamfer => ("Distance", "Drag chamfer distance"),
         }
     }
 
@@ -61,7 +62,16 @@ pub(super) struct Task {
     position: Fields,
     picking: Option<PendingStockPick<Option<StockEdgeHit>>>,
     pub(super) preview: cad_edit::Preview,
+    latest: cad_canvas::Latest<EdgeInput>,
+    drag: cad_canvas::Drag,
     failure: Option<cad_edit::PreviewError>,
+}
+
+#[derive(PartialEq)]
+struct EdgeInput {
+    edges: Vec<CadEdge>,
+    treatment: CadEdgeTreatment,
+    base_digest: Option<[u8; 32]>,
 }
 
 enum SelectedEdge {
@@ -82,19 +92,32 @@ impl SelectedEdge {
     }
 
     fn matches(&self, reference: &CadEdge) -> bool {
-        let planes = self.reference().planes;
-        if planes != reference.planes && [planes[1], planes[0]] != reference.planes {
+        let CadEdge::Planes { planes, at: own_at } = self.reference() else {
+            return self.reference() == reference;
+        };
+        let CadEdge::Planes { planes: other, at } = reference else {
+            return false;
+        };
+        if planes != other && [planes[1], planes[0]] != *other {
             return false;
         }
-        let Some(at) = reference.at else {
+        let Some(at) = at else {
             return true;
         };
         match self {
-            Self::Reference(edge) => edge.at.is_none_or(|position| position == at),
-            Self::Viewport { hit, .. } => {
-                let axis = remaining_axis(planes);
-                hit.endpoints[0][axis] < at && at < hit.endpoints[1][axis]
+            Self::Reference(_) => own_at.is_none_or(|position| position == *at),
+            Self::Viewport {
+                hit:
+                    StockEdgeHit {
+                        shape: StockEdgeShape::Line(endpoints),
+                        ..
+                    },
+                ..
+            } => {
+                let axis = remaining_axis(*planes);
+                endpoints[0][axis] < *at && *at < endpoints[1][axis]
             }
+            Self::Viewport { .. } => false,
         }
     }
 }
@@ -125,6 +148,8 @@ impl Task {
             position: Fields::default(),
             picking: None,
             preview: cad_edit::Preview::default(),
+            latest: cad_canvas::Latest::default(),
+            drag: cad_canvas::Drag::default(),
             failure: None,
         }
     }
@@ -148,7 +173,7 @@ impl Task {
     }
 
     pub(super) fn can_pick(&self) -> bool {
-        self.picking.is_none() && !self.preview.building() && !self.preview.ready()
+        self.picking.is_none()
     }
 
     pub(super) fn has_changes(&self) -> bool {
@@ -156,13 +181,15 @@ impl Task {
     }
 
     pub(super) fn visible_segments(&self) -> impl Iterator<Item = [[f64; 3]; 2]> + '_ {
-        self.edges.iter().filter_map(|edge| match edge {
-            SelectedEdge::Viewport { hit, pose, .. } if !self.preview.ready() => Some(
-                hit.endpoints
-                    .map(|point| crate::mechanics::point(*pose, point)),
-            ),
-            _ => None,
-        })
+        self.edges
+            .iter()
+            .filter_map(|edge| match edge {
+                SelectedEdge::Viewport { hit, pose, .. } if !self.preview.ready() => {
+                    Some(hit.shape.world_segments(*pose))
+                }
+                _ => None,
+            })
+            .flatten()
     }
 
     fn base_digest(&self) -> Option<[u8; 32]> {
@@ -172,131 +199,157 @@ impl Task {
         })
     }
 
-    pub(super) fn show(
+    fn handle_frame(&self) -> Option<(DVec3, DVec3)> {
+        self.edges.iter().rev().find_map(|edge| {
+            let SelectedEdge::Viewport { hit, pose, .. } = edge else {
+                return None;
+            };
+            let (anchor, direction) = match (&hit.reference, &hit.shape) {
+                (CadEdge::Planes { planes, .. }, StockEdgeShape::Line(endpoints)) => {
+                    let [first, second] = endpoints.map(DVec3::from_array);
+                    let [a, b] = planes.map(|plane| DVec3::from_array(plane.vector()));
+                    (first.midpoint(second), a + b)
+                }
+                (CadEdge::Rim(side), StockEdgeShape::Rim { center, point, .. }) => {
+                    let point = DVec3::from_array(*point);
+                    let radial = (point - DVec3::from_array(*center)).normalize();
+                    (point, DVec3::from_array(side.vector()) + radial)
+                }
+                _ => return None,
+            };
+            let rotation = DQuat::from_array(pose.rotation);
+            let point = DVec3::from_array(pose.position) + rotation * anchor;
+            Some((point, rotation * direction.normalize()))
+        })
+    }
+
+    pub(super) fn show_canvas(
         &mut self,
         ui: &mut egui::Ui,
         editor: &Editor,
         owner: &Path,
         solid: &ObjectId,
         source_current: bool,
-    ) -> bool {
-        let (working, treatment) = cad_task::body(ui, |ui| {
-            let working = self.picking.is_some() || self.preview.building();
-            if self.preview.ready() {
-                ui.horizontal(|ui| {
-                    ui.colored_label(theme::SUCCESS.color(), "Exact preview");
-                    if widgets::button::action(
-                        ui,
-                        "Edit Edges",
-                        widgets::Action::Ordinary,
-                        source_current,
-                    )
-                    .clicked()
-                    {
-                        self.preview = cad_edit::Preview::Editing;
-                    }
-                });
-                cad_task::preview_swatch(ui, "Affected edges", crate::viewport::CAD_AFFECTED_EDGE);
-            } else if !working {
-                ui.label("Click base edges to select or deselect.");
-            }
-            self.preview.progress(ui);
-
-            let treatment = ui
-                .add_enabled_ui(source_current && !working, |ui| {
-                    let label = match self.kind {
-                        Kind::Fillet => "Radius",
-                        Kind::Chamfer => "Distance",
-                    };
-                    if self.length.edit(ui, label, widgets::text_field::inline) {
-                        self.preview = cad_edit::Preview::Editing;
-                        self.failure = None;
-                    }
-                    self.treatment(ui)
-                })
-                .inner;
-            if self.picking.is_some() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Selecting edge…");
-                });
-                ui.ctx().request_repaint_after(Duration::from_millis(50));
-            }
-            if !source_current {
-                ui.colored_label(
-                    theme::WARNING.color(),
-                    "Source changed. Reopen the Solid to edit its base edges.",
-                );
-            }
-            match &self.failure {
-                Some(cad_edit::PreviewError::Action(message)) => {
-                    ui.colored_label(theme::ERROR.color(), message);
-                }
-                Some(cad_edit::PreviewError::Build(diagnostic)) => {
-                    let message =
-                        if diagnostic.contains(&format!("CAD feature '{}':", self.feature)) {
-                            match self.kind {
-                                Kind::Fillet => "Reduce the radius or change the edges.",
-                                Kind::Chamfer => "Reduce the distance or change the edges.",
-                            }
-                        } else {
-                            "Could not build the CAD preview."
-                        };
-                    ui.colored_label(theme::ERROR.color(), message);
-                }
-                None => {}
-            }
-
-            ui.add_space(4.);
-            ui.add_enabled_ui(source_current && !working, |ui| self.selected_edges(ui));
-            if let Some(cad_edit::PreviewError::Build(diagnostic)) = &self.failure {
-                widgets::diagnostics::disclosure(ui, "Details", diagnostic);
-            }
-            if !self.preview.ready() {
-                ui.add_enabled_ui(source_current && !working, |ui| {
-                    egui::CollapsingHeader::new("Select by Reference")
-                        .id_salt("cad-edge-reference")
-                        .show(ui, |ui| self.select_edges(ui));
-                });
-            }
-            (working, treatment)
-        });
-        let actions = cad_task::actions(
-            ui,
-            if self.preview.ready() {
-                self.kind.apply()
-            } else {
-                self.kind.preview()
-            },
-            source_current && !working && treatment.is_some() && !self.edges.is_empty(),
-        );
-        if actions.accept && self.preview.ready() {
-            self.preview.apply();
-        } else if actions.accept
-            && let Some(treatment) = treatment
-        {
-            self.failure = None;
-            match cad_edit::prepare_solid(
+    ) -> (egui::Rect, bool, bool) {
+        let picking = self.picking.is_some();
+        let editable = source_current && !picking;
+        let (label, drag_label) = self.kind.dimension();
+        let (anchor, value, handling) = self.handle_frame().map_or((None, None, false), |frame| {
+            let length = self
+                .length
+                .parse(&self.parameters)
+                .ok()
+                .map_or(self.kind.initial_length(), |n| n.metres());
+            cad_canvas::length_handle(
+                ui,
                 editor,
-                owner,
-                solid,
-                self.base_digest(),
-                vec![Edit::AddCadEdgeTreatment {
-                    solid: solid.clone(),
-                    feature: self.feature.clone(),
-                    edges: self
-                        .edges
-                        .iter()
-                        .map(|edge| edge.reference().clone())
-                        .collect(),
-                    treatment,
-                }],
-            ) {
-                Ok(job) => self.preview = cad_edit::Preview::Building(job),
-                Err(error) => self.failure = Some(cad_edit::PreviewError::Action(error)),
-            }
+                frame,
+                &mut self.drag,
+                cad_canvas::Control {
+                    id: egui::Id::new("viewport-edge-size"),
+                    label: drag_label,
+                    value: length.max(1e-6),
+                    range: 1e-6..=1e3,
+                    enabled: editable && ui.is_enabled() && !egui::Popup::is_any_open(ui.ctx()),
+                },
+            )
+        });
+        if let Some(value) = value {
+            self.length.set_metres(value);
+            self.failure = None;
         }
-        actions.cancel
+        let mut cancel = false;
+        let rect = cad_canvas::anchored(
+            ui,
+            editor,
+            "viewport-edge-treatment",
+            anchor,
+            egui::vec2(260., 306.),
+            |ui| {
+                ui.strong(self.kind.title());
+                if picking || self.edges.is_empty() {
+                    cad_canvas::picking(
+                        ui,
+                        picking,
+                        "Selecting edge…",
+                        "Hover over an edge or rim. Click when it highlights.",
+                    );
+                }
+                let treatment = ui
+                    .add_enabled_ui(editable, |ui| {
+                        if self.length.edit(ui, label, widgets::text_field::inline) {
+                            self.failure = None;
+                        }
+                        self.treatment(ui)
+                    })
+                    .inner;
+                ui.add_enabled_ui(editable, |ui| {
+                    cad_canvas::options(ui, |ui| {
+                        if !self.edges.is_empty() {
+                            egui::CollapsingHeader::new(format!(
+                                "Selected edges ({})",
+                                self.edges.len()
+                            ))
+                            .show(ui, |ui| self.selected_edges(ui));
+                        }
+                        egui::CollapsingHeader::new("Select by Reference")
+                            .show(ui, |ui| self.select_edges(ui));
+                    })
+                });
+                let input = treatment
+                    .filter(|_| editable && !self.edges.is_empty())
+                    .map(|treatment| EdgeInput {
+                        edges: self
+                            .edges
+                            .iter()
+                            .map(|edge| edge.reference().clone())
+                            .collect(),
+                        treatment,
+                        base_digest: self.base_digest(),
+                    });
+                self.latest
+                    .refresh(ui, &mut self.preview, &mut self.failure, input, |input| {
+                        cad_edit::prepare_solid(
+                            editor,
+                            owner,
+                            solid,
+                            input.base_digest,
+                            vec![Edit::AddCadEdgeTreatment {
+                                solid: solid.clone(),
+                                feature: self.feature.clone(),
+                                edges: input.edges.clone(),
+                                treatment: input.treatment.clone(),
+                            }],
+                        )
+                    });
+                self.latest.status(ui, &self.preview);
+                if self.preview.ready() {
+                    super::cad_task::preview_swatch(
+                        ui,
+                        "Affected edges",
+                        crate::viewport::CAD_AFFECTED_EDGE,
+                    );
+                }
+                if !source_current {
+                    ui.colored_label(
+                        theme::WARNING.color(),
+                        "Source changed. Reopen the tool to continue.",
+                    );
+                }
+                let retry = match self.kind {
+                    Kind::Fillet => "Reduce the radius or change the edges.",
+                    Kind::Chamfer => "Reduce the distance or change the edges.",
+                };
+                cad_canvas::feedback(ui, &self.failure, retry);
+                let (apply, discard) =
+                    cad_canvas::actions(ui, self.kind.apply(), editable && self.preview.ready());
+                if apply && !discard {
+                    self.preview.apply();
+                }
+                cancel = discard;
+            },
+        );
+        (rect, cancel, handling)
     }
 
     fn treatment(&self, ui: &mut egui::Ui) -> Option<CadEdgeTreatment> {
@@ -345,7 +398,7 @@ impl Task {
                         spec.hard_range = Some(-limit..=limit)
                     });
         }
-        let edge = CadEdge {
+        let edge = CadEdge::Planes {
             planes: self.planes,
             at: self.distinguish.then_some(self.at),
         };
@@ -381,17 +434,9 @@ impl Task {
                     let edge = selected.reference();
                     ui.push_id(index, |ui| {
                         ui.horizontal(|ui| {
-                            let planes = planes_label(edge.planes);
-                            let name = format!("Edge {} · {planes}", index + 1);
-                            ui.label(name).on_hover_text(if let Some(at) = edge.at {
-                                let direction = ["X", "Y", "Z"][remaining_axis(edge.planes)];
-                                format!(
-                                    "{planes} · Local {direction} {} mm",
-                                    quantity::compact(at * 1000., 4)
-                                )
-                            } else {
-                                planes
-                            });
+                            let name = format!("Edge {} · {}", index + 1, reference_label(edge));
+                            ui.label(name)
+                                .on_hover_text(reference_detail(ui.ctx(), edge));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -443,7 +488,8 @@ impl Task {
                 Ok(Some(hit)) => self.toggle(hit, pose, base_digest),
                 Ok(None) => {
                     self.failure = Some(cad_edit::PreviewError::Action(
-                        "No selectable edge here. Click a visible straight base edge.".into(),
+                        "No selectable base edge here. Move the pointer until an edge or rim highlights."
+                            .into(),
                     ));
                 }
                 Err(error) => self.failure = Some(cad_edit::PreviewError::Action(error)),
@@ -472,7 +518,10 @@ impl Task {
             .iter()
             .position(|edge| edge.matches(&hit.reference))
         {
-            if matches!(&self.edges[index], SelectedEdge::Reference(edge) if edge.at.is_none()) {
+            if matches!(
+                &self.edges[index],
+                SelectedEdge::Reference(CadEdge::Planes { at: None, .. })
+            ) {
                 self.failure = Some(cad_edit::PreviewError::Action(
                     "Remove the reference selection before choosing a segment on those planes."
                         .into(),
@@ -511,6 +560,30 @@ pub(super) fn planes_label([first, second]: [Axis; 2]) -> String {
     format!("{} / {}", first.name(), second.name())
 }
 
+fn reference_label(edge: &CadEdge) -> String {
+    match edge {
+        CadEdge::Planes { planes, .. } => planes_label(*planes),
+        CadEdge::Rim(side) => format!("Circular rim · {}", side.name()),
+    }
+}
+
+pub(super) fn reference_detail(ctx: &egui::Context, edge: &CadEdge) -> String {
+    let label = reference_label(edge);
+    if let CadEdge::Planes {
+        planes,
+        at: Some(at),
+    } = edge
+    {
+        let direction = ["X", "Y", "Z"][remaining_axis(*planes)];
+        format!(
+            "{label} · Local {direction} {}",
+            quantity::display_length(ctx, *at)
+        )
+    } else {
+        label
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,11 +606,11 @@ mod tests {
             LengthDisplayUnit::Millimetres,
         );
         let hit = |start, at, end| StockEdgeHit {
-            reference: CadEdge {
+            reference: CadEdge::Planes {
                 planes: [Axis::NegativeY, Axis::PositiveZ],
                 at: Some(at),
             },
-            endpoints: [[start, -0.02, 0.006], [end, -0.02, 0.006]],
+            shape: StockEdgeShape::Line([[start, -0.02, 0.006], [end, -0.02, 0.006]]),
         };
         let pose = Pose::default();
         let digest = Some([7; 32]);
@@ -551,7 +624,10 @@ mod tests {
         );
         task.toggle(hit(-0.03, -0.01, -0.005), pose, digest);
         assert_eq!(task.edges.len(), 1);
-        assert_eq!(task.edges[0].reference().at, Some(0.02));
+        assert!(matches!(
+            task.edges[0].reference(),
+            CadEdge::Planes { at: Some(0.02), .. }
+        ));
         assert_eq!(task.visible_segments().count(), 1);
     }
 
@@ -559,7 +635,10 @@ mod tests {
     #[ignore = "requires the Open Cascade worker"]
     fn exact_preview_keeps_source_clean_until_apply_and_cancel_restores_stock() {
         use crate::ui_qualification::{click, context, frame};
-        use std::{thread, time::Instant};
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
 
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("component.xml");
@@ -602,7 +681,6 @@ mod tests {
                 click(&ctx, editor, "Select by Reference");
             }
             click(&ctx, editor, "Add Edge");
-            click(&ctx, editor, "Preview Fillet");
             let deadline = Instant::now() + Duration::from_secs(8);
             while crate::construction::cad_modifier_preview(editor).is_none() {
                 assert!(Instant::now() < deadline, "CAD preview did not open");
@@ -624,7 +702,6 @@ mod tests {
         click(&ctx, &mut editor, "Cancel");
         assert!(crate::construction::cad_modifier_preview(&editor).is_none());
         assert_eq!(editor.document().unwrap().digest(), original.digest());
-        click(&ctx, &mut editor, "Close object editor");
         preview(&mut editor);
         click(&ctx, &mut editor, "Add Fillet");
         frame(&ctx, &mut editor, vec![]);

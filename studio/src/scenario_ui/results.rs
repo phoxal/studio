@@ -242,17 +242,26 @@ fn failure_capture<'a>(
     case: &Report,
 ) -> Option<(&'a crate::run::Prepared, u64)> {
     let snapshot = super::owned_snapshot(editor)?;
-    let observation = snapshot.state.observation.as_ref()?;
-    let prepared = snapshot.state.prepared.as_ref()?;
-    (snapshot.phase == super::Phase::Finished
-        && editor.scenarios.replacement.is_none()
-        && case_matches_capture(editor, case))
-    .then_some((prepared, observation.time_ns))
+    if snapshot.phase != super::Phase::Finished
+        || editor.scenarios.replacement.is_some()
+        || super::visual_active(editor) && !snapshot.matches_case(case)
+    {
+        return None;
+    }
+    let state = snapshot.case_state(case)?;
+    Some((
+        state.prepared.as_deref()?,
+        state.observation.as_ref()?.time_ns,
+    ))
 }
 
-fn inspect_failure(editor: &mut Editor, body: crate::assembly::Address) -> Result<(), String> {
+fn inspect_failure(
+    editor: &mut Editor,
+    case: &Report,
+    body: crate::assembly::Address,
+) -> Result<(), String> {
     if !super::visual_active(editor) {
-        super::view_final_state(editor)?;
+        super::view_final_state(editor, case)?;
     } else if editor.scenarios.results.drawer == Drawer::Maximized {
         editor.scenarios.results.drawer = Drawer::Expanded;
     }
@@ -343,7 +352,7 @@ fn case_details(ui: &mut egui::Ui, editor: &mut Editor, case: &Report) {
         }
     });
     if let Some(body) = selected
-        && let Err(error) = inspect_failure(editor, body)
+        && let Err(error) = inspect_failure(editor, case, body)
     {
         editor.fail(error);
     }
@@ -874,7 +883,7 @@ fn case_result(
             }
             if can_view_final
                 && ui.button("Show final state").clicked()
-                && let Err(error) = super::view_final_state(editor)
+                && let Err(error) = super::view_final_state(editor, case)
             {
                 editor.fail(error);
             }
@@ -896,15 +905,7 @@ fn case_result(
 }
 
 fn case_matches_capture(editor: &Editor, case: &Report) -> bool {
-    editor.scenarios.snapshot.as_ref().is_some_and(|snapshot| {
-        snapshot.captured_source() == Some(Path::new(&case.scenario_source))
-            && snapshot.seed == Some(case.seed)
-            && snapshot
-                .state
-                .observation
-                .as_ref()
-                .is_some_and(|observation| case.matches_execution(&observation.identity))
-    })
+    super::owned_snapshot(editor).is_some_and(|snapshot| snapshot.matches_case(case))
 }
 
 fn viewport_caption(editor: &Editor, case: &Report) -> (String, Option<String>) {
@@ -981,7 +982,8 @@ fn preparation_failure(ui: &mut egui::Ui, diagnostic: &str, actions: impl FnOnce
 }
 
 fn can_view_final_state(editor: &Editor, case: &Report) -> bool {
-    !super::visual_active(editor) && case_matches_capture(editor, case)
+    !super::visual_active(editor)
+        && super::owned_snapshot(editor).is_some_and(|snapshot| snapshot.case_state(case).is_some())
 }
 
 pub(super) fn results_showing(editor: &Editor) -> bool {

@@ -2,10 +2,11 @@
 
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+use bevy::math::DVec3;
 use phoxal::model::identity::{ObjectId, SourceDigest};
 
 use super::cad_edit::{LengthDisplayUnit, LengthInput};
-use super::{Editor, Fields, PendingStockPick, axes, cad_edit, cad_task, egui, theme, widgets};
+use super::{Editor, Fields, PendingStockPick, axes, cad_canvas, cad_edit, egui, theme, widgets};
 use crate::{
     assets::{
         StockPick,
@@ -30,7 +31,17 @@ pub(super) struct Task {
     parameters: BTreeMap<String, f64>,
     picking: Option<PendingStockPick<StockFaceReport>>,
     pub(super) preview: cad_edit::Preview,
+    latest: cad_canvas::Latest<HoleInput>,
     feedback: Option<cad_edit::PreviewError>,
+}
+
+#[derive(PartialEq)]
+struct HoleInput {
+    side: Axis,
+    center: [f64; 2],
+    diameter: CadLength,
+    depth: CadHoleDepth,
+    base_digest: Option<[u8; 32]>,
 }
 
 struct Entry {
@@ -61,6 +72,7 @@ impl Task {
             parameters,
             picking: None,
             preview: cad_edit::Preview::default(),
+            latest: cad_canvas::Latest::default(),
             feedback: None,
         }
     }
@@ -73,7 +85,7 @@ impl Task {
     }
 
     pub(super) fn can_pick(&self) -> bool {
-        self.picking.is_none() && !self.preview.building() && !self.preview.ready()
+        self.picking.is_none()
     }
 
     pub(super) fn select_from_viewport(
@@ -113,136 +125,111 @@ impl Task {
         })
     }
 
-    pub(super) fn show(
+    pub(super) fn show_canvas(
         &mut self,
         ui: &mut egui::Ui,
         editor: &Editor,
         owner: &Path,
         solid: &ObjectId,
         source_current: bool,
-    ) -> bool {
-        let (editable, ready, candidate) = cad_task::body(ui, |ui| {
-            let working = self.picking.is_some() || self.preview.building();
-            if self.preview.ready() {
-                ui.horizontal(|ui| {
-                    ui.colored_label(theme::SUCCESS.color(), "Exact preview");
-                    if widgets::button::action(
-                        ui,
-                        "Edit Hole",
-                        widgets::Action::Ordinary,
-                        source_current,
-                    )
-                    .clicked()
-                    {
-                        self.preview = cad_edit::Preview::Editing;
-                    }
-                });
-            } else if !working && self.feedback.is_none() {
-                ui.label(if self.entry.is_some() {
-                    "Click a flat face to move the center."
-                } else {
-                    "Click a flat face to place the center."
-                });
-            }
-            self.preview.progress(ui);
-            if self.picking.is_some() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Locating center…");
-                });
-                ui.ctx().request_repaint_after(Duration::from_millis(50));
-            }
-            if !source_current {
-                ui.colored_label(
-                    theme::WARNING.color(),
-                    "Source changed. Reopen Hole to continue.",
-                );
-            }
-            self.show_feedback(ui);
-            let editable = source_current && !working;
-            let ready = self.preview.ready();
-            let candidate = if ready {
-                self.show_summary(ui);
-                None
-            } else {
-                let (diameter, depth) = ui.add_enabled_ui(editable, |ui| self.show_size(ui)).inner;
-                let placement = ui
-                    .add_enabled_ui(editable, |ui| self.show_placement(ui))
-                    .inner;
-                if let Some(cad_edit::PreviewError::Build(diagnostic)) = &self.feedback {
-                    widgets::diagnostics::disclosure(ui, "Details", diagnostic);
-                }
-                placement.and_then(|(side, center)| {
-                    Some(Edit::AddCadHole {
-                        solid: solid.clone(),
-                        feature: self.feature.clone(),
-                        side,
-                        center,
-                        diameter: diameter?,
-                        depth: depth?,
-                    })
-                })
-            };
-            (editable, ready, candidate)
-        });
-        let actions = cad_task::actions(
-            ui,
-            if ready { "Add Hole" } else { "Preview Hole" },
-            editable && (ready || candidate.is_some()),
-        );
-        if actions.accept && ready {
-            self.preview.apply();
-        } else if actions.accept
-            && let Some(edit) = candidate
-        {
-            self.feedback = None;
-            let base_digest = self
-                .entry
-                .as_ref()
-                .and_then(|entry| entry.placement.as_ref()?.base_digest);
-            match cad_edit::prepare_solid(editor, owner, solid, base_digest, vec![edit]) {
-                Ok(job) => self.preview = cad_edit::Preview::Building(job),
-                Err(message) => self.feedback = Some(cad_edit::PreviewError::Action(message)),
-            }
-        }
-        actions.cancel
-    }
-
-    fn show_summary(&self, ui: &mut egui::Ui) {
-        let Some(entry) = &self.entry else { return };
-        ui.add_space(6.);
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(if self.blind {
-                "Blind hole"
-            } else {
-                "Through hole"
+    ) -> (egui::Rect, bool, bool) {
+        let anchor = self
+            .entry
+            .as_ref()
+            .and_then(|entry| entry.placement.as_ref())
+            .map(|placement| {
+                DVec3::from_array(crate::mechanics::point(placement.pose, self.center))
             });
-            ui.label(format!(
-                "{} diameter",
-                self.diameter.summary(ui, &self.parameters)
-            ));
-            if self.blind {
-                ui.label(format!("{} deep", self.depth.summary(ui, &self.parameters)));
-            }
-        });
-        ui.label(cad_edit::side_name(entry.side));
-        let (unit, factor) = quantity::preferred(ui.ctx(), "m", 1.);
-        let decimals = quantity::geometry_decimals(ui.ctx(), unit).unwrap_or(3);
-        ui.horizontal_wrapped(|ui| {
-            for axis in plane_axes(entry.side) {
-                let label = ["X", "Y", "Z"][axis];
-                let value = quantity::coordinate(self.center[axis] / factor, decimals);
-                ui.weak(format!("{label} {value} {unit}"));
-            }
-        });
+        let anchor = anchor.and_then(|point| crate::workbench::spatial::project(editor, point));
+        let mut cancel = false;
+        let rect = cad_canvas::anchored(
+            ui,
+            editor,
+            "viewport-hole",
+            anchor,
+            egui::vec2(260., 275.),
+            |ui| {
+                ui.strong("Hole");
+                let picking = self.picking.is_some();
+                if picking {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak("Locating center…");
+                    });
+                    ui.ctx().request_repaint_after(Duration::from_millis(50));
+                } else if self.entry.is_none() {
+                    ui.weak("Click a flat face to place the center.");
+                }
+                let editable = source_current && !picking;
+                let (diameter, depth) = ui.add_enabled_ui(editable, |ui| self.show_size(ui)).inner;
+                ui.add_enabled_ui(editable, |ui| {
+                    cad_canvas::options(ui, |ui| {
+                        egui::CollapsingHeader::new("Placement").show(ui, |ui| {
+                            self.show_placement(ui);
+                        });
+                    })
+                });
+                let input = match (&self.entry, diameter, depth) {
+                    (Some(entry), Some(diameter), Some(depth))
+                        if editable && self.coordinates.all_valid() =>
+                    {
+                        Some(HoleInput {
+                            side: entry.side,
+                            center: plane_axes(entry.side).map(|axis| self.center[axis]),
+                            diameter,
+                            depth,
+                            base_digest: entry
+                                .placement
+                                .as_ref()
+                                .and_then(|placement| placement.base_digest),
+                        })
+                    }
+                    _ => None,
+                };
+                self.latest
+                    .refresh(ui, &mut self.preview, &mut self.feedback, input, |input| {
+                        cad_edit::prepare_solid(
+                            editor,
+                            owner,
+                            solid,
+                            input.base_digest,
+                            vec![Edit::AddCadHole {
+                                solid: solid.clone(),
+                                feature: self.feature.clone(),
+                                side: input.side,
+                                center: input.center,
+                                diameter: input.diameter.clone(),
+                                depth: input.depth.clone(),
+                            }],
+                        )
+                    });
+                self.latest.status(ui, &self.preview);
+                self.show_feedback(ui);
+                if !source_current {
+                    ui.colored_label(
+                        theme::WARNING.color(),
+                        "Source changed. Reopen Hole to continue.",
+                    );
+                }
+                let (apply, discard) =
+                    cad_canvas::actions(ui, "Add Hole", editable && self.preview.ready());
+                cancel = discard;
+                if !cancel && editable && apply {
+                    self.preview.apply();
+                }
+            },
+        );
+        (rect, cancel, false)
     }
 
-    fn show_placement(&mut self, ui: &mut egui::Ui) -> Option<(Axis, [f64; 2])> {
+    fn show_placement(&mut self, ui: &mut egui::Ui) {
         let side = self.entry.as_ref().map(|entry| entry.side);
         if let Some(side) = side {
             ui.label(format!("Entry face · {}", cad_edit::side_name(side)));
         }
-        let center = side.and_then(|side| self.show_center(ui, side));
+        if let Some(side) = side {
+            self.show_center(ui, side);
+        }
         egui::CollapsingHeader::new("Choose Entry Side")
             .id_salt("cad-hole-entry")
             .show(ui, |ui| {
@@ -272,7 +259,6 @@ impl Task {
                     self.feedback = None;
                 }
             });
-        (side == self.entry.as_ref().map(|entry| entry.side)).then_some((side?, center?))
     }
 
     fn show_size(&mut self, ui: &mut egui::Ui) -> (Option<CadLength>, Option<CadHoleDepth>) {
@@ -329,7 +315,7 @@ impl Task {
         }
     }
 
-    fn show_center(&mut self, ui: &mut egui::Ui, side: Axis) -> Option<[f64; 2]> {
+    fn show_center(&mut self, ui: &mut egui::Ui, side: Axis) {
         let axes = plane_axes(side);
         let (_, factor) = quantity::preferred(ui.ctx(), "m", 1.);
         let limit = 1e3 / factor;
@@ -355,9 +341,6 @@ impl Task {
                 }
             }
         });
-        self.coordinates
-            .all_valid()
-            .then(|| axes.map(|axis| self.center[axis]))
     }
 
     pub(super) fn poll(
@@ -531,7 +514,6 @@ mod tests {
         assert_eq!(normal, Axis::PositiveZ.vector());
         assert_eq!(radius, 0.003);
 
-        click(&ctx, &mut editor, "Preview Hole");
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
         while super::super::cad_modifier_preview(&editor).is_none() {
             assert!(
@@ -543,6 +525,47 @@ mod tests {
         }
         assert_eq!(editor.document().unwrap().digest(), revision);
         assert!(!editor.session.as_ref().unwrap().has_undo());
+
+        // A validated preview becomes ineligible in the same frame as an invalid edit.
+        let set_diameter = |editor: &mut Editor, metres| {
+            let panel = editor
+                .construction
+                .solid
+                .as_mut()
+                .unwrap()
+                .cad_panel
+                .as_mut()
+                .unwrap();
+            let super::super::CadPanel::Hole(task) = panel else {
+                panic!("expected Hole")
+            };
+            task.diameter.set_metres(metres);
+        };
+        set_diameter(&mut editor, -0.003);
+        frame(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(super::super::cad_modifier_preview(&editor).is_none());
+        assert_eq!(editor.document().unwrap().digest(), revision);
+
+        set_diameter(&mut editor, 0.008);
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while super::super::cad_modifier_preview(&editor).is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "corrected Hole did not rebuild"
+            );
+            frame(&ctx, &mut editor, vec![]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         click(&ctx, &mut editor, "Add Hole");
         frame(&ctx, &mut editor, vec![]);
         assert!(super::super::cad_modifier_preview(&editor).is_none());
@@ -565,7 +588,7 @@ mod tests {
         };
         assert_eq!(*side, Axis::PositiveZ);
         assert!((center[0] - 0.012).abs() < 1e-12 && (center[1] + 0.005).abs() < 1e-12);
-        assert_eq!(diameter.metres(), 0.006);
+        assert_eq!(diameter.metres(), 0.008);
         assert!(matches!(depth, CadHoleDepth::Through));
         assert!(editor.session.as_ref().unwrap().has_undo());
     }

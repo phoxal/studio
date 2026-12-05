@@ -147,7 +147,7 @@ fn solid(ui: &mut egui::Ui, editor: &mut Editor) {
         if selected_sketch.is_some() {
             "Edit Sketch"
         } else {
-            "Sketch"
+            "Create Sketch"
         },
         Mark::Icon(Icon::Sketch),
         create,
@@ -221,15 +221,14 @@ fn solid(ui: &mut egui::Ui, editor: &mut Editor) {
     let repeat_width = group_width(ui, REPEAT.map(|entry| entry.0), false);
     let overflow_width = group_width(ui, [MORE_TOOLS], true);
     let available = ui.available_width();
-    let show_repeat =
-        toolbar_width >= EXPANDED_SOLID_WIDTH && available >= finishing_width + repeat_width;
+    let show_repeat = toolbar_width >= EXPANDED_SOLID_WIDTH
+        && available >= finishing_width + repeat_width + overflow_width;
     let show_finish = show_repeat || available >= finishing_width + overflow_width;
     if show_finish {
         feature_group(ui, editor, FINISH);
     }
     if show_repeat {
         feature_group(ui, editor, REPEAT);
-        return;
     }
     group_divider(ui);
     let overflow = command_menu(
@@ -244,7 +243,18 @@ fn solid(ui: &mut egui::Ui, editor: &mut Editor) {
             overflow_group(ui, editor, "Finishing", FINISH);
             widgets::submenu::separator(ui);
         }
-        overflow_group(ui, editor, "Repetition", REPEAT);
+        if !show_repeat {
+            overflow_group(ui, editor, "Repetition", REPEAT);
+            widgets::submenu::separator(ui);
+        }
+        widgets::submenu::branch(
+            ui,
+            Icon::Settings,
+            "CAD Parameters",
+            "",
+            "Edit named dimensions in this Component.",
+            |ui| construction::component_cad_parameters(ui, editor),
+        );
     });
 }
 
@@ -777,10 +787,10 @@ mod tests {
         assert!(controls["Mechanics"].x < controls["Save"].x);
         click(&mut editor, compact, controls["Mechanics"]);
         let mechanics = draw(&mut editor, compact);
-        assert!(mechanics.contains_key("Joint") && !mechanics.contains_key("Sketch"));
+        assert!(mechanics.contains_key("Joint") && !mechanics.contains_key("Create Sketch"));
         click(&mut editor, compact, mechanics["Solid"]);
         let controls = draw(&mut editor, compact);
-        let row = controls["Sketch"].y;
+        let row = controls["Create Sketch"].y;
         let viewport_toolbar_gap = controls["View"].y - row;
         assert!(
             (44.0..=54.0).contains(&viewport_toolbar_gap),
@@ -811,10 +821,10 @@ mod tests {
         assert!(!construction::feature_task_active(&editor));
 
         let expanded = draw(&mut editor, wide);
-        assert!(!expanded.contains_key(MORE_TOOLS));
+        assert!(expanded.contains_key(MORE_TOOLS));
         assert!(!egui::Popup::is_any_open(&ctx));
-        assert!((expanded["Pattern"].y - expanded["Sketch"].y).abs() <= 1.);
-        assert!((expanded["Mirror"].y - expanded["Sketch"].y).abs() <= 1.);
+        assert!((expanded["Pattern"].y - expanded["Create Sketch"].y).abs() <= 1.);
+        assert!((expanded["Mirror"].y - expanded["Create Sketch"].y).abs() <= 1.);
 
         editor.select(ObjectId::new("plate").unwrap());
         let controls = draw(&mut editor, compact);
@@ -822,7 +832,7 @@ mod tests {
         let menu = draw(&mut editor, compact);
         click(&mut editor, compact, menu["Pattern"]);
         let task = draw(&mut editor, compact);
-        assert!(task.contains_key("Preview Pattern"));
+        assert!(task.contains_key("Add Pattern"));
         assert!(!task.contains_key("Mechanics"));
         assert!(!task.contains_key(MORE_TOOLS));
         assert!(editor.canvas.width() > 300.);

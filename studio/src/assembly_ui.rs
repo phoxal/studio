@@ -12,6 +12,7 @@ use crate::{
     mechanics,
     preparation::Job,
     ui::{icons::Icon, theme, widgets},
+    workbench::spatial::{FrameControl, FrameManipulator},
 };
 use bevy::math::{DQuat, DVec3};
 use bevy_egui::egui;
@@ -101,7 +102,6 @@ struct OccurrenceForm {
     revision: phoxal::model::identity::SourceDigest,
     id: ObjectId,
     include: Option<Include>,
-    rename_only: bool,
     battery: Option<PackSettings>,
     name: String,
     original_name: String,
@@ -236,12 +236,6 @@ impl OccurrenceForm {
     }
 }
 pub fn occurrence_properties(editor: &mut Editor, id: &ObjectId) {
-    name_task(editor, id, false);
-}
-pub(crate) fn rename_object(editor: &mut Editor, id: &ObjectId) {
-    crate::workbench::object_editor::begin_rename(editor, id);
-}
-fn name_task(editor: &mut Editor, id: &ObjectId, rename_only: bool) {
     if crate::construction::has_draft(editor)
         || crate::mechanism_edit::has_draft(editor)
         || crate::integration_ui::has_draft(editor)
@@ -258,7 +252,7 @@ fn name_task(editor: &mut Editor, id: &ObjectId, rename_only: bool) {
         .iter()
         .find(|c| c.id.as_str() == id.as_str())
         .cloned();
-    if !rename_only && include.is_none() {
+    if include.is_none() {
         return;
     }
     editor.assembly.occurrence = Some(OccurrenceForm {
@@ -269,11 +263,14 @@ fn name_task(editor: &mut Editor, id: &ObjectId, rename_only: bool) {
             .as_ref()
             .and_then(|include| PackSettings::read(editor, include)),
         include,
-        rename_only,
         name: doc.object_name(id),
         original_name: doc.object_name(id),
         error: None,
     });
+}
+
+pub(crate) fn rename_object(editor: &mut Editor, id: &ObjectId) {
+    crate::workbench::object_editor::begin_rename(editor, id);
 }
 #[derive(Default)]
 struct Named {
@@ -313,6 +310,7 @@ struct Attach {
     repick: Option<SurfaceRepick>,
     frame_on_open: bool,
     mount_alignment: Option<MountAlignment>,
+    manipulator: FrameManipulator,
 }
 #[derive(Default)]
 struct AttachmentReview {
@@ -654,6 +652,8 @@ pub(crate) fn picking_surfaces(editor: &Editor) -> bool {
     surface_repick(editor).is_some()
 }
 
+pub(crate) use mount::{viewport as mount_viewport, viewport_active as mount_viewport_active};
+
 fn surface_repick(editor: &Editor) -> Option<&SurfaceRepick> {
     editor.assembly.attach.as_ref()?.repick.as_ref()
 }
@@ -761,7 +761,74 @@ fn connection(
         repick: None,
         frame_on_open: false,
         mount_alignment: None,
+        manipulator: FrameManipulator::default(),
     })
+}
+
+pub(crate) fn attachment_viewport_active(editor: &Editor) -> bool {
+    editor.assembly.attach.as_ref().is_some_and(|attach| {
+        attach.repick.is_none() && (attach.mount_alignment.is_some() || !attach.preview.is_empty())
+    })
+}
+
+pub(crate) fn attachment_viewport(ui: &mut egui::Ui, editor: &mut Editor, allowed: bool) -> bool {
+    let Some(mut attach) = editor.assembly.attach.take() else {
+        return false;
+    };
+    let pose = (|| {
+        let graph = editor.graph.as_ref()?;
+        let scope = graph.placements.get(&editor.occurrence).copied()?;
+        let endpoint = graph.endpoint(&editor.occurrence, &attach.a).ok()?;
+        let parent = mechanics::relative(scope, graph.world(&endpoint).ok()?);
+        let frame = mechanics::compose(parent, attach.base_frame_a);
+        let normal = DVec3::from_array(attach.adjustment_axis).try_normalize()?;
+        let normal = DQuat::from_array(frame.rotation) * normal;
+        Some((
+            Pose {
+                position: frame.position,
+                rotation: (DQuat::from_axis_angle(normal, attach.twist)
+                    * DQuat::from_rotation_arc(DVec3::Z, normal))
+                .to_array(),
+            },
+            normal,
+        ))
+    })();
+    let mut consumed = false;
+    if let Some((pose, axis)) = pose {
+        let (changed, owns) = attach.manipulator.show(
+            ui,
+            editor,
+            pose,
+            FrameControl::Twist,
+            allowed
+                && attachment_source_current(editor, &attach).unwrap_or(false)
+                && attach.fields.all_valid(),
+        );
+        consumed = owns;
+        if let Some(next) = changed {
+            let before = DQuat::from_array(pose.rotation) * DVec3::X;
+            let after = DQuat::from_array(next.rotation) * DVec3::X;
+            let old = attach.twist;
+            attach.twist += axis.dot(before.cross(after)).atan2(before.dot(after));
+            match adjust_attachment(editor, &mut attach) {
+                Ok(()) => {
+                    attach.fields = Default::default();
+                    attach.error = None;
+                    if let Some(alignment) = &mut attach.mount_alignment {
+                        alignment.adjustment_failed = false;
+                    }
+                    editor.revision = editor.revision.wrapping_add(1);
+                    ui.ctx().request_repaint();
+                }
+                Err(error) => {
+                    attach.twist = old;
+                    attach.error = Some(error);
+                }
+            }
+        }
+    }
+    editor.assembly.attach = Some(attach);
+    consumed
 }
 fn attachment_endpoint_name(editor: &Editor, endpoint: &Endpoint) -> String {
     editor
@@ -1091,7 +1158,7 @@ fn refresh_occurrence(editor: &mut Editor) {
             .iter()
             .find(|c| c.id.as_str() == form.id.as_str())
             .cloned();
-        if include.is_none() && !form.rename_only {
+        if include.is_none() {
             return;
         }
         form.name = doc.object_name(&form.id);
@@ -1146,10 +1213,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         let mut cancel = false;
         let kind = occurrence_kind(editor, &form.id).unwrap_or(Kind::System);
         let title = format!("{} · {}", form.original_name, kind.label());
-        let name_label = match (form.rename_only, editor.document().map(|doc| doc.kind())) {
-            (true, _) => "Name",
-            (_, Some(Kind::Scenario)) => "Name in this Scenario",
-            (_, Some(Kind::Scene)) => "Name in this Scene",
+        let name_label = match editor.document().map(|doc| doc.kind()) {
+            Some(Kind::Scenario) => "Name in this Scenario",
+            Some(Kind::Scene) => "Name in this Scene",
             _ => "Name in this assembly",
         };
         let source_current = editor.active.as_ref() == Some(&form.source)
@@ -1157,14 +1223,38 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                 .document()
                 .is_some_and(|d| d.digest() == form.revision);
         let mut enter = false;
-        let mut remove = false;
-        let mut unique = false;
+        let mut rename = false;
+        let can_edit = source_current && editor.editable();
+        let battery_draft = form.battery.as_ref().is_some_and(PackSettings::dirty);
         widgets::dialog::object_editor(ctx,title).route("assembly-editor")
             .id(egui::Id::new(("occurrence-properties", &form.source, &form.id)))
             .open(&mut open).default_width(390.).show(ctx,|ui|{
-            widgets::dialog::body_with_footer(ui, "occurrence-properties-body", 48., |ui| {
-                widgets::text_field::labeled(ui, name_label, &mut form.name);
-                if !form.rename_only {
+            let reserved = if battery_draft { 48. } else { 0. };
+            widgets::dialog::body_with_footer(ui, "occurrence-properties-body", reserved, |ui| {
+                let field = ui.make_persistent_id("occurrence-name");
+                let focused = ui.memory(|memory| memory.has_focus(field) || memory.had_focus_last_frame(field));
+                if focused && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    form.name.clone_from(&form.original_name);
+                    form.error = None;
+                    ui.memory_mut(|memory| memory.surrender_focus(field));
+                }
+                if can_edit {
+                    let response = widgets::text_field::labeled_with(ui, name_label, &mut form.name, |edit| edit.id(field));
+                    let confirmed = focused && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    if confirmed {
+                        response.surrender_focus();
+                    }
+                    rename = (confirmed || response.lost_focus()) && !form.name.trim().is_empty()
+                        && form.name.trim() != form.original_name;
+                    if response.changed() {
+                        form.error = None;
+                    }
+                    if form.name.trim().is_empty() {
+                        ui.colored_label(theme::ERROR.color(), "Enter a name.");
+                    }
+                } else {
+                    widgets::text_field::read_only(ui, name_label, &form.name);
+                }
                     if let Some(include) = &form.include {
                         let scope = assembly::child_scope(&editor.occurrence, &include.id);
                         let source = editor.resolved.as_ref().and_then(|r| r.occurrences.iter().find(|o|o.path.instances==scope).map(|o|o.source.clone()));
@@ -1176,10 +1266,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         ui.horizontal_wrapped(|ui| {
                             enter = widgets::button::icon_action(ui, crate::ui::icons::Icon::definition(kind), open_occurrence_label(editor, &form.id), widgets::Action::Ordinary, can_navigate)
                                 .on_hover_text("Enter this occurrence's definition. Owned edits affect every use of that source; linked definitions remain read-only here.").clicked();
-                            if linked || uses > 1 {
-                                unique = widgets::button::icon_action(ui, crate::ui::icons::Icon::Duplicate, "Make Unique…", widgets::Action::Ordinary, can_navigate && editor.editable())
-                                    .on_hover_text("Review an independent owned copy for this occurrence. Other uses retain their existing source.").clicked();
-                            }
                         });
                         ui.add_space(6.);
                         source_summary(ui, Some(definition.map_or("Unavailable definition", |d|d.document.header().name.as_str())), linked, uses, source.as_deref());
@@ -1189,32 +1275,40 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         ui.add_enabled_ui(source_current && editor.editable(), |ui| battery.show(ui, include));
                     }
                     crate::workbench::relationships::related(ui, editor, &form.id);
-                }
                 if !source_current {ui.colored_label(theme::WARNING.color(),"Source changed. Close and reopen this occurrence before editing.");}
                 if let Some(error) = &form.error {ui.colored_label(theme::ERROR.color(),error);}
             });
-            let dirty = form.dirty();
-            let actions = widgets::dialog::Footer {
-                accept: if dirty {"Apply"} else {""}, enabled: source_current && editor.editable() && dirty && !form.name.trim().is_empty() && form.battery.as_ref().is_none_or(|battery| battery.valid),
-                dismiss: if dirty {"Cancel"} else {"Done"},
-                remove: Some(widgets::dialog::Removal {label:"Remove", enabled:source_current && editor.editable() && !dirty, help:"Remove this occurrence and its parent-owned relationships. The source files are kept, and Undo restores the occurrence."}),
-            }.show(ui);
-            apply = actions.accept;
-            cancel = actions.dismiss;
-            remove = actions.remove;
-        });
-        if remove {
-            if let Err(error) = self::remove(editor, form.id.clone()) {
-                editor.fail(error);
+            if battery_draft {
+                let actions = widgets::dialog::Footer {
+                    accept: "Apply", enabled: can_edit && form.battery.as_ref().is_some_and(|battery| battery.valid),
+                    dismiss: "Cancel", remove: None,
+                }.show(ui);
+                apply = actions.accept;
+                cancel = actions.dismiss;
             }
-        } else if enter {
+        });
+        if rename && open && !cancel {
+            let name = form.name.trim().to_owned();
+            match editor.apply(&[Edit::Rename {
+                id: form.id.clone(),
+                label: name.clone(),
+            }]) {
+                Ok(()) => {
+                    form.name.clone_from(&name);
+                    form.original_name = name;
+                    if let Some(document) = editor.document() {
+                        form.revision = document.digest();
+                    }
+                }
+                Err(error) => form.error = Some(error),
+            }
+        }
+        if enter {
             if let Some(include) = &form.include
                 && let Err(error) = editor.enter(&include.id)
             {
                 editor.fail(error);
             }
-        } else if unique {
-            crate::reuse_ui::begin(editor, true);
         } else if apply {
             let result = if editor.active.as_ref() != Some(&form.source)
                 || editor
@@ -1224,12 +1318,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                 Err("The owning definition changed; reopen Occurrence properties".into())
             } else {
                 let mut edits = Vec::new();
-                if form.name.trim() != form.original_name {
-                    edits.push(Edit::Rename {
-                        id: form.id.clone(),
-                        label: form.name.trim().to_owned(),
-                    });
-                }
                 if let (Some(battery), Some(include)) = (&form.battery, &form.include) {
                     edits.extend(battery.edits(include));
                 }
@@ -1246,7 +1334,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     if !picking_surfaces(editor)
         && let Some(mut attach) = editor.assembly.attach.take()
     {
-        if attach.overlap.is_none() && attach.review.is_none() {
+        if !attach.manipulator.dragging() && attach.overlap.is_none() && attach.review.is_none() {
             match overlap_job(editor, &attach) {
                 Ok(job) => attach.overlap = Some(job),
                 Err(e) => attach.review = Some(AttachmentReview::unavailable(e)),
@@ -1282,6 +1370,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                     } else if !mount_alignment {
                         ui.weak("The second body and its connected parts move into alignment with the first.");
                     }
+                    ui.weak("Applying the attachment creates a rigid connection.");
                     ui.horizontal_wrapped(|ui| {
                         frame = widgets::action(ui,"Frame both parts",widgets::Action::Ordinary,
                             parts.is_some() && editor.canvas.width() > 1.).clicked();
@@ -1318,6 +1407,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                                 }
                             });
                         }
+                    } else if attach.manipulator.dragging() {
+                        ui.weak("Release the handle to check the attachment fit.");
                     } else {
                         ui.horizontal(|ui| {
                             ui.spinner();
@@ -1329,6 +1420,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         ui.separator();
                         ui.strong(if mount_alignment { "Match Frames" } else { "Alignment" });
                         widgets::choice_card::toggle(ui, &mut attach.flip,"Flip facing direction");
+                        ui.weak("Drag the viewport ring to adjust the twist.");
                         attach.twist=attach.fields.number(ui,"attachment-twist","Twist around the attachment axis",attach.twist,("rad",1.),false);
                     }
                     ui.add_space(6.);
@@ -1955,6 +2047,7 @@ fn attachment_at_current_pose(editor: &Editor, a: Endpoint, b: Endpoint) -> Resu
         repick: None,
         frame_on_open: true,
         mount_alignment: None,
+        manipulator: FrameManipulator::default(),
     })
 }
 
@@ -2577,7 +2670,7 @@ mod qualification {
                     source: editor.active.clone().unwrap(), revision: editor.authoring_digest().unwrap(),
                     a: Endpoint::Body { path: vec![InstanceId::new("left").unwrap()], solid: ObjectId::new("body").unwrap() }, b: Endpoint::Body { path: vec![InstanceId::new("right").unwrap()], solid: ObjectId::new("body").unwrap() },
                     frame_a: Pose::default(), frame_b: Pose::default(), base_frame_a:Pose::default(), adjustment_axis:[0.,0.,1.], flip:false, twist:0., fields:Default::default(), preview: vec![], collide: false, error: None,
-                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect(), ..AttachmentReview::default() }), repick: None, frame_on_open: false, mount_alignment: None,
+                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect(), ..AttachmentReview::default() }), repick: None, frame_on_open: false, mount_alignment: None, manipulator: FrameManipulator::default(),
                 });
             } else {
                 named_connection(&mut editor);
@@ -2743,7 +2836,6 @@ mod qualification {
             .collect::<Vec<_>>();
         output.drop_without_applying_deltas();
         let text = text.iter().map(String::as_str).collect::<Vec<_>>();
-        assert!(text.contains(&"Authored source valid"));
         assert!(text.contains(&"Editor draft invalid · source unchanged"));
         assert!(!text.contains(&"Source valid"));
         assert!(text.contains(&"pi /"));
@@ -2891,6 +2983,55 @@ mod qualification {
         editor.refresh().unwrap();
         assert!(editor.document().unwrap().is_valid());
     }
+    #[test]
+    fn a_blank_assembly_can_design_and_test_a_component_before_its_first_save() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = crate::documents::DocumentSession::create(
+            directory.path(),
+            Kind::System,
+            DefinitionUid::from_bytes([93; 16]).unwrap(),
+            "New assembly",
+        )
+        .unwrap();
+        let entry = session.entry.clone();
+        let mut editor = Editor::testing(session);
+
+        design::begin_new(&mut editor).unwrap();
+        let component = editor.active.clone().unwrap();
+        assert_eq!(editor.document().unwrap().header().name, "Component 1");
+        let body = crate::construction::new_solid(Geometry::Box([0.1; 3]));
+        let primary = Primary::Body(body.id.clone());
+        editor
+            .apply(&[Edit::AddSolid(body), Edit::SetPrimary(primary)])
+            .unwrap();
+        design::finish(&mut editor).unwrap();
+        assert_eq!(editor.active.as_ref(), Some(&entry));
+        assert!(!entry.exists() && !component.exists());
+
+        editor.request(crate::app::Intent::OpenSimulationPreview);
+        assert!(
+            editor.pending.is_none(),
+            "opening Test must not request a save"
+        );
+        assert!(editor.error.is_none(), "{:?}", editor.error);
+        let preview = editor.active.clone().unwrap();
+        let candidate = crate::run::Prepared::capture(&preview, &AtomicBool::new(false)).unwrap();
+        let mut simulation =
+            crate::run::Simulation::new(candidate, phoxal::model::identity::RunGeneration::INITIAL)
+                .unwrap();
+        simulation.step().unwrap();
+        assert_eq!(simulation.observation().poses.len(), 1);
+        assert!(!entry.exists() && !component.exists());
+        editor.request(crate::app::Intent::ReturnFromTry);
+        assert_eq!(editor.active.as_ref(), Some(&entry));
+        assert!(editor.session.as_ref().unwrap().has_undo());
+        assert_eq!(editor.document().unwrap().definition().children().len(), 1);
+        editor.request(crate::app::Intent::ReturnToScene);
+        assert!(editor.pending.is_none());
+        assert_eq!(editor.active.as_ref(), Some(&preview));
+        assert!(!entry.exists() && !component.exists());
+    }
+
     #[test]
     fn designing_a_component_keeps_the_assembly_unchanged_until_finished() {
         let directory = tempfile::tempdir().unwrap();

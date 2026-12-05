@@ -159,7 +159,7 @@ impl Dimensions {
         parameters: BTreeMap<String, f64>,
     ) -> Self {
         let (kind, length) = match operation {
-            CadSweepOperation::Extrude { depth } => (SweepKind::Extrusion, depth),
+            CadSweepOperation::Extrude { depth, .. } => (SweepKind::Extrusion, depth),
             CadSweepOperation::Revolve { offset, .. } => (SweepKind::Revolution, offset),
         };
         let (key, label, minimum) = kind.length_field();

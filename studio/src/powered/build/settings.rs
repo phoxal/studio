@@ -45,7 +45,14 @@ pub(crate) fn validate_source(root: &ResolvedRoot) -> Result<(), String> {
 }
 
 pub(crate) fn validated_graph(root: &ResolvedRoot) -> Result<Graph, String> {
-    let graph = crate::assets::mount_frames::graph(root, &AtomicBool::new(false))?;
+    validated_graph_with_cancel(root, &AtomicBool::new(false))
+}
+
+pub(crate) fn validated_graph_with_cancel(
+    root: &ResolvedRoot,
+    cancel: &AtomicBool,
+) -> Result<Graph, String> {
+    let graph = crate::assets::mount_frames::graph(root, cancel)?;
     graph.require_valid()?;
     for (owner, program) in design_programs(root) {
         resolve(&graph, owner, program)?;

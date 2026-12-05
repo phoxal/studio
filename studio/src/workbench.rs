@@ -546,7 +546,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                 if docked_structure {
                     canvas_input.min.x += ui.style().interaction.resize_grab_radius_side + 1.;
                 }
-                if analysis_docked || crate::construction::feature_task_active(editor) {
+                if analysis_docked || (crate::construction::feature_task_active(editor)
+                    && !crate::construction::feature_uses_canvas(editor)) {
                     // Leave the adjacent panel's resize handle interactive.
                     canvas_input.max.x -= ui.style().interaction.resize_grab_radius_side + 1.;
                 }
@@ -632,10 +633,16 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     let measuring = crate::viewport::measurement::active(editor);
                     let sectioning = crate::viewport::section::active(editor);
                     let aligning = spatial::alignment_picking(editor);
+                    let alignment = spatial::alignment_active(editor);
                     let selecting_cad_geometry = crate::construction::cad_selection_label(editor).is_some();
-                    let capturing = measuring || sectioning || aligning || selecting_cad_geometry;
+                    let cad_canvas = crate::construction::feature_uses_canvas(editor);
+                    let joint_frame = crate::construction::joint_frame_active(editor);
+                    let mount_frame = crate::assembly_ui::mount_viewport_active(editor);
+                    let attachment_frame = crate::assembly_ui::attachment_viewport_active(editor);
+                    let capturing = measuring || sectioning || alignment || selecting_cad_geometry || cad_canvas || joint_frame || mount_frame || attachment_frame;
+                    let over_cad_tool = cad_canvas && crate::construction::feature_canvas(ui, editor);
                     let controls_blocked =
-                        (workspace(editor) && viewport_tools::canvas_controls(ui, editor)) || over_panel;
+                        (workspace(editor) && viewport_tools::canvas_controls(ui, editor)) || over_panel || over_cad_tool;
                     let section_handle = sectioning && crate::viewport::section::handle(
                         ui,
                         editor,
@@ -670,6 +677,12 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         && ui.is_enabled()
                         && ctx.input(|i| i.focused)
                         && !egui::Popup::is_any_open(ctx);
+                    let joint_handle = joint_frame
+                        && crate::construction::joint_frame_input(ui, editor, input_allowed);
+                    let mount_handle = mount_frame
+                        && crate::assembly_ui::mount_viewport(ui, editor, &response, input_allowed);
+                    let alignment_handle = alignment && spatial::alignment_input(ui, editor, &response, input_allowed);
+                    let attachment_handle = attachment_frame && crate::assembly_ui::attachment_viewport(ui, editor, input_allowed);
                     let spatial = !capturing && spatial::canvas(ui, editor, input_allowed);
                     if measuring {
                         crate::viewport::measurement::indicators(ui, editor);
@@ -696,12 +709,14 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     // still accepts camera gestures.
                     let camera_allowed = !controls_blocked && !section_handle && camera_popup_clear;
                     navigation::viewport_scroll(ui, editor, camera_allowed);
-                    navigation::viewport_drag(ui, editor, &response, camera_allowed && !markers_blocked);
+                    navigation::viewport_drag(ui, editor, &response, camera_allowed && !markers_blocked && !joint_handle && !mount_handle && !alignment_handle && !attachment_handle);
                     crate::construction::cad_reference_input(ui, editor, &response, input_allowed);
-                    if aligning {
-                        spatial::alignment_input(ui, editor, &response, input_allowed);
+                    if editor.run.grabbed.is_none() && !(input_allowed && response.hovered()) {
+                        editor.run.grab_target = None;
                     }
-                    if input_allowed && (response.hovered() || response.dragged()) {
+                    if input_allowed && (response.hovered() || response.dragged()
+                        || editor.run.grab_tool && response.is_pointer_button_down_on())
+                    {
                         let mods = ctx.input(|i| i.modifiers);
                         if measuring {
                             crate::viewport::measurement::pick(editor, &response, ctx);
@@ -1193,6 +1208,9 @@ pub(crate) fn cancel_native_dialog(editor: &mut Editor, id: &str) {
             crate::construction::cancel(editor);
         }
         crate::construction::SOLID_EXPORT_ROUTE => crate::construction::cancel_solid_export(editor),
+        crate::construction::CAD_PARAMETERS_ROUTE => {
+            crate::construction::cancel_cad_parameters(editor)
+        }
         "mechanism-editor" => {
             crate::mechanism_edit::cancel(editor);
         }
@@ -1428,7 +1446,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
             } else {
                 match new.kind {
                     Kind::Component => "Reusable hardware, geometry, and Driver",
-                    Kind::System => "Compose Components into a robot or workcell",
+                    Kind::System => "Assemble Components and connect their software and hardware",
                     Kind::Scene => "Reusable simulation environment",
                     Kind::Scenario => {
                         "Create a test and its Scene. A standalone System is copied into the new package."
@@ -1445,7 +1463,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
             let destination = crate::ui::modal::body_reserving(ui, "new-root-form", 72., |ui| {
                 if new.project {
                     let previous = new.kind;
-                    let label = ui.label("Template");
+                    let label = ui.label("Start with");
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.;
                         widgets::form::radio_options(
@@ -1453,7 +1471,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                             label.id,
                             &mut new.kind,
                             &[
-                                (Kind::System, "Robot"),
+                                (Kind::System, "System"),
                                 (Kind::Component, "Component"),
                                 (Kind::Behavior, "Behavior"),
                             ],

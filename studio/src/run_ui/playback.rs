@@ -92,20 +92,13 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
         let capture_restart = run_options(ui, editor, stale, blocked);
         crate::scenario_ui::setup_runner_action(ui, editor);
         let capture_status = capture_outdated(editor, stale);
-        let current_setup_label = "Using current setup";
-        if capture_status == Some(false)
-            && transport_text_width(ui, current_setup_label) <= ui.available_size_before_wrap().x
-        {
-            ui.colored_label(theme::SECONDARY.color(), current_setup_label)
-                .on_hover_text("The captured source matches the open setup.");
-        }
         if editing && !editor.run.preparing {
             ui.add(egui::Label::new(egui::RichText::new("Finish the edit first.").weak()).extend())
                 .on_hover_text(FINISH_EDIT);
         }
         let restart = if stale {
             let label = "Restart with changes";
-            let message = (capture_status == Some(true)).then_some("Setup changed");
+            let message = (capture_status == Some(true)).then_some("Capture out of date");
             let mut size = widgets::button::action_size(ui, label);
             if let Some(message) = message {
                 size.x += transport_text_width(ui, message) + ui.spacing().item_spacing.x;
@@ -233,14 +226,16 @@ fn controls(ui: &mut egui::Ui, editor: &mut Editor, setup_blocked: bool) -> Opti
     {
         editor.fail(error);
     }
-    if control(
+    if widgets::action(
         ui,
-        Icon::Stop,
         "Stop",
+        widgets::Action::Ordinary,
         retained && !editor.run.preparing,
-        false,
-        "Stop the simulation and return to editing placement.",
-    ) && let Err(error) = editor.run.stop()
+    )
+    .on_hover_text("Stop the simulation and return to editing placement.")
+    .on_disabled_hover_text("Start a simulation before stopping it.")
+    .clicked()
+        && let Err(error) = editor.run.stop()
     {
         editor.fail(error);
     }
@@ -418,11 +413,7 @@ mod qualification {
             }
             assert!(!labels.contains_key("Reset capture"));
             assert!(labels.contains_key("Paused"));
-            if size.x >= 1440. {
-                assert!(transport.contains(labels["Using current setup"]));
-            } else if let Some(label) = labels.get("Using current setup") {
-                assert!(transport.contains(*label));
-            }
+            assert!(!labels.contains_key("Capture out of date"));
             assert!(!labels.keys().any(|label| label.ends_with('×')));
             assert!(!labels.contains_key("Fast"));
             for old in ["0.25×", "0.5×", "2×", "4×", "8×"] {
@@ -458,7 +449,7 @@ mod qualification {
             .apply(&[crate::source::Edit::SetEnvironment(environment)])
             .unwrap();
         assert!(super::super::source_changed(&editor));
-        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Setup changed"));
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Capture out of date"));
         click(&ctx, &mut editor, "Stop");
         sync_editor(&mut editor);
         assert_eq!(editor.run.state.mode, Mode::Stopped);

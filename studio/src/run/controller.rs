@@ -13,6 +13,7 @@ use crate::preparation::Job;
 
 pub(crate) struct ViewportGrab {
     pub(crate) spec: GrabSpec,
+    pub(crate) movable: bool,
     pub(crate) plane_origin: [f64; 3],
     pub(crate) plane_normal: [f64; 3],
     pub(crate) dragging: bool,
@@ -33,6 +34,7 @@ pub struct Controller {
     pub preparation_source: Option<PathBuf>,
     preparation_progress: Option<Arc<Mutex<PreparationStage>>>,
     pub grab_tool: bool,
+    pub(crate) grab_target: Option<Address>,
     pub(crate) grabbed: Option<ViewportGrab>,
     pub code_out_of_date: bool,
     pub speed: PlaybackSpeed,
@@ -66,6 +68,7 @@ impl Default for Controller {
             preparation_source: None,
             preparation_progress: None,
             grab_tool: false,
+            grab_target: None,
             grabbed: None,
             code_out_of_date: false,
             speed: PlaybackSpeed::default(),
@@ -278,6 +281,7 @@ impl Controller {
             != self.state.observation.as_ref().map(|o| &o.identity)
         {
             self.grab_tool = false;
+            self.grab_target = None;
             self.grabbed = None;
         }
         self.speed.update(&new);
@@ -301,6 +305,7 @@ impl Controller {
 
     pub fn stop(&mut self) -> Result<(), String> {
         self.grab_tool = false;
+        self.grab_target = None;
         self.grabbed = None;
         self.pause_when_ready = false;
         self.job = None;

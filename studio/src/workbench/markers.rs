@@ -21,6 +21,18 @@ struct Marker {
     name: String,
     located: bool,
     joint: Option<(JointKind, [f64; 3], Pose)>,
+    endpoints: Option<[String; 2]>,
+}
+
+impl Marker {
+    fn label(&self) -> String {
+        format!("{} · {}", self.name, self.kind)
+    }
+
+    fn connections(&self) -> Option<String> {
+        let [first, second] = self.endpoints.as_ref()?;
+        Some(format!("{first} ↔ {second}"))
+    }
 }
 fn graph(editor: &Editor) -> Option<&crate::assembly::Graph> {
     if crate::viewport::runtime(editor) {
@@ -108,6 +120,7 @@ fn collect(editor: &Editor) -> Vec<Marker> {
                 kind,
                 located,
                 joint: None,
+                endpoints: None,
             });
         };
         for value in component
@@ -249,6 +262,10 @@ fn collect(editor: &Editor) -> Vec<Marker> {
                 kind,
                 name: name.clone(),
                 located: true,
+                endpoints: Some([
+                    display_name(editor, &constraint.a),
+                    display_name(editor, &constraint.b),
+                ]),
                 joint: Some((
                     constraint
                         .joint
@@ -294,6 +311,7 @@ fn collect(editor: &Editor) -> Vec<Marker> {
                         name: name.clone(),
                         located: true,
                         joint: None,
+                        endpoints: None,
                     });
                 }
             }
@@ -614,7 +632,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, interactive: bool) -> bool {
         let label = if group {
             format!("{} references", members.len())
         } else {
-            format!("{} · {}", marker.name, marker.kind)
+            marker.label()
         };
         response.widget_info(|| {
             egui::WidgetInfo::selected(
@@ -661,10 +679,18 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, interactive: bool) -> bool {
         ));
         theme::focus(ui, &response);
         if highlighted {
-            let galley = ui.painter().layout_no_wrap(
-                label.clone(),
+            let caption = if group {
+                label.clone()
+            } else {
+                marker
+                    .connections()
+                    .map_or_else(|| label.clone(), |ends| format!("{label}\n{ends}"))
+            };
+            let galley = ui.painter().layout(
+                caption,
                 ui::typography::semibold(12.),
                 theme::TEXT.color(),
+                230.,
             );
             let size = galley.size() + egui::vec2(14., 10.);
             let right = rect.right_top() + egui::vec2(8., 0.);
@@ -692,23 +718,66 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, interactive: bool) -> bool {
                 widgets::text_field::search(ui, &mut query, "Find reference", "Find a reference…");
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(query_id, query.clone()));
-                egui::ScrollArea::vertical().max_height(280.).show(ui,|ui| {
-                    let mut shown=0;
-                    for (candidate,_) in &members {
-                        let label=format!("{} · {}",candidate.name,candidate.kind);
-                        if !label.to_lowercase().contains(&query.to_lowercase()) {continue;}
-                        shown+=1;
-                        if widgets::submenu::command(ui,candidate.icon,&label,"",interactive,"Open this exact reference. The selected reference remains individually visible in the viewport.") {activate=Some(candidate.clone());}
-                    }
-                    if shown==0 {ui.weak("No matching references");}
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(280.)
+                    .show(ui, |ui| {
+                        let mut shown = 0;
+                        let query = query.to_lowercase();
+                        for (candidate, _) in &members {
+                            let label = candidate.label();
+                            let connections = candidate.connections();
+                            if !label.to_lowercase().contains(&query)
+                                && !connections
+                                    .as_ref()
+                                    .is_some_and(|ends| ends.to_lowercase().contains(&query))
+                            {
+                                continue;
+                            }
+                            shown += 1;
+                            let description = connections
+                                .as_deref()
+                                .unwrap_or("Open this exact reference in the viewport.");
+                            if widgets::submenu::command(
+                                ui,
+                                candidate.icon,
+                                &label,
+                                "",
+                                interactive,
+                                description,
+                            ) {
+                                activate = Some(candidate.clone());
+                            }
+                            if let Some(ends) = connections {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(28.);
+                                    ui.weak(ends);
+                                });
+                            }
+                        }
+                        if shown == 0 {
+                            ui.weak("No matching references");
+                        }
+                    });
             });
             response.on_hover_text(format!("{} nearby references. Open to find a specific capability or Joint. Selected references always remain individually visible.",members.len()));
         } else {
             if response.clicked() {
                 activate = Some(marker.clone());
             }
-            response.on_hover_text(format!("{label}\n{}\nSelect to {}.",if marker.located {"Leader points to the authored attachment frame."} else {"Applies to the whole Solid. Leader points to its origin; this capability has no independent pose."},if crate::viewport::runtime(editor) {"inspect the captured capability"} else {"reveal its owning properties"}));
+            let detail = marker.connections().unwrap_or_else(|| {
+                if marker.located {
+                    "Leader points to the authored frame."
+                } else {
+                    "Applies to the whole Solid. Leader points to its origin."
+                }
+                .to_owned()
+            });
+            let action = if crate::viewport::runtime(editor) {
+                "inspect the captured reference"
+            } else {
+                "reveal its owning properties"
+            };
+            response.on_hover_text(format!("{label}\n{detail}\nSelect to {action}."));
         }
     }
     // Leaders sit under every badge and caption, so clustered reference lines never cross icons.

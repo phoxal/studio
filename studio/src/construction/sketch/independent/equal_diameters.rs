@@ -1,4 +1,8 @@
-use super::{Draft, Outline, Pick, Picked, Profile, Selection, annotation, egui, theme};
+use super::{
+    Draft, Outline, Pick, Picked, Profile, Selection, annotation,
+    constraints::{Constraint, Glyph},
+    egui,
+};
 use crate::source::{CadLength, CadProfile, SketchCircle, SketchEqualDiameters};
 use phoxal::model::identity::ObjectId;
 use phoxal_geometry::sketch::Boundary;
@@ -200,17 +204,31 @@ impl Draft {
         self.circle(&circle).map(|_| circle)
     }
 
-    pub(super) fn update_linked_diameter(&mut self, circle: &Circle, previous: &CadLength) {
-        if let Some(index) = self.equal_pair_for(circle)
-            && let Some((diameter, _)) = self.circle(circle)
-            && diameter != *previous
-        {
-            let other = self.equal_diameters[index]
-                .iter()
-                .find(|member| *member != circle)
-                .expect("A relationship has two distinct circles")
-                .clone();
-            self.set_diameter(&other, diameter);
+    pub(super) fn driven_diameter(&self, circle: &Circle) -> bool {
+        self.equal_diameters.iter().any(|pair| &pair[1] == circle)
+    }
+
+    pub(super) fn driven_diameters(&self, profile: &ObjectId) -> Vec<Option<usize>> {
+        self.equal_diameters
+            .iter()
+            .map(|pair| &pair[1])
+            .filter(|circle| &circle.profile == profile)
+            .map(|circle| circle.cutout_id)
+            .collect()
+    }
+
+    pub(super) fn synchronize_equal_diameters(&mut self) {
+        let changes: Vec<_> = self
+            .equal_diameters
+            .iter()
+            .filter_map(|[first, second]| {
+                let (reference, _) = self.circle(first)?;
+                let (driven, _) = self.circle(second)?;
+                (reference != driven).then(|| (second.clone(), reference))
+            })
+            .collect();
+        for (circle, diameter) in changes {
+            self.set_diameter(&circle, diameter);
         }
     }
 
@@ -250,7 +268,7 @@ impl Draft {
     pub(super) fn show_diameter_relationship(&mut self, ui: &mut egui::Ui, selecting: bool) {
         if self.can_unlink_diameters() {
             ui.label(egui::RichText::new("Equal diameter").strong());
-            ui.weak("Editing either diameter updates both circles.");
+            ui.weak("The second circle follows the reference circle’s diameter.");
             if super::widgets::button::action(
                 ui,
                 "Remove Equal",
@@ -266,39 +284,30 @@ impl Draft {
         }
     }
 
-    pub(super) fn paint_diameter_relationships(
-        &self,
-        view: &Outline,
-        occupied: &mut Vec<egui::Rect>,
-    ) {
-        for (index, pair) in self.equal_diameters.iter().enumerate() {
-            let label = if self.equal_diameters.len() == 1 {
-                "=".to_owned()
-            } else {
-                format!("= {}", index + 1)
-            };
-            for circle in pair {
-                if let Some((_, center)) = self.circle(circle) {
-                    let pos = view.project(center) + egui::vec2(0., 16.);
-                    let color = theme::ACCENT.color();
-                    let text = view.painter.layout_no_wrap(
-                        label.clone(),
-                        egui::FontId::monospace(12.),
-                        color,
-                    );
-                    let rect =
-                        egui::Rect::from_center_size(pos, text.size()).expand2(egui::vec2(4., 1.));
-                    occupied.push(rect);
-                    view.painter.rect(
-                        rect,
-                        3.,
-                        theme::CANVAS.color(),
-                        egui::Stroke::new(1., color),
-                        egui::StrokeKind::Inside,
-                    );
-                    view.painter.galley(pos - text.size() * 0.5, text, color);
-                }
-            }
-        }
+    pub(super) fn circle_pick(&self, circle: &Circle) -> Option<Pick> {
+        let index = self
+            .profiles
+            .iter()
+            .position(|profile| profile.id == circle.profile)?;
+        let part = match circle.cutout_id {
+            Some(id) => Picked::Cutout(self.profiles[index].cutouts.circle_index(id)?),
+            None => Picked::Whole,
+        };
+        Some(Pick::new(Selection::Profile(index), part))
+    }
+
+    pub(super) fn diameter_glyphs(&self, view: &Outline) -> Vec<Glyph> {
+        self.equal_diameters
+            .iter()
+            .flat_map(|pair| {
+                pair.iter().filter_map(|circle| {
+                    let (_, center) = self.circle(circle)?;
+                    Some(Glyph {
+                        constraint: Constraint::Diameters(pair.clone()),
+                        center: view.project(center) + egui::vec2(0., 16.),
+                    })
+                })
+            })
+            .collect()
     }
 }

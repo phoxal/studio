@@ -87,11 +87,6 @@ impl DocumentSession {
         if self.component_draft.is_some() {
             return Err("Finish or cancel the Component currently being created.".into());
         }
-        if !self.entry.is_file() {
-            return Err(
-                "Save the containing assembly before creating a Component in context.".into(),
-            );
-        }
         if self.has_pending_save() {
             return Err("Recover the unfinished save before creating a Component.".into());
         }
@@ -110,7 +105,7 @@ impl DocumentSession {
         if name.is_empty() || name.chars().any(char::is_control) {
             return Err("Enter a Component name without control characters.".into());
         }
-        check_disk(owner, state.baseline_source())?;
+        check_disk(owner, state.baseline_source(), state.document.kind())?;
         let project = self
             .project
             .as_ref()
@@ -229,7 +224,11 @@ impl DocumentSession {
         {
             return Err("The assembly or new Component path changed while editing. Review the current source and try again.".into());
         }
-        check_disk(&draft.owner, parent.baseline_source())?;
+        check_disk(
+            &draft.owner,
+            parent.baseline_source(),
+            parent.document.kind(),
+        )?;
         let authored = candidate
             .files
             .get(&draft.path)
@@ -275,7 +274,11 @@ impl DocumentSession {
         let view = next.resolve()?;
         draft.require_occurrence(&view)?;
         next.check_containing_removal_references(&draft.owner, &assembly, None)?;
-        check_disk(&draft.owner, parent.baseline_source())?;
+        check_disk(
+            &draft.owner,
+            parent.baseline_source(),
+            parent.document.kind(),
+        )?;
         if !next.is_owned_new_path(&draft.path) {
             return Err(
                 "The new Component path changed while finishing. Inspect it and try again.".into(),
@@ -341,7 +344,7 @@ impl DocumentSession {
         if self.has_pending_save() {
             return Err("Recover the unfinished save before changing Component history.".into());
         }
-        check_disk(&added.path, baseline.as_deref())
+        check_disk(&added.path, baseline.as_deref(), Kind::Component)
     }
 
     pub(super) fn restore_new_component(
@@ -393,7 +396,7 @@ impl DocumentSession {
         {
             return Err("Recovery cannot remove a Component outside this package.".into());
         }
-        check_disk(path, Some(baseline))?;
+        check_disk(path, Some(baseline), Kind::Component)?;
         if SourceDocument::parse(baseline)
             .map_err(|error| error.to_string())?
             .kind()
@@ -487,7 +490,7 @@ impl DocumentSession {
             .map(|(path, _)| path)
             .collect::<std::collections::BTreeSet<_>>();
         for (path, baseline) in removals {
-            check_disk(path, Some(baseline))?;
+            check_disk(path, Some(baseline), Kind::Component)?;
             if !path.starts_with(self.journal_owner())
                 || project
                     .is_some_and(|project| project::directory(path) != project.manifest.parent())
@@ -569,7 +572,7 @@ fn unique_label(document: &SourceDocument, name: &str) -> String {
     label
 }
 
-fn check_disk(path: &Path, baseline: Option<&str>) -> Result<(), String> {
+fn check_disk(path: &Path, baseline: Option<&str>, kind: Kind) -> Result<(), String> {
     let matches = match baseline {
         Some(bytes)
             if path.canonicalize().ok().as_deref() == Some(path)
@@ -579,7 +582,7 @@ fn check_disk(path: &Path, baseline: Option<&str>) -> Result<(), String> {
         {
             resolution::read_text(path, format::MAX_BYTES)? == bytes
         }
-        None => resolution::absent_component_path(path),
+        None => resolution::absent_definition_path(path, kind),
         _ => false,
     };
     if matches {

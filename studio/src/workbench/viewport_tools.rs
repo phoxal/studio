@@ -15,6 +15,7 @@ pub(super) fn canvas_controls(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     } else {
         widgets::orientation::show(ui, &mut editor.view, orientation_canvas)
     };
+    scale_bar(ui, editor, orientation_canvas);
     if crate::viewport::measurement::active(editor) || crate::viewport::section::active(editor) {
         return orientation;
     }
@@ -25,6 +26,68 @@ pub(super) fn canvas_controls(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     };
     let guidance = system::construction_guidance(ui, editor);
     orientation || welcome || guidance
+}
+
+fn scale_bar(ui: &mut egui::Ui, editor: &Editor, available: egui::Rect) {
+    if editor
+        .graph
+        .as_ref()
+        .is_none_or(|graph| graph.bodies.is_empty())
+        || available.width() < 140.
+        || available.height() < 90.
+    {
+        return;
+    }
+    let metres_per_point = f64::from(editor.view.distance * crate::camera::VERTICAL_FACTOR)
+        / f64::from(editor.canvas.height());
+    let target = metres_per_point * 80.;
+    if !target.is_finite() || target <= 0. {
+        return;
+    }
+    // Both camera projections share this scale at the orbit pivot.
+    let decade = 10_f64.powf(target.log10().floor());
+    let metres = [1., 2., 5., 10.]
+        .into_iter()
+        .map(|step| step * decade)
+        .find(|step| *step >= target * 0.75)
+        .unwrap_or(10. * decade);
+    let width = (metres / metres_per_point) as f32;
+    let label = crate::ui::quantity::display_length(ui.ctx(), metres);
+    let ink = theme::SECONDARY.color();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.clone(), egui::FontId::proportional(11.), ink);
+    let size = egui::vec2(width.max(galley.size().x) + 16., galley.size().y + 15.);
+    let rect = egui::Rect::from_min_size(
+        available.left_bottom() + egui::vec2(12., -size.y - 10.),
+        size,
+    );
+    let response = ui.interact(rect, ui.id().with("viewport-scale"), egui::Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            format!("Viewport scale: {label}"),
+        )
+    });
+    let painter = ui.painter_at(editor.canvas);
+    let center = rect.center().x;
+    let y = rect.bottom() - 7.;
+    crate::ui::annotations::paint(&painter, rect, || {
+        painter.rect_filled(rect, 4., theme::VIEWPORT_SURFACE.color());
+        painter.galley(
+            egui::pos2(center - galley.size().x * 0.5, rect.top() + 2.),
+            galley,
+            ink,
+        );
+        let stroke = egui::Stroke::new(1., ink);
+        let left = center - width * 0.5;
+        let right = center + width * 0.5;
+        painter.hline(left..=right, y, stroke);
+        for x in [left, right] {
+            painter.vline(x, (y - 2.)..=(y + 2.), stroke);
+        }
+    });
 }
 
 fn compact_cad_projection(ui: &egui::Ui) -> bool {
@@ -153,14 +216,14 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                         "Show the profile and revolution axis face-on (F).",
                     )
                 } else {
-                    ("Frame Preview", "Fit the current preview in view (F).")
+                    ("Frame Preview", "Fit the current profile or preview in view (F).")
                 };
                 if widgets::button::icon_action(
                     ui,
                     Icon::Focus,
                     label,
                     widgets::Action::Ordinary,
-                    picking || crossing || ready,
+                    true,
                 )
                 .on_hover_text(help)
                 .clicked()
@@ -248,7 +311,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                 };
             let trailing = if frame_selection_visible { 42. } else { 0. }
                 + if frame_all {
-                    widgets::button::action_size(ui, "Frame all").x + ui.spacing().item_spacing.x
+                    30. + ui.spacing().item_spacing.x
                 } else {
                     0.
                 };
@@ -314,9 +377,10 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if frame_all
-                    && widgets::action(ui, "Frame all", widgets::Action::Ordinary, true)
-                        .on_hover_text("Fit all physical objects in the current viewport. Shift+F.")
-                        .clicked()
+                    && widgets::button::toolbar_icon(
+                        ui, Icon::Maximize, "Frame all",
+                        "Fit all physical objects in the current viewport (Shift+F).", None, true,
+                    ).clicked()
                 {
                     crate::viewport::fit_all(editor);
                 }
@@ -552,6 +616,11 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
                 CadDisplay::ColorByComponent,
                 "Color by Component",
                 "Distinguish Component occurrences without changing their Solid appearance.",
+            ),
+            (
+                CadDisplay::ColorBySolid,
+                "Color by Solid",
+                "Distinguish individual Solids without editing their appearance.",
             ),
         ];
         menu::section(ui, "Display");

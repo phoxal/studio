@@ -56,50 +56,9 @@ pub fn measurements(ctx: &egui::Context, editor: &crate::app::Editor) {
 }
 /// Compact Studio identity for the current appearance.
 pub fn identity(ui: &mut egui::Ui, width: f32, product: bool) {
-    if !theme::is_dark() {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            brand_symbol(ui, (width / 3.).min(28.));
-            ui.label(
-                egui::RichText::new("PHOXAL")
-                    .font(typography::semibold(14.))
-                    .color(theme::TEXT.color()),
-            );
-            if product {
-                ui.label(
-                    egui::RichText::new("STUDIO")
-                        .small()
-                        .color(theme::SECONDARY.color()),
-                );
-            }
-        });
-        return;
-    }
-    let id = egui::Id::new("phoxal-wordmark-texture");
-    let texture = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
-        .unwrap_or_else(|| {
-            let decoded =
-                image::load_from_memory(include_bytes!("../../assets/phoxal-wordmark.png"))
-                    .expect("embedded Phoxal wordmark")
-                    .resize_exact(864, 288, image::imageops::FilterType::Lanczos3)
-                    .to_rgba8();
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [decoded.width() as usize, decoded.height() as usize],
-                decoded.as_raw(),
-            );
-            let texture = ui.ctx().load_texture(
-                "Phoxal Kinetic wordmark",
-                image,
-                egui::TextureOptions::LINEAR,
-            );
-            ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
-            texture
-        });
     ui.horizontal(|ui| {
-        ui.add(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(width, width / 3.)))
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Phoxal"));
+        ui.spacing_mut().item_spacing.x = 4.;
+        wordmark(ui, width);
         if product {
             ui.label(
                 egui::RichText::new("STUDIO")
@@ -110,45 +69,104 @@ pub fn identity(ui: &mut egui::Ui, width: f32, product: bool) {
     });
 }
 
+pub(crate) fn startup(ctx: &egui::Context) {
+    let mut root = egui::Ui::new(
+        ctx.clone(),
+        egui::Id::new("startup"),
+        egui::UiBuilder::new()
+            .layer_id(egui::LayerId::background())
+            .max_rect(ctx.viewport_rect()),
+    );
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(theme::CHROME.color()))
+        .show(&mut root, |ui| {
+            let size = egui::vec2(260., 118.);
+            let card = egui::Rect::from_center_size(ui.max_rect().center(), size);
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(card)
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+                |ui| {
+                    wordmark(ui, 210.);
+                    ui.label(egui::RichText::new("STUDIO").font(typography::semibold(14.)));
+                    ui.add_space(12.);
+                    ui.spinner();
+                    ui.weak("Starting Studio…");
+                },
+            );
+        });
+}
+
 /// Compact product signature, shared by entry and other non-document surfaces.
 pub fn brand(ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.;
-        brand_symbol(ui, 32.);
-        ui.label(egui::RichText::new("PHOXAL").font(typography::semibold(21.)));
-        ui.label(
-            egui::RichText::new("STUDIO")
-                .small()
-                .color(theme::SECONDARY.color()),
-        );
-    });
+    identity(ui, 110., true);
 }
-pub(crate) fn brand_symbol(ui: &mut egui::Ui, size: f32) {
-    let id = egui::Id::new("phoxal-brand-symbol");
+
+fn wordmark(ui: &mut egui::Ui, width: f32) {
+    let id = egui::Id::new(("phoxal-wordmark", theme::is_dark()));
     let texture = ui
         .ctx()
         .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
         .unwrap_or_else(|| {
-            let image = image::load_from_memory(include_bytes!("../../assets/phoxal-icon.png"))
-                .expect("embedded Phoxal symbol")
-                .to_rgba8();
+            use std::sync::OnceLock;
+            static ARTWORK: OnceLock<image::RgbImage> = OnceLock::new();
+            let artwork = ARTWORK.get_or_init(|| {
+                image::load_from_memory(include_bytes!("../../assets/phoxal-wordmark.png"))
+                    .expect("embedded Phoxal Kinetic wordmark")
+                    .crop_imm(100, 150, 1972, 386)
+                    .resize_exact(986, 193, image::imageops::FilterType::Lanczos3)
+                    .to_rgb8()
+            });
+            let ink = theme::TEXT.color();
+            let pixels = artwork
+                .pixels()
+                .map(|pixel| wordmark_pixel(pixel.0, ink))
+                .collect();
             let texture = ui.ctx().load_texture(
-                "Phoxal symbol",
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width() as usize, image.height() as usize],
-                    image.as_raw(),
+                "Phoxal Kinetic wordmark",
+                egui::ColorImage::new(
+                    [artwork.width() as usize, artwork.height() as usize],
+                    pixels,
                 ),
                 egui::TextureOptions::LINEAR,
             );
             ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
             texture
         });
-    ui.add(
-        egui::Image::new(&texture)
-            .uv(egui::Rect::from_min_max(
-                egui::pos2(0.1, 0.1),
-                egui::pos2(0.9, 0.9),
-            ))
-            .fit_to_exact_size(egui::Vec2::splat(size)),
-    );
+    let height = width * texture.size_vec2().y / texture.size_vec2().x;
+    ui.add(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(width, height)))
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Phoxal"));
+}
+
+fn wordmark_pixel([red, green, _]: [u8; 3], ink: egui::Color32) -> egui::Color32 {
+    // The website master has a graphite matte. Recover coverage using its green channel,
+    // which has high contrast against both the letters and the teal link.
+    let coverage = f32::from(green.saturating_sub(33));
+    let teal = f32::from(green.saturating_sub(red)) > coverage * 0.45;
+    let (ink, range) = if teal {
+        (egui::Color32::from_rgb(28, 201, 185), 168.)
+    } else {
+        (ink, 207.)
+    };
+    let alpha = (255. * (coverage / range).min(1.)).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), alpha)
+}
+
+#[cfg(test)]
+mod brand_tests {
+    use super::*;
+
+    #[test]
+    fn wordmark_keeps_the_matte_transparent_in_both_appearances() {
+        for ink in [egui::Color32::WHITE, egui::Color32::BLACK] {
+            assert_eq!(
+                wordmark_pixel([19, 28, 31], ink),
+                egui::Color32::TRANSPARENT
+            );
+            assert_eq!(wordmark_pixel([235, 240, 240], ink), ink);
+            let link = wordmark_pixel([24, 201, 188], ink);
+            assert_eq!(link, egui::Color32::from_rgb(28, 201, 185));
+            assert!((0..255).contains(&wordmark_pixel([110, 117, 120], ink).a()));
+        }
+    }
 }

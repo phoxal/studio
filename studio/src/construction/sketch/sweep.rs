@@ -1,7 +1,5 @@
-use super::{Fields, egui, theme, widgets};
-use crate::source::{
-    CadAngle, CadAxis, CadFeatureLength, CadLength, CadSketchPlane, CadSweepOperation,
-};
+use super::{egui, widgets};
+use crate::source::{CadAngle, CadAxis, CadLength, CadSketchPlane, CadSweepOperation};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -10,24 +8,10 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    pub(super) fn from_cad(operation: &CadSweepOperation) -> Self {
-        match operation {
-            CadSweepOperation::Extrude { .. } => Self::Extrusion,
-            CadSweepOperation::Revolve { .. } => Self::Revolution,
-        }
-    }
-
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Extrusion => "extrusion",
             Self::Revolution => "revolution",
-        }
-    }
-
-    pub(in crate::construction) fn edit_label(self) -> &'static str {
-        match self {
-            Self::Extrusion => "Edit Extrusion…",
-            Self::Revolution => "Edit Revolution…",
         }
     }
 
@@ -42,7 +26,7 @@ impl Kind {
 pub(super) struct Draft {
     pub length: f64,
     revolution: Option<Revolution>,
-    fields: Fields,
+    symmetric: bool,
 }
 
 struct Revolution {
@@ -65,16 +49,13 @@ impl Draft {
         Self {
             length,
             revolution,
-            fields: Fields {
-                valid: true,
-                ..Fields::default()
-            },
+            symmetric: false,
         }
     }
 
     pub(super) fn from_cad(operation: &CadSweepOperation) -> Self {
         let (length, revolution) = match operation {
-            CadSweepOperation::Extrude { depth } => (depth.metres(), None),
+            CadSweepOperation::Extrude { depth, .. } => (depth.metres(), None),
             CadSweepOperation::Revolve {
                 axis,
                 offset,
@@ -90,10 +71,13 @@ impl Draft {
         Self {
             length,
             revolution,
-            fields: Fields {
-                valid: true,
-                ..Fields::default()
-            },
+            symmetric: matches!(
+                operation,
+                CadSweepOperation::Extrude {
+                    symmetric: true,
+                    ..
+                }
+            ),
         }
     }
 
@@ -118,16 +102,14 @@ impl Draft {
         plane: CadSketchPlane,
         dimensions: &mut super::Dimensions,
     ) {
-        self.fields.valid = true;
         if let Some(revolution) = &mut self.revolution {
-            let axes = plane.axes();
             widgets::form::stacked_choice(
                 ui,
                 "revolution-axis",
                 "Axis",
                 axis_label(revolution.axis),
                 |ui| {
-                    for axis in axes {
+                    for axis in plane.axes() {
                         widgets::form::menu_choice(
                             ui,
                             &mut revolution.axis,
@@ -137,66 +119,38 @@ impl Draft {
                     }
                 },
             );
-            revolution.degrees = self.fields.number_with_spec(
-                ui,
-                "revolution-angle",
-                "Angle",
-                revolution.degrees,
-                ("deg", 1.),
-                |spec| {
-                    spec.hard_range = Some(f64::MIN_POSITIVE..=360.);
-                    spec.trim_trailing_zeros = true;
-                },
-            );
-        }
-        self.length = dimensions.show_sweep_length(ui);
-        if let Some(revolution) = &self.revolution {
-            let axes = plane.axes();
-            let perpendicular = axes[usize::from(axes[0] == revolution.axis)];
-            ui.weak(format!(
-                "Along {} in the sketch plane.",
-                axis_label(perpendicular)
-            ));
+            dimensions.show_sweep_length(ui);
         } else {
-            let valid_depth = CadFeatureLength::ExtrusionDepth.valid_metres(self.length);
+            ui.checkbox(&mut self.symmetric, "Symmetric").on_hover_text(
+                "Use the total depth and extrude equally on both sides of the Sketch.",
+            );
             if widgets::button::action(
                 ui,
                 "Flip direction",
                 widgets::Action::Ordinary,
-                dimensions.valid(),
+                dimensions.valid() && !self.symmetric,
             )
             .on_hover_text("Extrude on the other side of the Sketch plane")
             .clicked()
             {
                 dimensions.flip_sweep_depth();
-                self.length = dimensions.sweep_length().metres();
             }
-            if valid_depth {
-                ui.weak(if self.length.is_sign_negative() {
-                    "Opposite the Sketch normal"
-                } else {
-                    "Along the Sketch normal"
-                });
-            } else {
-                ui.colored_label(
-                    theme::ERROR.color(),
-                    "Enter a nonzero depth of at least 1 µm.",
-                );
+            if dimensions.expression_parameters().is_some() {
+                dimensions.show_sweep_length(ui);
             }
         }
     }
 
-    pub(super) fn valid(&self) -> bool {
-        self.fields.valid
-            && self.fields.all_valid()
-            && match self.kind() {
-                Kind::Extrusion => CadFeatureLength::ExtrusionDepth.valid_metres(self.length),
-                Kind::Revolution => (-1e3..=1e3).contains(&self.length),
-            }
-            && self
-                .revolution
-                .as_ref()
-                .is_none_or(|revolution| CadAngle::literal_degrees(revolution.degrees).is_some())
+    pub(super) fn angle(&self) -> Option<f64> {
+        self.revolution
+            .as_ref()
+            .map(|revolution| revolution.degrees)
+    }
+
+    pub(super) fn set_angle(&mut self, degrees: f64) {
+        if let Some(revolution) = &mut self.revolution {
+            revolution.degrees = degrees;
+        }
     }
 
     pub(super) fn authored(
@@ -205,7 +159,10 @@ impl Draft {
         original: Option<&CadSweepOperation>,
     ) -> Result<CadSweepOperation, String> {
         let Some(revolution) = &self.revolution else {
-            return Ok(CadSweepOperation::Extrude { depth: length });
+            return Ok(CadSweepOperation::Extrude {
+                depth: length,
+                symmetric: self.symmetric,
+            });
         };
         let angle = match original {
             Some(CadSweepOperation::Revolve { angle, .. })

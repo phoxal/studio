@@ -1,18 +1,19 @@
 //! Hollow an existing CAD Solid through selected base faces.
 
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path};
 
+use bevy::math::DVec3;
 use phoxal::model::identity::{ObjectId, SourceDigest};
 
 use super::cad_edit::{LengthDisplayUnit, LengthInput};
-use super::{Editor, PendingStockPick, axes, cad_edit, cad_task, egui, theme, widgets};
+use super::{Editor, PendingStockPick, axes, cad_canvas, cad_edit, egui, theme, widgets};
 use crate::{
     assets::{
         StockPick,
         step::{StockFaceMiss, StockFaceReport},
     },
     model::Axis,
-    source::{CadGeometry, Edit, Pose},
+    source::{CadGeometry, CadLength, Edit, Pose},
     ui::icons::Icon,
 };
 
@@ -25,7 +26,16 @@ pub(super) struct Task {
     parameters: BTreeMap<String, f64>,
     picking: Option<PendingStockPick<StockFaceReport>>,
     pub(super) preview: cad_edit::Preview,
+    latest: cad_canvas::Latest<ShellInput>,
+    drag: cad_canvas::Drag,
     feedback: Option<cad_edit::PreviewError>,
+}
+
+#[derive(PartialEq)]
+struct ShellInput {
+    openings: Vec<Axis>,
+    thickness: CadLength,
+    base_digest: Option<[u8; 32]>,
 }
 
 enum Opening {
@@ -51,6 +61,8 @@ impl Task {
             parameters,
             picking: None,
             preview: cad_edit::Preview::default(),
+            latest: cad_canvas::Latest::default(),
+            drag: cad_canvas::Drag::default(),
             feedback: None,
         }
     }
@@ -60,7 +72,7 @@ impl Task {
     }
 
     pub(super) fn can_pick(&self) -> bool {
-        self.picking.is_none() && !self.preview.building() && !self.preview.ready()
+        self.picking.is_none()
     }
 
     pub(super) fn select_from_viewport(
@@ -104,86 +116,82 @@ impl Task {
             .flat_map(|edge| edge.windows(2).map(|points| [points[0], points[1]]))
     }
 
-    pub(super) fn show(
+    pub(super) fn show_canvas(
         &mut self,
         ui: &mut egui::Ui,
         editor: &Editor,
         owner: &Path,
         solid: &ObjectId,
         source_current: bool,
-    ) -> bool {
-        let (editable, thickness) = cad_task::body(ui, |ui| {
-            let working = self.picking.is_some() || self.preview.building();
-            if self.preview.ready() {
-                ui.horizontal(|ui| {
-                    ui.colored_label(theme::SUCCESS.color(), "Exact preview");
-                    if widgets::button::action(
+    ) -> (egui::Rect, bool, bool) {
+        let picking = self.picking.is_some();
+        let editable = source_current && !picking;
+        let frame = self.openings.iter().find_map(|opening| match opening {
+            Some(Opening::Picked { point, normal, .. }) => {
+                Some((DVec3::from_array(*point), -DVec3::from_array(*normal)))
+            }
+            _ => None,
+        });
+        let (anchor, value, handling) = frame.map_or((None, None, false), |frame| {
+            let thickness = self
+                .thickness
+                .parse(&self.parameters)
+                .ok()
+                .map_or(INITIAL_THICKNESS, |n| n.metres());
+            cad_canvas::length_handle(
+                ui,
+                editor,
+                frame,
+                &mut self.drag,
+                cad_canvas::Control {
+                    id: egui::Id::new("viewport-shell-size"),
+                    label: "Drag wall thickness",
+                    value: thickness.max(1e-6),
+                    range: 1e-6..=1e3,
+                    enabled: editable && ui.is_enabled() && !egui::Popup::is_any_open(ui.ctx()),
+                },
+            )
+        });
+        if let Some(value) = value {
+            self.thickness.set_metres(value);
+            self.feedback = None;
+        }
+        let mut cancel = false;
+        let rect = cad_canvas::anchored(
+            ui,
+            editor,
+            "viewport-shell",
+            anchor,
+            egui::vec2(260., 300.),
+            |ui| {
+                ui.strong("Shell");
+                let count = self.openings.iter().flatten().count();
+                if count == 0 || picking {
+                    cad_canvas::picking(
                         ui,
-                        "Edit Openings",
-                        widgets::Action::Ordinary,
-                        source_current,
-                    )
-                    .clicked()
-                    {
-                        self.preview = cad_edit::Preview::Editing;
-                    }
-                });
-            } else if !working {
-                ui.label("Click a face to add or remove an opening.");
-            }
-            self.preview.progress(ui);
-
-            let editable = source_current && !working;
-            let thickness = ui
-                .add_enabled_ui(editable, |ui| {
-                    if self
-                        .thickness
-                        .edit(ui, "Wall thickness", widgets::text_field::inline)
-                    {
-                        self.preview = cad_edit::Preview::Editing;
-                        self.feedback = None;
-                    }
-                    self.thickness.positive(ui, &self.parameters)
-                })
-                .inner;
-            if self.picking.is_some() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Selecting face…");
-                });
-                ui.ctx().request_repaint_after(Duration::from_millis(50));
-            }
-            if !source_current {
-                ui.colored_label(
-                    theme::WARNING.color(),
-                    "Source changed. Reopen Shell to continue.",
-                );
-            }
-            match &self.feedback {
-                Some(cad_edit::PreviewError::Action(message)) => {
-                    ui.colored_label(theme::ERROR.color(), message);
+                        picking,
+                        "Selecting face…",
+                        "Click a face to add or remove an opening.",
+                    );
                 }
-                Some(cad_edit::PreviewError::Build(diagnostic)) => {
-                    let message =
-                        if diagnostic.contains(&format!("CAD feature '{}':", self.feature)) {
-                            "Reduce the wall thickness or change the openings."
-                        } else {
-                            "Could not build the CAD preview."
-                        };
-                    ui.colored_label(theme::ERROR.color(), message);
-                }
-                None => {}
-            }
-            ui.add_space(4.);
-            ui.add_enabled_ui(editable, |ui| self.opening_list(ui));
-            if let Some(cad_edit::PreviewError::Build(diagnostic)) = &self.feedback {
-                widgets::diagnostics::disclosure(ui, "Details", diagnostic);
-            }
-            if !self.preview.ready() {
+                let thickness = ui
+                    .add_enabled_ui(editable, |ui| {
+                        if self
+                            .thickness
+                            .edit(ui, "Wall thickness", widgets::text_field::inline)
+                        {
+                            self.feedback = None;
+                        }
+                        self.thickness.positive(ui, &self.parameters)
+                    })
+                    .inner;
                 ui.add_enabled_ui(editable, |ui| {
-                    egui::CollapsingHeader::new("Select by Side")
-                        .id_salt("cad-shell-sides")
-                        .show(ui, |ui| {
+                    cad_canvas::options(ui, |ui| {
+                        if count > 0 {
+                            egui::CollapsingHeader::new(format!("Openings ({count})"))
+                                .show(ui, |ui| self.opening_list(ui));
+                        }
+                        egui::CollapsingHeader::new("Select by Side").show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for (index, axis) in axes().into_iter().enumerate() {
                                     let mut selected = self.openings[index].is_some();
@@ -197,47 +205,57 @@ impl Task {
                                 }
                             });
                         });
+                    })
                 });
-            }
-            (editable, thickness)
-        });
-        let actions = cad_task::actions(
-            ui,
-            if self.preview.ready() {
-                "Add Shell"
-            } else {
-                "Preview Shell"
+                let openings: Vec<_> = axes()
+                    .into_iter()
+                    .zip(&self.openings)
+                    .filter_map(|(side, value)| value.is_some().then_some(side))
+                    .collect();
+                let input =
+                    thickness
+                        .filter(|_| editable && !openings.is_empty())
+                        .map(|thickness| ShellInput {
+                            openings,
+                            thickness,
+                            base_digest: self.base_digest(),
+                        });
+                self.latest
+                    .refresh(ui, &mut self.preview, &mut self.feedback, input, |input| {
+                        cad_edit::prepare_solid(
+                            editor,
+                            owner,
+                            solid,
+                            input.base_digest,
+                            vec![Edit::AddCadShell {
+                                solid: solid.clone(),
+                                feature: self.feature.clone(),
+                                openings: input.openings.clone(),
+                                thickness: input.thickness.clone(),
+                            }],
+                        )
+                    });
+                self.latest.status(ui, &self.preview);
+                if !source_current {
+                    ui.colored_label(
+                        theme::WARNING.color(),
+                        "Source changed. Reopen Shell to continue.",
+                    );
+                }
+                cad_canvas::feedback(
+                    ui,
+                    &self.feedback,
+                    "Reduce the wall thickness or change the openings.",
+                );
+                let (apply, discard) =
+                    cad_canvas::actions(ui, "Add Shell", editable && self.preview.ready());
+                if apply && !discard {
+                    self.preview.apply();
+                }
+                cancel = discard;
             },
-            editable && thickness.is_some() && self.openings.iter().any(Option::is_some),
         );
-        if actions.accept && self.preview.ready() {
-            self.preview.apply();
-        } else if actions.accept
-            && let Some(thickness) = thickness
-        {
-            let openings = axes()
-                .into_iter()
-                .zip(&self.openings)
-                .filter_map(|(side, opening)| opening.is_some().then_some(side))
-                .collect();
-            self.feedback = None;
-            match cad_edit::prepare_solid(
-                editor,
-                owner,
-                solid,
-                self.base_digest(),
-                vec![Edit::AddCadShell {
-                    solid: solid.clone(),
-                    feature: self.feature.clone(),
-                    openings,
-                    thickness,
-                }],
-            ) {
-                Ok(job) => self.preview = cad_edit::Preview::Building(job),
-                Err(message) => self.feedback = Some(cad_edit::PreviewError::Action(message)),
-            }
-        }
-        actions.cancel
+        (rect, cancel, handling)
     }
 
     fn opening_list(&mut self, ui: &mut egui::Ui) {
@@ -371,7 +389,10 @@ mod tests {
     #[ignore = "requires the Open Cascade worker"]
     fn shell_preview_checks_the_recipe_before_the_opening_becomes_one_undo_action() {
         use crate::ui_qualification::{click, context, frame};
-        use std::{thread, time::Instant};
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
@@ -388,7 +409,6 @@ mod tests {
         assert!(!editor.has_unapplied_editor_draft());
         click(&ctx, &mut editor, "Select by Side");
         click(&ctx, &mut editor, "Top (+Z)");
-        click(&ctx, &mut editor, "Preview Shell");
         let deadline = Instant::now() + Duration::from_secs(8);
         while crate::construction::cad_modifier_preview(&editor).is_none() {
             assert!(

@@ -293,7 +293,7 @@ fn rigid_groups<'a>(
         .collect()
 }
 
-fn is_rigid(constraint: &Constraint) -> bool {
+pub(super) fn is_rigid(constraint: &Constraint) -> bool {
     constraint
         .joint
         .as_ref()
@@ -405,6 +405,9 @@ mod tests {
                 .clone()
         };
         let [housing, guard, rotor] = ["housing", "guard", "rotor"].map(address);
+        assert!(capture.fixed_solids.contains(&housing));
+        assert!(capture.fixed_solids.contains(&guard));
+        assert!(!capture.fixed_solids.contains(&rotor));
         let mut compound = Simulation::new(capture, RunGeneration::INITIAL).unwrap();
         assert_eq!(compound.solver_body_count(), 2);
         compound.step().unwrap();

@@ -3263,7 +3263,6 @@ mod qualification {
         assert!(Prepared::capture(&path, &AtomicBool::new(false)).is_err());
     }
     #[test]
-
     fn fast_native_style_grab_picks_the_pressed_surface_before_the_pointer_leaves_it() {
         use bevy_egui::egui;
         fn frame(
@@ -3287,10 +3286,31 @@ mod qualification {
             );
             output.textures_delta.clear();
         }
-        for cancel_before_step in [false, true] {
+        for (orthographic, missed_press, cancel_before_step) in [
+            (false, false, false),
+            (true, false, true),
+            (true, true, false),
+        ] {
             let fixture = Fixture::new();
-            fixture.cube();
-            let path = fixture.put("scene.xml","scene",2,"<environment gravity=\"0 0 0\" ground=\"false\"/><include id=\"cube\" ownership=\"owned\" path=\"body/system.xml\" position=\"0 0 0.5\"/>");
+            fixture.put(
+                "motor/component.xml",
+                "component",
+                147,
+                r#"
+                <solid id="stator" geometry="box" size="0.04 0.04 0.04" position="0 0.075 0"/>
+                <solid id="wheel" geometry="cylinder" radius="0.05" length="0.03"
+                    rotation="0.7071067811865475 0 0 0.7071067811865476"/>
+                <joint id="axle" kind="rotational" a="stator" b="wheel" axis="0 1 0"
+                    frame_a="0 -0.075 0" rotation_b="-0.7071067811865475 0 0 0.7071067811865476"/>
+                <primary body="stator"/>
+            "#,
+            );
+            let path = fixture.put("scene.xml", "scene", 2, r#"
+                <environment gravity="0 0 0" ground="false"/>
+                <include id="motor" ownership="owned" path="motor/component.xml" position="0 0 0.5" placement="fixed">
+                    <anchor endpoint="primary"/>
+                </include>
+            "#);
             let prepared = fixture.capture(&path);
             let mut editor = crate::app::Editor::testing(
                 crate::documents::DocumentSession::open(&path).unwrap(),
@@ -3305,11 +3325,19 @@ mod qualification {
             editor.run.worker.send(Command::Pause(id.clone())).unwrap();
             editor.run.state = editor.run.worker.inspect();
             let before = editor.run.state.observation.clone().unwrap();
-            let body = before.poses.keys().next().unwrap();
+            let body = before
+                .poses
+                .keys()
+                .find(|address| address.object.as_str() == "wheel")
+                .unwrap();
+            let axle = before.coordinates.keys().next().unwrap();
             editor.canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
             editor.view.pivot = before.poses[body].position;
             editor.view.distance = 1.;
-            editor.run.grab_tool = true;
+            if orthographic {
+                editor.view.axis(0, 1.);
+            }
+            editor.run.grab_tool = !missed_press;
             let ctx = egui::Context::default();
             let start = editor.canvas.center();
             let end = egui::pos2(750., 60.);
@@ -3330,22 +3358,25 @@ mod qualification {
                     },
                 ],
             );
-            assert_eq!(
-                editor.run.grabbed.as_ref().map(|grab| &grab.spec.body),
-                Some(body),
-                "retain the captured body from the press before the world can move"
-            );
-            frame(&ctx, &mut editor, 1., Vec::new());
-            assert!(
-                !editor
-                    .run
-                    .worker
-                    .inspect()
-                    .observation
-                    .unwrap()
-                    .grab_pending,
-                "a stationary hold must leave the simulation untouched"
-            );
+            if !missed_press {
+                assert_eq!(
+                    editor.run.grabbed.as_ref().map(|grab| &grab.spec.body),
+                    Some(body),
+                    "retain the captured body from the press before the world can move"
+                );
+                frame(&ctx, &mut editor, 1., Vec::new());
+                assert!(
+                    !editor
+                        .run
+                        .worker
+                        .inspect()
+                        .observation
+                        .unwrap()
+                        .grab_pending,
+                    "a stationary hold must leave the simulation untouched"
+                );
+            }
+            editor.run.grab_tool = true;
             frame(
                 &ctx,
                 &mut editor,
@@ -3397,6 +3428,10 @@ mod qualification {
                 assert_ne!(
                     after.poses[body], before.poses[body],
                     "the worker must apply a held Grab on Step"
+                );
+                assert!(
+                    (after.coordinates[axle] - before.coordinates[axle]).abs() > 1e-6,
+                    "the same transverse pull must rotate the shaft in perspective and Front view"
                 );
                 frame(&ctx, &mut editor, 1.02, release);
             }

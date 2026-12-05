@@ -172,6 +172,16 @@ impl Draft {
                 selection.is_some_and(|pick| pick.item == Selection::ConstructionLine(index))
             }));
         }
+        for entry in &mut entries {
+            if self
+                .circle_from_target(&entry.target)
+                .is_some_and(|circle| self.driven_diameter(&circle))
+            {
+                entry.measurement.role = Role::Measured;
+                entry.measurement.unavailable =
+                    Some("Edit the reference circle to change the shared diameter.".into());
+            }
+        }
         entries
     }
 
@@ -200,10 +210,12 @@ impl Draft {
                 return Err(reason);
             }
         }
-        let circle = self.circle_from_target(target).and_then(|circle| {
-            let (diameter, _) = self.circle(&circle)?;
-            Some((circle, diameter))
-        });
+        if self
+            .circle_from_target(target)
+            .is_some_and(|circle| self.driven_diameter(&circle))
+        {
+            return Err("Edit the reference circle to change the shared diameter.".into());
+        }
         let profile = self
             .profiles
             .iter_mut()
@@ -216,9 +228,7 @@ impl Draft {
         } else {
             profile.apply_dimension(target.kind, metres, ctx)?;
         }
-        if let Some((circle, previous)) = circle {
-            self.update_linked_diameter(&circle, &previous);
-        }
+        self.synchronize_equal_diameters();
         self.lines.notice = None;
         self.solve_line_constraints();
         Ok(())
@@ -388,10 +398,19 @@ mod tests {
             );
         };
         assert_diameters(&draft, [Some(1), Some(2)], 0.016);
-        let target = Target {
+        let follower = Target {
             owner: draft.profiles[0].id.clone(),
             cutout: Some(2),
             kind: Kind::Diameter,
+        };
+        assert!(
+            draft
+                .apply_dimension(&follower, 0.022, &egui::Context::default())
+                .is_err()
+        );
+        let target = Target {
+            cutout: Some(1),
+            ..follower
         };
         draft
             .apply_dimension(&target, 0.022, &egui::Context::default())

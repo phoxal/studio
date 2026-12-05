@@ -1107,18 +1107,31 @@ impl Contour {
         Some((index, handle.through))
     }
 
+    pub(super) fn axis_glyphs<'a>(
+        &'a self,
+        view: &'a Outline,
+    ) -> impl Iterator<Item = (usize, CadContourAxis, egui::Pos2)> + 'a {
+        self.segments
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, segment)| {
+                let axis = segment.axis?;
+                let start = view.project(segment.start.position);
+                let end = view.project(self.end(index).position);
+                if start.distance_sq(end) < 44. * 44. {
+                    return None;
+                }
+                let center = start.lerp(end, 0.22) + (end - start).normalized().rot90() * 12.;
+                view.response
+                    .rect
+                    .shrink(8.)
+                    .contains(center)
+                    .then_some((index, axis, center))
+            })
+    }
+
     pub(super) fn paint_constraints(&self, view: &Outline, mut record: impl FnMut(egui::Rect)) {
-        for (index, segment) in self.segments.iter().enumerate() {
-            let Some(axis) = segment.axis else { continue };
-            let start = view.project(segment.start.position);
-            let end = view.project(self.end(index).position);
-            if start.distance_sq(end) < 44. * 44. {
-                continue;
-            }
-            let center = start.lerp(end, 0.22) + (end - start).normalized().rot90() * 12.;
-            if !view.response.rect.shrink(8.).contains(center) {
-                continue;
-            }
+        for (_, axis, center) in self.axis_glyphs(view) {
             let bounds = egui::Rect::from_center_size(center, egui::vec2(16., 16.));
             record(bounds);
             view.painter.rect_filled(bounds, 3., theme::RAISED.color());

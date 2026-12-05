@@ -592,9 +592,15 @@ fn same_evaluated_sketch(before: &CadSketch, after: &CadSketch) -> bool {
 fn same_evaluated_sweep(before: &CadSweepOperation, after: &CadSweepOperation) -> bool {
     match (before, after) {
         (
-            CadSweepOperation::Extrude { depth: before },
-            CadSweepOperation::Extrude { depth: after },
-        ) => before.metres() == after.metres(),
+            CadSweepOperation::Extrude {
+                depth: before,
+                symmetric: before_symmetric,
+            },
+            CadSweepOperation::Extrude {
+                depth: after,
+                symmetric: after_symmetric,
+            },
+        ) => before.metres() == after.metres() && before_symmetric == after_symmetric,
         (
             CadSweepOperation::Revolve {
                 axis: before_axis,
@@ -819,12 +825,17 @@ fn write_cad_edge_treatment(
         escape(value.expression()),
     )?;
     for edge in edges {
-        let [a, b] = edge.planes.map(Axis::name);
-        write!(content, "<edge planes=\"{a} {b}\"")?;
-        if let Some(at) = edge.at {
-            write!(content, " at=\"{at}\"")?;
+        match edge {
+            CadEdge::Planes { planes, at } => {
+                let [a, b] = planes.map(Axis::name);
+                write!(content, "<edge planes=\"{a} {b}\"")?;
+                if let Some(at) = at {
+                    write!(content, " at=\"{at}\"")?;
+                }
+                write!(content, "/>")?;
+            }
+            CadEdge::Rim(side) => write!(content, "<edge rim=\"{}\"/>", side.name())?,
         }
-        write!(content, "/>")?;
     }
     write!(content, "</{name}>")
 }
@@ -1028,8 +1039,11 @@ fn write_sweep(
         ));
     }
     match &sweep.operation {
-        CadSweepOperation::Extrude { depth } => {
+        CadSweepOperation::Extrude { depth, symmetric } => {
             write!(content, " depth=\"{}\"", escape(depth.expression()))?;
+            if *symmetric {
+                content.push_str(" symmetric=\"true\"");
+            }
         }
         CadSweepOperation::Revolve {
             axis,
@@ -3864,7 +3878,10 @@ impl SourceDocument {
                 )
             })?;
         let fields: &[(&str, &str)] = match operation {
-            CadSweepOperation::Extrude { depth } => &[("depth", depth.expression())],
+            CadSweepOperation::Extrude { depth, symmetric } => &[
+                ("depth", depth.expression()),
+                ("symmetric", if *symmetric { "true" } else { "false" }),
+            ],
             CadSweepOperation::Revolve {
                 axis,
                 offset,
@@ -3877,6 +3894,12 @@ impl SourceDocument {
         };
         let mut syntax = original.clone();
         for &(field, value) in fields {
+            if field == "symmetric"
+                && value == "false"
+                && syntax.elements()[index].attribute(field).is_none()
+            {
+                continue;
+            }
             if syntax.elements()[index]
                 .attribute(field)
                 .is_none_or(|attribute| attribute.value() != value)

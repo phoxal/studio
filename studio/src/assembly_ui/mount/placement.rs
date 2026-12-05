@@ -1,6 +1,6 @@
 //! Numeric fields for a local frame or a linked CAD Box face.
 
-use bevy::math::{DQuat, EulerRot};
+use bevy::math::{DQuat, DVec3, EulerRot};
 use bevy_egui::egui;
 use phoxal::model::identity::ObjectId;
 
@@ -57,6 +57,114 @@ impl Draft {
                 MountPlacement::Local(_) => true,
                 MountPlacement::StockFace { base, .. } => Some(base) == box_base,
             }
+    }
+
+    pub(super) fn viewport_pose(&self, box_base: Option<(&ObjectId, [f64; 3])>) -> Option<Pose> {
+        match &self.placement {
+            MountPlacement::Local(pose) => Some(*pose),
+            MountPlacement::StockFace {
+                base,
+                side,
+                anchor_m,
+                offset_m,
+                rotation,
+            } => {
+                let (available, size) = box_base?;
+                if base != available {
+                    return None;
+                }
+                let normal = side.vector();
+                let mut tangent = anchor_m.iter().copied();
+                Some(Pose {
+                    position: std::array::from_fn(|axis| {
+                        if normal[axis] == 0. {
+                            tangent.next().unwrap()
+                        } else {
+                            normal[axis] * (size[axis] * 0.5 + offset_m)
+                        }
+                    }),
+                    rotation: *rotation,
+                })
+            }
+        }
+    }
+
+    pub(super) fn set_viewport_pose(&mut self, pose: Pose, size: [f64; 3]) {
+        match &mut self.placement {
+            MountPlacement::Local(local) => *local = pose,
+            MountPlacement::StockFace {
+                side,
+                anchor_m,
+                offset_m,
+                rotation,
+                ..
+            } => {
+                let normal = side.vector();
+                let mut tangent = anchor_m.iter_mut();
+                for (axis, sign) in normal.into_iter().enumerate() {
+                    if sign == 0. {
+                        *tangent.next().unwrap() = pose.position[axis];
+                    } else {
+                        *offset_m = pose.position[axis] * sign - size[axis] * 0.5;
+                    }
+                }
+                *rotation = pose.rotation;
+            }
+        }
+        self.fields = Fields::default();
+    }
+
+    pub(super) fn pick_viewport_surface(
+        &mut self,
+        point: DVec3,
+        normal: DVec3,
+        box_base: Option<(&ObjectId, [f64; 3])>,
+    ) -> Result<(), &'static str> {
+        let normal = normal
+            .try_normalize()
+            .ok_or("The surface normal is unavailable.")?;
+        let rotation = DQuat::from_rotation_arc(DVec3::Z, normal).to_array();
+        if let MountPlacement::StockFace { .. } = &self.placement {
+            let (base, size) = box_base.ok_or("Pick a face on a Solid with a CAD Box base.")?;
+            let side = [
+                Axis::PositiveX,
+                Axis::NegativeX,
+                Axis::PositiveY,
+                Axis::NegativeY,
+                Axis::PositiveZ,
+                Axis::NegativeZ,
+            ]
+            .into_iter()
+            .find(|side| DVec3::from_array(side.vector()).dot(normal) > 1. - 1e-8)
+            .ok_or("Pick a flat face from the original Box stock.")?;
+            let stock = side.vector();
+            let plane = stock
+                .iter()
+                .position(|coordinate| *coordinate != 0.)
+                .unwrap();
+            if (point[plane] * stock[plane] - 0.5 * size[plane]).abs() > 1e-6 {
+                return Err("Pick a face from the original Box stock.");
+            }
+            self.placement = MountPlacement::StockFace {
+                base: base.clone(),
+                side,
+                anchor_m: [0.; 2],
+                offset_m: 0.,
+                rotation,
+            };
+            let mut position = point.to_array();
+            position[plane] = 0.5 * size[plane] * stock[plane];
+            self.set_viewport_pose(Pose { position, rotation }, size);
+        } else {
+            self.set_viewport_pose(
+                Pose {
+                    position: point.to_array(),
+                    rotation,
+                },
+                [0.; 3],
+            );
+        }
+        Ok(())
     }
 
     pub(super) fn show(

@@ -104,6 +104,7 @@ pub enum CadDisplay {
     ShadedWithEdges,
     Shaded,
     ColorByComponent,
+    ColorBySolid,
 }
 impl View {
     /// Captured worlds have their own guide preferences and use ground as the default reference.

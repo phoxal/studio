@@ -550,6 +550,11 @@ impl LengthInput {
         self.text.trim().parse::<f64>() != Ok(metres / self.unit.metres_per_unit())
     }
 
+    pub(super) fn set_metres(&mut self, metres: f64) {
+        let value = metres / self.unit.metres_per_unit();
+        self.text = ((value * 1e6).round() / 1e6).to_string();
+    }
+
     pub(super) fn edit(
         &mut self,
         ui: &mut egui::Ui,

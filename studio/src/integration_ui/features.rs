@@ -1074,7 +1074,6 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
     }
     let mut open = true;
     let mut close = false;
-    let mut remove = false;
     let mut action = None;
     let mut candidate = None;
     let mut navigation = None;
@@ -1101,16 +1100,34 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
         .id(egui::Id::new(("physical-feature", &editor.active, &id)))
         .open(&mut open)
         .show(ctx, |ui| {
-            let footer = if source_current && form.error.is_none() { 48. } else { 112. };
+            let footer = if source_current && form.error.is_none() {
+                48.
+            } else {
+                112.
+            };
             widgets::dialog::body_with_footer(ui, "selected-physical-feature", footer, |ui| {
                 if !computing {
-                    crate::ui::object_summary::show(ui, editor, &form.document, &id, source_current);
+                    crate::ui::object_summary::show(
+                        ui,
+                        editor,
+                        &form.document,
+                        &id,
+                        source_current,
+                    );
                 }
                 candidate = ui
-                    .add_enabled_ui(editor.editable(), |ui| physical_fields(ui, editor, &mut form, &id))
+                    .add_enabled_ui(editor.editable(), |ui| {
+                        physical_fields(ui, editor, &mut form, &id)
+                    })
                     .inner;
                 if computing {
-                    crate::ui::object_summary::show(ui, editor, &form.document, &id, source_current);
+                    crate::ui::object_summary::show(
+                        ui,
+                        editor,
+                        &form.document,
+                        &id,
+                        source_current,
+                    );
                     navigation = tasks::supply::computing_usage(
                         ui,
                         editor,
@@ -1129,26 +1146,23 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
             if let Some(error) = &form.error {
                 ui.colored_label(theme::ERROR.color(), error);
             }
-            let draft = form.has_draft();
-            let actions = widgets::dialog::Footer {
-                accept: if draft { "Apply" } else { "" },
-                enabled: editor.editable()
+            if form.has_draft() {
+                let actions = widgets::dialog::Footer {
+                    accept: "Apply",
+                    enabled: editor.editable()
                         && source_current
                         && candidate.as_ref().is_some_and(|(_, valid)| *valid)
                         && form.fields.all_valid(),
-                dismiss: if draft { "Cancel" } else { "Done" },
-                remove: (editor.editable() && source_current && !draft).then_some(widgets::dialog::Removal {label: "Remove", enabled: true, help: "Review this feature's relationships before removing it. Undo restores it."}),
-            }.show_with_status(ui, draft.then_some("Unapplied changes"));
-            if actions.accept { action = candidate.take().map(|(edits, _)| edits); }
-            close = actions.dismiss;
-            remove = actions.remove;
+                    dismiss: "Cancel",
+                    remove: None,
+                }
+                .show_with_status(ui, Some("Unapplied changes"));
+                if actions.accept {
+                    action = candidate.take().map(|(edits, _)| edits);
+                }
+                close = actions.dismiss;
+            }
         });
-    if remove {
-        close = true;
-        if let Err(error) = crate::assembly_ui::remove(editor, id.clone()) {
-            editor.fail(error);
-        }
-    }
     if let Some(window) = window
         && let Some(camera) = &mut form.camera
     {

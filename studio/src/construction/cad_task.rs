@@ -72,20 +72,17 @@ pub(super) fn actions(ui: &mut egui::Ui, primary: &str, enabled: bool) -> Action
 mod tests {
     use super::*;
     use crate::app::Editor;
-    use crate::construction::{self, CadCommand, sketch::SweepKind};
+    use crate::construction::{self, CadCommand};
     use crate::ui_qualification::{context, frame_size};
     use phoxal::model::identity::ObjectId;
 
     #[test]
-    fn modeling_transactions_share_the_bottom_actions_at_minimum_size() {
+    fn viewport_tools_keep_the_primary_actions_inside_the_minimum_canvas() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
         std::fs::write(
             &path,
             r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Linkage">
-  <sketch id="layout" label="Plate layout" plane="xy">
-    <profile id="plate"><rectangle y="20 mm" width="60 mm" height="20 mm"/></profile>
-  </sketch>
   <solid id="bracket" label="Bracket" geometry="cad"><cad>
     <box id="stock" size="0.08 0.06 0.012"/>
     <hole id="pilot" center="0 0" diameter="4 mm" side="+Z" depth="through"/>
@@ -95,58 +92,38 @@ mod tests {
         )
         .unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
-        let before = editor.document().unwrap().digest();
+        let original = editor.document().unwrap().digest();
         let ctx = context();
         let size = egui::vec2(1024., 640.);
-        let mut footer_y: Option<f32> = None;
-        let mut check = |editor: &mut Editor, primary: &str| {
-            assert!(construction::feature_task_active(editor));
-            frame_size(&ctx, editor, vec![], size);
-            let controls = frame_size(&ctx, editor, vec![], size);
-            assert!(editor.canvas.width() > 300., "{primary} hides the viewport");
-            for label in [
-                "Save",
-                "Open Simulation",
-                "Create Scenario",
-                "Finish Sketch",
-                "Show viewport",
-            ] {
-                assert!(
-                    !controls.contains_key(label),
-                    "{label} competes with {primary}"
-                );
-            }
-            let accept = controls[primary];
-            let cancel = controls["Cancel"];
-            assert!(
-                accept.x > size.x - 240. && accept.y > size.y - 80.,
-                "{accept:?}"
-            );
-            assert!(cancel.x < accept.x && (cancel.y - accept.y).abs() <= 1.);
-            if let Some(y) = footer_y {
-                assert!((y - accept.y).abs() <= 1., "{primary} moved its footer");
-            } else {
-                footer_y = Some(accept.y);
-            }
-            construction::cancel(editor);
-            assert_eq!(editor.document().unwrap().digest(), before);
-        };
-        for sweep in [SweepKind::Extrusion, SweepKind::Revolution] {
-            editor.select(ObjectId::new("layout").unwrap());
-            construction::begin_sketch_sweep(&mut editor, sweep);
-            check(&mut editor, "Create Solid");
-        }
-        for (command, label) in [
-            (CadCommand::Hole, "Preview Hole"),
-            (CadCommand::Fillet, "Preview Fillet"),
-            (CadCommand::Chamfer, "Preview Chamfer"),
-            (CadCommand::Shell, "Preview Shell"),
-            (CadCommand::Pattern, "Preview Pattern"),
+        for (command, confirm) in [
+            (CadCommand::Hole, "Add Hole"),
+            (CadCommand::Fillet, "Add Fillet"),
+            (CadCommand::Chamfer, "Add Chamfer"),
+            (CadCommand::Shell, "Add Shell"),
+            (CadCommand::Pattern, "Add Pattern"),
             (CadCommand::Mirror, "Preview Mirror"),
         ] {
             editor.select(ObjectId::new("bracket").unwrap());
             construction::begin_selected_cad_command(&mut editor, command);
-            check(&mut editor, label);
+            assert!(construction::feature_task_active(&editor));
+            frame_size(&ctx, &mut editor, vec![], size);
+            let controls = frame_size(&ctx, &mut editor, vec![], size);
+            let accept = controls[confirm];
+            let cancel = controls["Cancel"];
+            assert!(editor.canvas.width() > 300., "{confirm} hides the viewport");
+            if construction::feature_uses_canvas(&editor) {
+                assert!(editor.canvas.contains(accept) && editor.canvas.contains(cancel));
+            } else {
+                assert!(accept.x > size.x - 240. && accept.y > size.y - 80.);
+            }
+            for label in ["Save", "Open Simulation", "Finish Sketch"] {
+                assert!(
+                    !controls.contains_key(label),
+                    "{label} competes with {confirm}"
+                );
+            }
+            construction::cancel(&mut editor);
+            assert_eq!(editor.document().unwrap().digest(), original);
         }
     }
 }

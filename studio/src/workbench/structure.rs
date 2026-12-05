@@ -808,7 +808,7 @@ mod qualification {
         click(&ctx, &mut editor, "Origin");
         assert_ne!(editor.view.axes_visible(None), prior);
 
-        click(&ctx, &mut editor, "Sketch");
+        click(&ctx, &mut editor, "Create Sketch");
         assert!(crate::construction::sketch::active(&editor));
         click(&ctx, &mut editor, "XZ");
         click(&ctx, &mut editor, "Finish Sketch");

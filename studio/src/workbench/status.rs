@@ -161,7 +161,6 @@ fn items(ctx: &egui::Context, editor: &mut Editor) -> Vec<Item> {
         .or_else(|| crate::assembly_ui::draft_status(editor))
         .or_else(|| crate::scene_ui::draft_status(editor))
     {
-        items.push((egui::RichText::new("Authored source valid").weak(), None));
         items.push((
             egui::RichText::new(status).color(theme::WARNING.color()),
             None,

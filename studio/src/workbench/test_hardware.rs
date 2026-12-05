@@ -470,7 +470,7 @@ fn nearby_hosts(ui: &mut egui::Ui, state: &mut State) {
         if hosts.is_empty() {
             ui.weak("No nearby Hosts found. Search again or enter an address.");
             #[cfg(target_os = "macos")]
-            ui.weak("If macOS asked for Local Network access, allow it and search again.");
+            ui.weak("Check that Phoxal is allowed in System Settings → Privacy & Security → Local Network, then search again.");
             return;
         }
         let mut selected = None;

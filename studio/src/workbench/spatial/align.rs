@@ -2,7 +2,10 @@
 
 mod plane;
 
-use super::{Address, Editor, Graph, Pose, Stamp, axis, egui, mechanics, stamp, theme};
+use super::{
+    Address, Editor, FrameControl, FrameManipulator, Graph, Pose, Stamp, axis, egui, mechanics,
+    stamp, theme,
+};
 use crate::{
     source::{Definition, Edit, SourceDocument},
     ui::widgets,
@@ -22,6 +25,8 @@ pub(super) struct Task {
     fields: crate::construction::Fields,
     review: Option<Review>,
     notice: Option<String>,
+    manipulator: FrameManipulator,
+    handle: Option<Pose>,
 }
 
 enum Mode {
@@ -51,6 +56,7 @@ struct Movement {
     edits: Vec<Edit>,
     moved: BTreeSet<Address>,
     direction: DVec3,
+    reference: DVec3,
 }
 
 type AlignmentPoint<'a> = (&'a ObjectId, &'a Address, DVec3);
@@ -89,6 +95,10 @@ impl Task {
 
     fn preview(&mut self, editor: &Editor) -> Result<(), String> {
         let movement = plan(editor, &self.stamp, &self.mode, self.offset)?;
+        self.handle = Some(Pose {
+            position: (movement.reference + movement.direction * self.offset).to_array(),
+            rotation: DQuat::from_rotation_arc(DVec3::Z, movement.direction).to_array(),
+        });
         if movement.edits.is_empty() {
             self.notice = Some("The selected points already align at this offset.".into());
         } else {
@@ -145,6 +155,8 @@ pub(super) fn begin(editor: &mut Editor, plane: bool) {
                 fields: Default::default(),
                 review: None,
                 notice: None,
+                manipulator: FrameManipulator::default(),
+                handle: None,
             });
         }
         Err(error) => editor.fail(error),
@@ -153,6 +165,10 @@ pub(super) fn begin(editor: &mut Editor, plane: bool) {
 
 pub(in crate::workbench) fn picking(editor: &Editor) -> bool {
     editor.spatial.alignment.as_ref().is_some_and(Task::picking)
+}
+
+pub(in crate::workbench) fn active(editor: &Editor) -> bool {
+    editor.spatial.alignment.is_some()
 }
 
 pub(in crate::workbench) fn poll(editor: &mut Editor) {
@@ -227,12 +243,13 @@ pub(in crate::workbench) fn input(
     editor: &mut Editor,
     response: &egui::Response,
     allowed: bool,
-) {
+) -> bool {
     let Some(mut task) = editor.spatial.alignment.take() else {
-        return;
+        return false;
     };
     let ctx = ui.ctx();
     let click = allowed && response.clicked() && !crate::ui::click_modifiers(ctx, response).alt;
+    let mut consumed = false;
     if task.picking()
         && (!click || task.current(editor))
         && let Mode::Plane(selection) = &mut task.mode
@@ -245,8 +262,32 @@ pub(in crate::workbench) fn input(
             let pointer = hover.then(|| response.hover_pos()).flatten();
             selection.hover(ui, editor, &task.stamp, pointer);
         }
+    } else if let Some(handle) = task.handle {
+        let (changed, owns) = task.manipulator.show(
+            ui,
+            editor,
+            handle,
+            FrameControl::Slide,
+            allowed && task.current(editor) && task.fields.all_valid(),
+        );
+        consumed = owns;
+        if let Some(pose) = changed {
+            let direction = DQuat::from_array(handle.rotation) * DVec3::Z;
+            task.offset += direction
+                .dot(DVec3::from_array(pose.position) - DVec3::from_array(handle.position));
+            task.fields = Default::default();
+            task.review = None;
+            task.notice = None;
+            if let Err(error) = task.preview(editor) {
+                task.notice = Some(error);
+                task.handle = Some(pose);
+            }
+            editor.revision = editor.revision.wrapping_add(1);
+            ui.ctx().request_repaint();
+        }
     }
     editor.spatial.alignment = Some(task);
+    consumed
 }
 
 pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
@@ -262,6 +303,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
     let mut preview_changed = false;
     if !current {
         preview_changed = task.review.take().is_some();
+        task.handle = None;
         task.notice = Some(format!(
             "Source or selection changed. Reopen {}.",
             task.mode.title()
@@ -319,12 +361,20 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
                 });
                 if inputs_changed || task.offset != before_offset || !task.fields.all_valid() {
                     preview_changed |= task.review.take().is_some();
+                    task.handle = None;
+                    task.manipulator = FrameManipulator::default();
                     if current {
                         task.notice = None;
                     }
                 }
                 if let Some(review) = &task.review {
                     show_movement(ui, editor, &review.movement, task.mode.is_plane());
+                }
+                if task.handle.is_some() {
+                    ui.weak("Drag the viewport arrow to adjust the offset.");
+                    ui.weak(
+                        "Applying the alignment moves the parts and preserves their connections.",
+                    );
                 }
                 if let Some(notice) = &task.notice {
                     ui.colored_label(theme::SECONDARY.color(), notice);
@@ -349,6 +399,8 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
     if repeat {
         task.mode = Mode::Plane(Default::default());
         task.review = None;
+        task.handle = None;
+        task.manipulator = FrameManipulator::default();
         task.notice = None;
         editor.spatial.alignment = Some(task);
         editor.revision = editor.revision.wrapping_add(1);
@@ -675,6 +727,7 @@ fn alignment_edits(
         edits,
         moved,
         direction,
+        reference,
     })
 }
 

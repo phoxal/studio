@@ -248,6 +248,88 @@ fn grouped_cad_finishing_validates_exact_geometry_before_writing() {
     }
 }
 
+#[test]
+#[ignore = "requires the Open Cascade worker"]
+fn circular_extrusion_rim_survives_a_hole_and_rebuilds_after_a_depth_edit() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("component.xml");
+    let authored = r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Roller">
+  <sketch id="profile" plane="xy"><profile id="disk"><circle x="0 m" y="0 m" diameter="60 mm"/></profile></sketch>
+  <solid id="roller" geometry="cad"><cad>
+    <extrude id="stock" sketch="profile" profile="disk" depth="40 mm"/>
+    <hole id="bore" center="0 0" diameter="6 mm" side="+Z" depth="through"/>
+  </cad></solid>
+  <primary body="roller"/>
+</component>"#;
+    fs::write(&source, authored).unwrap();
+    let run = |args: &[&str]| {
+        super::cli()
+            .current_dir(scratch.path())
+            .env("PHOXAL_STATE_DIR", scratch.path().join("state"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let picked = success(run(&[
+        "cad",
+        "pick",
+        "component.xml",
+        "--solid",
+        "roller",
+        "--kind",
+        "base-edge",
+        "--origin",
+        "0.0299",
+        "0",
+        "0.1",
+        "--direction",
+        "0",
+        "0",
+        "-1",
+    ]));
+    assert_eq!(picked["hit"]["reference"], json!({"rim":"+Z"}));
+    assert_eq!(picked["hit"]["outline_m"].as_array().unwrap().len(), 25);
+    let generated = success(run(&[
+        "cad",
+        "pick",
+        "component.xml",
+        "--solid",
+        "roller",
+        "--kind",
+        "base-edge",
+        "--origin",
+        "0.0031",
+        "0",
+        "0.1",
+        "--direction",
+        "0",
+        "0",
+        "-1",
+    ]));
+    assert!(
+        generated["hit"].is_null(),
+        "the bore is outside the base topology"
+    );
+    let rounded = authored.replace(
+        "</cad>",
+        r#"<fillet id="round" feature="stock" radius="2 mm"><edge rim="+Z"/></fillet></cad>"#,
+    );
+    for (depth, rim) in [("40 mm", "+Z"), ("48 mm", "+Z")] {
+        fs::write(&source, rounded.replace("40 mm", depth)).unwrap();
+        let inspection = success(run(&[
+            "cad",
+            "inspect",
+            "component.xml",
+            "--solid",
+            "roller",
+        ]));
+        assert_eq!(
+            inspection["solid"]["geometry"]["features"][1]["finish"]["edges"],
+            json!([{"rim":rim}])
+        );
+    }
+}
+
 fn success(output: Output) -> Value {
     assert!(
         output.status.success(),

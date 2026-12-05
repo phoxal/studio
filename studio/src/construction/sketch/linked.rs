@@ -3,8 +3,8 @@ use super::{
     Dimensions, Editor, SweepDraft, SweepKind, cad_edit, egui, literal_length, theme, widgets,
 };
 use crate::source::{
-    Assembly, CadAxis, CadBooleanMode, CadLength, CadSketchBinding, CadSweep, CadSweepOperation,
-    ComponentSketch, Edit, Geometry, Pose, SketchProfile, Solid, SourceDocument,
+    Assembly, CadAngle, CadAxis, CadBooleanMode, CadFeatureLength, CadLength, CadSketchBinding,
+    CadSweep, CadSweepOperation, ComponentSketch, Edit, Pose, SketchProfile, Solid, SourceDocument,
 };
 use phoxal::model::identity::ObjectId;
 use std::{
@@ -40,7 +40,6 @@ pub(super) struct Stock {
 pub(super) enum Target {
     Create {
         solid: ObjectId,
-        label: &'static str,
         mode: Option<CadBooleanMode>,
         stocks: Vec<Stock>,
         stock: Option<usize>,
@@ -49,6 +48,7 @@ pub(super) enum Target {
         solid: ObjectId,
         feature: ObjectId,
         operation: CadSweepOperation,
+        component_from_sketch: Pose,
         return_to_history: bool,
     },
 }
@@ -67,6 +67,11 @@ pub(super) struct Task {
     dimensions: Dimensions,
     sketch_filter: Option<ObjectId>,
     preview: Option<Preview>,
+    confirmation: Option<PreviewInput>,
+    exact_text: Option<String>,
+    exact_error: Option<String>,
+    pub(super) manipulator: crate::construction::cad_canvas::Drag,
+    pub(super) options_open: bool,
 }
 
 #[derive(PartialEq)]
@@ -86,7 +91,7 @@ enum PreviewState {
     Waiting(Instant),
     Preparing(cad_edit::Build),
     Ready(cad_edit::Prepared),
-    Failed(String),
+    Failed(cad_edit::BuildFailure),
 }
 
 impl Task {
@@ -103,6 +108,11 @@ impl Task {
             dimensions: Dimensions::for_sweep(&operation, parameters),
             sketch_filter: None,
             preview: None,
+            confirmation: None,
+            exact_text: None,
+            exact_error: None,
+            manipulator: Default::default(),
+            options_open: false,
         }
     }
 
@@ -110,6 +120,7 @@ impl Task {
         solid: &Solid,
         feature: &ObjectId,
         sweep: &CadSweep,
+        solid_pose: Pose,
         parameters: BTreeMap<String, f64>,
         return_to_history: bool,
     ) -> Self {
@@ -122,12 +133,21 @@ impl Task {
                 solid: solid.id.clone(),
                 feature: feature.clone(),
                 operation: sweep.operation.clone(),
+                component_from_sketch: crate::mechanics::compose(
+                    solid_pose,
+                    sweep.binding.solid_from_component,
+                ),
                 return_to_history,
             },
             sweep: SweepDraft::from_cad(&sweep.operation),
             dimensions: Dimensions::for_sweep(&sweep.operation, parameters),
             sketch_filter: None,
             preview: None,
+            confirmation: None,
+            exact_text: None,
+            exact_error: None,
+            manipulator: Default::default(),
+            options_open: false,
         }
     }
 
@@ -189,30 +209,11 @@ impl Task {
         }
     }
 
-    pub(super) fn destination_label(&self) -> &'static str {
-        match self.target {
-            Target::Create { mode: None, .. } => "New Solid",
-            _ => "Target Solid",
-        }
-    }
-
     pub(super) fn replaced_solid(&self) -> Option<&ObjectId> {
         match self.target {
             Target::Create { mode: None, .. } => None,
             _ => self.context_solid(),
         }
-    }
-
-    pub(super) fn preview_sweep<'a>(&self, solid: &'a Solid) -> Option<&'a CadSweep> {
-        let Geometry::Cad(cad) = &solid.geometry else {
-            return None;
-        };
-        let feature = match &self.target {
-            Target::Create { mode: None, .. } => cad.base.id(),
-            Target::Create { .. } => &self.selected_stock()?.feature,
-            Target::Edit { feature, .. } => feature,
-        };
-        cad.sweep(feature)
     }
 
     pub(super) fn context_solid(&self) -> Option<&ObjectId> {
@@ -250,7 +251,20 @@ impl Task {
         profile(component, self.key.as_ref()?)
     }
 
-    fn authored_operation(&self) -> Result<CadSweepOperation, String> {
+    pub(super) fn profile_frame(&self, sketch: &ComponentSketch) -> Pose {
+        let local = super::offset_plane(sketch.plane, sketch.offset.metres());
+        if let Target::Edit {
+            component_from_sketch,
+            ..
+        } = self.target
+        {
+            crate::mechanics::compose(component_from_sketch, local)
+        } else {
+            local
+        }
+    }
+
+    pub(super) fn authored_operation(&self) -> Result<CadSweepOperation, String> {
         let original = match &self.target {
             Target::Edit { operation, .. } => Some(operation),
             _ => None,
@@ -259,8 +273,104 @@ impl Task {
             .authored(self.dimensions.sweep_length(), original)
     }
 
+    pub(super) fn exact_number(&self) -> f64 {
+        self.sweep
+            .angle()
+            .unwrap_or_else(|| self.dimensions.sweep_length().metres())
+    }
+
+    pub(super) fn set_exact_number(&mut self, value: f64) -> Result<(), &'static str> {
+        if self.sweep.angle().is_some() {
+            if CadAngle::literal_degrees(value).is_none() {
+                return Err("Use an angle greater than 0° and at most 360°.");
+            }
+            self.sweep.set_angle(value);
+        } else {
+            let length = CadLength::literal_metres(value)
+                .filter(|length| CadFeatureLength::ExtrusionDepth.valid_metres(length.metres()))
+                .ok_or("Use a depth magnitude from 1 µm to 1,000 m.")?;
+            if self.exact_number() != length.metres() {
+                self.dimensions.set_length(0, length);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn drag_number(&mut self, value: f64) {
+        if self.set_exact_number(value).is_ok() {
+            self.exact_text = None;
+            self.exact_error = None;
+        }
+    }
+
+    pub(super) fn can_drag(&self) -> bool {
+        self.sweep.angle().is_some() || self.dimensions.sweep_length().is_literal()
+    }
+
+    pub(super) fn show_exact(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
+        let angle = self.sweep.angle().is_some();
+        let label = if angle { "Angle" } else { "Depth" };
+        let (unit, factor) = if angle {
+            ("deg", 1.)
+        } else {
+            crate::ui::quantity::preferred(ui.ctx(), "m", 1.)
+        };
+        let mut spec = widgets::numeric::Spec::for_geometry(ui.ctx(), unit, 1.);
+        spec.show_unit = true;
+        spec.trim_trailing_zeros = true;
+        if angle {
+            spec.hard_range = Some(f64::MIN_POSITIVE..=360.);
+        } else {
+            super::sketch_length_spec(&mut spec);
+            spec.hard_range = Some(-1000. / factor..=1000. / factor);
+        }
+        let mut text = self
+            .exact_text
+            .take()
+            .unwrap_or_else(|| (self.exact_number() / factor).to_string());
+        let id = ui.id().with("sweep-exact-value");
+        let edit = ui
+            .add_enabled_ui(self.can_drag(), |ui| {
+                widgets::numeric::show(ui, id, label, None, &mut text, &spec, 112.)
+            })
+            .inner;
+        if edit.changed {
+            self.exact_error = spec
+                .parse(&text)
+                .and_then(|value| self.set_exact_number(value * factor).map_err(str::to_owned))
+                .err();
+        }
+        if self.exact_error.is_some() || edit.focused.is_some() {
+            self.exact_text = Some(text);
+        }
+        if let Some(response) = edit.response {
+            response.on_disabled_hover_text(
+                "This depth uses an expression. Edit it under Tool options.",
+            );
+        }
+        (
+            edit.apply && !edit.drag_stopped,
+            edit.cancel && edit.focused.is_some(),
+        )
+    }
+
+    pub(super) fn request_confirmation(&mut self, component: &Assembly) {
+        let input = self.preview_input(component);
+        self.confirmation = input.filter(|input| {
+            self.preview.as_ref().is_none_or(|preview| {
+                preview.input != *input || !matches!(preview.state, PreviewState::Failed(_))
+            })
+        });
+    }
+
+    pub(super) fn confirmation_ready(&self, component: &Assembly) -> bool {
+        self.confirmation.is_some()
+            && self.confirmation == self.preview_input(component)
+            && self.prepared(component).is_some()
+    }
+
     fn valid_fields(&self) -> bool {
-        self.sweep.valid() && self.dimensions.valid()
+        self.exact_error.is_none() && self.dimensions.valid()
     }
 
     pub(super) fn has_changes(&self) -> bool {
@@ -305,7 +415,11 @@ impl Task {
         component: &Assembly,
         now: Instant,
     ) {
-        let Some(input) = self.preview_input(component) else {
+        let input = self.preview_input(component);
+        if self.confirmation != input {
+            self.confirmation = None;
+        }
+        let Some(input) = input else {
             self.preview = None;
             return;
         };
@@ -333,7 +447,7 @@ impl Task {
                     .and_then(|edits| cad_edit::prepare_for_definition(editor, owner, edits))
                 {
                     Ok(job) => PreviewState::Preparing(job),
-                    Err(error) => PreviewState::Failed(error),
+                    Err(error) => PreviewState::Failed(error.into()),
                 };
                 ctx.request_repaint();
             }
@@ -346,14 +460,15 @@ impl Task {
                         Ok(_) => PreviewState::Failed(
                             "The preview contains no geometry for this Solid.".into(),
                         ),
-                        Err(error) => PreviewState::Failed(error.message),
+                        Err(error) => PreviewState::Failed(error),
                     };
                     ctx.request_repaint();
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
             }
-            PreviewState::Ready(_) | PreviewState::Failed(_) => {}
+            PreviewState::Ready(_) => {}
+            PreviewState::Failed(_) => self.confirmation = None,
         }
     }
 
@@ -382,8 +497,21 @@ impl Task {
     pub(super) fn failed_to_apply(&mut self, component: &Assembly, error: String) {
         self.preview = self.preview_input(component).map(|input| Preview {
             input,
-            state: PreviewState::Failed(error),
+            state: PreviewState::Failed(error.into()),
         });
+    }
+
+    #[cfg(test)]
+    pub(super) fn failed_feature(&self) -> Option<&ObjectId> {
+        let PreviewState::Failed(failure) = &self.preview.as_ref()?.state else {
+            return None;
+        };
+        failure.feature.as_ref().map(|failed| &failed.feature)
+    }
+
+    pub(super) fn axis_crossing(&self) -> bool {
+        matches!(self.preview.as_ref().map(|preview| &preview.state),
+            Some(PreviewState::Failed(error)) if axis_crossing_error(&error.message))
     }
 
     pub(super) fn crossing_axis(&self, component: &Assembly) -> Option<(CadAxis, f64)> {
@@ -393,7 +521,7 @@ impl Task {
         }
         match (&preview.state, &preview.input.operation) {
             (PreviewState::Failed(error), CadSweepOperation::Revolve { axis, offset, .. })
-                if axis_crossing_error(error) =>
+                if axis_crossing_error(&error.message) =>
             {
                 Some((*axis, offset.metres()))
             }
@@ -402,7 +530,14 @@ impl Task {
     }
 
     pub(super) fn show_preview(&mut self, ui: &mut egui::Ui, component: &Assembly) {
+        if let Some(error) = &self.exact_error {
+            ui.colored_label(theme::ERROR.color(), error);
+            return;
+        }
         let Some(input) = self.preview_input(component) else {
+            if self.key.is_some() && self.valid_fields() && !self.has_changes() {
+                ui.weak("Current geometry");
+            }
             return;
         };
         let Some(preview) = self
@@ -438,24 +573,27 @@ impl Task {
                 }
             }
             PreviewState::Failed(error) => {
-                let crosses_axis = axis_crossing_error(error);
+                let crosses_axis = axis_crossing_error(&error.message);
                 let missed_cut = self.sweep.kind() == SweepKind::Extrusion
-                    && error.contains("The cut must remove material");
+                    && error.message.contains("The cut must remove material");
                 let message = if crosses_axis {
                     "The dashed axis crosses the profile. Adjust Axis offset until the profile lies on one side."
                 } else if missed_cut {
                     "The extrusion misses the target material. Flip direction or check the depth and profile."
                 } else {
-                    "Could not build this preview. Check the profile and settings."
+                    "Could not rebuild the feature."
                 };
                 ui.colored_label(theme::ERROR.color(), message);
+                if let Some(failed) = &error.feature {
+                    ui.label(format!("{} / {}", failed.solid, failed.feature));
+                }
                 widgets::dialog::disclosure(
                     ui,
                     "Details",
                     egui::Id::new("cad-preview-error"),
                     false,
                     |ui| {
-                        ui.label(egui::RichText::new(error).small());
+                        ui.label(egui::RichText::new(&error.message).small());
                     },
                 );
                 if !crosses_axis
@@ -469,7 +607,35 @@ impl Task {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, component: &Assembly) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &SourceDocument,
+        component: &Assembly,
+    ) {
+        if let Target::Edit { solid, feature, .. } = &self.target {
+            ui.label(format!("Target Solid · {}", document.object_name(solid)));
+            if let Some(mode) = component.solids.iter().find_map(|candidate| {
+                let crate::source::Geometry::Cad(cad) = &candidate.geometry else {
+                    return None;
+                };
+                if &candidate.id != solid {
+                    return None;
+                }
+                cad.features
+                    .iter()
+                    .find_map(|entry| match &entry.operation {
+                        crate::source::CadOperation::Sweep { mode, .. }
+                            if entry.id() == feature =>
+                        {
+                            Some(*mode)
+                        }
+                        _ => None,
+                    })
+            }) {
+                ui.weak(operation_label(Some(mode)));
+            }
+        }
         if self.picking_profile() {
             ui.label("Click a closed profile in the viewport or choose it below.");
             ui.add_space(6.);
@@ -522,8 +688,13 @@ impl Task {
         let Some((sketch, _)) = self.bound_profile(component) else {
             return;
         };
+        let before = self.dimensions.sweep_length();
         self.dimensions.choose_view(ui);
         self.sweep.show(ui, sketch.plane, &mut self.dimensions);
+        if self.dimensions.sweep_length() != before && self.sweep.kind() == SweepKind::Extrusion {
+            self.exact_text = None;
+            self.exact_error = None;
+        }
     }
 
     fn show_operation(&mut self, ui: &mut egui::Ui, component: &Assembly) {
@@ -616,10 +787,7 @@ impl Task {
                 }]
             });
         }
-        let Target::Create {
-            solid, label, mode, ..
-        } = &self.target
-        else {
+        let Target::Create { solid, mode, .. } = &self.target else {
             unreachable!("operation edits returned above");
         };
         let stock = if mode.is_some() {
@@ -647,9 +815,10 @@ impl Task {
         }
         let base = ObjectId::new(sweep.operation.name()).expect("valid Solid operation ID");
         Ok(crate::construction::new_cad_sweep_edits(
+            document,
             component,
             solid.clone(),
-            Some((*label).into()),
+            None,
             base,
             sweep,
         ))
@@ -737,6 +906,7 @@ pub(super) fn supported(
     let operation = match kind {
         SweepKind::Extrusion => CadSweepOperation::Extrude {
             depth: CadLength::literal_metres(0.012).unwrap(),
+            symmetric: false,
         },
         SweepKind::Revolution => CadSweepOperation::Revolve {
             axis: sketch.plane.axes()[0],
@@ -804,7 +974,6 @@ mod tests {
             SweepKind::Extrusion,
             Target::Create {
                 solid: solid_id.clone(),
-                label: "Extrusion",
                 mode: None,
                 stocks: Vec::new(),
                 stock: None,
@@ -844,7 +1013,14 @@ mod tests {
             sketch.profiles[1].exterior
         );
 
-        let operation = Task::edit(solid, cad.base.id(), sweep, BTreeMap::new(), true);
+        let operation = Task::edit(
+            solid,
+            cad.base.id(),
+            sweep,
+            solid.pose,
+            BTreeMap::new(),
+            true,
+        );
         assert!(operation.edits(&candidate, assembly).unwrap().is_empty());
     }
     #[test]
@@ -882,7 +1058,6 @@ mod tests {
             SweepKind::Extrusion,
             Target::Create {
                 solid: id("new_solid"),
-                label: "Extrusion",
                 mode: None,
                 stocks,
                 stock: None,

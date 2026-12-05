@@ -154,9 +154,14 @@ impl Import {
             }
             replacement::require_closed(&session)?;
         }
-        let name = self
-            .name
-            .unwrap_or_else(|| construction::imported_solid_label(&self.geometry_file));
+        let name = self.name.unwrap_or_else(|| {
+            let name = construction::imported_solid_label(&self.geometry_file);
+            if name.is_empty() {
+                construction::next_solid_name(document, component)
+            } else {
+                name
+            }
+        });
         if name.trim().is_empty() || name.chars().any(char::is_control) {
             return Err("Enter a Solid name without control characters.".into());
         }

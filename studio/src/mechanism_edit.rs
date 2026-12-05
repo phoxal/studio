@@ -579,12 +579,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             widgets::dialog::compact_body_with_footer(ui, "mechanism-fields", 72., |ui| {
                 inspect_attachment(ui, editor, attachment, attachment_review.is_some());
             });
-            cancel = widgets::dialog::Footer {
-                accept: "",
-                enabled: false,
-                dismiss: "Done",
-                remove: None,
-            }.show(ui).dismiss;
             return;
         }
         form.fields.valid = true;
@@ -833,17 +827,17 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             ui.weak("Live preview · Apply to keep changes");
         } else if changed {
             ui.weak("Fix the draft to apply changes.");
-        } else if !can_change {
-            ui.weak("Applied settings");
         }
-        let actions = widgets::dialog::Footer {
-            accept: if can_change { "Apply" } else { "" },
-            enabled: editor.editable() && valid,
-            dismiss: if can_change { "Cancel" } else { "Done" },
-            remove: None,
-        }.show(ui);
-        commit = actions.accept;
-        cancel = actions.dismiss;
+        if can_change {
+            let actions = widgets::dialog::Footer {
+                accept: "Apply",
+                enabled: editor.editable() && valid,
+                dismiss: "Cancel",
+                remove: None,
+            }.show(ui);
+            commit = actions.accept;
+            cancel = actions.dismiss;
+        }
     });
     if let Some(window) = window
         && let Some(camera) = &mut form.camera
@@ -1040,8 +1034,6 @@ mod qualification {
                 "Travel limits · -171.887 to 171.887 °",
                 "Manage capabilities",
                 "Edit reference frames",
-                "Applied settings",
-                "Done",
             ] {
                 assert!(
                     visible.iter().any(|text| text == label),
@@ -1051,7 +1043,11 @@ mod qualification {
             for deferred in ["Actuation", "Encoder", "Passive Brake", "First Solid frame"] {
                 assert!(!visible.iter().any(|text| text == deferred));
             }
-            assert!(!visible.iter().any(|text| text == "Apply"));
+            assert!(
+                !visible
+                    .iter()
+                    .any(|text| matches!(text.as_str(), "Apply" | "Cancel" | "Done"))
+            );
             assert!(editor.mechanism.preview.is_empty());
             assert_eq!(editor.document().unwrap().digest(), source);
         }
@@ -1349,11 +1345,14 @@ mod qualification {
             "The parent stays fixed. Offset changes move the attached group.",
             "Parent offset",
             "Attached offset",
-            "Done",
         ] {
             assert!(applied.iter().any(|text| text == label), "{applied:?}");
         }
-        assert!(!applied.iter().any(|text| text.contains("Cancel")));
+        assert!(
+            !applied
+                .iter()
+                .any(|text| matches!(text.as_str(), "Apply" | "Cancel" | "Done"))
+        );
 
         editor.mechanism.form.as_mut().unwrap().name = "Wheel mount".into();
         let draft = visible_labels(&mut editor);
@@ -1436,7 +1435,6 @@ mod qualification {
             "Attached offset",
             "Position (mm)",
             "Rotation XYZ (°)",
-            "Done",
         ] {
             assert!(labels.contains(&label), "{labels:?}");
         }

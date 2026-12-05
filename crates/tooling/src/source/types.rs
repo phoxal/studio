@@ -326,7 +326,7 @@ impl CadOperation {
                 CadEdgeTreatment::Fillet(radius) => vec![(FilletRadius, radius)],
             },
             Self::Sweep { sweep, .. } => match &sweep.operation {
-                CadSweepOperation::Extrude { depth } => vec![(ExtrusionDepth, depth)],
+                CadSweepOperation::Extrude { depth, .. } => vec![(ExtrusionDepth, depth)],
                 CadSweepOperation::Revolve { .. } => Vec::new(),
             },
             Self::Shell { thickness, .. } => vec![(ShellThickness, thickness)],
@@ -894,6 +894,7 @@ fn compose_sketch_frames(a: Pose, b: Pose) -> Pose {
 pub enum CadSweepOperation {
     Extrude {
         depth: CadLength,
+        symmetric: bool,
     },
     Revolve {
         axis: CadAxis,
@@ -976,15 +977,32 @@ impl CadBooleanMode {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct CadEdge {
-    /// Two different local axes and their signed sides of the CAD base.
-    pub planes: [crate::model::Axis; 2],
-    /// Optional position in metres within the intended segment on the remaining axis.
-    pub at: Option<f64>,
+pub enum CadEdge {
+    Planes {
+        /// Two different local axes and their signed sides of the CAD base.
+        planes: [crate::model::Axis; 2],
+        /// Interior position in metres along the remaining local axis.
+        at: Option<f64>,
+    },
+    /// The unique complete circular edge on a signed side of the CAD base.
+    Rim(crate::model::Axis),
 }
 
 impl CadEdge {
     pub const MAX_SELECTION: usize = 64;
+
+    pub fn same_reference(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Planes { planes: [a, b], at },
+                Self::Planes {
+                    planes,
+                    at: other_at,
+                },
+            ) => (*planes == [*a, *b] || *planes == [*b, *a]) && at == other_at,
+            _ => self == other,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Collider {

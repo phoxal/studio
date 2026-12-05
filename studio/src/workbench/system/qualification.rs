@@ -277,7 +277,7 @@ fn attachment_inspection_keeps_both_endpoints_clear_of_design_panels() {
         let labels = draw(&ctx, &mut editor);
         assert!(labels.contains_key("Hide Inspector"), "{size:?}");
         assert!(
-            labels.contains_key("Parent offset") && labels.contains_key("Done"),
+            labels.contains_key("Parent offset") && !labels.contains_key("Done"),
             "{size:?}"
         );
         let clear = crate::workbench::design_overlay::frame_rect(&editor);
@@ -554,7 +554,7 @@ fn sensor_modes_and_collapsed_camera_calibration_survive_until_apply() {
 
     crate::integration_ui::open_feature(&mut editor, id("depth"));
     let clean = draw(&ctx, &mut editor);
-    assert!(clean.contains_key("Done"));
+    assert!(!clean.contains_key("Done"));
     assert!(!clean.contains_key("Apply"));
     click(&ctx, &mut editor, "Model stereo disparity");
     let stereo = draw(&ctx, &mut editor);
@@ -625,7 +625,7 @@ fn mapped_contact_sensor_shows_its_button_port_and_paired_contact_choices() {
     let labels = draw(&ctx, &mut editor);
     assert!(labels.contains_key("Button output · button.pressed"));
     assert!(!labels.contains_key("Measure force along an axis"));
-    assert!(labels.contains_key("Done"));
+    assert!(!labels.contains_key("Done"));
     click(&ctx, &mut editor, "Measure against");
     let choices = draw(&ctx, &mut editor);
     assert!(choices.contains_key("Housing"));
@@ -858,7 +858,11 @@ fn reused_occurrences_share_context_and_keep_anchored_inspector_actions_reachabl
         let inspector = ui::panels::object_rect(&ctx).unwrap();
         let visible = crate::workbench::design_overlay::frame_rect(&editor);
         assert!(editor.canvas.contains_rect(inspector));
-        for label in ["Open Component", "Make Unique…", "Remove", "Done"] {
+        for label in [
+            "Open Component",
+            "Name in this assembly",
+            "Source definition",
+        ] {
             let r = nodes[label].bounds().unwrap();
             assert!(
                 r.x0 >= f64::from(visible.right()) && r.x1 <= f64::from(inspector.right()),
@@ -870,10 +874,10 @@ fn reused_occurrences_share_context_and_keep_anchored_inspector_actions_reachabl
             );
         }
         let provenance = nodes["Source definition"].bounds().unwrap();
-        for label in ["Open Component", "Make Unique…"] {
-            assert!(nodes[label].bounds().unwrap().y1 <= provenance.y0);
+        assert!(nodes["Open Component"].bounds().unwrap().y1 <= provenance.y0);
+        for label in ["Apply", "Done", "Make Unique…", "Remove"] {
+            assert!(!nodes.contains_key(label));
         }
-        assert!(!nodes.contains_key("Apply"));
         assert_eq!(editor.document().unwrap().digest(), original);
         editor.save().unwrap();
         click(&ctx, &mut editor, "Open Component");
@@ -915,7 +919,7 @@ fn linked_component_keeps_read_only_visible_in_compact_design() {
 }
 
 #[test]
-fn occurrence_name_draft_pins_selection_then_commits_parent_only_in_one_undo() {
+fn occurrence_name_commits_to_the_parent_on_return_in_one_undo() {
     let (dir, mut editor) = fixture();
     let ctx = context();
     let original = editor.document().unwrap().source().to_owned();
@@ -923,28 +927,25 @@ fn occurrence_name_draft_pins_selection_then_commits_parent_only_in_one_undo() {
     click(&ctx, &mut editor, "left");
     rename(&ctx, &mut editor, "Left drive");
     assert!(editor.has_editor_draft());
-    click(&ctx, &mut editor, "right");
-    let nodes = draw(&ctx, &mut editor);
-    assert_eq!(crate::assembly_ui::editing(&editor), Some(&id("left")));
-    assert!(nodes.contains_key("field-Left drive"));
-    assert!(!nodes["Save"].is_disabled());
-    assert!(nodes["Open Component"].is_disabled());
-    assert!(nodes["Remove"].is_disabled());
-    assert!(
-        editor
-            .enter(&phoxal::model::identity::InstanceId::new("right").unwrap())
-            .is_err()
-    );
-    editor.save().unwrap();
-    assert!(editor.has_editor_draft());
     assert_eq!(editor.document().unwrap().source(), original);
-    click(&ctx, &mut editor, "Apply");
+    frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
     draw(&ctx, &mut editor);
     assert_eq!(
         editor.document().unwrap().object_name(&id("left")),
         "Left drive"
     );
-    assert_eq!(crate::assembly_ui::editing(&editor), Some(&id("right")));
+    assert_eq!(crate::assembly_ui::editing(&editor), Some(&id("left")));
+    assert!(!editor.has_editor_draft());
     assert_eq!(std::fs::read(dir.path().join("part.xml")).unwrap(), part);
     crate::workbench::history(&mut editor, false);
     let nodes = draw(&ctx, &mut editor);
@@ -959,19 +960,31 @@ fn occurrence_name_draft_pins_selection_then_commits_parent_only_in_one_undo() {
     assert!(!editor.session.as_mut().unwrap().undo().unwrap());
 }
 #[test]
-fn cancel_occurrence_draft_follows_pending_selection_and_remove_retains_definition_and_undo() {
+fn escape_discards_only_the_occurrence_name_field_and_remove_retains_definition() {
     let (dir, mut editor) = fixture();
     let ctx = context();
     let original = editor.document().unwrap().source().to_owned();
     let part = std::fs::read(dir.path().join("part.xml")).unwrap();
     click(&ctx, &mut editor, "left");
     rename(&ctx, &mut editor, "Unapplied");
+    frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(draw(&ctx, &mut editor).contains_key("field-left"));
+    assert!(!editor.has_editor_draft());
     click(&ctx, &mut editor, "right");
-    click(&ctx, &mut editor, "Cancel");
     draw(&ctx, &mut editor);
     assert_eq!(crate::assembly_ui::editing(&editor), Some(&id("right")));
     assert_eq!(editor.document().unwrap().source(), original);
-    click(&ctx, &mut editor, "Remove");
+    crate::assembly_ui::remove(&mut editor, id("right")).unwrap();
     draw(&ctx, &mut editor);
     assert!(editor.document().unwrap().object_element("right").is_none());
     assert!(editor.document().unwrap().object_element("join").is_none());

@@ -1024,15 +1024,17 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
     ) {
         crate::assembly_ui::rename_object(editor, id);
     }
-    let solid =
-        matches!(doc.definition(),Definition::Assembly(c) if c.solids.iter().any(|s| s.id == *id));
+    let solid = match doc.definition() {
+        Definition::Assembly(component) => component.solids.iter().find(|solid| solid.id == *id),
+        _ => None,
+    };
     let child = doc
         .definition()
         .children()
         .iter()
         .find(|child| child.id.as_str() == id.as_str())
         .cloned();
-    if (solid || child.is_some())
+    if (solid.is_some() || child.is_some())
         && menu::command(
             ui,
             Icon::Duplicate,
@@ -1045,7 +1047,8 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
     {
         editor.fail(error);
     }
-    if solid {
+    if let Some(solid) = solid {
+        crate::construction::solid_geometry_actions(ui, editor, solid);
         menu::branch(
             ui,
             Icon::Hardware,
@@ -2594,10 +2597,11 @@ mod tests {
         std::fs::write(&scene, r#"<scene schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi"><environment gravity="0 0 0"/><include id="left" ownership="owned" path="system.xml"/><include id="right" ownership="owned" path="system.xml" position="1 0 0"/></scene>"#).unwrap();
         let capture = crate::run::Prepared::capture(&scene, &AtomicBool::new(false)).unwrap();
         for width in [1440., 1280., 1024.] {
-            let mut editor = Editor::testing(DocumentSession::open(&system).unwrap());
+            let mut editor = Editor::testing(DocumentSession::open(&scene).unwrap());
             editor.run.state.prepared = Some(capture.clone());
             editor.run.state.mode = crate::run::Mode::Paused;
             editor.run.code_out_of_date = true;
+            editor.execute(Intent::OpenSource(system.clone())).unwrap();
             editor
                 .apply(&[Edit::Rename {
                     id: ObjectId::new("part").unwrap(),

@@ -572,12 +572,27 @@ pub(super) fn stock_edge(
         hit: Option<Hit>,
     }
     #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Hit {
+        Line(LineHit),
+        Rim(RimHit),
+    }
+    #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Hit {
+    struct LineHit {
         planes: [String; 2],
         at_m: f64,
         point_m: [f64; 3],
         endpoints_m: [[f64; 3]; 2],
+        distance_m: f64,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RimHit {
+        rim: String,
+        point_m: [f64; 3],
+        center_m: [f64; 3],
+        rim_m: Vec<[f64; 3]>,
         distance_m: f64,
     }
     let bytes = crate::file_io::read(&output, 4096)
@@ -591,6 +606,34 @@ pub(super) fn stock_edge(
         return Ok(None);
     };
     let invalid = || "The CAD worker returned an invalid base edge".to_owned();
+    let hit = match hit {
+        Hit::Line(hit) => hit,
+        Hit::Rim(hit) => {
+            let side = Axis::parse(&hit.rim).ok_or_else(invalid)?;
+            if !(0.0..=ray.range).contains(&hit.distance_m)
+                || !(4..=25).contains(&hit.rim_m.len())
+                || hit
+                    .rim_m
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .chain(hit.point_m)
+                    .chain(hit.center_m)
+                    .any(|coordinate| !coordinate.is_finite())
+                || hit.point_m == hit.center_m
+            {
+                return Err(invalid());
+            }
+            return Ok(Some(super::StockEdgeHit {
+                reference: CadEdge::Rim(side),
+                shape: super::StockEdgeShape::Rim {
+                    point: hit.point_m,
+                    center: hit.center_m,
+                    outline: hit.rim_m,
+                },
+            }));
+        }
+    };
     let [first, second] = hit.planes.each_ref().map(|value| Axis::parse(value));
     let [Some(first), Some(second)] = [first, second] else {
         return Err(invalid());
@@ -612,11 +655,11 @@ pub(super) fn stock_edge(
         return Err(invalid());
     }
     Ok(Some(super::StockEdgeHit {
-        reference: CadEdge {
+        reference: CadEdge::Planes {
             planes: [first, second],
             at: Some(hit.at_m),
         },
-        endpoints: hit.endpoints_m,
+        shape: super::StockEdgeShape::Line(hit.endpoints_m),
     }))
 }
 
