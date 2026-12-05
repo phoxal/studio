@@ -254,8 +254,8 @@ fn structure_add_accessible_names_identify_the_owner_group_and_preserve_menu_act
         (
             Kind::Scene,
             vec![
-                ("Systems", "Use existing Component or System…"),
-                ("Systems", "Box"),
+                ("Participants", "Use existing Component or System…"),
+                ("Participants", "Box"),
             ],
         ),
     ] {

@@ -828,55 +828,6 @@ pub fn fit(editor: &mut Editor) {
     frame(editor, FrameTarget::Selection);
 }
 
-/// Keep the inspected geometry in view when the Design layout changes.
-pub(crate) fn keep_design_selection_visible(
-    editor: &mut Editor,
-    previous_canvas: bevy_egui::egui::Rect,
-    panels: &[bevy_egui::egui::Rect],
-) {
-    use bevy_egui::egui::Rect;
-
-    let canvas = editor.canvas;
-    let clear = crate::workbench::design_overlay::frame_rect(editor);
-    if editor.pending_frame.is_some()
-        || crate::workbench::spatial::dragging(editor)
-        || !canvas.is_positive()
-        || !clear.is_positive()
-    {
-        return;
-    }
-    let previous = if previous_canvas.is_finite() && previous_canvas.is_positive() {
-        let scale = canvas.height() / previous_canvas.height();
-        Rect::from_center_size(canvas.center(), previous_canvas.size() * scale)
-    } else {
-        canvas
-    };
-    let bodies = bodies(editor);
-    let selected: Vec<_> = bodies
-        .iter()
-        .filter(|body| authoring_selected(editor, body))
-        .collect();
-    let layout_hides_selection = selected.iter().any(|body| {
-        projected_bounds(editor, body).is_some_and(|bounds| {
-            (canvas.intersects(bounds) && panels.iter().any(|panel| panel.intersects(bounds)))
-                || (previous.contains_rect(bounds) && !canvas.contains_rect(bounds))
-        })
-    });
-    if !layout_hides_selection {
-        return;
-    }
-    let mut points = Vec::new();
-    for body in selected {
-        let Some((low, high)) = body_bounds(editor, body) else {
-            return;
-        };
-        points.extend(body_corners(body.pose, low, high));
-    }
-    let distance = editor.view.distance;
-    fit_canvas_points(&mut editor.view, &points, canvas, clear, distance);
-    editor.frame_request = editor.frame_request.wrapping_add(1);
-}
-
 pub(crate) fn fit_pair(editor: &mut Editor, parts: [crate::assembly::Address; 2]) {
     fit_bodies(editor, parts.into());
 }

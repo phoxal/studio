@@ -2,28 +2,86 @@
 use super::*;
 use crate::state::NavigationInput;
 
-pub(super) struct PreviousView {
+#[derive(Default)]
+pub(super) struct History {
+    previous: Option<PreviousView>,
+    gesture: Option<Gesture>,
+}
+
+struct PreviousView {
     owner: Option<std::path::PathBuf>,
     occurrence: Vec<phoxal::model::identity::InstanceId>,
     view: crate::camera::View,
 }
 
+impl PreviousView {
+    fn belongs_to(&self, editor: &Editor) -> bool {
+        self.owner == editor.active && self.occurrence == editor.occurrence
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    Pan,
+    Orbit,
+    Zoom,
+    Pinch,
+}
+
+#[derive(Clone, Copy)]
+enum Gesture {
+    Drag(egui::Id, Motion),
+    Scroll(Motion, f64),
+}
+
+impl Gesture {
+    fn continues(self, previous: Self) -> bool {
+        match (self, previous) {
+            (Self::Drag(view, motion), Self::Drag(prior_view, prior_motion)) => {
+                view == prior_view && motion == prior_motion
+            }
+            // Native wheel and trackpad input can arrive without gesture phases.
+            (Self::Scroll(motion, now), Self::Scroll(prior_motion, then)) => {
+                motion == prior_motion && (0. ..=0.25).contains(&(now - then))
+            }
+            _ => false,
+        }
+    }
+}
+
 pub(crate) fn remember(editor: &mut Editor, before: crate::camera::View) {
-    if super::activity::design_active(editor) && before != editor.view {
-        editor.activity.previous_view = Some(PreviousView {
+    record(editor, before, None);
+}
+
+fn record(editor: &mut Editor, before: crate::camera::View, gesture: Option<Gesture>) {
+    if !super::activity::design_active(editor)
+        || crate::construction::sketch::active(editor)
+        || before == editor.view
+    {
+        return;
+    }
+    let history = &editor.activity.camera_history;
+    let continues = gesture.zip(history.gesture).is_some_and(|(next, prior)| {
+        next.continues(prior)
+            && history
+                .previous
+                .as_ref()
+                .is_some_and(|saved| saved.belongs_to(editor))
+    });
+    let history = &mut editor.activity.camera_history;
+    if !continues {
+        history.previous = Some(PreviousView {
             owner: editor.active.clone(),
             occurrence: editor.occurrence.clone(),
             view: before,
         });
     }
+    history.gesture = gesture;
 }
 
 fn previous(editor: &Editor) -> Option<&crate::camera::View> {
-    let saved = editor.activity.previous_view.as_ref()?;
-    (saved.owner == editor.active
-        && saved.occurrence == editor.occurrence
-        && saved.view != editor.view)
-        .then_some(&saved.view)
+    let saved = editor.activity.camera_history.previous.as_ref()?;
+    (saved.belongs_to(editor) && saved.view != editor.view).then_some(&saved.view)
 }
 
 pub(super) fn restore_previous(editor: &mut Editor) {
@@ -122,21 +180,46 @@ pub(super) fn drag(
     delta: egui::Vec2,
     modifiers: egui::Modifiers,
 ) {
-    let alt_drag = modifiers.alt && response.dragged_by(egui::PointerButton::Primary);
-    if response.dragged_by(egui::PointerButton::Secondary) || alt_drag && !modifiers.shift {
-        editor.view.orbit(delta);
-    } else if response.dragged_by(egui::PointerButton::Middle) || alt_drag && modifiers.shift {
-        editor.view.pan(delta, editor.canvas.height());
+    if let Some(motion) = drag_motion(response, modifiers) {
+        if response.drag_started() {
+            editor.activity.camera_history.gesture = None;
+        }
+        if delta != egui::Vec2::ZERO {
+            let before = editor.view.clone();
+            apply_motion(editor, motion, delta);
+            record(editor, before, Some(Gesture::Drag(response.id, motion)));
+        }
     }
 }
 
-/// Raw point deltas retain both axes and event-local modifiers; egui's scroll smoothing
-/// and Shift axis remapping are appropriate for lists, not camera gestures.
+fn drag_motion(response: &egui::Response, modifiers: egui::Modifiers) -> Option<Motion> {
+    let alt_drag = modifiers.alt && response.dragged_by(egui::PointerButton::Primary);
+    if response.dragged_by(egui::PointerButton::Secondary) || alt_drag && !modifiers.shift {
+        Some(Motion::Orbit)
+    } else if response.dragged_by(egui::PointerButton::Middle) || alt_drag && modifiers.shift {
+        Some(Motion::Pan)
+    } else {
+        None
+    }
+}
+
+fn apply_motion(editor: &mut Editor, motion: Motion, delta: egui::Vec2) {
+    match motion {
+        Motion::Pan => editor.view.pan(delta, editor.canvas.height()),
+        Motion::Orbit => editor.view.orbit(delta),
+        Motion::Zoom => editor.view.zoom(delta.y),
+        Motion::Pinch => {
+            editor.view.distance =
+                (editor.view.distance / delta.y).clamp(crate::camera::MIN_DISTANCE, 100000.);
+        }
+    }
+}
+
+/// Raw point deltas retain both axes and event-local modifiers.
 pub(super) fn scroll(ctx: &egui::Context, editor: &mut Editor, orbit: bool) {
-    let (events, zoom) = ctx.input(|i| (i.events.clone(), i.zoom_delta()));
+    let (events, zoom, now) = ctx.input(|i| (i.events.clone(), i.zoom_delta(), i.time));
     if zoom.is_finite() && zoom > 0. && zoom != 1. {
-        editor.view.distance =
-            (editor.view.distance / zoom).clamp(crate::camera::MIN_DISTANCE, 100000.);
+        apply_scroll(editor, Motion::Pinch, egui::vec2(0., zoom), now);
         return;
     }
     for event in events {
@@ -147,7 +230,11 @@ pub(super) fn scroll(ctx: &egui::Context, editor: &mut Editor, orbit: bool) {
             ..
         } = event
         {
-            if modifiers.ctrl || modifiers.command || !delta.is_finite() {
+            if modifiers.ctrl
+                || modifiers.command
+                || !delta.is_finite()
+                || delta == egui::Vec2::ZERO
+            {
                 continue;
             }
             let trackpad = match editor.preferences.navigation_input {
@@ -161,15 +248,22 @@ pub(super) fn scroll(ctx: &egui::Context, editor: &mut Editor, orbit: bool) {
                     egui::MouseWheelUnit::Page => editor.canvas.height(),
                     egui::MouseWheelUnit::Point => 1.,
                 };
-            if trackpad && modifiers.shift && orbit {
-                editor.view.orbit(delta);
+            let motion = if trackpad && modifiers.shift && orbit {
+                Motion::Orbit
             } else if trackpad || modifiers.shift {
-                editor.view.pan(delta, editor.canvas.height());
+                Motion::Pan
             } else {
-                editor.view.zoom(delta.y);
-            }
+                Motion::Zoom
+            };
+            apply_scroll(editor, motion, delta, now);
         }
     }
+}
+
+fn apply_scroll(editor: &mut Editor, motion: Motion, delta: egui::Vec2, time: f64) {
+    let before = editor.view.clone();
+    apply_motion(editor, motion, delta);
+    record(editor, before, Some(Gesture::Scroll(motion, time)));
 }
 
 #[cfg(test)]
@@ -203,6 +297,72 @@ mod qualification {
             },
         }
     }
+    #[test]
+    fn previous_view_restores_the_start_of_a_camera_gesture_without_editing() {
+        let (folder, _) = Editor::testing_rover();
+        let mut editor = Editor::testing(
+            crate::documents::DocumentSession::open(folder.path().join("components/chassis"))
+                .unwrap(),
+        );
+        let source = editor.document().unwrap().digest();
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, egui::pos2(1000., 600.), vec![]);
+        }
+        let at = editor.canvas.center();
+        let original = editor.view.clone();
+        for _ in 0..3 {
+            frame(
+                &ctx,
+                &mut editor,
+                at,
+                vec![wheel(egui::MouseWheelUnit::Point, false)],
+            );
+        }
+        let panned = editor.view.clone();
+        assert!(panned != original);
+        assert!(previous(&editor) == Some(&original));
+
+        // A pause between wheel updates starts another gesture.
+        for _ in 0..18 {
+            frame(&ctx, &mut editor, at, vec![]);
+        }
+        frame(
+            &ctx,
+            &mut editor,
+            at,
+            vec![wheel(egui::MouseWheelUnit::Point, false)],
+        );
+        assert!(previous(&editor) == Some(&panned));
+        restore_previous(&mut editor);
+        assert!(editor.view == panned);
+
+        let pointer = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Secondary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut editor, at, vec![pointer(at, true)]);
+        let farther = at + egui::vec2(36., 26.);
+        frame(&ctx, &mut editor, farther, vec![]);
+        frame(&ctx, &mut editor, farther + egui::vec2(20., -11.), vec![]);
+        frame(&ctx, &mut editor, farther, vec![pointer(farther, false)]);
+        assert!(editor.view != panned);
+        assert!(previous(&editor) == Some(&panned));
+
+        let rotated = editor.view.clone();
+        frame(&ctx, &mut editor, at, vec![pointer(at, true)]);
+        frame(&ctx, &mut editor, farther, vec![]);
+        frame(&ctx, &mut editor, farther, vec![pointer(farther, false)]);
+        assert!(previous(&editor) == Some(&rotated));
+        restore_previous(&mut editor);
+        assert!(editor.view == rotated);
+        assert_eq!(editor.document().unwrap().digest(), source);
+        assert!(!editor.dirty());
+    }
+
     #[test]
     fn full_viewport_routes_trackpad_pan_orbit_pinch_and_mouse_without_editing_source() {
         let (_dir, _) = Editor::testing_rover();

@@ -3579,6 +3579,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
         workbench_frame(&ctx, &mut editor, vec![]);
+        click_workbench_label(&ctx, &mut editor, "Transform");
         click_workbench_label(&ctx, &mut editor, "Place & attach…");
         assert!(placing(&editor));
         let translate = |editor: &mut Editor, amount: f64| {

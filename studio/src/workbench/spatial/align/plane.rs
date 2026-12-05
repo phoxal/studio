@@ -640,7 +640,9 @@ mod tests {
         let size = egui::vec2(1024., 640.);
         crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
         let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-        assert!(editor.canvas.width() > 320.);
+        assert!(editor.canvas.width() > 900.);
+        let inspector = crate::ui::panels::object_rect(&ctx).unwrap();
+        assert!(editor.canvas.contains_rect(inspector));
         for label in [
             "Offset",
             "Movement along the face normal",
@@ -648,8 +650,8 @@ mod tests {
         ] {
             let point = labels[label];
             assert!(
-                point.x > editor.canvas.right() && point.y < size.y - 20.,
-                "{label} {point:?}"
+                inspector.contains(point),
+                "{label} {point:?} outside {inspector:?}"
             );
         }
         crate::ui_qualification::click(&ctx, &mut editor, "Apply Alignment");

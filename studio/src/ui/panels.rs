@@ -483,6 +483,7 @@ pub(crate) fn anchor_design_properties(
     rect
 }
 
+#[cfg(test)]
 pub(crate) fn object_rect(ctx: &egui::Context) -> Option<egui::Rect> {
     ctx.data(|data| data.get_temp(egui::Id::new("object-editor-rect")))
 }
@@ -583,7 +584,7 @@ pub(crate) fn reserve_properties(
 
 pub(crate) fn properties_body_settled(ui: &egui::Ui) -> bool {
     ui.data(|data| {
-        data.get_temp::<bool>(egui::Id::new("object-editor-pinned-footer"))
+        data.get_temp::<bool>(egui::Id::new("object-editor-layout-settled"))
             .unwrap_or(true)
     })
 }
@@ -752,6 +753,10 @@ pub(super) fn object_window(
                 egui::Id::new("object-editor-pinned-footer"),
                 detached || (slot.is_some() && !anchored_slot),
             );
+            d.insert_temp(
+                egui::Id::new("object-editor-layout-settled"),
+                design_canvas.is_some() || detached || (slot.is_some() && !anchored_slot),
+            );
         });
         let header = ui
             .horizontal(|ui| {
@@ -884,6 +889,7 @@ pub(super) fn object_window(
         ctx.data_mut(|d| {
             d.remove_temp::<f32>(egui::Id::new("object-editor-body-height"));
             d.remove_temp::<bool>(egui::Id::new("object-editor-pinned-footer"));
+            d.remove_temp::<bool>(egui::Id::new("object-editor-layout-settled"));
             d.remove_temp::<bool>(egui::Id::new("compact-object-editor"));
         });
     };

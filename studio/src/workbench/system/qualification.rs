@@ -222,7 +222,7 @@ fn connection_guidance_uses_the_active_assembly_during_in_context_design() {
                 nodes.contains_key(label),
                 expected
                     && (label == "Parts awaiting connection"
-                        || !crate::workbench::design_overlay::integrated_layout(editor)),
+                        || !crate::workbench::activity::design_active(editor)),
                 "{label}: {:?}",
                 nodes.keys()
             );
@@ -267,7 +267,7 @@ fn connections_add_attaches_existing_bodies_without_moving_them() {
 }
 
 #[test]
-fn attachment_inspection_keeps_both_endpoints_clear_of_design_panels() {
+fn attachment_inspection_keeps_the_view_and_frames_both_endpoints_on_request() {
     for size in [egui::vec2(1280., 800.), egui::vec2(1024., 640.)] {
         let (_dir, mut editor) = fixture();
         let ctx = context();
@@ -275,13 +275,21 @@ fn attachment_inspection_keeps_both_endpoints_clear_of_design_panels() {
         draw(&ctx, &mut editor);
         crate::viewport::fit_all(&mut editor);
         click(&ctx, &mut editor, "Connections");
+        let canvas = editor.canvas;
+        let view = editor.view.clone();
+        let digest = editor.document().unwrap().digest();
         click(&ctx, &mut editor, "join");
         let labels = draw(&ctx, &mut editor);
+        assert_eq!(editor.canvas, canvas);
+        assert!(editor.view == view);
+        assert_eq!(editor.document().unwrap().digest(), digest);
         assert!(labels.contains_key("Hide Inspector"), "{size:?}");
         assert!(
             labels.contains_key("Parent offset") && labels.contains_key("Done"),
             "{size:?}"
         );
+        crate::viewport::fit(&mut editor);
+        draw(&ctx, &mut editor);
         let clear = crate::workbench::design_overlay::frame_rect(&editor);
         let bodies = crate::viewport::bodies(&editor);
         assert_eq!(bodies.len(), 2);

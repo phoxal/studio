@@ -620,14 +620,6 @@ pub(crate) fn editing(editor: &Editor) -> Option<&ObjectId> {
     }
 }
 
-pub(crate) fn inspecting_capability(editor: &Editor) -> bool {
-    editor
-        .integration
-        .form
-        .as_ref()
-        .is_some_and(|form| matches!(form.task, Task::Feature(_)) && form.timing_review.is_none())
-}
-
 /// Deliberate source-boundary authoring, separate from ordinary feature and Driver tasks.
 pub(crate) fn open_interfaces(editor: &mut Editor) {
     open_task(

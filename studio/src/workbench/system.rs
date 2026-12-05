@@ -2615,10 +2615,11 @@ mod tests {
         std::fs::write(&scene, r#"<scene schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi"><environment gravity="0 0 0"/><include id="left" ownership="owned" path="system.xml"/><include id="right" ownership="owned" path="system.xml" position="1 0 0"/></scene>"#).unwrap();
         let capture = crate::run::Prepared::capture(&scene, &AtomicBool::new(false)).unwrap();
         for width in [1440., 1280., 1024.] {
-            let mut editor = Editor::testing(DocumentSession::open(&system).unwrap());
+            let mut editor = Editor::testing(DocumentSession::open(&scene).unwrap());
             editor.run.state.prepared = Some(capture.clone());
             editor.run.state.mode = crate::run::Mode::Paused;
-            editor.run.code_out_of_date = true;
+            editor.execute(Intent::OpenSource(system.clone())).unwrap();
+            assert!(editor.has_scene_return());
             editor
                 .apply(&[Edit::Rename {
                     id: ObjectId::new("part").unwrap(),

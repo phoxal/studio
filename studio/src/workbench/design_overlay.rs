@@ -98,8 +98,6 @@ pub(super) struct State {
     pub(super) priority: Side,
     pub(super) inspector: Option<&'static str>,
     pub(super) inspector_folded: bool,
-    pub(super) inspector_rect: Option<egui::Rect>,
-    pub(super) inspected_object: Option<ObjectId>,
     pub(super) rects: [egui::Rect; 2],
 }
 
@@ -111,37 +109,14 @@ impl Default for State {
             priority: Side::Palette,
             inspector: None,
             inspector_folded: false,
-            inspector_rect: None,
-            inspected_object: None,
             rects: [egui::Rect::NOTHING; 2],
         }
     }
 }
 
-pub(super) fn inspector_route(
-    editor: &Editor,
-    route: Option<&'static str>,
-) -> Option<&'static str> {
-    match route? {
-        "solid-editor" => route,
-        "assembly-editor"
-            if crate::assembly_ui::reviewing_replacement(editor)
-                || !crate::assembly_ui::has_task_outside_occurrence_inspection(editor) =>
-        {
-            route
-        }
-        "mechanism-editor" if crate::mechanism_edit::inspecting_relationship(editor) => route,
-        "integration-editor" if crate::integration_ui::inspecting_capability(editor) => route,
-        _ => None,
-    }
-}
-
-pub(super) fn inspector_bounds(canvas: egui::Rect, full_height: bool) -> egui::Rect {
+pub(super) fn test_inspector_bounds(canvas: egui::Rect) -> egui::Rect {
     let bounds = Side::Palette.bounds(canvas);
-    if full_height {
-        bounds.with_max_y(canvas.bottom() - INSET)
-    } else if canvas.height() < 440. {
-        // Keep the first field group visible above the pinned footer on short windows.
+    if canvas.height() < 440. {
         bounds.with_max_y((bounds.top() + canvas.height() * 0.92).min(canvas.bottom() - INSET))
     } else {
         bounds
@@ -186,12 +161,6 @@ pub(crate) fn reveal_inspector(editor: &mut Editor, route: &str) {
     }
 }
 
-pub(super) fn integrated_layout(editor: &Editor) -> bool {
-    editor
-        .document()
-        .is_some_and(|doc| doc.kind() == Kind::Component && !doc.is_composite_component())
-}
-
 pub(crate) fn frame_rect(editor: &Editor) -> egui::Rect {
     let canvas = editor.canvas;
     if !super::activity::design_active(editor) {
@@ -200,9 +169,6 @@ pub(crate) fn frame_rect(editor: &Editor) -> egui::Rect {
         } else {
             canvas
         };
-    }
-    if !integrated_layout(editor) {
-        return editor.activity.design_overlay.shown.fit_rect(canvas);
     }
     let [browser, inspector] = editor.activity.design_overlay.rects;
     let mut clear = canvas;

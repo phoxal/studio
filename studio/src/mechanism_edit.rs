@@ -954,14 +954,6 @@ pub(crate) fn editing(editor: &Editor) -> Option<ObjectId> {
     editor.mechanism.form.as_ref().map(|f| f.operation.id())
 }
 
-pub(crate) fn inspecting_relationship(editor: &Editor) -> bool {
-    editor
-        .mechanism
-        .form
-        .as_ref()
-        .is_some_and(|form| form.timing_review.is_none())
-}
-
 #[cfg(test)]
 mod qualification {
     use super::*;

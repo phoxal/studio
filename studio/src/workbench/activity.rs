@@ -24,7 +24,7 @@ pub(crate) struct State {
     #[cfg(unix)]
     in_hardware: bool,
     pub(super) maximized: bool,
-    pub(super) previous_view: Option<super::navigation::PreviousView>,
+    pub(super) camera_history: super::navigation::History,
     pub(super) develop: super::develop::State,
     pub(super) setting_geometry: Option<super::design_setting_geometry::Task>,
     pub(super) design_targets: Option<super::design_targets::Targets>,

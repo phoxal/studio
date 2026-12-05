@@ -20,8 +20,8 @@ pub(super) fn canvas_controls(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     } else {
         system::empty_definition(ui, editor)
     };
-    let guidance = !super::design_overlay::integrated_layout(editor)
-        && system::construction_guidance(ui, editor);
+    let guidance =
+        !super::activity::design_active(editor) && system::construction_guidance(ui, editor);
     orientation || welcome || guidance
 }
 

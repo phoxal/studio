@@ -61,13 +61,33 @@ pub(in crate::workbench) fn workspace_shortcuts(ctx: &egui::Context, editor: &mu
     }
     for action in [DESIGN, DEVELOP, TEST] {
         if let Some(shortcut) = action.shortcut
-            && ctx.input_mut(|input| input.consume_shortcut(&shortcut))
+            && consume_workspace_shortcut(ctx, shortcut)
         {
             action.invoke(editor);
             return true;
         }
     }
     false
+}
+
+// macOS capture chords share these number keys. Extra modifiers belong to the
+// caller, even when the modifiers were released later in the same input frame.
+fn consume_workspace_shortcut(ctx: &egui::Context, shortcut: egui::KeyboardShortcut) -> bool {
+    ctx.input_mut(|input| {
+        let match_index = input.events.iter().position(|event| {
+            matches!(
+                event,
+                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                    if *key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers)
+            )
+        });
+        if let Some(index) = match_index {
+            input.events.remove(index);
+            true
+        } else {
+            false
+        }
+    })
 }
 
 pub(in crate::workbench) const NEW_PROJECT: Action = Action {
@@ -271,4 +291,41 @@ fn project_manifest(editor: &Editor) -> Option<&std::path::Path> {
 
 fn project_path(editor: &Editor) -> Option<std::path::PathBuf> {
     project_manifest(editor).map(std::path::Path::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screen_capture_chord_does_not_consume_the_test_workspace_shortcut() {
+        let ctx = egui::Context::default();
+        let event = |modifiers, pressed| egui::Event::Key {
+            key: egui::Key::Num3,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let shortcut = TEST.shortcut.unwrap();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    event(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, true),
+                    event(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, false),
+                ],
+                ..Default::default()
+            },
+            |ui| assert!(!consume_workspace_shortcut(ui.ctx(), shortcut)),
+        )
+        .drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![event(egui::Modifiers::COMMAND, true)],
+                ..Default::default()
+            },
+            |ui| assert!(consume_workspace_shortcut(ui.ctx(), shortcut)),
+        )
+        .drop_without_applying_deltas();
+    }
 }
