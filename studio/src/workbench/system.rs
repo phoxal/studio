@@ -56,7 +56,7 @@ pub fn header(ui: &mut egui::Ui, editor: &mut Editor, design_context: bool) {
     if design_context && !crate::construction::feature_task_active(editor) {
         super::design_context::actions(&mut actions, editor);
         super::design_overlay::inspector_control(&mut actions, editor);
-        if width >= 980. && !crate::try_system::active(editor) {
+        if !crate::try_system::active(editor) {
             super::component_properties::button(&mut actions, editor);
         }
     }

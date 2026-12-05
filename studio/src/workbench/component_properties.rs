@@ -388,6 +388,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn component_properties_opens_at_the_minimum_workbench_size() {
+        use crate::ui_qualification::{context, frame_size};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        std::fs::write(
+            &path,
+            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Component mass review">
+  <solid id="body" geometry="box" size="0.1 0.1 0.1"/>
+  <primary body="body"/>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
+        let before = editor.document().unwrap().digest();
+        let ctx = context();
+        let minimum = egui::vec2(1024., 640.);
+        frame_size(&ctx, &mut editor, vec![], minimum);
+        let controls = frame_size(&ctx, &mut editor, vec![], minimum);
+        let at = controls["Component properties"];
+        assert!(controls["Mechanics"].x < at.x && at.x < controls["Open Simulation"].x);
+        for pressed in [true, false] {
+            frame_size(
+                &ctx,
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                minimum,
+            );
+        }
+        assert!(active(&editor));
+        assert_eq!(editor.document().unwrap().digest(), before);
+    }
+
+    #[test]
     fn component_mass_tuning_adjusts_the_primary_in_its_local_frame() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
