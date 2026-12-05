@@ -305,6 +305,17 @@ impl Draft {
         Ok(())
     }
 
+    pub(super) fn add_face_profile(&mut self, profile: super::plane_picker::FaceProfile) {
+        let profile = SketchProfile {
+            id: self.allocate_profile_id(),
+            exterior: profile.exterior,
+            cutouts: profile.cutouts,
+        };
+        self.focus(Some(Selection::Profile(self.profiles.len())));
+        self.profiles
+            .push(ProfileDraft::from_source(profile, &self.parameters));
+    }
+
     fn allocate_profile_id(&mut self) -> ObjectId {
         loop {
             let number = self.next_profile;

@@ -401,6 +401,8 @@ pub(crate) enum PickHit {
         normal: Option<[f64; 3]>,
         #[serde(default, skip_serializing)]
         boundary_m: Vec<Vec<[f64; 3]>>,
+        #[serde(default, skip_serializing)]
+        outline_m: Vec<Vec<PlanarCurve>>,
     },
     Edge {
         curve: String,
@@ -413,6 +415,13 @@ pub(crate) enum PickHit {
         radius_m: f64,
         normal: [f64; 3],
     },
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum PlanarCurve {
+    Line([[f64; 3]; 2]),
+    Arc([[f64; 3]; 3]),
 }
 
 pub(super) fn pick(

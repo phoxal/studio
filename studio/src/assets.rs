@@ -11,6 +11,7 @@ pub(crate) use export::{
     EdgeReference, PlanarFace, SolidExport, export, pick, pick_cad_base, pick_planar_face,
     pick_stock_face, pick_surface_point, planar_face, resolve_stock_face,
 };
+pub(crate) use step::PlanarCurve;
 
 use crate::preparation::Job;
 use crate::{

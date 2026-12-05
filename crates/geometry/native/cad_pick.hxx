@@ -9,6 +9,8 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <TopAbs_State.hxx>
 #include <TopExp.hxx>
@@ -16,6 +18,7 @@
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Lin.hxx>
 
@@ -71,6 +74,93 @@ inline const char* surface_name(GeomAbs_SurfaceType surface) {
 
 inline void pick_face_boundary(std::ostream& output, const TopoDS_Face& face);
 
+// Emit an outer wire followed by any holes, only when every edge is exactly representable.
+inline void pick_face_outline(std::ostream& output, const TopoDS_Face& face) {
+    std::ostringstream outline;
+    outline.imbue(std::locale::classic());
+    outline << std::setprecision(17);
+    try {
+        const auto outer = BRepTools::OuterWire(face);
+        if (outer.IsNull()) {
+            output << "[]";
+            return;
+        }
+        std::vector<TopoDS_Wire> wires{outer};
+        for (TopExp_Explorer explorer(face, TopAbs_WIRE); explorer.More(); explorer.Next()) {
+            const auto wire = TopoDS::Wire(explorer.Current());
+            if (!wire.IsSame(outer)) {
+                wires.push_back(wire);
+            }
+        }
+        if (wires.size() > 17) {
+            output << "[]";
+            return;
+        }
+        outline << '[';
+        for (std::size_t index = 0; index < wires.size(); ++index) {
+            if (index != 0) {
+                outline << ',';
+            }
+            outline << '[';
+            int count = 0;
+            for (BRepTools_WireExplorer edges(wires[index], face); edges.More(); edges.Next()) {
+                const auto edge = edges.Current();
+                if (BRep_Tool::Degenerated(edge)) {
+                    output << "[]";
+                    return;
+                }
+                const BRepAdaptor_Curve curve(edge);
+                const auto type = curve.GetType();
+                if (type != GeomAbs_Line && type != GeomAbs_Circle) {
+                    output << "[]";
+                    return;
+                }
+                double start = curve.FirstParameter();
+                double end = curve.LastParameter();
+                if (!std::isfinite(start) || !std::isfinite(end) || end <= start) {
+                    output << "[]";
+                    return;
+                }
+                const bool circle = type == GeomAbs_Circle;
+                const int parts = circle && BRep_Tool::IsClosed(edge) ? 2 : 1;
+                if (edge.Orientation() == TopAbs_REVERSED) {
+                    std::swap(start, end);
+                }
+                for (int part = 0; part < parts; ++part) {
+                    if (count++ != 0) {
+                        outline << ',';
+                    }
+                    const double a = start + (end - start) * part / parts;
+                    const double b = start + (end - start) * (part + 1) / parts;
+                    outline << '[';
+                    pick_point(outline, curve.Value(a));
+                    if (circle) {
+                        outline << ',';
+                        pick_point(outline, curve.Value((a + b) / 2.));
+                    }
+                    outline << ',';
+                    pick_point(outline, curve.Value(b));
+                    outline << ']';
+                }
+                if (count > 64) {
+                    output << "[]";
+                    return;
+                }
+            }
+            if (count < 2) {
+                output << "[]";
+                return;
+            }
+            outline << ']';
+        }
+        outline << ']';
+    } catch (const Standard_Failure&) {
+        output << "[]";
+        return;
+    }
+    output << outline.str();
+}
+
 inline void pick_face(std::ostream& output, const IntCurvesFace_ShapeIntersector& hits, int first,
                        double tolerance, bool with_boundary) {
     const auto& face = hits.Face(first);
@@ -88,6 +178,8 @@ inline void pick_face(std::ostream& output, const IntCurvesFace_ShapeIntersector
     if (with_boundary) {
         output << ",\"boundary_m\":";
         pick_face_boundary(output, face);
+        output << ",\"outline_m\":";
+        pick_face_outline(output, face);
     }
     output << '}';
 }

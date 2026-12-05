@@ -470,9 +470,11 @@ pub(crate) fn pick_planar_face(
     planar_face(geometry, asset, pose, origin, direction, range, cancel).map(|face| face.plane)
 }
 
+#[derive(Clone)]
 pub(crate) struct PlanarFace {
     pub(crate) plane: Pose,
     pub(crate) boundary: Vec<Vec<[f64; 3]>>,
+    pub(crate) outline: Vec<Vec<step::PlanarCurve>>,
 }
 
 pub(crate) fn planar_face(
@@ -497,6 +499,7 @@ pub(crate) fn planar_face(
         point_m: position,
         normal: Some(normal),
         boundary_m: boundary,
+        outline_m: outline,
         ..
     }) = step::pick(part, ray, cancel)?
     else {
@@ -522,6 +525,7 @@ pub(crate) fn planar_face(
     Ok(PlanarFace {
         plane: Pose { position, rotation },
         boundary,
+        outline,
     })
 }
 

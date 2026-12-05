@@ -76,6 +76,7 @@ pub(super) struct Task {
     reference_line: Option<reference_line::Capture>,
     plane_choice: plane_picker::State,
     face_label: Option<String>,
+    face_outline: Option<Result<plane_picker::FaceProfile, &'static str>>,
     review: cad_edit::Review,
     error: Option<String>,
 }
@@ -797,6 +798,34 @@ pub(crate) fn palette(ui: &mut egui::Ui, editor: &mut Editor) {
             } else if let Some(component) = document.as_deref().and_then(sketch_owner) {
                 match &mut task.mode {
                     Mode::Sketch(draft) => {
+                        if task.drawing_tool.is_none()
+                            && task.reference_line.is_none()
+                            && task.trim.is_none()
+                            && let Some(outline) = &task.face_outline
+                        {
+                            let available = outline.is_ok() && draft.can_add();
+                            let action = widgets::button::action(
+                                ui,
+                                "Project face outline",
+                                widgets::Action::Ordinary,
+                                available,
+                            )
+                            .on_hover_text(
+                                "Copy the selected face’s exact outline into this Sketch.",
+                            );
+                            let action = if let Err(reason) = outline {
+                                action.on_disabled_hover_text(*reason)
+                            } else {
+                                action.on_disabled_hover_text(
+                                    "This Sketch has reached its profile limit.",
+                                )
+                            };
+                            if action.clicked()
+                                && let Some(Ok(profile)) = task.face_outline.take()
+                            {
+                                draft.add_face_profile(profile);
+                            }
+                        }
                         let (empty, can_add_line) = (draft.is_empty(), draft.can_add_line());
                         let inline = draft.editing_dimension();
                         ui.add_enabled_ui(!inline, |ui| {
@@ -1932,9 +1961,14 @@ fn dimensions(ui: &mut egui::Ui, task: &mut Task, component: &Assembly) {
         settings,
         empty,
         |ui| {
+            let original_plane = task.plane;
             choose_plane(ui, task);
             if let CadSketchPlane::Custom(pose) = &mut task.plane {
                 custom_plane(ui, &mut task.plane_fields, pose);
+            }
+            if task.plane != original_plane {
+                task.face_label = None;
+                task.face_outline = None;
             }
             if let Mode::Sketch(draft) = &mut task.mode {
                 draft.show_offset(ui);
@@ -2159,6 +2193,7 @@ impl Task {
             reference_line: None,
             plane_choice: plane_picker::State::Ready,
             face_label: None,
+            face_outline: None,
             review: cad_edit::Review::default(),
             error: None,
         }

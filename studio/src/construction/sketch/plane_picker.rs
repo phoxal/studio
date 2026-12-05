@@ -3,13 +3,17 @@
 use super::{Task, viewport_plane};
 use crate::{
     app::Editor,
-    assets::PlanarFace,
+    assets::{PlanarCurve, PlanarFace},
     camera,
     preparation::Job,
-    source::{CadPlane, CadSketchPlane, Pose},
+    source::{
+        CadContour, CadContourSegment, CadLength, CadPlane, CadProfile, CadSketchPlane, Pose,
+        SketchProfile,
+    },
     ui::{theme, widgets},
     viewport::{self, PlanarFacePick, PlanarTarget, modeling_context},
 };
+use bevy::math::{DQuat, DVec3};
 use bevy_egui::egui;
 use phoxal::model::identity::SourceDigest;
 use std::time::Duration;
@@ -153,6 +157,62 @@ pub(super) fn hovered_face_segments(task: &Task) -> impl Iterator<Item = [[f64; 
         .flat_map(|face| &face.boundary)
         .flat_map(|edge| edge.windows(2))
         .map(|pair| [pair[0], pair[1]])
+}
+
+pub(super) struct FaceProfile {
+    pub(super) exterior: CadProfile,
+    pub(super) cutouts: Vec<CadProfile>,
+}
+
+fn project_outline(face: &PlanarFace) -> Result<FaceProfile, &'static str> {
+    let Some((exterior, holes)) = face.outline.split_first() else {
+        return Err("Face outline projection supports closed lines and circular arcs.");
+    };
+    if holes.len() > SketchProfile::MAX_CUTOUTS {
+        return Err("This face has too many openings for one Sketch profile.");
+    }
+    let origin = DVec3::from_array(face.plane.position);
+    let inverse = DQuat::from_array(face.plane.rotation).conjugate();
+    let local = |point| {
+        let point = inverse * (DVec3::from_array(point) - origin);
+        if point.z.abs() > 1e-8 || !super::profile_fields::fits([point.x, point.y]) {
+            return Err("The outline falls outside the Sketch plane or range.");
+        }
+        let length = |value| CadLength::literal_metres(value).ok_or("Invalid outline coordinate.");
+        Ok([length(point.x)?, length(point.y)?])
+    };
+    let project = |curves: &[PlanarCurve]| {
+        let points = |curve: &PlanarCurve| match *curve {
+            PlanarCurve::Line([start, end]) => (start, end, None),
+            PlanarCurve::Arc([start, through, end]) => (start, end, Some(through)),
+        };
+        let mut segments = Vec::with_capacity(curves.len());
+        let next = curves.iter().cycle().skip(1);
+        for (curve, following) in curves.iter().zip(next) {
+            let (start, end, through) = points(curve);
+            let (following_start, _, _) = points(following);
+            if DVec3::from_array(end).distance(DVec3::from_array(following_start)) > 1e-8 {
+                return Err("The face has an open or discontinuous outline.");
+            }
+            segments.push(CadContourSegment::unconstrained(
+                local(start)?,
+                through.map(local).transpose()?,
+            ));
+        }
+        let contour =
+            CadContour::new(segments).map_err(|_| "The face has an unsupported outline.")?;
+        let profile = CadProfile::Contour(contour);
+        phoxal_geometry::sketch::Boundary::new(&profile)
+            .map(|_| profile)
+            .ok_or("The face has an invalid outline.")
+    };
+    Ok(FaceProfile {
+        exterior: project(exterior)?,
+        cutouts: holes
+            .iter()
+            .map(|wire| project(wire))
+            .collect::<Result<_, _>>()?,
+    })
 }
 
 const ORIGIN_PLANES: [(CadPlane, &str, [f64; 2]); 3] = [
@@ -311,19 +371,13 @@ pub(super) fn canvas(
                 match next {
                     Ok(Some(pick)) => {
                         let settled = match &*hover {
-                            FaceHover::Candidate(sample) if sample.pick.same_sample(&pick) => {
-                                hover.result().map(|result| {
-                                    result.as_ref().map(|face| face.plane).map_err(Clone::clone)
-                                })
-                            }
+                            FaceHover::Candidate(sample) if sample.pick.same_sample(&pick) => hover
+                                .result()
+                                .map(|result| result.as_ref().cloned().map_err(Clone::clone)),
                             _ => None,
                         };
                         match settled {
-                            Some(Ok(plane)) => {
-                                let label = face_label(editor, &pick.target);
-                                choose(task, CadSketchPlane::Custom(plane));
-                                task.face_label = Some(label);
-                            }
+                            Some(Ok(face)) => choose_face(task, editor, &pick.target, face),
                             Some(Err(error)) => task.error = Some(error),
                             None => {
                                 task.error = None;
@@ -384,9 +438,8 @@ pub(super) fn poll(task: &mut Task, editor: &Editor, ctx: &egui::Context) {
     if current {
         match result {
             Ok(face) => {
-                let label = face_label(editor, &capture.target);
-                choose(task, CadSketchPlane::Custom(face.plane));
-                task.face_label = Some(label);
+                let target = capture.target.clone();
+                choose_face(task, editor, &target, face);
             }
             Err(error) => {
                 task.plane_choice = State::face();
@@ -398,6 +451,12 @@ pub(super) fn poll(task: &mut Task, editor: &Editor, ctx: &egui::Context) {
         task.error = Some("Reference geometry changed. Choose the face again.".into());
     }
     ctx.request_repaint();
+}
+
+fn choose_face(task: &mut Task, editor: &Editor, target: &PlanarTarget, face: PlanarFace) {
+    choose(task, CadSketchPlane::Custom(face.plane));
+    task.face_label = Some(face_label(editor, target));
+    task.face_outline = Some(project_outline(&face));
 }
 
 fn face_label(editor: &Editor, target: &PlanarTarget) -> String {
@@ -416,6 +475,7 @@ fn face_label(editor: &Editor, target: &PlanarTarget) -> String {
 
 fn choose(task: &mut Task, plane: CadSketchPlane) {
     task.face_label = None;
+    task.face_outline = None;
     task.plane = plane;
     task.plane_choice = State::Ready;
     task.error = None;
@@ -501,6 +561,56 @@ impl Patch {
 mod tests {
     use super::*;
     use crate::{construction::sketch, documents::DocumentSession, ui_qualification};
+
+    #[test]
+    fn projects_an_exact_planar_outline_and_circular_opening() {
+        let plane = Pose {
+            position: [1., 2., 3.],
+            rotation: DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2).to_array(),
+        };
+        let point = |x, y| {
+            (DVec3::from_array(plane.position)
+                + DQuat::from_array(plane.rotation) * DVec3::new(x, y, 0.))
+            .to_array()
+        };
+        let corners = [
+            point(-0.02, -0.02),
+            point(0.02, -0.02),
+            point(0.02, 0.02),
+            point(-0.02, 0.02),
+        ];
+        let exterior = corners
+            .into_iter()
+            .zip(corners.into_iter().cycle().skip(1))
+            .map(|(start, end)| PlanarCurve::Line([start, end]))
+            .collect();
+        let right = point(0.005, 0.);
+        let left = point(-0.005, 0.);
+        let mut face = PlanarFace {
+            plane,
+            boundary: Vec::new(),
+            outline: vec![
+                exterior,
+                vec![
+                    PlanarCurve::Arc([right, point(0., 0.005), left]),
+                    PlanarCurve::Arc([left, point(0., -0.005), right]),
+                ],
+            ],
+        };
+        let profile = project_outline(&face).unwrap();
+        let [CadProfile::Contour(hole)] = profile.cutouts.as_slice() else {
+            panic!("expected one exact circular cutout");
+        };
+        assert_eq!(hole.segments().len(), 2);
+        for (index, segment) in hole.segments().iter().enumerate() {
+            let through = segment.through.as_ref().unwrap();
+            assert!(through[0].metres().abs() < 1e-12);
+            let expected = if index == 0 { 0.005 } else { -0.005 };
+            assert!((through[1].metres() - expected).abs() < 1e-12);
+        }
+        face.outline[0].pop();
+        assert!(project_outline(&face).is_err());
+    }
 
     #[test]
     #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
