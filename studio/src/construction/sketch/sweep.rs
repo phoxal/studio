@@ -137,19 +137,10 @@ impl Draft {
                     }
                 },
             );
-            revolution.degrees = self.fields.number_with_spec(
-                ui,
-                "revolution-angle",
-                "Angle",
-                revolution.degrees,
-                ("deg", 1.),
-                |spec| {
-                    spec.hard_range = Some(f64::MIN_POSITIVE..=360.);
-                    spec.trim_trailing_zeros = true;
-                },
-            );
         }
-        self.length = dimensions.show_sweep_length(ui);
+        if self.revolution.is_some() {
+            self.length = dimensions.show_sweep_length(ui);
+        }
         if let Some(revolution) = &self.revolution {
             let axes = plane.axes();
             let perpendicular = axes[usize::from(axes[0] == revolution.axis)];
@@ -183,6 +174,37 @@ impl Draft {
                     "Enter a nonzero depth of at least 1 µm.",
                 );
             }
+        }
+    }
+
+    pub(super) fn angle(&self) -> Option<f64> {
+        self.revolution.as_ref().map(|value| value.degrees)
+    }
+
+    pub(super) fn set_angle(&mut self, degrees: f64) {
+        if let Some(revolution) = &mut self.revolution {
+            revolution.degrees = degrees;
+            self.fields = Fields {
+                valid: true,
+                ..Default::default()
+            };
+        }
+    }
+
+    pub(super) fn show_angle(&mut self, ui: &mut egui::Ui) {
+        if let Some(revolution) = &mut self.revolution {
+            self.fields.valid = true;
+            revolution.degrees = self.fields.number_with_spec(
+                ui,
+                "revolution-angle",
+                "Angle",
+                revolution.degrees,
+                ("deg", 1.),
+                |spec| {
+                    spec.hard_range = Some(f64::MIN_POSITIVE..=360.);
+                    spec.trim_trailing_zeros = true;
+                },
+            );
         }
     }
 

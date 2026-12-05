@@ -80,7 +80,10 @@ impl Scalar {
         parameters: &BTreeMap<String, f64>,
     ) -> f64 {
         if expressions {
-            if widgets::text_field::labeled(ui, self.label, &mut self.text).changed() {
+            let id = ui.id().with(self.key);
+            if widgets::text_field::labeled_with(ui, self.label, &mut self.text, |edit| edit.id(id))
+                .changed()
+            {
                 self.evaluate(parameters);
             }
             if let Some(error) = &self.error {
@@ -311,6 +314,10 @@ impl Dimensions {
         self.scalars
             .iter()
             .all(|scalar| scalar.valid(self.expressions))
+    }
+
+    pub(super) fn set_sweep_length(&mut self, value: CadLength) {
+        self.set_length(0, value);
     }
 
     pub(super) fn sweep_length(&self) -> CadLength {

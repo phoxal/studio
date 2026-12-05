@@ -1,4 +1,4 @@
-//! Browse an active Component's independent Solid histories.
+//! Show the active Component's Solids and modeling features on one timeline.
 use std::collections::BTreeSet;
 
 use bevy_egui::egui;
@@ -8,13 +8,38 @@ use crate::{
     app::Editor,
     source::{
         CadBase, CadBooleanMode, CadEdgeTreatment, CadOperation, CadRepetition, CadSweepOperation,
-        Definition, Geometry, Kind,
+        Definition, Geometry, Kind, Solid,
     },
     ui::{icons::Icon, theme, widgets},
     workbench::cad_commands::Mark,
 };
 
-const HEIGHT: f32 = 46.;
+const HEIGHT: f32 = 38.;
+
+// The same sRGB values identify a Solid on the timeline and on its cut surface.
+pub(crate) fn solid_color(index: usize) -> [u8; 3] {
+    const COLORS: [[u8; 3]; 12] = [
+        [67, 166, 220],
+        [213, 130, 195],
+        [215, 156, 66],
+        [56, 170, 143],
+        [148, 143, 226],
+        [225, 123, 108],
+        [143, 165, 73],
+        [88, 189, 203],
+        [220, 147, 104],
+        [184, 142, 223],
+        [223, 113, 146],
+        [97, 166, 112],
+    ];
+    COLORS[index % COLORS.len()]
+}
+
+enum Action<'a> {
+    Solid(&'a Solid),
+    Sketch(ObjectId),
+    Feature(&'a Solid, ObjectId, bool),
+}
 
 pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     if crate::workbench::work_area_maximized(editor) {
@@ -29,233 +54,187 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     let Definition::Assembly(component) = document.definition() else {
         return;
     };
-    let histories: Vec<_> = component
-        .solids
-        .iter()
-        .filter_map(|solid| match &solid.geometry {
-            Geometry::Cad(cad) => Some((solid, cad)),
-            _ => None,
-        })
-        .collect();
-    let Some(first) = histories.first().copied() else {
-        return;
-    };
-    let focus = root.make_persistent_id(("cad-timeline-solid", &editor.active, &editor.occurrence));
-    let previous = root.ctx().data(|data| data.get_temp::<ObjectId>(focus));
-    let find = |id: &ObjectId| histories.iter().copied().find(|(solid, _)| &solid.id == id);
-    let (solid, cad) = editor
-        .selected()
-        .and_then(find)
-        .or_else(|| previous.as_ref().and_then(find))
-        .unwrap_or(first);
-    let mut chosen = solid.id.clone();
-    let label = document.object_name(&solid.id);
-    let disabled = if !editor.editable() {
-        Some("This definition is read-only.")
-    } else if !editor.construction.additional.is_empty() {
-        Some("Select one Solid before editing its features.")
-    } else if !super::feature_history_available(editor, &solid.id) {
-        Some("Close or finish the active editor before opening another feature.")
-    } else {
-        None
-    };
-    let active_feature = super::selected_history_feature(editor, &solid.id);
-    let failed_feature = super::failed_history_feature(editor, &solid.id);
-    let failure_key = focus.with((&solid.id, "failed-feature"));
-    let newly_failed = root.ctx().data_mut(|data| {
-        let previous = data.get_temp::<ObjectId>(failure_key);
-        if let Some(feature) = failed_feature {
-            data.insert_temp(failure_key, feature.clone());
-        } else {
-            data.remove::<ObjectId>(failure_key);
-        }
-        failed_feature.is_some() && failed_feature != previous.as_ref()
-    });
-    let disabled_for = |failed| {
-        if failed && editor.editable() && editor.construction.additional.is_empty() {
-            None
-        } else {
-            disabled
-        }
-    };
-    let tail_id = focus.with((&solid.id, "history-tail"));
-    let tail = cad
-        .features
-        .last()
-        .map_or_else(|| cad.base.id(), |feature| feature.id());
-    let previous_tail = root.ctx().data_mut(|data| {
-        let previous = data.get_temp::<ObjectId>(tail_id);
-        data.insert_temp(tail_id, tail.clone());
-        previous
-    });
-    let appended = previous_tail.is_some_and(|previous| {
-        &previous != tail
-            && (&previous == cad.base.id()
-                || cad.features.iter().any(|entry| entry.id() == &previous))
-    });
-    let (base_title, base_kind, base_mark, base_sketch) = match &cad.base {
-        CadBase::Box { .. } => ("Box", "Base box", Mark::Icon(Icon::Box), None),
-        CadBase::Step { .. } => ("STEP", "STEP base", Mark::Icon(Icon::Folder), None),
-        CadBase::Sweep { sweep, .. } => {
-            let (title, mark) = sweep_mark(&sweep.operation);
-            let kind = match sweep.operation {
-                CadSweepOperation::Extrude { .. } => "Base extrusion",
-                CadSweepOperation::Revolve { .. } => "Base revolution",
-            };
-            (title, kind, mark, Some(&sweep.binding.sketch))
-        }
-    };
-    let compact = root.ctx().viewport_rect().width() < 1160.;
-    let solid_width = if compact { 110. } else { 148. };
-    let mut selected_sketch = None;
-    let mut selected_feature = None;
+    let showing_history =
+        !component.solids.is_empty() && !crate::construction::sketch::drawing_active(editor);
+    let timeline = root.make_persistent_id(("cad-timeline", &editor.active, &editor.occurrence));
+    let mut action = None;
     egui::Panel::bottom("cad-timeline")
         .exact_size(HEIGHT)
-        .frame(
-            widgets::surface::Surface::Chrome
-                .frame()
-                .inner_margin(egui::Margin::symmetric(8, 2)),
-        )
+        .frame(widgets::surface::Surface::Chrome.frame().inner_margin(egui::Margin::symmetric(8, 2)))
         .show(root, |ui| {
+            if !showing_history { return; }
             ui.horizontal_centered(|ui| {
-                ui.strong(if compact { "Timeline" } else { "CAD Timeline" });
-                ui.separator();
-                if histories.len() > 1 {
-                    ui.scope(|ui| {
-                        ui.set_width(solid_width);
-                        ui.add_enabled_ui(!editor.edit_in_progress(), |ui| {
-                            let response = widgets::form::combo(ui, focus, &label, |ui| {
-                                for (solid, _) in &histories {
-                                    widgets::form::menu_choice(
-                                        ui,
-                                        &mut chosen,
-                                        solid.id.clone(),
-                                        &format!("Show {}", document.object_name(&solid.id)),
-                                    );
-                                }
-                            });
-                            response.widget_info(|| {
-                                let mut info = egui::WidgetInfo::labeled(
-                                    egui::WidgetType::ComboBox,
-                                    response.enabled(),
-                                    "Solid history",
-                                );
-                                info.current_text_value = Some(label.clone());
-                                info
-                            });
-                        });
-                    });
-                } else {
-                    ui.add_sized([solid_width, 24.], egui::Label::new(&label).truncate())
-                        .on_hover_text(format!("{label} · {}", solid.id));
-                }
+                ui.strong("CAD Timeline");
                 ui.separator();
                 egui::ScrollArea::horizontal()
-                    .id_salt((
-                        "cad-timeline-steps",
-                        &editor.active,
-                        &editor.occurrence,
-                        &solid.id,
-                    ))
+                    .id_salt(timeline)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 5.;
                         ui.horizontal(|ui| {
-                            let mut shown_sketches = BTreeSet::new();
-                            let mut show_sketch = |ui: &mut egui::Ui, sketch: Option<&ObjectId>| {
-                                let Some(sketch) =
-                                    sketch.filter(|id| shown_sketches.insert((*id).clone()))
-                                else {
-                                    return;
-                                };
-                                let name = document.object_name(sketch);
-                                let heading = format!("Open source Sketch · {name}");
-                                if step(
-                                    ui,
-                                    ("sketch", sketch),
-                                    Step {
-                                        title: &name,
-                                        heading: &heading,
-                                        mark: Mark::Icon(Icon::Sketch),
-                                        suppressed: false,
-                                        failed: false,
-                                    },
-                                    false,
-                                    compact,
-                                    disabled,
-                                )
-                                .clicked()
-                                {
-                                    selected_sketch = Some(sketch.clone());
+                            ui.spacing_mut().item_spacing.x = 2.;
+                            for (index, solid) in component.solids.iter().enumerate() {
+                                if index > 0 {
+                                    ui.add_space(8.);
                                 }
-                            };
-                            show_sketch(ui, base_sketch);
-                            let heading = feature_heading(base_kind, cad.base.id());
-                            let base_failed = failed_feature == Some(cad.base.id());
-                            let base = step(
-                                ui,
-                                ("feature", cad.base.id()),
-                                Step {
-                                    title: base_title,
-                                    heading: &heading,
-                                    mark: base_mark,
-                                    suppressed: false,
-                                    failed: base_failed,
-                                },
-                                active_feature == Some(cad.base.id()),
-                                compact,
-                                disabled_for(base_failed),
-                            );
-                            if base_failed && newly_failed {
-                                base.scroll_to_me(Some(egui::Align::Center));
-                            }
-                            if base.clicked() {
-                                selected_feature = Some(cad.base.id().clone());
-                            }
-                            for feature in &cad.features {
-                                if let CadOperation::Sweep { sweep, .. } = &feature.operation {
-                                    show_sketch(ui, Some(&sweep.binding.sketch));
-                                }
-                                let kind = feature_kind(&feature.operation);
-                                let (title, mark) = operation_mark(&feature.operation, &kind);
-                                let heading = feature_heading(&kind, feature.id());
-                                let failed = failed_feature == Some(feature.id());
-                                let response = step(
-                                    ui,
-                                    ("feature", feature.id()),
-                                    Step {
-                                        title,
-                                        heading: &heading,
-                                        mark,
-                                        suppressed: feature.suppressed,
-                                        failed,
-                                    },
-                                    active_feature == Some(feature.id()),
-                                    compact,
-                                    disabled_for(failed),
-                                );
-                                if failed && newly_failed {
-                                    response.scroll_to_me(Some(egui::Align::Center));
-                                } else if appended && feature.id() == tail {
-                                    response.scroll_to_me(Some(egui::Align::Max));
-                                }
-                                if response.clicked() {
-                                    selected_feature = Some(feature.id().clone());
-                                }
+                                let [r, g, b] = solid_color(index);
+                                let stripe = egui::Color32::from_rgb(r, g, b);
+                                let owner = document.object_name(&solid.id);
+                                ui.push_id(&solid.id, |ui| {
+                                    let section = ui.horizontal(|ui| {
+                                        let disabled = if !editor.editable() {
+                                            Some("This definition is read-only.")
+                                        } else if !editor.construction.additional.is_empty() {
+                                            Some("Select one Solid before editing its features.")
+                                        } else if super::feature_task_active(editor)
+                                            || crate::construction::sketch::active(editor)
+                                            || !super::feature_history_available(editor, &solid.id)
+                                        {
+                                            Some("Finish or cancel the active edit before opening a feature.")
+                                        } else {
+                                            None
+                                        };
+
+                                        let Geometry::Cad(cad) = &solid.geometry else {
+                                            let mark = match solid.geometry {
+                                                Geometry::Box(_) => Icon::Box,
+                                                Geometry::Sphere(_) => Icon::Sphere,
+                                                Geometry::Cylinder { .. } | Geometry::Capsule { .. } => Icon::Cylinder,
+                                                _ => Icon::Folder,
+                                            };
+                                            if step(ui, ("solid", &solid.id), Step {
+                                                heading: &format!("Base solid · {owner}"), owner: "", details: None,
+                                                mark: Mark::Icon(mark), suppressed: false, failed: false,
+                                            }, editor.selected() == Some(&solid.id), None).clicked()
+                                                && !editor.edit_in_progress()
+                                            {
+                                                action = Some(Action::Solid(solid));
+                                            }
+                                            return;
+                                        };
+                                        let selected = super::selected_history_feature(editor, &solid.id);
+                                        let failed = super::failed_history_feature(editor, &solid.id);
+                                        let fail_key = timeline.with((&solid.id, "failed"));
+                                        let previous = ui.data_mut(|data| {
+                                            let previous = data.get_temp::<ObjectId>(fail_key);
+                                            data.remove::<ObjectId>(fail_key);
+                                            if let Some(failed) = failed {
+                                                data.insert_temp(fail_key, failed.clone());
+                                            }
+                                            previous
+                                        });
+                                        let newly_failed = failed != previous.as_ref();
+                                        let tail = cad.features.last().map_or_else(|| cad.base.id(), |feature| feature.id());
+                                        let tail_key = timeline.with((&solid.id, "tail"));
+                                        let previous_tail = ui.data_mut(|data| {
+                                            let previous = data.get_temp::<ObjectId>(tail_key);
+                                            data.insert_temp(tail_key, tail.clone());
+                                            previous
+                                        });
+                                        let appended = previous_tail.is_some_and(|previous|
+                                            &previous != tail && (cad.base.id() == &previous
+                                                || cad.features.iter().any(|entry| entry.id() == &previous))
+                                        );
+                                        let mut shown_sketches = BTreeSet::new();
+                                        let mut show_entry = |ui: &mut egui::Ui, id: &ObjectId,
+                                                              kind: &str, mark, suppressed,
+                                                              details: Option<&str>| {
+                                            if let Some(sketch) = cad.sweep(id).map(|sweep| &sweep.binding.sketch)
+                                                .filter(|sketch| shown_sketches.insert(*sketch))
+                                            {
+                                                let heading = format!("Open source Sketch · {}", document.object_name(sketch));
+                                                let shared = component.solids.iter().any(|other|
+                                                    other.id != solid.id && matches!(&other.geometry,
+                                                        Geometry::Cad(history) if history.sweeps().any(|sweep| &sweep.binding.sketch == sketch))
+                                                );
+                                                if step(ui, ("sketch", sketch), Step {
+                                                    heading: &heading, owner: &owner,
+                                                    details: shared.then_some("Shared source sketch"),
+                                                    mark: Mark::Icon(Icon::Sketch), suppressed: false, failed: false,
+                                                }, false, disabled).clicked() {
+                                                    action = Some(Action::Sketch(sketch.clone()));
+                                                }
+                                            }
+                                            let is_failed = failed == Some(id);
+                                            let can_inspect_failure = is_failed && editor.editable()
+                                                && editor.construction.additional.is_empty();
+                                            let disabled = if can_inspect_failure { None } else { disabled };
+                                            let heading = feature_heading(kind, id);
+                                            let response = step(ui, ("feature", id), Step {
+                                                heading: &heading, owner: &owner, details, mark, suppressed,
+                                                failed: is_failed,
+                                            }, selected == Some(id), disabled);
+                                            if is_failed && newly_failed {
+                                                response.scroll_to_me(Some(egui::Align::Center));
+                                            } else if appended && id == tail && failed.is_none() {
+                                                response.scroll_to_me(Some(egui::Align::Max));
+                                            }
+                                            if response.clicked() {
+                                                action = Some(Action::Feature(solid, id.clone(), response.double_clicked()));
+                                            }
+                                            response.context_menu(|ui| {
+                                                if ui.button("Inspect feature").clicked() {
+                                                    action = Some(Action::Feature(solid, id.clone(), false));
+                                                    ui.close();
+                                                }
+                                                if cad.sweep(id).is_some() && ui.button("Edit sweep").clicked() {
+                                                    action = Some(Action::Feature(solid, id.clone(), true));
+                                                    ui.close();
+                                                }
+                                            });
+                                        };
+                                        let (kind, mark) = match &cad.base {
+                                            CadBase::Box { .. } => ("Base box", Mark::Icon(Icon::Box)),
+                                            CadBase::Step { .. } => ("STEP base", Mark::Icon(Icon::Folder)),
+                                            CadBase::Sweep { sweep, .. } => match sweep.operation {
+                                                CadSweepOperation::Extrude { .. } => ("Base extrusion", Mark::Extrude),
+                                                CadSweepOperation::Revolve { .. } => ("Base revolution", Mark::Icon(Icon::Rotate)),
+                                            },
+                                        };
+                                        show_entry(ui, cad.base.id(), kind, mark, false, None);
+                                        for feature in &cad.features {
+                                            let kind = feature_kind(&feature.operation);
+                                            let (_, mark) = operation_mark(&feature.operation, &kind);
+                                            let values = feature.operation.lengths().into_iter()
+                                                .map(|(_, length)| length.expression()).collect::<Vec<_>>().join(" · ");
+                                            show_entry(ui, feature.id(), &kind, mark, feature.suppressed,
+                                                (!values.is_empty()).then_some(values.as_str()));
+                                        }
+                                    });
+                                    let rect = section.response.rect;
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(rect.left() + 1., rect.bottom() + 1.),
+                                            egui::pos2(rect.right() - 1., rect.bottom() + 3.),
+                                        ),
+                                        1.,
+                                        stripe,
+                                    );
+                                });
                             }
                         });
                     });
             });
         });
-    root.ctx()
-        .data_mut(|data| data.insert_temp(focus, chosen.clone()));
-    if chosen != solid.id {
-        editor.select(chosen);
-    } else if let Some(sketch) = selected_sketch {
-        super::cancel(editor);
-        super::open_sketch(editor, &sketch);
-    } else if let Some(feature) = selected_feature {
-        super::open_feature_history(editor, solid.clone(), Some(&feature));
+    match action {
+        Some(Action::Solid(solid)) => editor.select(solid.id.clone()),
+        Some(Action::Sketch(sketch)) => {
+            super::cancel(editor);
+            super::open_sketch(editor, &sketch);
+        }
+        Some(Action::Feature(solid, feature, edit)) => {
+            if edit
+                && let Geometry::Cad(cad) = &solid.geometry
+                && cad.sweep(&feature).is_some()
+                && super::feature_history_available(editor, &solid.id)
+            {
+                super::cancel(editor);
+                editor.select(solid.id.clone());
+                super::sketch::begin_edit(editor, solid, &feature, true);
+            } else {
+                super::open_feature_history(editor, solid.clone(), Some(&feature));
+            }
+        }
+        None => {}
     }
 }
 
@@ -327,8 +306,9 @@ fn feature_heading(kind: &str, id: &ObjectId) -> String {
 }
 
 struct Step<'a> {
-    title: &'a str,
     heading: &'a str,
+    owner: &'a str,
+    details: Option<&'a str>,
     mark: Mark,
     suppressed: bool,
     failed: bool,
@@ -339,17 +319,19 @@ fn step(
     id: (&str, &ObjectId),
     step: Step<'_>,
     selected: bool,
-    compact: bool,
     disabled: Option<&str>,
 ) -> egui::Response {
     let Step {
-        title,
         heading,
+        owner,
+        details,
         mark,
         suppressed,
         failed,
     } = step;
-    let color = if disabled.is_some() {
+    let color = if failed {
+        theme::ERROR.color()
+    } else if disabled.is_some() {
         theme::DISABLED.color()
     } else if selected {
         theme::ACCENT.color()
@@ -358,45 +340,17 @@ fn step(
     } else {
         theme::TEXT.color()
     };
-    let max_text = if compact { 92. } else { 136. };
-    let mut job = egui::text::LayoutJob::simple(
-        title.into(),
-        egui::FontId::proportional(12.),
-        color,
-        max_text,
-    );
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.wrap.overflow_character = Some('…');
-    let title = ui.painter().layout_job(job);
-    let status = if failed {
-        Some(("Rebuild failed", theme::ERROR.color()))
-    } else {
-        suppressed.then_some(("Suppressed", color))
-    };
-    let status = status.map(|(label, color)| {
-        (
-            ui.painter()
-                .layout_no_wrap(label.into(), egui::FontId::proportional(10.), color),
-            color,
-        )
-    });
-    let width = title
-        .size()
-        .x
-        .max(status.as_ref().map_or(0., |(text, _)| text.size().x))
-        + 36.;
     let response = ui
         .push_id(id, |ui| {
             ui.add_enabled(
                 disabled.is_none(),
                 egui::Button::new("")
                     .selected(selected)
-                    .min_size(egui::vec2(width, 32.)),
+                    .min_size(egui::Vec2::splat(28.)),
             )
         })
         .inner;
-    let accessible_heading = if failed {
+    let heading = if failed {
         format!("{heading}, rebuild failed")
     } else if suppressed {
         format!("{heading}, suppressed")
@@ -408,35 +362,32 @@ fn step(
             egui::WidgetType::Button,
             response.enabled(),
             selected,
-            &accessible_heading,
+            &heading,
         )
     });
+    let center = response.rect.center();
     let painter = ui.painter();
-    let center = response.rect.left_center();
-    let glyph_color = if failed { theme::ERROR.color() } else { color };
-    mark.paint_sized(painter, center + egui::vec2(16., 0.), glyph_color, 18.);
-    let text = painter.with_clip_rect(
-        painter
-            .clip_rect()
-            .intersect(response.rect.shrink2(egui::vec2(5., 1.))),
-    );
-    let y = if status.is_some() {
-        response.rect.top() + 3.
-    } else {
-        center.y - title.size().y / 2.
-    };
-    text.galley(egui::pos2(center.x + 29., y), title, color);
-    if let Some((status, status_color)) = status {
-        text.galley(
-            egui::pos2(center.x + 29., response.rect.top() + 17.),
-            status,
-            status_color,
+    mark.paint_sized(painter, center, color, 18.);
+    if failed {
+        painter.circle_filled(response.rect.right_top() + egui::vec2(-4., 4.), 2.5, color);
+    } else if suppressed {
+        painter.line_segment(
+            [center + egui::vec2(-9., 7.), center + egui::vec2(9., -7.)],
+            egui::Stroke::new(1.3, color),
         );
     }
     theme::focus(ui, &response);
-    response
-        .on_hover_text(accessible_heading.as_str())
-        .on_disabled_hover_text(accessible_heading + "\n" + disabled.unwrap_or(""))
+    let hint = [
+        Some(heading.as_str()),
+        (!owner.is_empty()).then_some(owner),
+        details,
+        disabled,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n");
+    response.on_hover_text(&hint).on_disabled_hover_text(hint)
 }
 
 #[cfg(test)]
@@ -448,7 +399,7 @@ mod tests {
     };
 
     #[test]
-    fn timeline_remains_available_and_opens_only_the_chosen_solid_history() {
+    fn global_timeline_keeps_both_histories_visible_and_opens_the_chosen_feature() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("component.xml");
         let source = r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Two plates">
@@ -470,16 +421,13 @@ mod tests {
         let labels = frame(&ctx, &mut editor, vec![]);
         assert!(labels.contains_key("CAD Timeline"));
         assert!(labels.contains_key("Hole · front-bore"));
-        assert!(!labels.contains_key("Hole · rear-bore"));
+        assert!(labels.contains_key("Hole · rear-bore"));
         assert!(editor.selected().is_none());
 
-        click(&ctx, &mut editor, "Solid history");
-        click(&ctx, &mut editor, "Show Rear plate");
-        assert_eq!(editor.selected().unwrap().as_str(), "rear");
         editor.select(ObjectId::new("link").unwrap());
         let labels = frame(&ctx, &mut editor, vec![]);
         assert!(labels.contains_key("Hole · rear-bore"));
-        assert!(!labels.contains_key("Hole · front-bore"));
+        assert!(labels.contains_key("Hole · front-bore"));
         assert_eq!(editor.selected().unwrap().as_str(), "link");
 
         click(&ctx, &mut editor, "Hole · rear-bore");
@@ -848,7 +796,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
-        let holes = (1..=14)
+        let holes = (1..=34)
             .map(|number| {
                 format!(
                     r#"<hole id="bore-{number}" center="{} 0" diameter="2 mm" depth="through"/>"#,
@@ -858,7 +806,7 @@ mod tests {
             .collect::<String>();
         let source = format!(
             r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae">
-  <solid id="deck" geometry="cad"><cad><box id="stock" size="0.4 0.1 0.01"/>{holes}</cad></solid>
+  <solid id="deck" geometry="cad"><cad><box id="stock" size="0.8 0.1 0.01"/>{holes}</cad></solid>
   <primary body="deck"/>
 </component>"#
         );
@@ -873,14 +821,14 @@ mod tests {
         };
         let before = frame_size(&ctx, &mut editor, vec![], size);
         assert!(visible(&before, "Base box · stock"));
-        assert!(!visible(&before, "Hole · bore-14"));
+        assert!(!visible(&before, "Hole · bore-34"));
 
         editor
             .apply(&[Edit::AddCadHole {
                 solid: ObjectId::new("deck").unwrap(),
-                feature: ObjectId::new("bore-15").unwrap(),
+                feature: ObjectId::new("bore-35").unwrap(),
                 side: Axis::PositiveZ,
-                center: [0.15, 0.],
+                center: [0.35, 0.],
                 diameter: CadLength::literal_metres(0.002).unwrap(),
                 depth: CadHoleDepth::Through,
             }])
@@ -889,6 +837,6 @@ mod tests {
             .map(|_| frame_size(&ctx, &mut editor, vec![], size))
             .last()
             .unwrap();
-        assert!(visible(&after, "Hole · bore-15"), "{after:?}");
+        assert!(visible(&after, "Hole · bore-35"), "{after:?}");
     }
 }

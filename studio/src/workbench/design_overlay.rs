@@ -100,7 +100,7 @@ pub(super) struct State {
     pub(super) inspector_folded: bool,
     pub(super) inspector_rect: Option<egui::Rect>,
     pub(super) inspected_object: Option<ObjectId>,
-    pub(super) cad_history_visible: bool,
+    pub(super) rects: [egui::Rect; 2],
 }
 
 impl Default for State {
@@ -113,7 +113,7 @@ impl Default for State {
             inspector_folded: false,
             inspector_rect: None,
             inspected_object: None,
-            cad_history_visible: false,
+            rects: [egui::Rect::NOTHING; 2],
         }
     }
 }
@@ -186,6 +186,12 @@ pub(crate) fn reveal_inspector(editor: &mut Editor, route: &str) {
     }
 }
 
+pub(super) fn integrated_layout(editor: &Editor) -> bool {
+    editor
+        .document()
+        .is_some_and(|doc| doc.kind() == Kind::Component && !doc.is_composite_component())
+}
+
 pub(crate) fn frame_rect(editor: &Editor) -> egui::Rect {
     let canvas = editor.canvas;
     if !super::activity::design_active(editor) {
@@ -195,10 +201,26 @@ pub(crate) fn frame_rect(editor: &Editor) -> egui::Rect {
             canvas
         };
     }
-    if crate::construction::sketch::drawing_active(editor)
-        && !crate::construction::sketch::picking_plane(editor)
-    {
-        return crate::construction::sketch::panels(editor).fit_rect(canvas);
+    if !integrated_layout(editor) {
+        return editor.activity.design_overlay.shown.fit_rect(canvas);
     }
-    editor.activity.design_overlay.shown.fit_rect(canvas)
+    let [browser, inspector] = editor.activity.design_overlay.rects;
+    let mut clear = canvas;
+    if browser.is_positive()
+        && canvas.contains_rect(browser)
+        && browser.center().x < canvas.center().x
+    {
+        clear.min.x = browser.right() + FIT_GAP;
+    }
+    if inspector.is_positive()
+        && canvas.contains_rect(inspector)
+        && inspector.center().x >= canvas.center().x
+    {
+        clear.max.x = inspector.left() - FIT_GAP;
+    }
+    if clear.width() >= MIN_DRAWING_WIDTH {
+        clear
+    } else {
+        canvas
+    }
 }

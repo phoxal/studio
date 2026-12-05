@@ -49,6 +49,7 @@ pub(super) fn paint<'a>(
     profiles: impl Iterator<Item = (&'a ComponentSketch, &'a SketchProfile)>,
     selected: Option<&linked::ProfileKey>,
     picking: bool,
+    allow_shift: bool,
     painter: &egui::Painter,
 ) -> Pick {
     let pointer = response
@@ -101,8 +102,9 @@ pub(super) fn paint<'a>(
         region.paint(painter, editor, frame, stroke);
     }
 
+    let modifiers = crate::ui::click_modifiers(painter.ctx(), response);
     let clicked = response.clicked_by(egui::PointerButton::Primary)
-        && crate::ui::click_modifiers(painter.ctx(), response).is_none();
+        && (modifiers.is_none() || (allow_shift && modifiers == egui::Modifiers::SHIFT));
     match active_hit {
         Some(index) => {
             response

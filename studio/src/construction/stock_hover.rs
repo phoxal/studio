@@ -33,7 +33,6 @@ pub(super) struct Target {
 #[derive(Default)]
 pub(super) struct Hover {
     target: Option<Target>,
-    framed_canvas: Option<egui::Rect>,
     sample: Option<(Sample, Check)>,
 }
 
@@ -190,26 +189,13 @@ pub(super) fn show(
         None => (None, false),
     };
     let task_changed = hover.target != target;
-    if task_changed || (target.is_some() && hover.framed_canvas != Some(editor.canvas)) {
-        if let Some(target) = &target
-            && let Some(body) = viewport::bodies(editor)
-                .into_iter()
-                .find(|body| body.address == target.body)
-            && viewport::projected_bounds(editor, &body)
-                .is_none_or(|bounds| !editor.canvas.shrink(8.).contains_rect(bounds))
-        {
-            viewport::fit_cad_task_body(editor, target.body.clone());
-            ui.ctx().request_repaint();
-        }
-        hover.framed_canvas = target.as_ref().map(|_| editor.canvas);
-    }
     if task_changed {
         hover.target = target;
         hover.sample = None;
     }
     hover.update(editor, pointer.filter(|_| enabled), ui.ctx());
     if enabled {
-        hover.paint(ui, editor.canvas);
+        hover.paint(ui, crate::workbench::design_overlay::frame_rect(editor));
     }
     editor.construction.stock_hover = hover;
 }

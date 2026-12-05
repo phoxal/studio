@@ -1,4 +1,5 @@
 //! Explicit Solid authoring gestures. A completed gesture is one source transaction.
+mod cad_canvas;
 mod cad_edge_treatment;
 mod cad_edit;
 mod cad_features;
@@ -9,6 +10,7 @@ mod cad_shell;
 mod cad_task;
 pub(crate) mod cad_timeline;
 mod geometry_import;
+pub(crate) mod primitive;
 pub(crate) mod sketch;
 mod solid_export;
 mod step_replacement;
@@ -61,6 +63,8 @@ struct PreparedGeometry {
 pub struct State {
     pub graph: Option<crate::assembly::Graph>,
     pub placing: Option<Solid>,
+    cylinder: Option<primitive::Cylinder>,
+    duplicate: Option<primitive::Duplicate>,
     sketch: Option<sketch::Task>,
     pub(crate) sketch_profile: Option<sketch::ProfileSelection>,
     solid: Option<SolidForm>,
@@ -75,6 +79,8 @@ pub struct State {
 }
 impl State {
     pub(crate) fn place_solid(&mut self, solid: Solid) {
+        self.cylinder = None;
+        self.duplicate = None;
         self.prepared_geometry = None;
         self.placing = Some(solid);
     }
@@ -93,6 +99,8 @@ impl State {
     }
 
     fn cancel_placement(&mut self) -> bool {
+        self.cylinder = None;
+        self.duplicate = None;
         self.prepared_geometry = None;
         self.placing.take().is_some()
     }
@@ -320,7 +328,7 @@ struct JointForm {
     axis_confirmed: bool,
     limited: bool,
     precision_open: bool,
-    frame_pending: bool,
+    preview_motion: Option<f64>,
     aligned: Option<Pose>,
     error: Option<String>,
 }
@@ -1019,23 +1027,24 @@ pub(crate) fn add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 pub(crate) fn primitive_menu(ui: &mut egui::Ui, editor: &mut Editor) {
+    let size = primitive::initial_extent(editor);
     for (label, icon, geometry) in [
         (
             "Box",
             crate::ui::icons::Icon::Solid,
-            Geometry::Box([0.1; 3]),
+            Geometry::Box([size; 3]),
         ),
         (
             "Sphere",
             crate::ui::icons::Icon::Sphere,
-            Geometry::Sphere(0.05),
+            Geometry::Sphere(size / 2.),
         ),
         (
             "Cylinder",
             crate::ui::icons::Icon::Cylinder,
             Geometry::Cylinder {
-                radius: 0.05,
-                length: 0.1,
+                radius: size / 2.,
+                length: size,
             },
         ),
     ] {
@@ -1045,10 +1054,17 @@ pub(crate) fn primitive_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             label,
             "",
             true,
-            "Place this physical shape, then edit its geometry, material and physics in the viewport panel.",
+            "Place this shape in the viewport.",
         ) {
+            cancel(editor);
             crate::workbench::spatial::cancel(editor);
-            editor.construction.place_solid(new_solid(geometry));
+            let cylinder = matches!(geometry, Geometry::Cylinder { .. });
+            let mut solid = new_solid(geometry);
+            solid.pose.position[2] = size / 2.;
+            editor.construction.place_solid(solid);
+            if cylinder {
+                editor.construction.cylinder = Some(primitive::Cylinder::default());
+            }
             editor.revision += 1;
             ui.close();
         }
@@ -1331,7 +1347,18 @@ pub(crate) fn cad_reference_input(
         };
         Some((stock_hover::Target { body, tool }, enabled))
     });
-    let pointer_allowed = allowed && !response.ctx.input(|input| input.modifiers.alt);
+    let mut blocked = false;
+    if active
+        .as_ref()
+        .is_some_and(|(target, _)| target.tool == stock_hover::Tool::Edge)
+    {
+        let mut form = editor.construction.solid.take().expect("active CAD task");
+        if let Some(CadPanel::EdgeTreatment(task)) = &mut form.cad_panel {
+            blocked = task.viewport(ui, editor, allowed);
+        }
+        editor.construction.solid = Some(form);
+    }
+    let pointer_allowed = allowed && !blocked && !response.ctx.input(|input| input.modifiers.alt);
     let pointer = (pointer_allowed && !response.dragged())
         .then(|| response.hover_pos())
         .flatten();
@@ -1551,6 +1578,16 @@ pub fn open_solid(editor: &mut Editor, solid: Solid) {
     });
 }
 
+pub(crate) fn open_solid_physics(editor: &mut Editor, solid: Solid) {
+    let id = solid.id.clone();
+    open_solid(editor, solid);
+    if let Some(form) = &mut editor.construction.solid
+        && form.solid.id == id
+    {
+        form.section = 2;
+    }
+}
+
 fn open_feature_history(editor: &mut Editor, solid: Solid, selected: Option<&ObjectId>) {
     let inspect_failure = editor.editable()
         && editor.construction.additional.is_empty()
@@ -1732,13 +1769,23 @@ fn begin_joint(
     let p = hits.as_ref().map(|(a, _)| a.position).unwrap_or_else(|| {
         ((DVec3::from_array(a.pose.position) + DVec3::from_array(b.pose.position)) * 0.5).to_array()
     });
+    let cylindrical = [&a, &b]
+        .into_iter()
+        .find(|solid| matches!(solid.geometry, Geometry::Cylinder { .. }));
+    let (p, axis) = if let Some(solid) = cylindrical {
+        let axis = DQuat::from_array(solid.pose.rotation) * DVec3::Z;
+        let origin = DVec3::from_array(solid.pose.position);
+        let point = origin + axis * (DVec3::from_array(p) - origin).dot(axis);
+        (point.to_array(), axis.to_array())
+    } else {
+        (p, hits.as_ref().map_or([0., 0., 1.], |(hit, _)| hit.normal))
+    };
     for (i, value) in p.into_iter().enumerate() {
         fields
             .values
             .insert(format!("construction.anchor{i}@m"), value.to_string());
     }
-    let axis_confirmed = hits.is_some();
-    let axis = hits.as_ref().map_or([0., 0., 1.], |(hit, _)| hit.normal);
+    let axis_confirmed = cylindrical.is_some() || hits.is_some();
     for (i, value) in axis.into_iter().enumerate() {
         fields
             .values
@@ -1760,12 +1807,12 @@ fn begin_joint(
         a,
         b,
         fields,
-        kind: JointKind::Rotational,
+        kind: JointKind::Fixed,
         align: false,
         axis_confirmed,
         limited: false,
         precision_open: false,
-        frame_pending: true,
+        preview_motion: None,
         aligned,
         error: None,
     });
@@ -1850,7 +1897,35 @@ pub fn select(editor: &mut Editor, id: ObjectId, shift: bool) {
     crate::run_ui::select_root(editor);
 }
 
+pub(crate) fn duplicate_and_move(editor: &mut Editor, mut solid: Solid, label: String) {
+    if !editor.editable() || editor.edit_in_progress() {
+        return;
+    }
+    crate::workbench::spatial::cancel(editor);
+    let draft = primitive::Duplicate::new(label, solid.pose);
+    solid.id = id("copy");
+    editor.construction.place_solid(solid);
+    editor.construction.duplicate = Some(draft);
+    editor.revision = editor.revision.wrapping_add(1);
+}
+
+fn unused_label(document: &SourceDocument, proposed: &str, solids: &[Solid]) -> String {
+    let names = solids
+        .iter()
+        .map(|solid| document.object_name(&solid.id))
+        .collect::<BTreeSet<_>>();
+    if !names.contains(proposed) {
+        return proposed.to_owned();
+    }
+    (2..=names.len() + 1)
+        .map(|index| format!("{proposed} {index}"))
+        .find(|name| !names.contains(name))
+        .expect("one label per existing Solid")
+}
+
 pub(crate) fn accept_placement(editor: &mut Editor) {
+    editor.construction.cylinder = None;
+    let duplicate = editor.construction.duplicate.take();
     let Some(solid) = editor.construction.placing.take() else {
         return;
     };
@@ -1903,7 +1978,9 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
     let label = prepared
         .as_ref()
         .map_or(geometry_label, |preview| preview.import_label.as_str());
-    let edits = solid_placement_edits(component, solid.clone(), Some(label.to_owned()));
+    let label = duplicate.map_or_else(|| label.to_owned(), |draft| draft.label);
+    let label = unused_label(document.as_ref().unwrap(), &label, &component.solids);
+    let edits = solid_placement_edits(component, solid.clone(), Some(label));
     match editor.apply(&edits) {
         Ok(()) => {
             if prepared.is_some() {
@@ -1928,7 +2005,20 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
     }
 }
 
+pub(crate) fn placement_prompt(editor: &Editor) -> Option<&'static str> {
+    if let Some(task) = &editor.construction.cylinder {
+        Some(task.prompt())
+    } else if editor.construction.duplicate.is_some() {
+        Some("Duplicate and move · Drag or enter offsets · Return to create")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn placement_keys(editor: &mut Editor, ctx: &egui::Context) {
+    if editor.construction.cylinder.is_some() || editor.construction.duplicate.is_some() {
+        return;
+    }
     if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         cancel_placement(editor);
     } else if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
@@ -2656,6 +2746,15 @@ fn solid_physics(ui: &mut egui::Ui, form: &mut SolidForm, editor: &Editor, lengt
     let asset = crate::assets::key(&form.source, &form.solid.geometry)
         .and_then(|key| editor.assets.ready.get(&key))
         .map(std::sync::Arc::as_ref);
+    ui.strong("Physical material");
+    form.materials.pick(
+        ui,
+        &mut form.solid.physical,
+        crate::ui::material::Assignment::Solid,
+        None,
+        material_create_enabled,
+    );
+    ui.separator();
     let collision = |collider| match collider {
         Collider::Exact => "Exact primitive",
         Collider::Convex => "Convex hull",
@@ -2757,7 +2856,12 @@ fn solid_physics(ui: &mut egui::Ui, form: &mut SolidForm, editor: &Editor, lengt
     };
     match current {
         Ok((properties, _)) if form.solid.mass.is_valid() => {
-            widgets::inspector::numeric_readout(ui, "Mass", properties.mass(), "kg");
+            widgets::inspector::numeric_readout(ui, "Mass", properties.mass() * 1000., "g");
+            let center = properties
+                .local_com
+                .to_array()
+                .map(|value| crate::ui::quantity::compact_trimmed(value / length.1, 4));
+            widgets::inspector::readout(ui, "Center in Solid", &center.join(", "), length.0);
         }
         Ok(_) => {
             ui.colored_label(
@@ -2769,34 +2873,6 @@ fn solid_physics(ui: &mut egui::Ui, form: &mut SolidForm, editor: &Editor, lengt
             ui.colored_label(theme::WARNING.color(), error);
         }
     }
-    let selected = form.materials.name(&form.solid.physical);
-    widgets::dialog::disclosure(
-        ui,
-        &format!("Physical material · {selected}"),
-        egui::Id::new("solid-physical"),
-        false,
-        |ui| {
-            form.materials.pick(
-                ui,
-                &mut form.solid.physical,
-                crate::ui::material::Assignment::Solid,
-                None,
-                material_create_enabled,
-            );
-            if let MaterialRef::Local(id) = &form.solid.physical
-                && let Some(document) = editor.document()
-            {
-                let count = document
-                    .material_users_with_solid(id, &form.solid, &form.name)
-                    .len();
-                ui.weak(if count == 1 {
-                    "1 assignment".into()
-                } else {
-                    format!("Shared by {count} assignments")
-                });
-            }
-        },
-    );
     if imported && (form.solid.collider != Collider::Convex || !form.solid.regions.is_empty()) {
         physical_regions(
             ui,
@@ -3052,8 +3128,18 @@ fn commit_joint(editor: &mut Editor, form: &JointForm) -> Result<(), String> {
         brake: None,
         mechanics: None,
     };
-    edits.push(Edit::AddJoint(joint));
     let mut next = (*editor.document().unwrap()).clone();
+    let label = format!(
+        "{} ↔ {}",
+        next.object_name(&joint.a),
+        next.object_name(&joint.b)
+    );
+    let joint_id = joint.id.clone();
+    edits.push(Edit::AddJoint(joint));
+    edits.push(Edit::Rename {
+        id: joint_id,
+        label,
+    });
     for edit in &edits {
         next = next.apply(edit).map_err(|e| e.to_string())?;
     }
@@ -3102,15 +3188,6 @@ pub(crate) fn joint_guide(editor: &Editor) -> Option<(Pose, [f64; 3], JointKind,
         form.kind != JointKind::Fixed && form.axis_confirmed,
     ))
 }
-pub(crate) fn frame_joint_review(editor: &mut Editor) {
-    if let Some(form) = &mut editor.construction.joint
-        && editor.active.as_ref() == Some(&form.source)
-        && std::mem::take(&mut form.frame_pending)
-    {
-        crate::viewport::fit(editor);
-    }
-}
-
 fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
     let Some(mut form) = editor.construction.joint.take() else {
         return;
@@ -3150,22 +3227,35 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                         });
                 }
                 ui.add_space(6.);
-                widgets::form::stacked_choice(
-                    ui,
-                    "joint-kind",
-                    "Joint type",
-                    &format!("{:?}", form.kind),
-                    |ui| {
-                        for kind in [JointKind::Fixed, JointKind::Rotational, JointKind::Linear] {
-                            widgets::form::menu_choice(
-                                ui,
-                                &mut form.kind,
-                                kind,
-                                &format!("{kind:?}"),
-                            );
+                let previous_kind = form.kind;
+                ui.horizontal_wrapped(|ui| {
+                    for (kind, label, description) in [
+                        (JointKind::Fixed, "Fixed", "Hold the solids together"),
+                        (JointKind::Rotational, "Rotational", "Rotate about one axis"),
+                        (JointKind::Linear, "Linear", "Slide along one axis"),
+                    ] {
+                        let style = if form.kind == kind {
+                            widgets::Action::Primary
+                        } else {
+                            widgets::Action::Ordinary
+                        };
+                        if widgets::button::icon_action(
+                            ui,
+                            crate::ui::icons::Icon::joint(kind),
+                            label,
+                            style,
+                            true,
+                        )
+                        .on_hover_text(description)
+                        .clicked()
+                        {
+                            form.kind = kind;
                         }
-                    },
-                );
+                    }
+                });
+                if previous_kind != form.kind {
+                    form.preview_motion = None;
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut form.align, false, "Keep positions");
                     ui.add_enabled_ui(form.aligned.is_some(), |ui| {
@@ -3217,6 +3307,44 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                             ui.weak(name);
                         }
                         _ => {}
+                    }
+                }
+                if form.kind != JointKind::Fixed && form.axis_confirmed {
+                    if let Some(value) = &mut form.preview_motion {
+                        let (range, suffix) = match form.kind {
+                            JointKind::Rotational => (-180. ..=180., "°"),
+                            JointKind::Linear => (-10. ..=10., " mm"),
+                            JointKind::Fixed => unreachable!(),
+                        };
+                        let reset = ui
+                            .horizontal(|ui| {
+                                let slider = ui.add(
+                                    egui::Slider::new(value, range)
+                                        .suffix(suffix)
+                                        .text("Preview"),
+                                );
+                                slider.on_hover_text(
+                                    "Kinematic preview. The joint starts at its authored position.",
+                                );
+                                ui.small_button("Reset").clicked()
+                            })
+                            .inner;
+                        if reset {
+                            form.preview_motion = None;
+                        }
+                    } else if widgets::button::icon_action(
+                        ui,
+                        crate::ui::icons::Icon::Play,
+                        "Preview motion",
+                        widgets::Action::Ordinary,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        form.preview_motion = Some(match form.kind {
+                            JointKind::Rotational => 30.,
+                            _ => 2.,
+                        });
                     }
                 }
                 let anchor = joint_anchor(editor, &form);
@@ -3294,6 +3422,14 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
                 cancel = widgets::action(ui, "Cancel", widgets::Action::Ordinary, true).clicked();
             });
         });
+    if !ctx.text_edit_focused() && !egui::Popup::is_any_open(ctx) {
+        cancel |=
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        commit |= (form.kind == JointKind::Fixed || form.axis_confirmed)
+            && form.fields.all_valid()
+            && form.fields.valid
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
     if commit {
         match commit_joint(editor, &form) {
             Ok(()) => {
@@ -3303,12 +3439,40 @@ fn joint_window(ctx: &egui::Context, editor: &mut Editor) {
             Err(error) => form.error = Some(error),
         }
     }
-    editor.construction.joint_preview = if open && !cancel && form.align {
-        form.aligned.map(|pose| (form.b.id.clone(), pose))
-    } else {
-        None
-    };
-    editor.revision += 1;
+    let preview = (open && !cancel)
+        .then(|| {
+            let aligned = form.aligned.filter(|_| form.align);
+            let moving = form
+                .preview_motion
+                .filter(|_| form.kind != JointKind::Fixed);
+            let mut pose = aligned.unwrap_or(form.b.pose);
+            if let Some(amount) = moving {
+                let axis = DVec3::from_array(std::array::from_fn(|i| {
+                    form.fields
+                        .values
+                        .get(&format!("construction.axis{i}@"))
+                        .and_then(|input| widgets::numeric::Spec::new("", 0.01).parse(input).ok())
+                        .unwrap_or(0.)
+                }))
+                .try_normalize()?;
+                if form.kind == JointKind::Rotational {
+                    let anchor = DVec3::from_array(joint_anchor(editor, &form));
+                    let turn = DQuat::from_axis_angle(axis, amount.to_radians());
+                    pose.position =
+                        (anchor + turn * (DVec3::from_array(pose.position) - anchor)).to_array();
+                    pose.rotation = (turn * DQuat::from_array(pose.rotation)).to_array();
+                } else {
+                    pose.position =
+                        (DVec3::from_array(pose.position) + axis * (amount * 0.001)).to_array();
+                }
+            }
+            (aligned.is_some() || moving.is_some()).then(|| (form.b.id.clone(), pose))
+        })
+        .flatten();
+    if editor.construction.joint_preview != preview {
+        editor.construction.joint_preview = preview;
+        editor.revision = editor.revision.wrapping_add(1);
+    }
     if open && !cancel {
         editor.construction.joint = Some(form);
     }
@@ -4324,14 +4488,17 @@ mod qualification {
             }])
             .unwrap();
         begin_joint(&mut editor, a.clone(), b, None);
-        let form = editor.construction.joint.take().unwrap();
+        let mut form = editor.construction.joint.take().unwrap();
+        assert_eq!(form.kind, JointKind::Fixed);
+        form.kind = JointKind::Rotational;
+        // An explicitly cleared axis represents a geometrically ambiguous selection.
+        form.axis_confirmed = false;
         assert!(
             commit_joint(&mut editor, &form)
                 .unwrap_err()
                 .contains("Choose the Joint axis")
         );
         let original = editor.document().unwrap().digest();
-        let mut form = form;
         form.axis_confirmed = true;
         commit_joint(&mut editor, &form).unwrap();
         let Definition::Assembly(c) = editor.document().unwrap().definition().clone() else {
@@ -4343,6 +4510,7 @@ mod qualification {
         assert_eq!(editor.document().unwrap().digest(), original);
         // The basic Connect view leaves coordinates and optional travel controls collapsed.
         begin_joint(&mut editor, a, form.b, None);
+        editor.construction.joint.as_mut().unwrap().kind = JointKind::Rotational;
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
         let input = egui::RawInput {
@@ -4392,6 +4560,7 @@ mod qualification {
             let source = editor.document().unwrap().digest();
             begin_joint(&mut editor, housing.clone(), shaft.clone(), None);
             let mut form = editor.construction.joint.take().unwrap();
+            form.kind = JointKind::Rotational;
             form.align = align;
             form.limited = true;
             for (key, value) in [("minimum", "-90"), ("maximum", "90")] {

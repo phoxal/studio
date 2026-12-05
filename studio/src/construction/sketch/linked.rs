@@ -1,10 +1,10 @@
-//! Solid operations bind one saved Component Sketch profile and rebuild before applying.
+//! Solid operations bind saved Component Sketch profiles and rebuild before applying.
 use super::{
     Dimensions, Editor, SweepDraft, SweepKind, cad_edit, egui, literal_length, theme, widgets,
 };
 use crate::source::{
     Assembly, CadAxis, CadBooleanMode, CadLength, CadSketchBinding, CadSweep, CadSweepOperation,
-    ComponentSketch, Edit, Geometry, Pose, SketchProfile, Solid, SourceDocument,
+    ComponentSketch, Edit, Pose, SketchProfile, Solid, SourceDocument,
 };
 use phoxal::model::identity::ObjectId;
 use std::{
@@ -49,6 +49,7 @@ pub(super) enum Target {
         solid: ObjectId,
         feature: ObjectId,
         operation: CadSweepOperation,
+        pose: Pose,
         return_to_history: bool,
     },
 }
@@ -62,16 +63,19 @@ const OPERATIONS: [(Option<CadBooleanMode>, &str); 4] = [
 
 pub(super) struct Task {
     pub(super) key: Option<ProfileKey>,
+    pub(super) additional: Vec<ProfileKey>,
     pub(super) target: Target,
     sweep: SweepDraft,
     dimensions: Dimensions,
     sketch_filter: Option<ObjectId>,
+    pub(super) manipulator: crate::construction::cad_canvas::Drag,
     preview: Option<Preview>,
 }
 
 #[derive(PartialEq)]
 struct PreviewInput {
     profile: ProfileKey,
+    additional: Vec<ProfileKey>,
     operation: CadSweepOperation,
     solid: ObjectId,
     boolean_mode: Option<CadBooleanMode>,
@@ -98,11 +102,13 @@ impl Task {
             .expect("Default sweep operation is supported");
         Self {
             key: None,
+            additional: Vec::new(),
             target,
             sweep,
             dimensions: Dimensions::for_sweep(&operation, parameters),
             sketch_filter: None,
             preview: None,
+            manipulator: Default::default(),
         }
     }
 
@@ -118,16 +124,19 @@ impl Task {
                 sketch: sweep.binding.sketch.clone(),
                 profile: sweep.binding.profile.clone(),
             }),
+            additional: Vec::new(),
             target: Target::Edit {
                 solid: solid.id.clone(),
                 feature: feature.clone(),
                 operation: sweep.operation.clone(),
+                pose: solid.pose,
                 return_to_history,
             },
             sweep: SweepDraft::from_cad(&sweep.operation),
             dimensions: Dimensions::for_sweep(&sweep.operation, parameters),
             sketch_filter: None,
             preview: None,
+            manipulator: Default::default(),
         }
     }
 
@@ -155,6 +164,31 @@ impl Task {
         matches!(self.target, Target::Create { .. }) && self.key.is_none()
     }
 
+    pub(super) fn can_add_profiles(&self) -> bool {
+        matches!(
+            self.target,
+            Target::Create {
+                mode: Some(CadBooleanMode::Cut),
+                ..
+            }
+        ) && self.sweep.kind() == SweepKind::Extrusion
+    }
+
+    pub(super) fn toggle_additional(&mut self, key: ProfileKey) {
+        if let Some(first) = &self.key
+            && self.can_add_profiles()
+            && key.sketch == first.sketch
+            && key != *first
+        {
+            if let Some(index) = self.additional.iter().position(|existing| *existing == key) {
+                self.additional.remove(index);
+            } else {
+                self.additional.push(key);
+            }
+            self.preview = None;
+        }
+    }
+
     pub(super) fn choose(
         &mut self,
         key: ProfileKey,
@@ -167,6 +201,7 @@ impl Task {
         );
         self.sweep.change_plane(before, sketch.plane);
         self.key = Some(key);
+        self.additional.clear();
         self.preview = None;
     }
 
@@ -201,18 +236,6 @@ impl Task {
             Target::Create { mode: None, .. } => None,
             _ => self.context_solid(),
         }
-    }
-
-    pub(super) fn preview_sweep<'a>(&self, solid: &'a Solid) -> Option<&'a CadSweep> {
-        let Geometry::Cad(cad) = &solid.geometry else {
-            return None;
-        };
-        let feature = match &self.target {
-            Target::Create { mode: None, .. } => cad.base.id(),
-            Target::Create { .. } => &self.selected_stock()?.feature,
-            Target::Edit { feature, .. } => feature,
-        };
-        cad.sweep(feature)
     }
 
     pub(super) fn context_solid(&self) -> Option<&ObjectId> {
@@ -250,13 +273,68 @@ impl Task {
         profile(component, self.key.as_ref()?)
     }
 
-    fn authored_operation(&self) -> Result<CadSweepOperation, String> {
+    pub(super) fn authored_operation(&self) -> Result<CadSweepOperation, String> {
         let original = match &self.target {
             Target::Edit { operation, .. } => Some(operation),
             _ => None,
         };
         self.sweep
             .authored(self.dimensions.sweep_length(), original)
+    }
+
+    pub(super) fn profile_frame(&self, sketch: &ComponentSketch) -> Pose {
+        let local = super::offset_plane(sketch.plane, sketch.offset.metres());
+        if let Target::Edit { pose, .. } = self.target {
+            crate::mechanics::compose(pose, local)
+        } else {
+            local
+        }
+    }
+
+    pub(super) fn exact_number(&self) -> f64 {
+        self.sweep
+            .angle()
+            .unwrap_or_else(|| self.dimensions.sweep_length().metres())
+    }
+
+    pub(super) fn drag_number(&mut self, value: f64) {
+        if self.sweep.angle().is_some() {
+            self.sweep.set_angle(value);
+        } else if let Ok(length) = literal_length(value) {
+            self.dimensions.set_sweep_length(length);
+        }
+    }
+
+    pub(super) fn can_drag(&self) -> bool {
+        !self.picking_profile()
+    }
+
+    pub(super) fn axis_crossing(&self) -> bool {
+        self.preview.as_ref().is_some_and(|preview| {
+            matches!(&preview.state,
+            PreviewState::Failed(error) if axis_crossing_error(error))
+        })
+    }
+
+    pub(super) fn show_exact(&mut self, ui: &mut egui::Ui, enabled: bool) -> (bool, bool) {
+        if !enabled && !ui.ctx().text_edit_focused() {
+            ui.disable();
+        }
+        let key = if self.sweep.angle().is_some() {
+            "revolution-angle"
+        } else {
+            self.sweep.kind().length_field().0
+        };
+        crate::construction::cad_canvas::focus_exact(ui, ui.id().with(key));
+        let keyboard = ui.ctx().input(|input| input.key_pressed(egui::Key::Enter));
+        if self.sweep.angle().is_some() {
+            self.sweep.show_angle(ui);
+        } else {
+            self.sweep.length = self.dimensions.show_sweep_length(ui);
+        }
+        let canceled = ui.is_enabled()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        (keyboard && ui.is_enabled(), canceled)
     }
 
     fn valid_fields(&self) -> bool {
@@ -290,6 +368,7 @@ impl Task {
         };
         Some(PreviewInput {
             profile: self.key.clone()?,
+            additional: self.additional.clone(),
             operation,
             solid: self.solid()?.clone(),
             boolean_mode,
@@ -519,6 +598,37 @@ impl Task {
             ui.label(profile_label(sketch, profile));
         }
         self.show_operation(ui, component);
+        if self.can_add_profiles()
+            && let Some((sketch, _)) = self.bound_profile(component)
+            && sketch.profiles.len() > 1
+        {
+            let count = self.additional.len() + 1;
+            ui.weak(match count {
+                1 => "1 profile · Shift-click to add".into(),
+                _ => format!("{count} profiles · Shift-click to add or remove"),
+            });
+            widgets::dialog::disclosure(
+                ui,
+                "Additional profiles",
+                egui::Id::new("cad-additional-profiles"),
+                false,
+                |ui| {
+                    for profile in &sketch.profiles {
+                        let key = ProfileKey::new(sketch, profile);
+                        if self.key.as_ref() == Some(&key) {
+                            continue;
+                        }
+                        let mut included = self.additional.contains(&key);
+                        if ui
+                            .checkbox(&mut included, profile_description(profile, true))
+                            .changed()
+                        {
+                            self.toggle_additional(key);
+                        }
+                    }
+                },
+            );
+        }
         let Some((sketch, _)) = self.bound_profile(component) else {
             return;
         };
@@ -572,6 +682,9 @@ impl Task {
             });
         }
         if (*mode, *stock) != before {
+            if *mode != Some(CadBooleanMode::Cut) {
+                self.additional.clear();
+            }
             self.preview = None;
             let target = self.replaced_solid();
             let parameters = component
@@ -634,13 +747,51 @@ impl Task {
         };
         let sweep = CadSweep::linked(binding, sketch, operation)?;
         if let Some((mode, stock)) = mode.zip(stock) {
-            return Ok(vec![Edit::AddCadBooleanSweep {
+            let mut edits = vec![Edit::AddCadBooleanSweep {
                 solid: stock.solid.clone(),
                 feature: stock.feature.clone(),
                 binding: sweep.binding,
-                operation: sweep.operation,
+                operation: sweep.operation.clone(),
                 mode,
-            }]);
+            }];
+            if self.can_add_profiles() {
+                let mut candidate = document.clone();
+                for extra in &self.additional {
+                    candidate = candidate
+                        .apply(edits.last().expect("previous cut"))
+                        .map_err(|error| error.to_string())?;
+                    let crate::source::Definition::Assembly(updated) = candidate.definition()
+                    else {
+                        return Err("The owning Component is unavailable.".into());
+                    };
+                    let cad = updated
+                        .solids
+                        .iter()
+                        .find_map(|solid| match &solid.geometry {
+                            crate::source::Geometry::Cad(cad) if solid.id == stock.solid => {
+                                Some(cad)
+                            }
+                            _ => None,
+                        })
+                        .ok_or("Choose a CAD Solid.")?;
+                    let (sketch, _) =
+                        self::profile(updated, extra).ok_or("A selected profile was removed.")?;
+                    let binding = CadSketchBinding {
+                        sketch: extra.sketch.clone(),
+                        profile: extra.profile.clone(),
+                        solid_from_component: stock.solid_from_component,
+                    };
+                    let sweep = CadSweep::linked(binding, sketch, sweep.operation.clone())?;
+                    edits.push(Edit::AddCadBooleanSweep {
+                        solid: stock.solid.clone(),
+                        feature: cad_edit::next_feature(cad, "extrusion"),
+                        binding: sweep.binding,
+                        operation: sweep.operation,
+                        mode,
+                    });
+                }
+            }
+            return Ok(edits);
         }
         if document.object_element(solid.as_str()).is_some() {
             return Err("The new Solid ID is no longer available.".into());
@@ -649,7 +800,11 @@ impl Task {
         Ok(crate::construction::new_cad_sweep_edits(
             component,
             solid.clone(),
-            Some((*label).into()),
+            Some(crate::construction::unused_label(
+                document,
+                label,
+                &component.solids,
+            )),
             base,
             sweep,
         ))

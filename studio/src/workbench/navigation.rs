@@ -2,8 +2,53 @@
 use super::*;
 use crate::state::NavigationInput;
 
+pub(super) struct PreviousView {
+    owner: Option<std::path::PathBuf>,
+    occurrence: Vec<phoxal::model::identity::InstanceId>,
+    view: crate::camera::View,
+}
+
+pub(crate) fn remember(editor: &mut Editor, before: crate::camera::View) {
+    if super::activity::design_active(editor) && before != editor.view {
+        editor.activity.previous_view = Some(PreviousView {
+            owner: editor.active.clone(),
+            occurrence: editor.occurrence.clone(),
+            view: before,
+        });
+    }
+}
+
+fn previous(editor: &Editor) -> Option<&crate::camera::View> {
+    let saved = editor.activity.previous_view.as_ref()?;
+    (saved.owner == editor.active
+        && saved.occurrence == editor.occurrence
+        && saved.view != editor.view)
+        .then_some(&saved.view)
+}
+
+pub(super) fn restore_previous(editor: &mut Editor) {
+    if let Some(view) = previous(editor).cloned() {
+        let before = std::mem::replace(&mut editor.view, view);
+        editor.robot_follow = None;
+        editor.pending_frame = None;
+        editor.frame_request = editor.frame_request.wrapping_add(1);
+        remember(editor, before);
+    }
+}
+
 pub fn menu(ui: &mut egui::Ui, editor: &mut Editor) {
     widgets::submenu::section(ui, "Camera navigation");
+    if widgets::submenu::command(
+        ui,
+        Icon::Back,
+        "Previous View",
+        "",
+        previous(editor).is_some(),
+        "Return to the view before the last camera change.",
+    ) {
+        restore_previous(editor);
+    }
+    widgets::submenu::separator(ui);
     for value in NavigationInput::ALL {
         if widgets::submenu::choice(
             ui,

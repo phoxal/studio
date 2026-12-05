@@ -220,7 +220,9 @@ fn connection_guidance_uses_the_active_assembly_during_in_context_design() {
         for label in ["Connect parts to simulate", "Parts awaiting connection"] {
             assert_eq!(
                 nodes.contains_key(label),
-                expected,
+                expected
+                    && (label == "Parts awaiting connection"
+                        || !crate::workbench::design_overlay::integrated_layout(editor)),
                 "{label}: {:?}",
                 nodes.keys()
             );

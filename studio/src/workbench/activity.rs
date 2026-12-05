@@ -24,9 +24,11 @@ pub(crate) struct State {
     #[cfg(unix)]
     in_hardware: bool,
     pub(super) maximized: bool,
+    pub(super) previous_view: Option<super::navigation::PreviousView>,
     pub(super) develop: super::develop::State,
     pub(super) setting_geometry: Option<super::design_setting_geometry::Task>,
     pub(super) design_targets: Option<super::design_targets::Targets>,
+    pub(super) component_properties: Option<super::component_properties::Target>,
     pub(super) design_overlay: super::design_overlay::State,
     pub(super) search: Option<super::search::Search>,
 }

@@ -109,7 +109,7 @@ fn tall_console_keeps_the_property_panel_clear_of_orientation_without_moving_the
     assert!(editor.view == camera);
 }
 #[test]
-fn dragging_properties_does_not_pan_the_model_or_move_the_rail() {
+fn dragging_properties_moves_the_panel_without_panning_the_model() {
     let (_dir, mut editor, ctx) = fixture();
     for _ in 0..3 {
         frame(&ctx, &mut editor, vec![], false);
@@ -137,13 +137,14 @@ fn dragging_properties_does_not_pan_the_model_or_move_the_rail() {
     let after = ctx
         .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("object-editor-rect")))
         .unwrap();
-    assert_eq!(before, after);
+    assert!(after.left() < before.left() && after.top() < before.top());
+    assert_eq!(before.size(), after.size());
     assert!(editor.view == camera);
     assert_eq!(editor.document().unwrap().digest(), source);
     assert!(editor.native_modal.is_none());
 }
 #[test]
-fn unfinished_solid_draft_survives_popout_and_dock_with_the_same_owner() {
+fn integrated_solid_draft_stays_in_design_with_a_saved_detached_preference() {
     let (_dir, mut editor, ctx) = fixture();
     let source = editor.document().unwrap().digest();
     let path = editor.active.clone().unwrap();
@@ -157,61 +158,29 @@ fn unfinished_solid_draft_survives_popout_and_dock_with_the_same_owner() {
         .unwrap()
         .set_draft(&path, key.clone(), "pi /".into())
         .unwrap();
+    editor
+        .preferences
+        .panel_layouts
+        .update("solid-editor", |layout| layout.detached = true);
     for _ in 0..3 {
         frame(&ctx, &mut editor, vec![], false);
     }
-    click(&ctx, &mut editor, "Open in separate window", false);
-    frame(&ctx, &mut editor, vec![], false);
-    assert!(
-        editor
-            .preferences
-            .panel_layouts
-            .get("solid-editor")
-            .detached
-    );
+    let nodes = frame(&ctx, &mut editor, vec![], false);
+    assert!(object_rect(&ctx).is_some());
     assert!(
         requests(&ctx)
             .iter()
-            .any(|request| request.route == "solid-editor")
+            .all(|request| request.route != "solid-editor")
     );
-    let native = egui::Context::default();
-    crate::ui::install(&native);
-    native.enable_accesskit();
-    install(&native, &editor.preferences.panel_layouts);
-    native.data_mut(|d| {
-        d.insert_temp(egui::Id::new("native-tool-window"), true);
-        d.insert_temp(
-            egui::Id::new("native-utility-route"),
-            "solid-editor".to_owned(),
-        );
-    });
-    for _ in 0..3 {
-        frame(&native, &mut editor, vec![], true);
-    }
-    let nodes = frame(&native, &mut editor, vec![], true);
-    let apply = nodes
-        .iter()
-        .find(|node| node.label() == Some("Apply"))
-        .unwrap()
-        .bounds()
-        .unwrap();
     assert!(
-        apply.y1 > 590. && apply.y1 < 630.,
-        "native actions must stay at the bottom of the 640-point editor: {apply:?}"
+        nodes
+            .iter()
+            .all(|node| node.label() != Some("Open in separate window"))
     );
     assert!(
         nodes
             .iter()
             .any(|node| node.label() == Some("Apply") && node.is_disabled())
-    );
-    click(&native, &mut editor, "Dock in viewport", true);
-    frame(&ctx, &mut editor, vec![], false);
-    assert!(
-        !editor
-            .preferences
-            .panel_layouts
-            .get("solid-editor")
-            .detached
     );
     assert_eq!(
         editor.session.as_ref().unwrap().files()[&path].drafts[&key],

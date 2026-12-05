@@ -77,9 +77,6 @@ pub(super) fn group(ui: &egui::Ui) -> Group {
 }
 
 pub(super) fn canvas_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
-    if construction::feature_task_active(editor) {
-        return;
-    }
     let vertical_margin = if sketch::drawing_active(editor) && !sketch::picking_plane(editor) {
         2
     } else {
@@ -90,6 +87,17 @@ pub(super) fn canvas_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
         .inner_margin(egui::Margin::symmetric(10, vertical_margin))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            if construction::feature_task_active(editor) {
+                tool_row(ui, |ui| {
+                    let label = if sketch::operation_active(editor) {
+                        "Drag the handle or press Tab for an exact dimension"
+                    } else {
+                        "Pick geometry in the viewport"
+                    };
+                    ui.weak(label);
+                });
+                return;
+            }
             if !shape_owner(editor) {
                 tool_row(ui, |ui| mechanics(ui, editor));
                 return;

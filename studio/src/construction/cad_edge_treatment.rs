@@ -5,13 +5,16 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 use phoxal::model::identity::{ObjectId, SourceDigest};
 
 use super::cad_edit::{LengthDisplayUnit, LengthInput};
-use super::{Editor, Fields, PendingStockPick, axes, cad_edit, cad_task, egui, theme, widgets};
+use super::{
+    Editor, Fields, PendingStockPick, axes, cad_canvas, cad_edit, cad_task, egui, theme, widgets,
+};
 use crate::{
     assets::{StockEdgeHit, StockPick},
     model::Axis,
     source::{CadEdge, CadEdgeTreatment, CadGeometry, Edit, Pose},
     ui::quantity,
 };
+use bevy::math::{DQuat, DVec3};
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
@@ -62,6 +65,8 @@ pub(super) struct Task {
     picking: Option<PendingStockPick<Option<StockEdgeHit>>>,
     pub(super) preview: cad_edit::Preview,
     failure: Option<cad_edit::PreviewError>,
+    drag: cad_canvas::Drag,
+    preview_at: Option<std::time::Instant>,
 }
 
 enum SelectedEdge {
@@ -126,6 +131,8 @@ impl Task {
             picking: None,
             preview: cad_edit::Preview::default(),
             failure: None,
+            drag: Default::default(),
+            preview_at: None,
         }
     }
 
@@ -170,6 +177,78 @@ impl Task {
             SelectedEdge::Viewport { base_digest, .. } => *base_digest,
             SelectedEdge::Reference(_) => None,
         })
+    }
+
+    pub(super) fn viewport(&mut self, ui: &mut egui::Ui, editor: &Editor, enable: bool) -> bool {
+        let frame = self.edges.iter().rev().find_map(|selected| {
+            let SelectedEdge::Viewport { hit, pose, .. } = selected else {
+                return None;
+            };
+            let [first, second] = hit.endpoints.map(DVec3::from_array);
+            let [a, b] = hit
+                .reference
+                .planes
+                .map(|plane| DVec3::from_array(plane.vector()));
+            let rotation = DQuat::from_array(pose.rotation);
+            Some((
+                DVec3::from_array(pose.position) + rotation * first.midpoint(second),
+                rotation * (a + b).normalize(),
+            ))
+        });
+        let Some(frame) = frame else {
+            return false;
+        };
+        let label = match self.kind {
+            Kind::Fillet => "Radius",
+            Kind::Chamfer => "Distance",
+        };
+        let size = self
+            .length
+            .parse(&self.parameters)
+            .map_or(self.kind.initial_length(), |value| value.metres());
+        let enabled = enable && self.picking.is_none();
+        let (anchor, value, blocking) = cad_canvas::length_handle(
+            ui,
+            editor,
+            frame,
+            &mut self.drag,
+            cad_canvas::Control {
+                id: egui::Id::new("cad-edge-size"),
+                label,
+                value: size,
+                range: 1e-6..=1e3,
+                enabled,
+            },
+        );
+        let mut changed = value.is_some();
+        if let Some(value) = value {
+            self.length = LengthInput::new(value, self.length.unit());
+        }
+        let rect = cad_canvas::anchored(
+            ui,
+            editor,
+            "cad-edge-exact",
+            anchor,
+            egui::vec2(164., 75.),
+            |ui| {
+                if enable || ui.ctx().text_edit_focused() {
+                    changed |= self.length.edit(ui, label, viewport_length);
+                }
+            },
+        );
+        if changed {
+            self.preview = cad_edit::Preview::Editing;
+            self.failure = None;
+            self.preview_at = Some(std::time::Instant::now() + Duration::from_millis(100));
+            ui.ctx().request_repaint();
+        }
+        blocking
+            || ui.input(|input| {
+                input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|point| rect.contains(point))
+            })
     }
 
     pub(super) fn show(
@@ -270,11 +349,30 @@ impl Task {
             },
             source_current && !working && treatment.is_some() && !self.edges.is_empty(),
         );
-        if actions.accept && self.preview.ready() {
+        let keyboard = source_current
+            && !working
+            && treatment.is_some()
+            && !self.edges.is_empty()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let automatic = self.preview_at.is_some_and(|at| {
+            if let Some(remaining) = at.checked_duration_since(std::time::Instant::now()) {
+                ui.ctx().request_repaint_after(remaining);
+                false
+            } else {
+                true
+            }
+        });
+        if (actions.accept || keyboard) && self.preview.ready() {
+            if keyboard {
+                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            }
             self.preview.apply();
-        } else if actions.accept
+        } else if (actions.accept || keyboard || automatic)
+            && !working
             && let Some(treatment) = treatment
         {
+            self.preview_at = None;
             self.failure = None;
             match cad_edit::prepare_solid(
                 editor,
@@ -505,6 +603,12 @@ fn axis(axis: Axis) -> usize {
 
 pub(super) fn remaining_axis([first, second]: [Axis; 2]) -> usize {
     3 - axis(first) - axis(second)
+}
+
+fn viewport_length(ui: &mut egui::Ui, label: &str, text: &mut String) -> egui::Response {
+    let id = ui.id().with("edge-exact-value");
+    cad_canvas::focus_exact(ui, id);
+    widgets::text_field::labeled_with(ui, label, text, |edit| edit.id(id))
 }
 
 pub(super) fn planes_label([first, second]: [Axis; 2]) -> String {

@@ -98,6 +98,26 @@ pub(crate) fn edit<const N: usize>(
             ui.ctx().copy_text(hex.clone());
         }
     });
+    if ui.memory(|memory| memory.has_focus(key)) {
+        let pasted = ui.input_mut(|input| {
+            let mut color = None;
+            input.events.retain(|event| {
+                if let egui::Event::Paste(text) = event
+                    && let Some(rgb) = parse_hex(text)
+                {
+                    color = Some(rgb);
+                    false
+                } else {
+                    true
+                }
+            });
+            color
+        });
+        if let Some(rgb) = pasted {
+            next = Some(rgb);
+            text = format_hex(rgb);
+        }
+    }
     let response = text_field::labeled_with(ui, "sRGB hex", &mut text, |edit| edit.id(key));
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_description("Enter six hexadecimal digits. Escape restores the previous color.");

@@ -562,8 +562,10 @@ fn frame(editor: &mut Editor, target: FrameTarget) {
 }
 
 fn frame_in(editor: &mut Editor, target: FrameTarget, available: bevy_egui::egui::Rect) {
+    let before = editor.view.clone();
     fit_contents_in(editor, target, available);
     if editor.pending_frame.is_none() {
+        crate::workbench::remember_view(editor, before);
         editor.frame_request = editor.frame_request.wrapping_add(1);
     }
 }
@@ -826,19 +828,6 @@ pub fn fit(editor: &mut Editor) {
     frame(editor, FrameTarget::Selection);
 }
 
-pub(crate) fn keep_cad_history_visible(editor: &mut Editor) {
-    let clear = crate::workbench::design_overlay::frame_rect(editor);
-    if editor.pending_frame.is_some() {
-        return;
-    }
-    if bodies(editor).iter().any(|body| {
-        authoring_selected(editor, body)
-            && projected_bounds(editor, body).is_none_or(|bounds| !clear.contains_rect(bounds))
-    }) {
-        fit(editor);
-    }
-}
-
 /// Keep the inspected geometry in view when the Design layout changes.
 pub(crate) fn keep_design_selection_visible(
     editor: &mut Editor,
@@ -893,9 +882,6 @@ pub(crate) fn fit_pair(editor: &mut Editor, parts: [crate::assembly::Address; 2]
 }
 pub(crate) fn fit_bodies(editor: &mut Editor, bodies: Vec<crate::assembly::Address>) {
     frame(editor, FrameTarget::Bodies(bodies));
-}
-pub(crate) fn fit_cad_task_body(editor: &mut Editor, body: crate::assembly::Address) {
-    frame_in(editor, FrameTarget::Bodies(vec![body]), editor.canvas);
 }
 fn fit_contents(editor: &mut Editor, target: FrameTarget) {
     fit_contents_in(editor, target, editor.canvas);
@@ -1016,7 +1002,7 @@ fn frame_points(editor: &Editor, target: &FrameTarget, bodies: &[Body]) -> Optio
     Some(points)
 }
 
-fn body_bounds(editor: &Editor, body: &Body) -> Option<([f64; 3], [f64; 3])> {
+pub(crate) fn body_bounds(editor: &Editor, body: &Body) -> Option<([f64; 3], [f64; 3])> {
     geometry_bounds(
         &body.geometry,
         body.asset
@@ -1203,13 +1189,15 @@ fn section_cap(
     cut: Option<section::Cut>,
     address: &crate::assembly::Address,
     transform: Transform,
+    color: [u8; 3],
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
     if let Some(cap) = cut.and_then(section::Cut::finish) {
+        let [red, green, blue] = color.map(|channel| f32::from(channel) / 255.);
         let material = StandardMaterial {
-            base_color: Color::srgb(0.79, 0.59, 0.31),
+            base_color: Color::srgb(red, green, blue),
             unlit: true,
             ..default()
         };
@@ -1374,10 +1362,28 @@ pub fn project(
             true,
         )
     });
-    for body in preview
+    let section_document = section_projection.and_then(|_| editor.document());
+    let section_solids =
+        section_document
+            .as_ref()
+            .and_then(|document| match document.definition() {
+                crate::source::Definition::Assembly(component) => Some(component.solids.as_slice()),
+                _ => None,
+            });
+    for (index, body) in preview
         .iter()
-        .filter(|body| !replaces(body) && !hides_linked_solid(body))
+        .enumerate()
+        .filter(|(_, body)| !replaces(body) && !hides_linked_solid(body))
     {
+        let color_index = section_solids
+            .filter(|_| body.address.scope == editor.occurrence)
+            .and_then(|solids| {
+                solids
+                    .iter()
+                    .position(|solid| solid.id == body.address.object)
+            })
+            .unwrap_or(index);
+        let section_color = crate::construction::cad_timeline::solid_color(color_index);
         let transform = Transform::from_translation(camera::point(body.pose.position))
             .with_rotation(camera::rotation(body.pose.rotation));
         let inspection_color = colors
@@ -1476,6 +1482,7 @@ pub fn project(
                 cut,
                 &body.address,
                 transform,
+                section_color,
                 &mut commands,
                 &mut meshes,
                 &mut materials,
@@ -1512,6 +1519,7 @@ pub fn project(
             cut,
             &body.address,
             transform,
+            section_color,
             &mut commands,
             &mut meshes,
             &mut materials,

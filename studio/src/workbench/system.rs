@@ -56,6 +56,9 @@ pub fn header(ui: &mut egui::Ui, editor: &mut Editor, design_context: bool) {
     if design_context && !crate::construction::feature_task_active(editor) {
         super::design_context::actions(&mut actions, editor);
         super::design_overlay::inspector_control(&mut actions, editor);
+        if width >= 980. && !crate::try_system::active(editor) {
+            super::component_properties::button(&mut actions, editor);
+        }
     }
 
     let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(rect.left());
@@ -1044,6 +1047,24 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         && let Err(error) = duplicate(editor, id)
     {
         editor.fail(error);
+    }
+    if solid
+        && menu::command(
+            ui,
+            Icon::Move,
+            "Duplicate and move…",
+            "",
+            editable && duplicate_available(editor, id),
+            "Preview an independent copy and set its offset before creating it.",
+        )
+        && let Definition::Assembly(component) = doc.definition()
+        && let Some(solid) = component.solids.iter().find(|solid| &solid.id == id)
+    {
+        crate::construction::duplicate_and_move(
+            editor,
+            solid.clone(),
+            format!("{} copy", doc.object_name(id)),
+        );
     }
     if solid {
         menu::branch(

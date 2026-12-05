@@ -3,6 +3,7 @@ pub(crate) mod activity;
 pub(crate) mod attachment_inspection;
 pub(crate) mod cad_commands;
 pub(crate) mod captured_driver;
+mod component_properties;
 pub(crate) mod console;
 #[cfg(test)]
 mod console_qualification;
@@ -67,6 +68,8 @@ fn properties_route(editor: &Editor) -> Option<&'static str> {
         None
     } else if let Some(route) = spatial::alignment_properties_route(editor) {
         Some(route)
+    } else if spatial::editing_exact(editor) {
+        Some("transform-editor")
     } else if crate::construction::connecting(editor) {
         Some("connect-editor")
     } else if crate::construction::editing(editor).is_some() {
@@ -81,6 +84,8 @@ fn properties_route(editor: &Editor) -> Option<&'static str> {
         Some("mechanism-editor")
     } else if crate::integration_ui::editing(editor).is_some() {
         Some("integration-editor")
+    } else if component_properties::active(editor) {
+        Some(component_properties::ROUTE)
     } else if crate::scene_ui::environment_open(editor) {
         Some("scene-editor")
     } else {
@@ -103,6 +108,8 @@ pub(crate) fn hardware_navigation_allowed(_editor: &Editor) -> Result<(), String
 pub(crate) fn search_active(editor: &Editor) -> bool {
     search::active(editor)
 }
+
+pub(crate) use navigation::remember as remember_view;
 
 pub(crate) fn scroll_sketch(ui: &egui::Ui, editor: &mut Editor) {
     navigation::scroll(ui.ctx(), editor, false);
@@ -336,22 +343,32 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         && !crate::construction::sketch::picking_plane(editor);
     let active_properties = properties_route(editor);
     let scene_overlays = model_visible && scene::active(editor) && !hardware;
+    let integrated_layout = design_overlay::integrated_layout(editor);
     let design_overlays = activity == activity::Activity::Design
         && !scene_overlays
         && model_visible
         && !setting_geometry
-        && !crate::construction::sketch::active(editor)
-        && !crate::construction::feature_task_active(editor);
-    let inspector = if design_overlays {
+        && (integrated_layout
+            || (!crate::construction::sketch::active(editor)
+                && !crate::construction::feature_task_active(editor)));
+    let inspector = if design_overlays && integrated_layout {
+        active_properties.filter(|route| {
+            matches!(
+                *route,
+                "connect-editor" | "transform-editor" | component_properties::ROUTE
+            ) || design_overlay::inspector_route(editor, Some(route)).is_some()
+        })
+    } else if design_overlays {
         design_overlay::inspector_route(editor, active_properties)
     } else if scene_overlays {
         active_properties.filter(|route| *route == "scene-editor")
     } else {
         None
     }
-    .filter(|route| !maximized && !ui::panels::layout(ctx, route).detached);
-    let cad_history =
-        inspector == Some("solid-editor") && crate::construction::cad_feature_editor_open(editor);
+    .filter(|route| {
+        !maximized
+            && (integrated_layout && design_overlays || !ui::panels::layout(ctx, route).detached)
+    });
     let overlay = &mut editor.activity.design_overlay;
     let same_inspector = overlay.inspector == inspector;
     if !same_inspector {
@@ -361,15 +378,15 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     }
     let canvas_overlays = design_overlays || scene_overlays;
     if !canvas_overlays {
+        overlay.rects = [egui::Rect::NOTHING; 2];
         overlay.requested = design_overlay::Panels::default();
         overlay.shown = design_overlay::Panels::default();
-        overlay.cad_history_visible = false;
     }
     let structure_visible = model_visible
         && !setting_geometry
         && !maximized
         && !crate::construction::sketch::browser_hidden(editor);
-    let docked_structure = structure_visible && !sketch_overlays && !canvas_overlays;
+    let docked_structure = structure_visible && !canvas_overlays;
     if docked_structure {
         structure::sidebar(&mut root, editor);
     }
@@ -383,17 +400,10 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         if editor.pending.is_none() && editor.recovery.is_none() && editor.error.is_none() {
             crate::construction::sketch::advance(ctx, editor);
         }
-        if crate::construction::feature_task_active(editor) {
-            if editor.pending.is_none() && editor.recovery.is_none() && editor.error.is_none() {
-                crate::construction::feature_task(&mut root, editor);
-            }
-        } else if !crate::construction::sketch::drawing_active(editor) {
-            crate::construction::cad_timeline::show(&mut root, editor);
-        }
+        crate::construction::cad_timeline::show(&mut root, editor);
     }
     let previous_canvas = editor.canvas;
     let previous_panels = editor.activity.design_overlay.shown;
-    let mut design_browser = egui::Rect::NOTHING;
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(&mut root, |ui| {
@@ -461,8 +471,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             if analysis_docked {
                 crate::viewport::keep_selection_visible(editor, previous_canvas);
             }
-            crate::construction::frame_joint_review(editor);
-            crate::mechanism_edit::frame_joint_review(editor);
+            if !integrated_layout {
+                crate::mechanism_edit::frame_joint_review(editor);
+            }
             spatial::frame_alignment(editor, previous_canvas);
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("object-editor-canvas"), editor.canvas));
             ctx.data_mut(|d| {
@@ -473,60 +484,68 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             });
             {
                 let mut overlays = [egui::Rect::NOTHING; 2];
-                if sketch_overlays || canvas_overlays {
+                if canvas_overlays {
                     use design_overlay::Side;
-                    let panels = if sketch_overlays {
-                        crate::construction::sketch::panels(editor)
-                    } else {
-                        let overlay = &mut editor.activity.design_overlay;
-                        overlay.requested = design_overlay::Panels {
-                            browser: structure_visible,
-                            palette: inspector.is_some() && !overlay.inspector_folded,
-                        };
-                        overlay.shown = overlay.requested.arrange(editor.canvas, overlay.priority);
-                        if let Some(route) = inspector {
-                            let full_height = cad_history || route == "mechanism-editor";
-                            let bounds = overlay.shown.palette.then(|| design_overlay::inspector_bounds(editor.canvas, full_height));
-                            ui::panels::anchor_properties(ctx, route, bounds);
-                            if let Some(bounds) = bounds {
-                                let height = overlay.inspector_rect
-                                    .filter(|_| same_inspector)
-                                    .map_or(bounds.height(), |previous| previous.height());
-                                overlays[1] = bounds.with_max_y((bounds.top() + height).min(bounds.bottom()));
-                            }
-                        }
-                        overlay.shown
+                    let feature_task = crate::construction::feature_task_active(editor)
+                        && editor.pending.is_none() && editor.recovery.is_none() && editor.error.is_none();
+                    let sketch_panels = crate::construction::sketch::panels(editor);
+                    let overlay = &mut editor.activity.design_overlay;
+                    overlay.requested = design_overlay::Panels {
+                        browser: structure_visible,
+                        palette: (inspector.is_some() && !overlay.inspector_folded)
+                            || (sketch_overlays && sketch_panels.palette)
+                            || feature_task,
                     };
+                    overlay.shown = if design_overlays && integrated_layout {
+                        overlay.requested
+                    } else {
+                        overlay.requested.arrange(editor.canvas, overlay.priority)
+                    };
+                    let panels = overlay.shown;
+                    if let Some(route) = inspector {
+                        if design_overlays && integrated_layout {
+                            overlays[1] = ui::panels::anchor_design_properties(
+                                ctx, route, editor.canvas, panels.palette,
+                            ).unwrap_or(egui::Rect::NOTHING);
+                        } else {
+                            let bounds = panels.palette.then(|| design_overlay::inspector_bounds(editor.canvas, route == "mechanism-editor"));
+                            ui::panels::anchor_properties(ctx, route, bounds);
+                            overlays[1] = bounds.unwrap_or(egui::Rect::NOTHING);
+                        }
+                    }
                     if panels.browser {
-                        let id = if scene_overlays { "scene-browser-overlay" } else { "design-browser-overlay" };
-                        overlays[0] = design_overlay::show(ui, editor.canvas, Side::Browser, id, |ui| {
+                        let canvas = editor.canvas;
+                        let draw = |ui: &mut egui::Ui| {
                             let reveal = structure::take_reveal(ui);
                             structure::browser(ui, editor, reveal);
-                        });
-                        if design_overlays {
-                            design_browser = overlays[0];
-                        }
+                        };
+                        overlays[0] = if design_overlays && integrated_layout {
+                            ui::panels::DesignPanel::Browser.show(
+                                ctx, canvas, egui::Id::new("design-browser-overlay"), ui.is_enabled(), draw,
+                            ).0
+                        } else {
+                            design_overlay::show(ui, canvas, Side::Browser,
+                                if scene_overlays { "scene-browser-overlay" } else { "design-browser-overlay" }, draw)
+                        };
                         ui::annotations::protect(ctx, overlays[0]);
                     }
-                    if sketch_overlays && panels.palette {
-                        overlays[1] = design_overlay::show(ui, editor.canvas, Side::Palette, "sketch-palette-overlay", |ui| {
-                            crate::construction::sketch::palette(ui, editor);
-                        });
+                    if feature_task {
+                        overlays[1] = ui::panels::DesignPanel::Inspector.bounds(ctx, editor.canvas);
+                        crate::construction::feature_task(ui, editor);
+                    } else if sketch_overlays && panels.palette {
+                        let (rect, ()) = ui::panels::DesignPanel::Inspector.show(
+                            ctx, editor.canvas, egui::Id::new("sketch-palette-overlay"), ui.is_enabled(),
+                            |ui| crate::construction::sketch::palette(ui, editor),
+                        );
+                        overlays[1] = rect;
+                    }
+                    if overlays[1].is_positive() {
                         ui::annotations::protect(ctx, overlays[1]);
                     }
+                    editor.activity.design_overlay.rects = overlays;
                 }
                 let shown = editor.activity.design_overlay.shown;
                 let previous_frame = previous_panels.fit_rect(previous_canvas);
-                let cad_history_visible = cad_history && shown.palette;
-                let history_was_visible = std::mem::replace(
-                    &mut editor.activity.design_overlay.cad_history_visible,
-                    cad_history_visible,
-                );
-                if cad_history_visible
-                    && (!history_was_visible || shown != previous_panels || editor.canvas != previous_canvas)
-                {
-                    crate::viewport::keep_cad_history_visible(editor);
-                }
                 if scene_overlays
                     && (shown != previous_panels
                         || shown.fit_rect(editor.canvas).width() < previous_frame.width())
@@ -538,7 +557,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         &overlays,
                     );
                 }
-                crate::assembly_ui::frame_attachment_on_open(editor);
+                if !integrated_layout {
+                    crate::assembly_ui::frame_attachment_on_open(editor);
+                }
                 let over_panel = ctx.input(|input| input.pointer.interact_pos().is_some_and(|position| {
                     overlays.iter().any(|panel| panel.contains(position))
                 }));
@@ -546,7 +567,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                 if docked_structure {
                     canvas_input.min.x += ui.style().interaction.resize_grab_radius_side + 1.;
                 }
-                if analysis_docked || crate::construction::feature_task_active(editor) {
+                if analysis_docked {
                     // Leave the adjacent panel's resize handle interactive.
                     canvas_input.max.x -= ui.style().interaction.resize_grab_radius_side + 1.;
                 }
@@ -701,7 +722,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     if aligning {
                         spatial::alignment_input(ui, editor, &response, input_allowed);
                     }
-                    if input_allowed && (response.hovered() || response.dragged()) {
+                    let primitive = crate::construction::primitive::canvas(ui, editor, &response, input_allowed)
+                        || crate::construction::primitive::duplicate_canvas(ui, editor, input_allowed);
+                    if !primitive && input_allowed && (response.hovered() || response.dragged()) {
                         let mods = ctx.input(|i| i.modifiers);
                         if measuring {
                             crate::viewport::measurement::pick(editor, &response, ctx);
@@ -779,6 +802,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     object_editor::decorate_panel(ctx, editor);
     spatial::exact_window(ctx, editor);
     crate::construction::show(ctx, editor);
+    component_properties::show(ctx, editor);
     crate::ui::material::show(ctx, editor);
     crate::assembly_ui::show(ctx, editor);
     crate::mechanism_edit::show(ctx, editor);
@@ -800,38 +824,40 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     crate::library_ui::show(ctx, editor);
     crate::scene_ui::show(ctx, editor);
     crate::integration_ui::show(ctx, editor);
-    let overlay = &editor.activity.design_overlay;
-    let inspector_rect = (overlay.inspector.is_some() && overlay.shown.palette)
-        .then(|| ui::panels::object_rect(ctx))
-        .flatten();
-    let inspected_object = if design_overlays && !cad_history && inspector_rect.is_some() {
-        editor.selected()
-    } else {
-        None
-    };
-    let inspection_changed = inspected_object != overlay.inspected_object.as_ref();
-    let bring_selection_into_view = inspector_rect.filter(|rect| {
-        inspected_object.is_some()
-            && (inspection_changed
-                || !same_inspector
-                || (overlay.shown.browser && !previous_panels.browser)
-                || editor.canvas != previous_canvas
-                || overlay
-                    .inspector_rect
-                    .is_none_or(|previous| !previous.contains_rect(*rect)))
-    });
-    let inspected_object = inspection_changed.then(|| inspected_object.cloned());
-    let overlay = &mut editor.activity.design_overlay;
-    overlay.inspector_rect = inspector_rect;
-    if let Some(inspected_object) = inspected_object {
-        overlay.inspected_object = inspected_object;
-    }
-    if let Some(inspector) = bring_selection_into_view {
-        crate::viewport::keep_design_selection_visible(
-            editor,
-            previous_canvas,
-            &[design_browser, inspector],
-        );
+    if !integrated_layout {
+        let overlay = &editor.activity.design_overlay;
+        let inspector_rect = (overlay.inspector.is_some() && overlay.shown.palette)
+            .then(|| ui::panels::object_rect(ctx))
+            .flatten();
+        let inspected_object = if design_overlays && inspector_rect.is_some() {
+            editor.selected()
+        } else {
+            None
+        };
+        let inspection_changed = inspected_object != overlay.inspected_object.as_ref();
+        let bring_selection_into_view = inspector_rect.filter(|rect| {
+            inspected_object.is_some()
+                && (inspection_changed
+                    || !same_inspector
+                    || (overlay.shown.browser && !previous_panels.browser)
+                    || editor.canvas != previous_canvas
+                    || overlay
+                        .inspector_rect
+                        .is_none_or(|previous| !previous.contains_rect(*rect)))
+        });
+        let inspected_object = inspection_changed.then(|| inspected_object.cloned());
+        let overlay = &mut editor.activity.design_overlay;
+        overlay.inspector_rect = inspector_rect;
+        if let Some(inspected_object) = inspected_object {
+            overlay.inspected_object = inspected_object;
+        }
+        if let Some(inspector) = bring_selection_into_view {
+            crate::viewport::keep_design_selection_visible(
+                editor,
+                previous_canvas,
+                &[editor.activity.design_overlay.rects[0], inspector],
+            );
+        }
     }
     crate::reuse_ui::show(ctx, editor);
     properties(ctx, editor);

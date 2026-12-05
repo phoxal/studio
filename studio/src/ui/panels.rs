@@ -22,7 +22,6 @@ pub(crate) fn dock_resize(
     size: f32,
     limits: std::ops::RangeInclusive<f32>,
 ) -> Option<f32> {
-    use egui::{Event, PointerButton};
     let id = egui::Id::new(("dock-resize", name));
     let mut offset = ui.data_mut(|data| data.remove_temp::<f32>(id));
     let rect = ui.available_rect_before_wrap();
@@ -41,32 +40,7 @@ pub(crate) fn dock_resize(
     let hit = |pos: egui::Pos2| {
         rect.range_along(1 - axis).contains(pos[1 - axis]) && (pos[axis] - seam).abs() <= width
     };
-    let (start, release, pointer, held, focused) = ui.input(|input| {
-        let (mut start, mut release) = (None, None);
-        for event in &input.events {
-            if let Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                ..
-            } = event
-            {
-                if *pressed {
-                    start = Some(*pos);
-                    release = None;
-                } else {
-                    release = Some(*pos);
-                }
-            }
-        }
-        (
-            start,
-            release,
-            input.pointer.interact_pos(),
-            input.pointer.primary_down(),
-            input.focused,
-        )
-    });
+    let (start, release, pointer, held, focused) = primary_pointer(ui);
     let available = ui.is_enabled() && !egui::Popup::is_any_open(ui.ctx());
     if !available {
         offset = None;
@@ -93,6 +67,44 @@ pub(crate) fn dock_resize(
     resized.filter(|value| (*value - size).abs() >= 0.5)
 }
 
+fn primary_pointer(
+    ui: &egui::Ui,
+) -> (
+    Option<egui::Pos2>,
+    Option<egui::Pos2>,
+    Option<egui::Pos2>,
+    bool,
+    bool,
+) {
+    use egui::{Event, PointerButton};
+    ui.input(|input| {
+        let (mut start, mut release) = (None, None);
+        for event in &input.events {
+            if let Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                ..
+            } = event
+            {
+                if *pressed {
+                    start = Some(*pos);
+                    release = None;
+                } else {
+                    release = Some(*pos);
+                }
+            }
+        }
+        (
+            start,
+            release,
+            input.pointer.interact_pos(),
+            input.pointer.primary_down(),
+            input.focused,
+        )
+    })
+}
+
 pub(crate) fn dock_grip(ui: &egui::Ui, rect: egui::Rect, edge: ResizeEdge) {
     let (center, size) = match edge {
         ResizeEdge::Left => (rect.left_center() + egui::vec2(2., 0.), egui::vec2(3., 28.)),
@@ -117,6 +129,16 @@ pub(crate) fn anchored(
     enabled: bool,
     body: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
+    surface(ctx, id, bounds, enabled, body).0
+}
+
+fn surface<R>(
+    ctx: &egui::Context,
+    id: egui::Id,
+    bounds: egui::Rect,
+    enabled: bool,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, R) {
     egui::Area::new(id)
         .order(egui::Order::Middle)
         .fixed_pos(bounds.min)
@@ -128,19 +150,214 @@ pub(crate) fn anchored(
         .show(ctx, |ui| {
             ui.set_max_size(bounds.size());
             ui.set_clip_rect(ui.clip_rect().intersect(bounds));
-            widgets::surface::Surface::Floating
+            let panel = widgets::surface::Surface::Floating
                 .frame()
                 .corner_radius(4)
                 .inner_margin(9.)
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    body(ui);
-                })
-                .response
-                .rect
-                .intersect(bounds)
+                    body(ui)
+                });
+            (panel.response.rect.intersect(bounds), panel.inner)
         })
         .inner
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DesignPanel {
+    Browser,
+    Inspector,
+}
+
+#[derive(Clone, Copy)]
+struct PanelDrag {
+    bounds: egui::Rect,
+    origin: egui::Pos2,
+    resize: bool,
+}
+
+impl DesignPanel {
+    fn preference(self) -> &'static str {
+        match self {
+            Self::Browser => "design-browser-overlay",
+            Self::Inspector => "design-inspector",
+        }
+    }
+
+    fn area(self, canvas: egui::Rect) -> egui::Rect {
+        canvas.shrink(10.)
+    }
+
+    pub(crate) fn bounds(self, ctx: &egui::Context, canvas: egui::Rect) -> egui::Rect {
+        let area = self.area(canvas);
+        let placement = layout(ctx, self.preference());
+        let default_size = match self {
+            Self::Browser => egui::vec2(
+                (canvas.width() * 0.235).clamp(224., 248.),
+                canvas.height() * 0.76,
+            ),
+            Self::Inspector => {
+                let width = (canvas.width() * 0.31).clamp(304., 360.);
+                let height = (canvas.height() * 0.82)
+                    .clamp(240., 460.)
+                    .min((canvas.height() - 115.).max(176.));
+                egui::vec2(width, height)
+            }
+        };
+        let maximum = egui::vec2(area.width().clamp(1., 500.), area.height().max(1.));
+        let minimum = egui::vec2(224., 176.).min(maximum);
+        let size = placement
+            .size
+            .map_or(default_size, egui::Vec2::from)
+            .clamp(minimum, maximum);
+        let offset = placement
+            .position
+            .map_or(egui::Vec2::ZERO, egui::Vec2::from);
+        let origin = match self {
+            Self::Browser => area.min,
+            Self::Inspector => area.max - size,
+        };
+        let position = (origin + offset).clamp(area.min, area.max - size);
+        egui::Rect::from_min_size(position, size)
+    }
+
+    pub(crate) fn show<R>(
+        self,
+        ctx: &egui::Context,
+        canvas: egui::Rect,
+        content_id: egui::Id,
+        enabled: bool,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> (egui::Rect, R) {
+        let bounds = self.bounds(ctx, canvas);
+        let preference = self.preference();
+        let (_, result) = surface(ctx, egui::Id::new(preference), bounds, enabled, |ui| {
+            let frame = ui.max_rect();
+            ui.set_min_height(frame.height());
+            let result = ui.push_id(content_id, body).inner;
+            let header = egui::Rect::from_min_max(
+                frame.min,
+                egui::pos2(frame.right() - 70., (frame.top() + 26.).min(frame.bottom())),
+            );
+            let header = ui.interact(
+                header,
+                egui::Id::new((preference, "move")),
+                egui::Sense::drag(),
+            );
+            if header.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            header.context_menu(|ui| {
+                if ui.button("Reset panel position and size").clicked() {
+                    update(ctx, preference, |layout| *layout = Layout::default());
+                    ui.close();
+                }
+            });
+            let (corner, direction, cursor) = match self {
+                Self::Browser => (
+                    bounds.right_bottom(),
+                    egui::vec2(1., 1.),
+                    egui::CursorIcon::ResizeNwSe,
+                ),
+                Self::Inspector => (
+                    bounds.left_top(),
+                    egui::vec2(-1., -1.),
+                    egui::CursorIcon::ResizeNwSe,
+                ),
+            };
+            let grip = ui
+                .interact(
+                    egui::Rect::from_center_size(corner - direction * 7., egui::Vec2::splat(14.)),
+                    egui::Id::new((preference, "resize")),
+                    egui::Sense::drag(),
+                )
+                .on_hover_cursor(cursor);
+            self.drag(ui, canvas, bounds, header.rect, grip.rect);
+            for inset in [5., 8.] {
+                let tip = corner - direction * inset;
+                ui.painter().line_segment(
+                    [
+                        tip - egui::vec2(direction.x * 5., 0.),
+                        tip - egui::vec2(0., direction.y * 5.),
+                    ],
+                    egui::Stroke::new(1., theme::BORDER.color()),
+                );
+            }
+            result
+        });
+        (bounds, result)
+    }
+    fn drag(
+        self,
+        ui: &egui::Ui,
+        canvas: egui::Rect,
+        bounds: egui::Rect,
+        header: egui::Rect,
+        grip: egui::Rect,
+    ) {
+        let ctx = ui.ctx();
+        let preference = self.preference();
+        let id = egui::Id::new((preference, "panel-drag"));
+        let mut drag = ui.data_mut(|data| {
+            let state = data.get_temp::<PanelDrag>(id);
+            data.remove::<PanelDrag>(id);
+            state
+        });
+        let (start, release, pointer, held, focused) = primary_pointer(ui);
+        if !ui.is_enabled() || egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        if let Some(origin) = start {
+            let resize = grip.contains(origin);
+            drag = ((resize || header.contains(origin))
+                && ctx.layer_id_at(origin) == Some(ui.layer_id()))
+            .then_some(PanelDrag {
+                bounds,
+                origin,
+                resize,
+            });
+        }
+        let Some((drag, position)) = drag.zip(release.or(pointer)) else {
+            return;
+        };
+        let area = self.area(canvas);
+        let delta = position - drag.origin;
+        let mut size = drag.bounds.size();
+        let mut min = drag.bounds.min;
+        if drag.resize {
+            let (direction, limits) = match self {
+                Self::Browser => (1., area.max - min),
+                Self::Inspector => (-1., drag.bounds.max - area.min),
+            };
+            let maximum = limits
+                .min(egui::vec2(500., area.height()))
+                .max(egui::Vec2::splat(1.));
+            size = (size + delta * direction).clamp(egui::vec2(224., 176.).min(maximum), maximum);
+            if matches!(self, Self::Inspector) {
+                min = drag.bounds.max - size;
+            }
+        } else {
+            min += delta;
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        min = min.clamp(area.min, area.max - size);
+        let anchor = match self {
+            Self::Browser => area.min,
+            Self::Inspector => area.max - size,
+        };
+        if min.distance(bounds.min) >= 0.5 || (size - bounds.size()).length() >= 0.5 {
+            update(ctx, preference, |layout| {
+                layout.position = Some((min - anchor).into());
+                if drag.resize {
+                    layout.size = Some(size.into());
+                }
+            });
+            ctx.request_repaint();
+        }
+        if held && focused && release.is_none() {
+            ui.data_mut(|data| data.insert_temp(id, drag));
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -211,7 +428,6 @@ pub fn update(ctx: &egui::Context, route: &str, change: impl FnOnce(&mut Layout)
 pub(super) fn begin(ctx: &egui::Context) {
     ctx.data_mut(|d| {
         d.remove::<egui::Rect>(egui::Id::new("object-editor-rect"));
-        d.remove::<f32>(egui::Id::new("placement-orientation-right"));
         d.remove::<PropertiesSlot>(egui::Id::new("properties-slot"));
         d.insert_temp(
             egui::Id::new("utility-panel-requests"),
@@ -220,27 +436,12 @@ pub(super) fn begin(ctx: &egui::Context) {
     });
 }
 
-pub(crate) fn component_placement_orientation(
-    ctx: &egui::Context,
-    mut canvas: egui::Rect,
-) -> egui::Rect {
-    let panel = layout(ctx, "assembly-editor");
-    let panel_width = panel.size.map_or(380., |size| size[0]);
-    // Keep the entire height available for placement fields on short windows.
-    if !panel.detached && canvas.height() < 460. && canvas.width() >= panel_width + 150. {
-        canvas.max.x = canvas.left() + 124.;
-        canvas.min.y += 26.;
-        let right = widgets::orientation::bounds(canvas).right() + 12.;
-        ctx.data_mut(|data| data.insert_temp(egui::Id::new("placement-orientation-right"), right));
-    }
-    canvas
-}
-
 #[derive(Clone, Copy)]
 struct PropertiesSlot {
     route: &'static str,
     rect: Option<egui::Rect>,
     anchored: bool,
+    design_canvas: Option<egui::Rect>,
 }
 
 pub(crate) fn anchor_properties(
@@ -255,9 +456,31 @@ pub(crate) fn anchor_properties(
                 route,
                 rect,
                 anchored: true,
+                design_canvas: None,
             },
         );
     });
+}
+
+pub(crate) fn anchor_design_properties(
+    ctx: &egui::Context,
+    route: &'static str,
+    canvas: egui::Rect,
+    visible: bool,
+) -> Option<egui::Rect> {
+    let rect = visible.then(|| DesignPanel::Inspector.bounds(ctx, canvas));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::new("properties-slot"),
+            PropertiesSlot {
+                route,
+                rect,
+                anchored: true,
+                design_canvas: Some(canvas),
+            },
+        );
+    });
+    rect
 }
 
 pub(crate) fn object_rect(ctx: &egui::Context) -> Option<egui::Rect> {
@@ -351,6 +574,7 @@ pub(crate) fn reserve_properties(
                 route,
                 rect,
                 anchored: false,
+                design_canvas: None,
             },
         )
     });
@@ -426,7 +650,11 @@ pub(super) fn object_window(
     if open.as_deref().is_some_and(|value| !value) {
         return None;
     }
-    let detached = native(ctx, route);
+    let slot = ctx
+        .data(|data| data.get_temp::<PropertiesSlot>(egui::Id::new("properties-slot")))
+        .filter(|slot| slot.route == route);
+    let design_canvas = slot.and_then(|slot| slot.design_canvas);
+    let detached = design_canvas.is_none() && native(ctx, route);
     let key = egui::Id::new(("viewport-panel-session", ctx.viewport_id(), route));
     let frame = ctx.cumulative_frame_nr();
     let (fresh, changed_identity) = ctx.data_mut(|d| {
@@ -437,10 +665,10 @@ pub(super) fn object_window(
         (fresh, changed_identity)
     });
     let suppressed = !detached && docked_properties_suppressed(ctx);
-    if fresh && !detached && !suppressed {
+    if fresh && !detached && !suppressed && design_canvas.is_none() {
         update(ctx, route, |layout| layout.position = None);
     }
-    if !detached && request(ctx, route, title) {
+    if !detached && design_canvas.is_none() && request(ctx, route, title) {
         ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::new("object-editor-rect")));
         return None;
     }
@@ -453,10 +681,7 @@ pub(super) fn object_window(
         }
         return None;
     }
-    let slot = (!detached)
-        .then(|| ctx.data(|data| data.get_temp::<PropertiesSlot>(egui::Id::new("properties-slot"))))
-        .flatten()
-        .filter(|slot| slot.route == route);
+    let slot = slot.filter(|_| !detached);
     if slot.is_some_and(|slot| slot.rect.is_none()) {
         return None;
     }
@@ -470,16 +695,9 @@ pub(super) fn object_window(
         ctx.viewport_rect().shrink(8.)
     } else {
         let mut safe = canvas.shrink(12.);
-        let placement_right = (route == "assembly-editor")
-            .then(|| ctx.data(|d| d.get_temp::<f32>(egui::Id::new("placement-orientation-right"))))
-            .flatten();
-        if let Some(right) = placement_right {
-            safe.min.x = safe.min.x.max(right);
-        } else {
-            safe.min.y = (widgets::orientation::bounds(canvas).bottom() + 8.)
-                .min(safe.bottom() - 160.)
-                .max(safe.top());
-        }
+        safe.min.y = (widgets::orientation::bounds(canvas).bottom() + 8.)
+            .min(safe.bottom() - 160.)
+            .max(safe.top());
         // Materials has its own footer and does not share the simulation selection controls.
         if route != "material-editor" {
             safe.max.y -= ctx
@@ -524,7 +742,11 @@ pub(super) fn object_window(
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::new("object-editor-body-height"),
-                ui.cursor().top() + height - 32.,
+                if design_canvas.is_some() {
+                    bounds.bottom() - 8.
+                } else {
+                    ui.cursor().top() + height - 32.
+                },
             );
             d.insert_temp(
                 egui::Id::new("object-editor-pinned-footer"),
@@ -558,7 +780,8 @@ pub(super) fn object_window(
                 widgets::dialog::identity_icon(ui, icon, if compact { 24. } else { 30. });
                 ui.allocate_ui_with_layout(
                     egui::vec2(
-                        (ui.available_width() - 82.).max(60.),
+                        (ui.available_width() - if design_canvas.is_some() { 36. } else { 82. })
+                            .max(60.),
                         if compact { 30. } else { 42. },
                     ),
                     egui::Layout::top_down(egui::Align::Min),
@@ -595,7 +818,9 @@ pub(super) fn object_window(
                         true,
                     )
                     .clicked();
-                    dock_button(ui, route);
+                    if design_canvas.is_none() {
+                        dock_button(ui, route);
+                    }
                 });
             })
             .response;
@@ -679,6 +904,12 @@ pub(super) fn object_window(
                     ui.push_id(identity, draw);
                 },
             );
+        None
+    } else if let Some(canvas) = design_canvas {
+        let (rect, ()) =
+            DesignPanel::Inspector.show(ctx, canvas, egui::Id::new((route, identity)), true, draw);
+        super::annotations::protect(ctx, rect);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("object-editor-rect"), rect));
         None
     } else if anchored_slot {
         let rect = anchored(

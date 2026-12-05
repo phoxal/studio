@@ -1,4 +1,4 @@
-//! Docked layout shared by modeling transactions.
+//! Floating layout shared by modeling transactions.
 use super::{egui, widgets};
 use crate::ui::{icons::Icon, theme};
 
@@ -8,21 +8,21 @@ pub(super) fn panel<R>(
     target: &str,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let maximum = (root.available_width() - 300.).clamp(240., 420.);
-    egui::Panel::right("cad-feature-task")
-        .default_size(296_f32.min(maximum))
-        .size_range(240. ..=maximum)
-        .resizable(true)
-        .frame(
-            widgets::surface::Surface::Properties
-                .frame()
-                .inner_margin(12.),
+    let canvas = root
+        .data(|data| data.get_temp(egui::Id::new("object-editor-canvas")))
+        .unwrap_or_else(|| root.available_rect_before_wrap());
+    crate::ui::panels::DesignPanel::Inspector
+        .show(
+            root.ctx(),
+            canvas,
+            egui::Id::new(("cad-feature-task", title)),
+            root.is_enabled(),
+            |ui| {
+                widgets::dialog::header(ui, Icon::Solid, title, target);
+                widgets::numeric::form_scope(ui, contents)
+            },
         )
-        .show(root, |ui| {
-            widgets::dialog::header(ui, Icon::Solid, title, target);
-            widgets::numeric::form_scope(ui, contents)
-        })
-        .inner
+        .1
 }
 
 pub(super) fn body<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -119,7 +119,7 @@ mod tests {
             let accept = controls[primary];
             let cancel = controls["Cancel"];
             assert!(
-                accept.x > size.x - 240. && accept.y > size.y - 80.,
+                accept.x > size.x - 240. && accept.y > editor.canvas.bottom() - 43.,
                 "{accept:?}"
             );
             assert!(cancel.x < accept.x && (cancel.y - accept.y).abs() <= 1.);

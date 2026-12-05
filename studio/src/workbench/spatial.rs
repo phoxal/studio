@@ -995,6 +995,10 @@ fn exact_current(editor: &Editor, form: &Numeric) -> bool {
         && (!super::scene::active(editor) || editor.run.state.mode == crate::run::Mode::Stopped)
 }
 /// Absolute pose fields are one deliberate native task, with the existing grouped source owner.
+pub(super) fn editing_exact(editor: &Editor) -> bool {
+    editor.spatial.numeric.is_some()
+}
+
 pub fn exact_window(ctx: &egui::Context, editor: &mut Editor) {
     use crate::ui::widgets;
     if let Some(task) = editor.spatial.alignment.take() {

@@ -16,6 +16,7 @@ mod profile_selection;
 mod reference_line;
 mod snap;
 mod sweep;
+mod sweep_canvas;
 mod trim;
 mod viewport_plane;
 
@@ -24,8 +25,7 @@ use crate::{
     app::Editor,
     source::{
         Assembly, CadContourAxis, CadGeometry, CadLength, CadPlane, CadProfile, CadSketchPlane,
-        CadSweepOperation, Definition, Edit, Geometry, Kind, Pose, SketchLineRelation,
-        SketchProfile, Solid, SourceDocument,
+        Definition, Edit, Geometry, Kind, Pose, SketchLineRelation, Solid, SourceDocument,
     },
     ui::{
         icons::{self, Icon},
@@ -61,8 +61,6 @@ pub(super) struct Task {
     name: String,
     previous_view: crate::camera::View,
     aligned_plane: Option<Pose>,
-    profile_picker_framed: bool,
-    operation_frame: Option<OperationFrame>,
     mode: Mode,
     plane: CadSketchPlane,
     custom_pose: Option<Pose>,
@@ -77,6 +75,7 @@ pub(super) struct Task {
     panel_priority: Side,
     reference_line: Option<reference_line::Capture>,
     plane_choice: plane_picker::State,
+    face_label: Option<String>,
     review: cad_edit::Review,
     error: Option<String>,
 }
@@ -84,12 +83,6 @@ pub(super) struct Task {
 enum Mode {
     Sketch(Box<independent::Draft>),
     Operation(Box<linked::Task>),
-}
-
-#[derive(PartialEq, Eq)]
-enum OperationFrame {
-    Preview(linked::ProfileKey, ObjectId),
-    AxisCheck(linked::ProfileKey),
 }
 
 enum Profile {
@@ -669,6 +662,7 @@ pub(crate) fn paint_selected(
         sketch.profiles.iter().map(|profile| (sketch, profile)),
         profile_selection::current(editor, &document),
         picking && editor.editable() && !editor.edit_in_progress(),
+        false,
         &painter,
     );
     match hit {
@@ -679,18 +673,6 @@ pub(crate) fn paint_selected(
         }
         profile_selection::Pick::Overlap => true,
         profile_selection::Pick::None => false,
-    }
-}
-
-fn paint_projected_profile(
-    painter: &egui::Painter,
-    editor: &Editor,
-    frame: Pose,
-    profile: &SketchProfile,
-    stroke: egui::Stroke,
-) {
-    for shape in std::iter::once(&profile.exterior).chain(&profile.cutouts) {
-        paint_projected_outline(painter, editor, frame, &outline(shape), stroke);
     }
 }
 
@@ -794,6 +776,9 @@ pub(crate) fn palette(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     };
     widgets::panel_header::section(ui, "Sketch Palette", |_| {});
+    if let Some(label) = &task.face_label {
+        ui.weak(label);
+    }
     if !task.review.busy() {
         task.show_sketch_status(ui);
     }
@@ -1746,36 +1731,13 @@ fn operation_canvas(
     let Some(task) = editor.construction.sketch.as_ref() else {
         return;
     };
-    let Mode::Operation(operation) = &task.mode else {
+    let Mode::Operation(_) = &task.mode else {
         return;
     };
     let document = editor.document();
     let Some(component) = document.as_deref().and_then(sketch_owner) else {
         return;
     };
-    let profile = operation.bound_profile(component);
-    let crossing_axis = operation.crossing_axis(component);
-    if operation.picking_profile() && !task.profile_picker_framed {
-        frame_operation_profiles(editor, false);
-    } else if let Some(key) = &operation.key {
-        let frame = if ready {
-            operation
-                .solid()
-                .map(|solid| OperationFrame::Preview(key.clone(), solid.clone()))
-        } else {
-            crossing_axis.map(|_| OperationFrame::AxisCheck(key.clone()))
-        };
-        if frame.is_some() && frame != task.operation_frame {
-            if crossing_axis.is_some() {
-                frame_operation_profiles(editor, true);
-            } else if let Some((sketch, _)) = profile {
-                let context = operation.context_solid().cloned();
-                viewport_plane::orient_preview(&mut editor.view, sketch.plane.frame());
-                crate::viewport::fit_solid_preview(editor, context.as_ref(), true);
-            }
-            editor.construction.sketch.as_mut().unwrap().operation_frame = frame;
-        }
-    }
     let orientation = crate::ui::widgets::orientation::show(ui, &mut editor.view, editor.canvas);
     let pointer_free = input_allowed && !orientation;
     crate::workbench::navigate_preview(ui, editor, response, pointer_free);
@@ -1783,13 +1745,19 @@ fn operation_canvas(
     let Mode::Operation(operation) = &task.mode else {
         return;
     };
-    if operation.picking_profile() {
+    let extending =
+        operation.can_add_profiles() && crate::ui::click_modifiers(ui.ctx(), response).shift;
+    if operation.picking_profile() || extending {
+        let sketch = operation.key.as_ref().map(|key| &key.sketch);
         let hit = profile_selection::paint(
             editor,
             response,
-            operation.profiles(component),
-            None,
+            operation
+                .profiles(component)
+                .filter(|(candidate, _)| !extending || sketch.is_none_or(|id| &candidate.id == id)),
+            operation.key.as_ref(),
             pointer_free && !task.busy(),
+            extending,
             &ui.painter_at(editor.canvas),
         );
         if let profile_selection::Pick::Profile(key) = hit
@@ -1799,52 +1767,34 @@ fn operation_canvas(
                 ..
             }) = &mut editor.construction.sketch
         {
-            operation.choose(key, sketch, component);
+            if extending && operation.key.is_some() {
+                operation.toggle_additional(key);
+            } else {
+                operation.choose(key, sketch, component);
+            }
             ui.ctx().request_repaint();
         }
-    } else if ready {
-        if let Some(preview) = solid_preview(editor)
-            && let Some(sweep) = operation.preview_sweep(preview.solid)
-            && let CadSweepOperation::Revolve { offset, .. } = &sweep.operation
-            && let Some(axis) = sweep.evaluated_axis()
-        {
-            let sketch = sweep.evaluated_sketch();
-            let frame = crate::mechanics::compose(
-                preview.pose,
-                offset_plane(sketch.plane, sketch.offset.metres()),
-            );
-            let direction = usize::from(sketch.plane.axes()[1] == axis);
-            paint_rotation_axis(
-                &ui.painter_at(editor.canvas),
-                editor,
-                frame,
-                &sketch.profile,
-                direction,
-                offset.metres(),
-                theme::ACCENT.color(),
-            );
-        }
-    } else if let Some((sketch, profile)) = profile {
-        let painter = ui.painter_at(editor.canvas);
-        let frame = offset_plane(sketch.plane, sketch.offset.metres());
-        paint_projected_profile(
-            &painter,
-            editor,
-            frame,
-            profile,
-            egui::Stroke::new(2.5, theme::ACCENT.color()),
-        );
-        if let Some((axis, offset)) = crossing_axis {
-            let direction = usize::from(sketch.plane.axes()[1] == axis);
-            paint_rotation_axis(
-                &painter,
-                editor,
-                frame,
-                &profile.exterior,
-                direction,
-                offset,
-                theme::ERROR.color(),
-            );
+    } else {
+        let clear = editor.canvas.shrink(8.);
+        let Some(mut task) = editor.construction.sketch.take() else {
+            return;
+        };
+        let editable = pointer_free && task.source_current(editor) && !task.busy();
+        let Mode::Operation(operation) = &mut task.mode else {
+            unreachable!()
+        };
+        let keys = operation
+            .bound_profile(component)
+            .map(|bound| sweep_canvas::show(ui, editor, operation, bound, clear, ready, editable));
+        let ready = operation.prepared(component).is_some();
+        editor.construction.sketch = Some(task);
+        if let Some((accept, cancel)) = keys {
+            if cancel {
+                leave(editor);
+            } else if accept && ready {
+                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                finish(editor);
+            }
         }
     }
 }
@@ -1906,7 +1856,6 @@ fn frame_operation_profiles(editor: &mut Editor, bound_only: bool) {
     };
     let Some(Task {
         mode: Mode::Operation(operation),
-        profile_picker_framed,
         ..
     }) = &mut editor.construction.sketch
     else {
@@ -1929,9 +1878,6 @@ fn frame_operation_profiles(editor: &mut Editor, bound_only: bool) {
                 .map(move |point| (frame, point))
         })
         .collect();
-    if !bound_only {
-        *profile_picker_framed = true;
-    }
     let Some(&(first, _)) = points.first() else {
         return;
     };
@@ -2198,8 +2144,6 @@ impl Task {
             name,
             previous_view: editor.view.clone(),
             aligned_plane: None,
-            profile_picker_framed: false,
-            operation_frame: None,
             mode,
             plane: CadSketchPlane::Principal(CadPlane::Xy),
             custom_pose: None,
@@ -2214,6 +2158,7 @@ impl Task {
             panel_priority: Side::Palette,
             reference_line: None,
             plane_choice: plane_picker::State::Ready,
+            face_label: None,
             review: cad_edit::Review::default(),
             error: None,
         }
@@ -2910,7 +2855,7 @@ mod qualification {
             .memory(|memory| memory.area_rect("design-browser-overlay"))
             .unwrap();
         let palette = ctx
-            .memory(|memory| memory.area_rect("sketch-palette-overlay"))
+            .memory(|memory| memory.area_rect("design-inspector"))
             .unwrap();
         assert!(editor.canvas.contains_rect(browser) && editor.canvas.contains_rect(palette));
         assert!(editor.canvas.width() > 900.);

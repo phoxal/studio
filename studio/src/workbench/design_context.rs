@@ -417,7 +417,10 @@ mod tests {
         );
         assert_scope(&mut editor, "Component Assembly", false);
         editor.enter(&instance("spacer")).unwrap();
-        assert_scope(&mut editor, "Component Design", false);
+        let spacer = frame(&ctx, &mut editor, vec![]);
+        assert!(spacer.contains_key("Component Design"));
+        assert!(spacer.contains_key("CAD Timeline"));
+        assert!(!spacer.contains_key("Hole · bore"));
     }
 
     #[test]

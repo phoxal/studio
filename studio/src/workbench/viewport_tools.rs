@@ -3,18 +3,15 @@ use super::*;
 use crate::viewport::modeling_context;
 
 pub(super) fn canvas_controls(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
-    let orientation_canvas = if crate::assembly_ui::tentative_active(editor) {
-        crate::ui::panels::component_placement_orientation(ui.ctx(), editor.canvas)
-    } else {
-        super::design_overlay::frame_rect(editor)
-    };
+    let before = editor.view.clone();
     let orientation = if compact_cad_projection(ui)
         && crate::construction::cad_selection_label(editor).is_some()
     {
-        widgets::orientation::show_axes(ui, &mut editor.view, orientation_canvas)
+        widgets::orientation::show_axes(ui, &mut editor.view, editor.canvas)
     } else {
-        widgets::orientation::show(ui, &mut editor.view, orientation_canvas)
+        widgets::orientation::show(ui, &mut editor.view, editor.canvas)
     };
+    super::remember_view(editor, before);
     if crate::viewport::measurement::active(editor) || crate::viewport::section::active(editor) {
         return orientation;
     }
@@ -23,7 +20,8 @@ pub(super) fn canvas_controls(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     } else {
         system::empty_definition(ui, editor)
     };
-    let guidance = system::construction_guidance(ui, editor);
+    let guidance = !super::design_overlay::integrated_layout(editor)
+        && system::construction_guidance(ui, editor);
     orientation || welcome || guidance
 }
 
@@ -284,7 +282,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
             }
             crate::viewport::robot_camera::toolbar(ui, editor);
             if let Some(solid) = &editor.construction.placing {
-                let guidance = match solid.geometry {
+                let guidance = crate::construction::placement_prompt(editor).unwrap_or(match solid.geometry {
                     crate::source::Geometry::Imported { .. } => {
                         "Place imported Solid · Click or Enter · Esc to cancel"
                     }
@@ -293,7 +291,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                     }
                     _ if scene::active(editor) => "Place Box · Click or Enter · Esc to cancel",
                     _ => "Place Solid · Click or Enter · Esc to cancel",
-                };
+                });
                 ui.add_sized(
                     egui::vec2((ui.available_width() - trailing).max(0.), 30.),
                     egui::Label::new(guidance).truncate(),

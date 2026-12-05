@@ -218,7 +218,6 @@ pub(super) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     task.plane_choice = State::face();
                     task.error = None;
                     editor.view = task.previous_view.clone();
-                    frame_face_candidates(editor);
                 }
             }
         },
@@ -292,6 +291,18 @@ pub(super) fn canvas(
             }
         }
         State::Face(hover) => {
+            if let Some(Ok(face)) = hover.result() {
+                let origin = bevy::math::DVec3::from_array(face.plane.position);
+                let normal =
+                    bevy::math::DQuat::from_array(face.plane.rotation) * bevy::math::DVec3::Z;
+                let tip = origin + normal * f64::from(editor.view.distance) * 0.10;
+                let project = |point| crate::workbench::spatial::project(editor, point);
+                if let Some((origin, tip)) = project(origin).zip(project(tip)) {
+                    let stroke = egui::Stroke::new(1.7, theme::ACCENT.color());
+                    painter.circle_filled(origin, 3.5, stroke.color);
+                    painter.arrow(origin, tip - origin, stroke);
+                }
+            }
             let next = pointer
                 .map(|point| viewport::planar_face_at(editor, point))
                 .transpose()
@@ -308,7 +319,11 @@ pub(super) fn canvas(
                             _ => None,
                         };
                         match settled {
-                            Some(Ok(plane)) => choose(task, CadSketchPlane::Custom(plane)),
+                            Some(Ok(plane)) => {
+                                let label = face_label(editor, &pick.target);
+                                choose(task, CadSketchPlane::Custom(plane));
+                                task.face_label = Some(label);
+                            }
                             Some(Err(error)) => task.error = Some(error),
                             None => {
                                 task.error = None;
@@ -368,7 +383,11 @@ pub(super) fn poll(task: &mut Task, editor: &Editor, ctx: &egui::Context) {
             .is_ok_and(|digest| digest == capture.revision);
     if current {
         match result {
-            Ok(face) => choose(task, CadSketchPlane::Custom(face.plane)),
+            Ok(face) => {
+                let label = face_label(editor, &capture.target);
+                choose(task, CadSketchPlane::Custom(face.plane));
+                task.face_label = Some(label);
+            }
             Err(error) => {
                 task.plane_choice = State::face();
                 task.error = Some(error);
@@ -381,7 +400,22 @@ pub(super) fn poll(task: &mut Task, editor: &Editor, ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+fn face_label(editor: &Editor, target: &PlanarTarget) -> String {
+    match target {
+        PlanarTarget::Solid(address) => {
+            let name = editor
+                .graph
+                .as_ref()
+                .and_then(|graph| graph.names.get(address))
+                .map_or(address.object.as_str(), String::as_str);
+            format!("{name} · planar face")
+        }
+        PlanarTarget::Reference(_) => "Modeling reference · planar face".into(),
+    }
+}
+
 fn choose(task: &mut Task, plane: CadSketchPlane) {
+    task.face_label = None;
     task.plane = plane;
     task.plane_choice = State::Ready;
     task.error = None;
