@@ -11,6 +11,11 @@ use crate::source::{
 };
 
 type Position = [f64; 2];
+const DRIVEN: &str = "This endpoint follows a line relationship. Move its reference instead.";
+const LOCKED: &str =
+    "Both coordinates follow expressions. Edit the expressions to move this point.";
+const LOCKED_X: &str = "X follows an expression. Edit the expression to move X.";
+const LOCKED_Y: &str = "Y follows an expression. Edit the expression to move Y.";
 
 impl Draft {
     pub(super) fn can_drag_point(&self, pick: Pick) -> bool {
@@ -51,9 +56,7 @@ impl Draft {
         };
         let before = self.authored(CadSketchPlane::Principal(CadPlane::Xy))?;
         if cutout.is_none() && driven_endpoint(&before, pick.item, point) {
-            return Err(
-                "This endpoint follows a line relationship. Move its reference instead.".into(),
-            );
+            return Err(DRIVEN.into());
         }
         let mut candidate = before.clone();
         let locked = match (pick.item, point) {
@@ -75,14 +78,9 @@ impl Draft {
             _ => return Ok(None),
         };
         let notice = match locked {
-            [true, true] => {
-                return Err(
-                    "Both coordinates follow expressions. Edit the expressions to move this point."
-                        .into(),
-                );
-            }
-            [true, false] => Some("X follows an expression. Edit the expression to move X."),
-            [false, true] => Some("Y follows an expression. Edit the expression to move Y."),
+            [true, true] => return Err(LOCKED.into()),
+            [true, false] => Some(LOCKED_X),
+            [false, true] => Some(LOCKED_Y),
             [false, false] => None,
         };
         if candidate == before {
@@ -120,8 +118,65 @@ impl Draft {
         Ok(notice)
     }
 
-    pub(super) fn show_drag_notice(&self, ui: &mut egui::Ui, view: &Outline) {
-        let Some(notice) = &self.drag_notice else {
+    fn hovered_drag_notice(&self, pick: Pick) -> Option<&'static str> {
+        if !self.can_drag_point(pick) {
+            return None;
+        }
+        let (point, cutout) = match pick.part? {
+            Picked::Point(point) => (point, None),
+            Picked::Cutout(index) => (Point::Center, Some(index)),
+            Picked::CutoutPoint { index, point } => (point, Some(index)),
+            _ => return None,
+        };
+        let sketch = self
+            .authored(CadSketchPlane::Principal(CadPlane::Xy))
+            .ok()?;
+        if cutout.is_none() && driven_endpoint(&sketch, pick.item, point) {
+            return Some(DRIVEN);
+        }
+        let coordinates = match pick.item {
+            Selection::Profile(index) => {
+                let profile = sketch.profiles.get(index)?;
+                let shape = match cutout {
+                    Some(index) => profile.cutouts.get(index)?,
+                    None => &profile.exterior,
+                };
+                profile_coordinates(shape, point)?
+            }
+            Selection::OpenPath(index) => {
+                let path = sketch.open_paths.get(index)?;
+                match point {
+                    Point::Vertex(0) => &path.start,
+                    Point::Vertex(index) => &path.segments.get(index - 1)?.end,
+                    Point::Arc(index) => path.segments.get(index)?.through.as_ref()?,
+                    Point::Center => return None,
+                }
+                .each_ref()
+            }
+            Selection::ConstructionLine(index) => {
+                let line = sketch.construction_lines.get(index)?;
+                match point {
+                    Point::Vertex(0) => &line.start,
+                    Point::Vertex(1) => &line.end,
+                    _ => return None,
+                }
+                .each_ref()
+            }
+        };
+        match coordinates.map(|coordinate| !coordinate.is_literal()) {
+            [true, true] => Some(LOCKED),
+            [true, false] => Some(LOCKED_X),
+            [false, true] => Some(LOCKED_Y),
+            [false, false] => None,
+        }
+    }
+
+    pub(super) fn show_drag_notice(&self, ui: &mut egui::Ui, view: &Outline, hover: Option<Pick>) {
+        let Some(notice) = self
+            .drag_notice
+            .as_deref()
+            .or_else(|| hover.and_then(|pick| self.hovered_drag_notice(pick)))
+        else {
             return;
         };
         let canvas = view.response.rect;
@@ -142,6 +197,28 @@ impl Draft {
                     );
                 });
         });
+    }
+}
+
+fn profile_coordinates(shape: &CadProfile, point: Point) -> Option<[&CadLength; 2]> {
+    match (shape, point) {
+        (
+            CadProfile::Rectangle { center, .. } | CadProfile::Circle { center, .. },
+            Point::Center,
+        ) => Some(center.each_ref()),
+        (CadProfile::Polygon(points), Point::Vertex(index)) => Some(points.get(index)?.each_ref()),
+        (CadProfile::Contour(contour), Point::Vertex(index)) => {
+            let [x, y] = contour.anchors(index)?;
+            let segments = contour.segments();
+            Some([
+                segments[x].start[0].as_ref()?,
+                segments[y].start[1].as_ref()?,
+            ])
+        }
+        (CadProfile::Contour(contour), Point::Arc(index)) => {
+            Some(contour.segments().get(index)?.through.as_ref()?.each_ref())
+        }
+        _ => None,
     }
 }
 
@@ -361,6 +438,8 @@ mod tests {
             |index, point| Pick::new(Selection::Profile(0), Picked::CutoutPoint { index, point });
         let polygon = pick(0, Point::Vertex(3));
         let arc = pick(1, Point::Arc(2));
+        assert_eq!(draft.hovered_drag_notice(polygon), None);
+        assert_eq!(draft.hovered_drag_notice(arc), Some(LOCKED_Y));
         assert_eq!(draft.move_point(polygon, [-0.048, 0.023]), Ok(None));
         let vertex = pick(1, Point::Vertex(1));
         assert_eq!(draft.move_point(vertex, [0.048, -0.02]), Ok(None));

@@ -113,6 +113,7 @@ impl Extrusion {
             id: sketch_id.clone(),
             label,
             plane: CadSketchPlane::Principal(self.plane.into()),
+            face_reference: None,
             offset: CadLength::literal_metres(0.).expect("Zero is a valid sketch offset"),
             profiles: vec![profile],
             construction_lines: Vec::new(),

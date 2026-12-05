@@ -519,12 +519,21 @@ pub struct ComponentSketch {
     pub id: ObjectId,
     pub label: String,
     pub plane: CadSketchPlane,
+    pub face_reference: Option<SketchFaceReference>,
     pub offset: CadLength,
     pub profiles: Vec<SketchProfile>,
     pub construction_lines: Vec<SketchConstructionLine>,
     pub open_paths: Vec<SketchPath>,
     pub equal_diameters: Vec<SketchEqualDiameters>,
     pub line_constraints: Vec<super::SketchLineConstraint>,
+}
+
+/// Exact witness in the referenced Solid frame at the time the Sketch plane was picked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchFaceReference {
+    pub solid: ObjectId,
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
 }
 
 impl ComponentSketch {

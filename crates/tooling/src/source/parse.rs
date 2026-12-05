@@ -1160,10 +1160,12 @@ impl<'a> Reader<'a> {
                 construction_lines.push(line);
             }
         }
+        let plane = self.cad_sketch_plane(i)?;
         let mut sketch = ComponentSketch {
             id: self.id(i, "id")?,
             label: self.attr(i, "label").unwrap_or_default().into(),
-            plane: self.cad_sketch_plane(i)?,
+            plane,
+            face_reference: self.sketch_face_reference(i, plane)?,
             offset: self.cad_dimension(i, "offset", Some("0"), false, values)?,
             profiles,
             construction_lines,
@@ -1384,6 +1386,39 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(CadSketchPlane::Principal(plane))
+    }
+
+    fn sketch_face_reference(
+        &self,
+        i: usize,
+        plane: CadSketchPlane,
+    ) -> Result<Option<super::SketchFaceReference>> {
+        if ["reference_solid", "reference_point", "reference_normal"]
+            .into_iter()
+            .all(|field| self.attr(i, field).is_none())
+        {
+            return Ok(None);
+        }
+        if !matches!(plane, CadSketchPlane::Custom(_)) {
+            return Err(self.error(
+                i,
+                Some("reference_solid"),
+                "A face reference requires a custom Sketch plane",
+            ));
+        }
+        let normal: [f64; 3] = self.array(i, "reference_normal", None)?;
+        if (normal.iter().map(|value| value * value).sum::<f64>() - 1.).abs() > 1e-8 {
+            return Err(self.error(
+                i,
+                Some("reference_normal"),
+                "The face normal must have unit length",
+            ));
+        }
+        Ok(Some(super::SketchFaceReference {
+            solid: self.id(i, "reference_solid")?,
+            point: self.array(i, "reference_point", None)?,
+            normal,
+        }))
     }
 
     fn cad_contour(&self, i: usize, values: &BTreeMap<String, f64>) -> Result<CadContour> {

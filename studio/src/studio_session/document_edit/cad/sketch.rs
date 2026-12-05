@@ -283,6 +283,9 @@ impl Sketch {
             id,
             label: super::super::name_for_edit(self.label)?,
             plane,
+            face_reference: previous
+                .filter(|sketch| sketch.plane == plane)
+                .and_then(|sketch| sketch.face_reference.clone()),
             offset: CadLength::parse_expression(self.offset.as_deref().unwrap_or("0 m"), &values)?,
             profiles,
             construction_lines,

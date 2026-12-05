@@ -777,7 +777,11 @@ pub(crate) fn palette(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     };
     widgets::panel_header::section(ui, "Sketch Palette", |_| {});
-    if let Some(label) = &task.face_label {
+    if let (Mode::Sketch(draft), Some(document)) = (&task.mode, document.as_deref())
+        && let Some(reference) = &draft.face_reference
+    {
+        plane_picker::face_reference_info(ui, reference, document, task.plane);
+    } else if let Some(label) = &task.face_label {
         ui.weak(label);
     }
     if !task.review.busy() {
@@ -1969,6 +1973,9 @@ fn dimensions(ui: &mut egui::Ui, task: &mut Task, component: &Assembly) {
             if task.plane != original_plane {
                 task.face_label = None;
                 task.face_outline = None;
+                if let Mode::Sketch(draft) = &mut task.mode {
+                    draft.face_reference = None;
+                }
             }
             if let Mode::Sketch(draft) = &mut task.mode {
                 draft.show_offset(ui);

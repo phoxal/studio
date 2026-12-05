@@ -923,6 +923,16 @@ fn component_sketch_record(sketch: &ComponentSketch) -> String {
         escape(&sketch.label),
         escape(sketch.offset.expression())
     );
+    if let Some(reference) = &sketch.face_reference {
+        write!(
+            content,
+            " reference_solid=\"{}\" reference_point=\"{}\" reference_normal=\"{}\"",
+            reference.solid,
+            vector(&reference.point),
+            vector(&reference.normal)
+        )
+        .expect("Writing to a String cannot fail");
+    }
     if sketch.profiles.is_empty()
         && sketch.construction_lines.is_empty()
         && sketch.open_paths.is_empty()

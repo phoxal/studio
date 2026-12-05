@@ -30,6 +30,7 @@ use phoxal::model::identity::ObjectId;
 pub(super) struct Draft {
     id: ObjectId,
     original: Option<ComponentSketch>,
+    pub(super) face_reference: Option<crate::source::SketchFaceReference>,
     label: String,
     original_offset: CadLength,
     pub(super) offset: f64,
@@ -68,6 +69,7 @@ impl Draft {
         Self {
             id,
             original: None,
+            face_reference: None,
             label,
             original_offset: CadLength::literal_metres(0.).unwrap(),
             offset: 0.,
@@ -95,6 +97,7 @@ impl Draft {
             offset: sketch.offset.metres(),
             original_offset: sketch.offset.clone(),
             original: Some(sketch.clone()),
+            face_reference: sketch.face_reference.clone(),
             lines: Box::new(line_constraints::Relationships::from_source(
                 &sketch.line_constraints,
             )),
@@ -392,6 +395,7 @@ impl Draft {
             id: self.id.clone(),
             label: self.label.clone(),
             plane,
+            face_reference: self.face_reference.clone(),
             offset: edited_length(self.offset, &self.original_offset)?,
             profiles: self
                 .profiles
@@ -422,6 +426,7 @@ impl Draft {
             return true;
         };
         plane != original.plane
+            || self.face_reference != original.face_reference
             || self.offset != original.offset.metres()
             || self.profiles.len() != original.profiles.len()
             || self.construction_lines.len() != original.construction_lines.len()
@@ -808,7 +813,7 @@ impl Draft {
         } else {
             self.cancel_dimension();
         }
-        self.show_drag_notice(ui, view);
+        self.show_drag_notice(ui, view, hover);
     }
 
     fn path_hits<'a>(

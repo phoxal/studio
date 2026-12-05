@@ -937,6 +937,7 @@ mod tests {
                 position: [0.2, 0.1, 0.05],
                 ..Pose::default()
             }),
+            face_reference: None,
             offset: length(0.003),
             profiles: [("first", [0., 0.]), ("second", [0.1, -0.02])]
                 .map(|(profile, center)| SketchProfile {

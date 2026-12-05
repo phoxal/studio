@@ -166,7 +166,17 @@ pub(super) fn rule(
         "cad_parameter" => (&["component"], &["name", "value"]),
         "sketch" => (
             &["component"],
-            &["id", "label", "plane", "offset", "origin", "rotation"],
+            &[
+                "id",
+                "label",
+                "plane",
+                "offset",
+                "origin",
+                "rotation",
+                "reference_solid",
+                "reference_point",
+                "reference_normal",
+            ],
         ),
         "profile" => (&["sketch"], &["id"]),
         "construction_line" => (&["sketch"], &["id", "x", "y", "end_x", "end_y"]),

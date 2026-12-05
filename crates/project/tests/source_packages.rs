@@ -2179,6 +2179,7 @@ fn component_sketch_edits_save_and_reopen_without_a_solid() {
         id: id.clone(),
         label: "Bracket & jig".into(),
         plane: CadSketchPlane::Principal(CadPlane::Xz),
+        face_reference: None,
         offset: length(0.002),
         profiles: vec![],
         construction_lines: vec![],

@@ -7,8 +7,8 @@ use crate::{
     camera,
     preparation::Job,
     source::{
-        CadContour, CadContourSegment, CadLength, CadPlane, CadProfile, CadSketchPlane, Pose,
-        SketchProfile,
+        CadContour, CadContourSegment, CadLength, CadPlane, CadProfile, CadSketchPlane, Definition,
+        Pose, SketchFaceReference, SketchProfile, SourceDocument,
     },
     ui::{theme, widgets},
     viewport::{self, PlanarFacePick, PlanarTarget, modeling_context},
@@ -351,7 +351,7 @@ pub(super) fn canvas(
             }
         }
         State::Face(hover) => {
-            if let Some(Ok(face)) = hover.result() {
+            if let (Some(Ok(face)), FaceHover::Candidate(sample)) = (hover.result(), &*hover) {
                 let origin = bevy::math::DVec3::from_array(face.plane.position);
                 let normal =
                     bevy::math::DQuat::from_array(face.plane.rotation) * bevy::math::DVec3::Z;
@@ -361,6 +361,17 @@ pub(super) fn canvas(
                     let stroke = egui::Stroke::new(1.7, theme::ACCENT.color());
                     painter.circle_filled(origin, 3.5, stroke.color);
                     painter.arrow(origin, tip - origin, stroke);
+                    let label = face_label(editor, &sample.pick.target);
+                    let font = egui::FontId::proportional(12.);
+                    let text = painter.layout_no_wrap(label, font, theme::TEXT.color());
+                    let margin = editor.canvas.shrink(8.);
+                    let at = (origin + egui::vec2(12., 10.))
+                        .clamp(margin.min, (margin.max - text.size()).max(margin.min));
+                    let bounds = egui::Rect::from_min_size(at, text.size()).expand(4.);
+                    crate::ui::annotations::paint(&painter, bounds, || {
+                        painter.rect_filled(bounds, 4., theme::SURFACE.color());
+                        painter.galley(at, text, theme::TEXT.color());
+                    });
                 }
             }
             let next = pointer
@@ -455,8 +466,67 @@ pub(super) fn poll(task: &mut Task, editor: &Editor, ctx: &egui::Context) {
 
 fn choose_face(task: &mut Task, editor: &Editor, target: &PlanarTarget, face: PlanarFace) {
     choose(task, CadSketchPlane::Custom(face.plane));
+    if let super::Mode::Sketch(draft) = &mut task.mode
+        && let PlanarTarget::Solid(address) = target
+        && address.scope == editor.occurrence
+        && let Some(body) = viewport::bodies(editor)
+            .into_iter()
+            .find(|body| &body.address == address)
+    {
+        let frame = crate::mechanics::relative(body.pose, face.plane);
+        let normal = DQuat::from_array(frame.rotation) * DVec3::Z;
+        draft.face_reference = Some(SketchFaceReference {
+            solid: address.object.clone(),
+            point: frame.position,
+            normal: normal.to_array(),
+        });
+    }
     task.face_label = Some(face_label(editor, target));
     task.face_outline = Some(project_outline(&face));
+}
+
+pub(super) fn face_reference_info(
+    ui: &mut egui::Ui,
+    reference: &SketchFaceReference,
+    document: &SourceDocument,
+    plane: CadSketchPlane,
+) {
+    let solid = match document.definition() {
+        Definition::Assembly(component) => component
+            .solids
+            .iter()
+            .find(|solid| solid.id == reference.solid),
+        _ => None,
+    };
+    let name = document.object_name(&reference.solid);
+    let origin = reference
+        .point
+        .map(|value| crate::ui::quantity::display_length(ui.ctx(), value))
+        .join(", ");
+    let [x, y, z] = reference.normal;
+    let details =
+        format!("Solid-local origin ({origin})\nSolid-local normal ({x:.4}, {y:.4}, {z:.4})");
+    ui.weak(format!("{name} · planar face"))
+        .on_hover_text(details);
+    if let Some(solid) = solid {
+        let frame = plane.frame();
+        let origin = crate::mechanics::point(solid.pose, reference.point);
+        let normal = DQuat::from_array(solid.pose.rotation) * DVec3::from_array(reference.normal);
+        let current = DQuat::from_array(frame.rotation) * DVec3::Z;
+        if DVec3::from_array(origin).distance(DVec3::from_array(frame.position)) > 1e-8
+            || normal.dot(current) < 1. - 1e-8
+        {
+            ui.colored_label(
+                theme::WARNING.color(),
+                "The reference Solid moved after this plane was picked.",
+            );
+        }
+    } else {
+        ui.colored_label(
+            theme::WARNING.color(),
+            "The reference Solid is unavailable.",
+        );
+    }
 }
 
 fn face_label(editor: &Editor, target: &PlanarTarget) -> String {
@@ -476,6 +546,9 @@ fn face_label(editor: &Editor, target: &PlanarTarget) -> String {
 fn choose(task: &mut Task, plane: CadSketchPlane) {
     task.face_label = None;
     task.face_outline = None;
+    if let super::Mode::Sketch(draft) = &mut task.mode {
+        draft.face_reference = None;
+    }
     task.plane = plane;
     task.plane_choice = State::Ready;
     task.error = None;
@@ -628,7 +701,7 @@ mod tests {
 </component>"#,
         )
         .unwrap();
-        let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
+        let mut editor = Editor::testing(DocumentSession::open(&source).unwrap());
         let context = ui_qualification::context();
         let revision = editor.document().unwrap().digest();
         ui_qualification::click(&context, &mut editor, "Sketch");
@@ -703,6 +776,43 @@ mod tests {
             CadSketchPlane::Custom(_)
         ));
         assert_eq!(editor.document().unwrap().digest(), revision);
+        ui_qualification::click(&context, &mut editor, "Finish Sketch");
+        let document = editor.document().unwrap();
+        let Definition::Assembly(component) = document.definition() else {
+            panic!()
+        };
+        let sketch = &component.sketches[0];
+        let reference = sketch.face_reference.clone().unwrap();
+        assert_eq!(reference.solid.as_str(), "plate");
+        assert!((reference.point[0] - 0.04).abs() < 1e-8);
+        assert!((reference.normal[0] - 1.).abs() < 1e-8);
+        let sketch_id = sketch.id.clone();
+        let mut stock = component
+            .solids
+            .iter()
+            .find(|solid| solid.id == reference.solid)
+            .unwrap()
+            .clone();
+        stock.geometry = crate::source::Geometry::Box([0.08, 0.065, 0.06]);
+        editor
+            .apply(&[crate::source::Edit::ReplaceSolid(stock)])
+            .unwrap();
+        editor.session.as_mut().unwrap().save().unwrap();
+        drop(editor);
+        let mut reopened = Editor::testing(DocumentSession::open(&source).unwrap());
+        crate::construction::open_sketch(&mut reopened, &sketch_id);
+        let reopened_context = ui_qualification::context();
+        let labels = ui_qualification::frame(&reopened_context, &mut reopened, vec![]);
+        assert!(labels.contains_key("plate · planar face"), "{labels:?}");
+        let before = reopened.document().unwrap();
+        let Definition::Assembly(component) = before.definition() else {
+            panic!()
+        };
+        assert_eq!(
+            component.sketches[0].face_reference.as_ref(),
+            Some(&reference)
+        );
+        assert!(!reopened.source_dirty());
     }
 
     #[test]
