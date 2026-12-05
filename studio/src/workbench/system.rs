@@ -864,6 +864,7 @@ fn object_row_preview(
 ) -> egui::Response {
     let editing = super::object_editor::prepare_name(ui, editor, id);
     let was_selected = editor.selected() == Some(id);
+    let hidden = super::solid_visibility::hidden(editor, id);
     let row = widgets::tree::TreeRow {
         label: name,
         icon,
@@ -872,9 +873,10 @@ fn object_row_preview(
             _ => theme::SECONDARY.color(),
         },
         selected: editor.selected() == Some(id) || editor.construction.additional.contains(id),
-        muted: false,
+        muted: hidden,
     };
     let (detail, subtitle) = match text {
+        _ if hidden => ("", "Hidden"),
         RowText::Detail(detail) | RowText::WrappedDetail(detail, _) => (detail, ""),
         RowText::Subtitle(subtitle) => ("", subtitle),
     };
@@ -948,6 +950,8 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
     use widgets::submenu as menu;
     let Some(doc) = editor.document() else { return };
     let sketch = matches!(doc.definition(), Definition::Assembly(c) if c.sketches.iter().any(|s| &s.id == id));
+    let solid =
+        matches!(doc.definition(),Definition::Assembly(c) if c.solids.iter().any(|s| s.id == *id));
     if !sketch && spatial::transform_available(editor) {
         menu::branch(
             ui,
@@ -1000,6 +1004,9 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         editor.select(id.clone());
         open_selected(editor);
     }
+    if solid && super::activity::design_active(editor) {
+        solid_visibility_menu(ui, editor, id);
+    }
     if !sketch
         && menu::command(
             ui,
@@ -1011,9 +1018,13 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         )
     {
         editor.select(id.clone());
+        if solid && super::solid_visibility::hidden(editor, id) {
+            super::solid_visibility::set_hidden(editor, id, false);
+        }
         crate::viewport::fit(editor);
     }
     let editable = editor.editable()
+        && !spatial::has_draft(editor)
         && !crate::construction::has_draft(editor)
         && !crate::mechanism_edit::has_draft(editor)
         && !crate::integration_ui::has_draft(editor);
@@ -1025,10 +1036,12 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         editable,
         "Change the display name without changing its stable ID or physical relationships.",
     ) {
-        crate::assembly_ui::rename_object(editor, id);
+        if solid {
+            super::object_editor::begin_rename(editor, id);
+        } else {
+            crate::assembly_ui::rename_object(editor, id);
+        }
     }
-    let solid =
-        matches!(doc.definition(),Definition::Assembly(c) if c.solids.iter().any(|s| s.id == *id));
     let child = doc
         .definition()
         .children()
@@ -1189,6 +1202,45 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
     }
 }
 
+fn solid_visibility_menu(ui: &mut egui::Ui, editor: &mut Editor, id: &ObjectId) {
+    use super::solid_visibility as visibility;
+    let hidden = visibility::hidden(editor, id);
+    let isolated = visibility::isolated(editor, id);
+    let enabled = !editor.edit_in_progress();
+    if widgets::submenu::command(
+        ui,
+        Icon::View,
+        if hidden { "Show Solid" } else { "Hide Solid" },
+        "",
+        enabled,
+        if hidden {
+            "Make this Solid visible in Design."
+        } else {
+            "Hide this Solid in Design."
+        },
+    ) {
+        visibility::set_hidden(editor, id, !hidden);
+    }
+    if widgets::submenu::command(
+        ui,
+        Icon::Focus,
+        if isolated {
+            "Exit Isolate"
+        } else {
+            "Isolate Solid"
+        },
+        "",
+        enabled,
+        if isolated {
+            "Restore the viewport visibility from before isolation."
+        } else {
+            "Show only this Solid in the Design viewport."
+        },
+    ) {
+        visibility::set_isolated(editor, id, !isolated);
+    }
+}
+
 fn duplicate_available(editor: &Editor, id: &ObjectId) -> bool {
     let Some(doc) = editor.document() else {
         return false;
@@ -1299,9 +1351,12 @@ pub fn canvas_context(response: &egui::Response, editor: &mut Editor) {
                 .flatten();
             if let Some(surface) = target.as_ref().and_then(|target| target.local.as_ref()) {
                 object_actions(ui, editor, &surface.id);
-            } else if ui.button("Frame all").clicked() {
-                crate::viewport::fit_all(editor);
-                ui.close();
+            } else {
+                super::viewport_tools::restore_solid_visibility(ui, editor);
+                if ui.button("Frame all").clicked() {
+                    crate::viewport::fit_all(editor);
+                    ui.close();
+                }
             }
             let Some(target) = target.filter(|_| {
                 editor.editable()

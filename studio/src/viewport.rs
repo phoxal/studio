@@ -261,11 +261,17 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
     let base = graph.placements.get(scope).copied().unwrap_or_default();
     let mut result = Vec::new();
     let placement_child = crate::assembly_ui::placement_child(editor);
+    let visibility = (!runtime)
+        .then(|| crate::workbench::solid_visibility::current(editor))
+        .flatten();
     for body in graph.bodies.values() {
         if !body.address.scope.starts_with(scope) {
             continue;
         }
         let local = &body.address.scope[scope.len()..];
+        if visibility.is_some_and(|view| !view.includes(local.is_empty(), &body.solid.id)) {
+            continue;
+        }
         let selection = local
             .first()
             .map(|id| ObjectId::new(id.as_str()).unwrap())

@@ -49,7 +49,8 @@ pub fn relationship(editor: &mut Editor, id: ObjectId) {
     editor.object_editor.relationship = target(editor);
 }
 fn spatial_draft(editor: &Editor) -> bool {
-    crate::construction::has_draft(editor)
+    spatial::has_draft(editor)
+        || crate::construction::has_draft(editor)
         || crate::assembly_ui::mount::has_changes(editor)
         || crate::mechanism_edit::has_draft(editor)
         || crate::integration_ui::has_draft(editor)
@@ -76,6 +77,10 @@ pub fn begin_rename(editor: &mut Editor, id: &ObjectId) {
         return;
     }
     restore_work_area(editor);
+    if super::activity::design_active(editor) {
+        editor.preferences.structure_collapsed = false;
+        editor.activity.design_overlay.priority = super::design_overlay::Side::Browser;
+    }
     cancel_clean(editor);
     editor.select(id.clone());
     editor.object_editor.rename_at = None;

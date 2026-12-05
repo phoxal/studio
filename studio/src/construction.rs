@@ -1,5 +1,5 @@
 //! Explicit Solid authoring gestures. A completed gesture is one source transaction.
-mod cad_canvas;
+pub(crate) mod cad_canvas;
 mod cad_edge_treatment;
 mod cad_edit;
 mod cad_features;
@@ -63,7 +63,7 @@ struct PreparedGeometry {
 pub struct State {
     pub graph: Option<crate::assembly::Graph>,
     pub placing: Option<Solid>,
-    cylinder: Option<primitive::Cylinder>,
+    primitive: Option<primitive::Task>,
     duplicate: Option<primitive::Duplicate>,
     sketch: Option<sketch::Task>,
     pub(crate) sketch_profile: Option<sketch::ProfileSelection>,
@@ -79,7 +79,7 @@ pub struct State {
 }
 impl State {
     pub(crate) fn place_solid(&mut self, solid: Solid) {
-        self.cylinder = None;
+        self.primitive = None;
         self.duplicate = None;
         self.prepared_geometry = None;
         self.placing = Some(solid);
@@ -99,7 +99,7 @@ impl State {
     }
 
     fn cancel_placement(&mut self) -> bool {
-        self.cylinder = None;
+        self.primitive = None;
         self.duplicate = None;
         self.prepared_geometry = None;
         self.placing.take().is_some()
@@ -1058,13 +1058,11 @@ pub(crate) fn primitive_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         ) {
             cancel(editor);
             crate::workbench::spatial::cancel(editor);
-            let cylinder = matches!(geometry, Geometry::Cylinder { .. });
+            let task = primitive::Task::new(&geometry);
             let mut solid = new_solid(geometry);
             solid.pose.position[2] = size / 2.;
             editor.construction.place_solid(solid);
-            if cylinder {
-                editor.construction.cylinder = Some(primitive::Cylinder::default());
-            }
+            editor.construction.primitive = task;
             editor.revision += 1;
             ui.close();
         }
@@ -1925,7 +1923,7 @@ fn unused_label(document: &SourceDocument, proposed: &str, solids: &[Solid]) -> 
 }
 
 pub(crate) fn accept_placement(editor: &mut Editor) {
-    editor.construction.cylinder = None;
+    editor.construction.primitive = None;
     let duplicate = editor.construction.duplicate.take();
     let Some(solid) = editor.construction.placing.take() else {
         return;
@@ -2007,7 +2005,7 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
 }
 
 pub(crate) fn placement_prompt(editor: &Editor) -> Option<&'static str> {
-    if let Some(task) = &editor.construction.cylinder {
+    if let Some(task) = &editor.construction.primitive {
         Some(task.prompt())
     } else if editor.construction.duplicate.is_some() {
         Some("Duplicate and move · Drag or enter offsets · Return to create")
@@ -2017,7 +2015,7 @@ pub(crate) fn placement_prompt(editor: &Editor) -> Option<&'static str> {
 }
 
 pub(crate) fn placement_keys(editor: &mut Editor, ctx: &egui::Context) {
-    if editor.construction.cylinder.is_some() || editor.construction.duplicate.is_some() {
+    if editor.construction.primitive.is_some() || editor.construction.duplicate.is_some() {
         return;
     }
     if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {

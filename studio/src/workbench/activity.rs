@@ -30,6 +30,7 @@ pub(crate) struct State {
     pub(super) design_targets: Option<super::design_targets::Targets>,
     pub(super) component_properties: Option<super::component_properties::Target>,
     pub(super) design_overlay: super::design_overlay::State,
+    pub(super) solid_visibility: super::solid_visibility::State,
     pub(super) search: Option<super::search::Search>,
 }
 

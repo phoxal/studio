@@ -198,7 +198,7 @@ pub(super) fn focus_exact(ui: &egui::Ui, id: egui::Id) {
     if ui.is_enabled()
         && !egui::Popup::is_any_open(ui.ctx())
         && (ui.memory(|memory| memory.has_focus(id)) || !ui.ctx().text_edit_focused())
-        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+        && take_dimension_tab(ui, false).is_some()
     {
         ui.memory_mut(|memory| {
             memory.move_focus(egui::FocusDirection::None);
@@ -207,23 +207,23 @@ pub(super) fn focus_exact(ui: &egui::Ui, id: egui::Id) {
     }
 }
 
-pub(super) fn cycle_dimensions(
+pub(crate) fn cycle_dimensions(
     ui: &egui::Ui,
     fields: &[egui::Id],
     focused: Option<usize>,
     preferred: usize,
 ) {
-    let modifiers = ui.input(|input| input.modifiers);
     if !ui.is_enabled()
         || egui::Popup::is_any_open(ui.ctx())
-        || modifiers.command
-        || modifiers.alt
         || (focused.is_none() && ui.ctx().text_edit_focused())
-        || !ui.input_mut(|input| input.consume_key(modifiers, egui::Key::Tab))
+        || fields.is_empty()
     {
         return;
     }
-    let next = match (focused, modifiers.shift) {
+    let Some(reverse) = take_dimension_tab(ui, true) else {
+        return;
+    };
+    let next = match (focused, reverse) {
         (Some(index), true) => (index + fields.len() - 1) % fields.len(),
         (Some(index), false) => (index + 1) % fields.len(),
         (None, true) => (preferred + fields.len() - 1) % fields.len(),
@@ -235,7 +235,30 @@ pub(super) fn cycle_dimensions(
     });
 }
 
-pub(super) fn lock_dimension_focus(ui: &egui::Ui, fields: &[egui::Id]) -> Option<usize> {
+pub(crate) fn take_dimension_tab(ui: &egui::Ui, allow_reverse: bool) -> Option<bool> {
+    ui.input_mut(|input| {
+        let (index, reverse) =
+            input
+                .events
+                .iter()
+                .enumerate()
+                .find_map(|(index, event)| match event {
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() || (allow_reverse && modifiers.shift_only()) => {
+                        Some((index, modifiers.shift))
+                    }
+                    _ => None,
+                })?;
+        input.events.remove(index);
+        Some(reverse)
+    })
+}
+
+pub(crate) fn lock_dimension_focus(ui: &egui::Ui, fields: &[egui::Id]) -> Option<usize> {
     ui.memory_mut(|memory| {
         let focused = memory.focused();
         let index = fields.iter().position(|id| Some(*id) == focused)?;
@@ -250,7 +273,7 @@ pub(super) fn lock_dimension_focus(ui: &egui::Ui, fields: &[egui::Id]) -> Option
     })
 }
 
-pub(super) fn anchored(
+pub(crate) fn anchored(
     ui: &mut egui::Ui,
     editor: &Editor,
     id: &'static str,

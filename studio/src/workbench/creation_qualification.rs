@@ -360,6 +360,8 @@ fn empty_component_entry_yields_to_placement_and_has_no_dead_back_action() {
     assert_eq!(editor.document().unwrap().digest(), digest);
     let center = editor.canvas.center();
     click(&ctx, &mut editor, center);
+    assert_eq!(editor.document().unwrap().digest(), digest);
+    crate::ui_qualification::click(&ctx, &mut editor, "Create Box");
     assert_ne!(editor.document().unwrap().digest(), digest);
     assert!(editor.construction.placing.is_none());
     assert!(

@@ -758,6 +758,7 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         },
     );
+    restore_solid_visibility(ui, editor);
     if menu::action(
         ui,
         Icon::Focus,
@@ -766,6 +767,21 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         "Fit all physical objects in the current viewport.",
     ) {
         crate::viewport::fit_all(editor);
+    }
+}
+
+pub(super) fn restore_solid_visibility(ui: &mut egui::Ui, editor: &mut Editor) {
+    use super::solid_visibility as visibility;
+    if visibility::restricted(editor)
+        && widgets::submenu::action(
+            ui,
+            Icon::View,
+            "Show All Solids",
+            "",
+            "Restore all Solids in this Design viewport.",
+        )
+    {
+        visibility::show_all(editor);
     }
 }
 

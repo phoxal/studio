@@ -242,7 +242,7 @@ impl Drawing {
         let pointer = view.response.hover_pos().filter(|_| ui.is_enabled());
         if !self.precision_open()
             && pointer.is_some()
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+            && crate::construction::cad_canvas::take_dimension_tab(ui, false).is_some()
         {
             self.request_precision();
         }

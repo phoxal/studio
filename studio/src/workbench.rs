@@ -25,6 +25,7 @@ pub(crate) mod object_editor;
 mod scene;
 mod search;
 mod simulation_startup;
+pub(crate) mod solid_visibility;
 mod status;
 pub(crate) use scene::{
     authoring_setup as scene_authoring_setup, object_actions as scene_object_actions,

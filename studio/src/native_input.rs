@@ -71,6 +71,7 @@ impl OrderedPointer {
                         PhysicalKey::Code(KeyCode::KeyP) => Some(egui::Key::P),
                         PhysicalKey::Code(KeyCode::KeyS) => Some(egui::Key::S),
                         PhysicalKey::Code(KeyCode::Comma) => Some(egui::Key::Comma),
+                        PhysicalKey::Code(KeyCode::Tab) => Some(egui::Key::Tab),
                         PhysicalKey::Code(KeyCode::Digit1) => Some(egui::Key::Num1),
                         PhysicalKey::Code(KeyCode::Digit2) => Some(egui::Key::Num2),
                         PhysicalKey::Code(KeyCode::Digit3) => Some(egui::Key::Num3),
@@ -383,7 +384,7 @@ mod qualification {
     }
 
     #[test]
-    fn native_shortcut_modifiers_survive_command_release_in_the_same_batch() {
+    fn native_shortcut_modifiers_survive_release_in_the_same_batch() {
         let mut input = egui::RawInput {
             events: vec![
                 egui::Event::Text("n".into()),
@@ -395,16 +396,29 @@ mod qualification {
                     modifiers: egui::Modifiers::NONE,
                 },
                 egui::Event::Paste("Name".into()),
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: Some(egui::Key::Tab),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
                 egui::Event::ModifiersChanged(egui::Modifiers::NONE),
             ],
             ..Default::default()
         };
         correct_keys(
             &mut input,
-            &mut VecDeque::from([(egui::Key::N, true, egui::Modifiers::COMMAND)]),
+            &mut VecDeque::from([
+                (egui::Key::N, true, egui::Modifiers::COMMAND),
+                (egui::Key::Tab, true, egui::Modifiers::SHIFT),
+            ]),
         );
         assert!(matches!(input.events[1],egui::Event::Key {modifiers,..} if modifiers.command));
         assert_eq!(input.events[2], egui::Event::Paste("Name".into()));
+        assert!(
+            matches!(input.events[3],egui::Event::Key {modifiers,..} if modifiers.shift_only())
+        );
         assert_eq!(
             input.events.last(),
             Some(&egui::Event::ModifiersChanged(egui::Modifiers::NONE))
