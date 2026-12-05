@@ -207,6 +207,49 @@ pub(super) fn focus_exact(ui: &egui::Ui, id: egui::Id) {
     }
 }
 
+pub(super) fn cycle_dimensions(
+    ui: &egui::Ui,
+    fields: &[egui::Id],
+    focused: Option<usize>,
+    preferred: usize,
+) {
+    let modifiers = ui.input(|input| input.modifiers);
+    if !ui.is_enabled()
+        || egui::Popup::is_any_open(ui.ctx())
+        || modifiers.command
+        || modifiers.alt
+        || (focused.is_none() && ui.ctx().text_edit_focused())
+        || !ui.input_mut(|input| input.consume_key(modifiers, egui::Key::Tab))
+    {
+        return;
+    }
+    let next = match (focused, modifiers.shift) {
+        (Some(index), true) => (index + fields.len() - 1) % fields.len(),
+        (Some(index), false) => (index + 1) % fields.len(),
+        (None, true) => (preferred + fields.len() - 1) % fields.len(),
+        (None, false) => preferred,
+    };
+    ui.memory_mut(|memory| {
+        memory.move_focus(egui::FocusDirection::None);
+        memory.request_focus(fields[next]);
+    });
+}
+
+pub(super) fn lock_dimension_focus(ui: &egui::Ui, fields: &[egui::Id]) -> Option<usize> {
+    ui.memory_mut(|memory| {
+        let focused = memory.focused();
+        let index = fields.iter().position(|id| Some(*id) == focused)?;
+        memory.set_focus_lock_filter(
+            fields[index],
+            egui::EventFilter {
+                tab: true,
+                ..Default::default()
+            },
+        );
+        Some(index)
+    })
+}
+
 pub(super) fn anchored(
     ui: &mut egui::Ui,
     editor: &Editor,

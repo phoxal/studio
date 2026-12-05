@@ -1901,6 +1901,7 @@ pub(crate) fn duplicate_and_move(editor: &mut Editor, mut solid: Solid, label: S
     if !editor.editable() || editor.edit_in_progress() {
         return;
     }
+    cancel(editor);
     crate::workbench::spatial::cancel(editor);
     let draft = primitive::Duplicate::new(label, solid.pose);
     solid.id = id("copy");

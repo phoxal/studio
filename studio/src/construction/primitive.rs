@@ -176,21 +176,12 @@ pub(crate) fn canvas(
                                     canvas.id.with("cylinder-radius"),
                                     canvas.id.with("cylinder-length"),
                                 ];
-                                let modifiers = ui.input(|input| input.modifiers);
-                                if !modifiers.command
-                                    && !modifiers.alt
-                                    && ui.input_mut(|input| {
-                                        input.consume_key(modifiers, egui::Key::Tab)
-                                    })
-                                {
-                                    let index = task
-                                        .focused_dimension
-                                        .map_or(usize::from(modifiers.shift), |index| 1 - index);
-                                    ui.memory_mut(|memory| {
-                                        memory.move_focus(egui::FocusDirection::None);
-                                        memory.request_focus(ids[index]);
-                                    });
-                                }
+                                super::cad_canvas::cycle_dimensions(
+                                    ui,
+                                    &ids,
+                                    task.focused_dimension,
+                                    0,
+                                );
                                 let mut cancel = false;
                                 let mut apply = false;
                                 for (index, label) in ["Radius", "Length"].into_iter().enumerate() {
@@ -209,21 +200,8 @@ pub(crate) fn canvas(
                                         cancel |= edit.cancel;
                                     });
                                 }
-                                task.focused_dimension = ui.memory(|memory| {
-                                    let focused = memory.focused();
-                                    ids.iter().position(|id| Some(*id) == focused)
-                                });
-                                if let Some(index) = task.focused_dimension {
-                                    ui.memory_mut(|memory| {
-                                        memory.set_focus_lock_filter(
-                                            ids[index],
-                                            egui::EventFilter {
-                                                tab: true,
-                                                ..Default::default()
-                                            },
-                                        )
-                                    });
-                                }
+                                task.focused_dimension =
+                                    super::cad_canvas::lock_dimension_focus(ui, &ids);
                                 let valid =
                                     task.fields.iter().all(|field| spec.parse(field).is_ok());
                                 let actions =
@@ -303,6 +281,8 @@ pub(super) struct Duplicate {
     pub(super) label: String,
     origin: DVec3,
     offsets: [String; 3],
+    focused_dimension: Option<usize>,
+    preferred_dimension: usize,
     handles: [super::cad_canvas::Drag; 3],
 }
 
@@ -312,6 +292,8 @@ impl Duplicate {
             label,
             origin: DVec3::from_array(pose.position),
             offsets: ["0".into(), "0".into(), "0".into()],
+            focused_dimension: None,
+            preferred_dimension: 0,
             handles: Default::default(),
         }
     }
@@ -363,6 +345,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
             },
         ) {
             draft.offsets[index] = ((next - start) / factor).to_string();
+            draft.preferred_dimension = index;
         }
     }
     let anchor = spatial::project(editor, origin);
@@ -374,6 +357,13 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
         egui::vec2(270., 158.),
         |ui| {
             ui.strong("Duplicate and move");
+            let ids = [0, 1, 2].map(|index| egui::Id::new(("duplicate-offset", index)));
+            super::cad_canvas::cycle_dimensions(
+                ui,
+                &ids,
+                draft.focused_dimension,
+                draft.preferred_dimension,
+            );
             for (index, (axis, label)) in [("X", "Offset X"), ("Y", "Offset Y"), ("Z", "Offset Z")]
                 .into_iter()
                 .enumerate()
@@ -381,7 +371,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
                 let color = theme::AXES[index];
                 let edit = widgets::numeric::show(
                     ui,
-                    egui::Id::new(("duplicate-offset", index)),
+                    ids[index],
                     label,
                     Some((axis, color)),
                     &mut draft.offsets[index],
@@ -391,6 +381,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
                 keyboard_submit |= edit.apply && !edit.drag_stopped;
                 keyboard_cancel |= edit.cancel;
             }
+            draft.focused_dimension = super::cad_canvas::lock_dimension_focus(ui, &ids);
             let valid = draft.offsets.iter().all(|value| spec.parse(value).is_ok());
             actions = super::cad_task::actions(ui, "Create copy", valid);
         },
