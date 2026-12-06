@@ -19,35 +19,6 @@ impl Side {
             Self::Palette => (canvas.width() * 0.29).clamp(280., 304.),
         }
     }
-
-    fn bounds(self, canvas: egui::Rect) -> egui::Rect {
-        let width = self.width(canvas);
-        let height = (canvas.height() * 0.76).min(canvas.height() - 2. * INSET);
-        let x = match self {
-            Self::Browser => canvas.left() + INSET,
-            Self::Palette => canvas.right() - INSET - width,
-        };
-        egui::Rect::from_min_size(
-            egui::pos2(x, canvas.top() + INSET),
-            egui::vec2(width, height),
-        )
-    }
-}
-
-pub(super) fn show(
-    ui: &egui::Ui,
-    canvas: egui::Rect,
-    side: Side,
-    id: &'static str,
-    body: impl FnOnce(&mut egui::Ui),
-) -> egui::Rect {
-    ui::panels::anchored(
-        ui.ctx(),
-        egui::Id::new(id),
-        side.bounds(canvas),
-        ui.is_enabled(),
-        body,
-    )
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -114,15 +85,6 @@ impl Default for State {
     }
 }
 
-pub(super) fn test_inspector_bounds(canvas: egui::Rect) -> egui::Rect {
-    let bounds = Side::Palette.bounds(canvas);
-    if canvas.height() < 440. {
-        bounds.with_max_y((bounds.top() + canvas.height() * 0.92).min(canvas.bottom() - INSET))
-    } else {
-        bounds
-    }
-}
-
 pub(super) fn inspector_control(ui: &mut egui::Ui, editor: &mut Editor) {
     let state = &mut editor.activity.design_overlay;
     if state.inspector.is_none() {
@@ -162,15 +124,10 @@ pub(crate) fn reveal_inspector(editor: &mut Editor, route: &str) {
 }
 
 pub(crate) fn frame_rect(editor: &Editor) -> egui::Rect {
-    let canvas = editor.canvas;
-    if !super::activity::design_active(editor) {
-        return if super::activity::test_active(editor) && super::has_model_viewport(editor) {
-            editor.activity.design_overlay.shown.fit_rect(canvas)
-        } else {
-            canvas
-        };
-    }
-    let [browser, inspector] = editor.activity.design_overlay.rects;
+    clear_frame(editor.canvas, editor.activity.design_overlay.rects)
+}
+
+pub(super) fn clear_frame(canvas: egui::Rect, [browser, inspector]: [egui::Rect; 2]) -> egui::Rect {
     let mut clear = canvas;
     if browser.is_positive()
         && canvas.contains_rect(browser)

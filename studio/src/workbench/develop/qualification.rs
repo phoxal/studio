@@ -79,6 +79,78 @@ fn activate_control(
 }
 
 #[test]
+fn graph_panels_keep_node_positions_and_restore_the_workspace() {
+    let (_directory, mut editor) = fixture();
+    let before = editor.document().unwrap().digest();
+    let ctx = crate::ui_qualification::context();
+    activate(&ctx, &mut editor, "Develop");
+    let graph_node = |editor: &mut Editor| {
+        frame(&ctx, editor, None)
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some("Indicator · Behavior · indicator"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect("Indicator graph node")
+    };
+    let initial = graph_node(&mut editor);
+    for action in [
+        "Hide Inspector",
+        "Hide Development Browser",
+        "Show Development Browser",
+        "Show Inspector",
+        "Maximize Work Area",
+    ] {
+        activate(&ctx, &mut editor, action);
+        assert_eq!(graph_node(&mut editor), initial, "{action} moved the graph");
+    }
+    let labels = frame(&ctx, &mut editor, None);
+    assert!(labels.iter().all(|(_, node)| {
+        !matches!(
+            node.label(),
+            Some("Hide Inspector" | "Hide Development Browser")
+        )
+    }));
+    activate(&ctx, &mut editor, "Indicator · Behavior · indicator");
+    assert!(crate::workbench::work_area_maximized(&editor));
+    activate(&ctx, &mut editor, "Restore Work Area");
+    activate(&ctx, &mut editor, "Hide Inspector");
+    activate(&ctx, &mut editor, "Table");
+    let labels = frame(&ctx, &mut editor, None);
+    assert!(
+        labels
+            .iter()
+            .any(|(_, node)| node.label() == Some("Show Inspector"))
+    );
+    activate(&ctx, &mut editor, "Graph");
+    assert_eq!(graph_node(&mut editor), initial);
+    assert_eq!(editor.document().unwrap().digest(), before);
+}
+
+#[test]
+fn component_develop_leaves_its_solid_inspector_in_design() {
+    let (directory, _) = fixture();
+    let source = directory.path().join("component/component.xml");
+    let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
+    let before = editor.document().unwrap().digest();
+    let ctx = crate::ui_qualification::context();
+    activate(&ctx, &mut editor, "Housing");
+    let has = |editor: &mut Editor, label| {
+        frame(&ctx, editor, None)
+            .iter()
+            .any(|(_, node)| node.label() == Some(label))
+    };
+    assert!(has(&mut editor, "Position & Rotation"));
+    activate(&ctx, &mut editor, "Develop");
+    assert!(has(&mut editor, "Configure Driver"));
+    assert!(!has(&mut editor, "Position & Rotation"));
+    activate(&ctx, &mut editor, "Design");
+    assert!(has(&mut editor, "Position & Rotation"));
+    assert_eq!(editor.document().unwrap().digest(), before);
+}
+
+#[test]
 fn system_host_platform_edit_writes_only_the_owning_component_and_undoes() {
     let (directory, mut editor) = fixture();
     let ctx = crate::ui_qualification::context();

@@ -351,12 +351,15 @@ fn open_environment_form(editor: &mut Editor, lighting_only: bool) {
     });
 }
 pub(crate) fn has_draft(editor: &Editor) -> bool {
-    crate::scenario_ui::has_draft(editor)
-        || editor
-            .scene
-            .frame
-            .as_ref()
-            .is_some_and(frame::Form::changed)
+    crate::scenario_ui::has_draft(editor) || has_spatial_draft(editor)
+}
+
+pub(crate) fn has_spatial_draft(editor: &Editor) -> bool {
+    editor
+        .scene
+        .frame
+        .as_ref()
+        .is_some_and(frame::Form::changed)
         || editor.scene.placement.as_ref().is_some_and(Form::changed)
         || editor
             .scene

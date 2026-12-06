@@ -9,41 +9,31 @@ pub(super) fn show(
     composition: &Composition,
     state: &mut State,
 ) {
-    ui.horizontal(|ui| {
-        heading(ui, "Inspector");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::button::toolbar_icon(
-                ui,
-                Icon::Close,
-                "Hide Inspector",
-                "Hide the Inspector.",
-                None,
-                true,
-            )
-            .clicked()
-            {
-                state.inspector_collapsed = true;
-            }
-        });
+    widgets::panel_header::section(ui, "Inspector", |ui| {
+        if widgets::button::toolbar_icon(
+            ui,
+            Icon::PanelRight,
+            "Hide Inspector",
+            "Collapse the Inspector.",
+            None,
+            true,
+        )
+        .clicked()
+        {
+            state.inspector_collapsed = true;
+            ui.ctx().request_repaint();
+        }
     });
-    ui.add_space(6.);
-    ui.separator();
-    ui.add_space(6.);
     let Some(integration) = doc.definition().integration() else {
         return;
     };
-    if matches!(
-        state.selection,
-        Selection::Connection(_) | Selection::NewConnection
-    ) && connections::edit_form(ui, editor, doc)
-    {
-        return;
-    }
     egui::ScrollArea::vertical()
         .id_salt("software-inspector")
         .show(ui, |ui| match state.selection.clone() {
             Selection::Connection(_) | Selection::NewConnection => {
-                if !connections::inspector(ui, editor, doc, composition) {
+                if !connections::edit_form(ui, editor, doc)
+                    && !connections::inspector(ui, editor, doc, composition)
+                {
                     state.select(editor, ui.ctx(), Selection::Composition);
                 }
             }

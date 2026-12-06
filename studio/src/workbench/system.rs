@@ -478,6 +478,7 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
         save_action(ui, editor);
     }
     if (test_world || design_in_world)
+        && !trying
         && !crate::scenario_ui::visual_active(editor)
         && !editor.can_return_to_scenario_test()
     {
@@ -505,20 +506,17 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
             .on_hover_text(help)
             .on_disabled_hover_text("Apply or cancel the current edit first.")
             .clicked();
-        if clicked && let Some(entry) = editor.session.as_ref().map(|session| session.entry.clone())
-        {
-            let result = if test_world {
-                super::activity::open_authored_target(
-                    editor,
-                    super::activity::Activity::Design,
-                    &entry,
-                    &[],
-                    |_| Ok(()),
-                )
-            } else {
-                super::activity::open_test_target(editor, &entry)
-            };
-            if let Err(error) = result {
+        if clicked {
+            if super::scene::active(editor) {
+                let phase = if test_world {
+                    super::activity::Activity::Design
+                } else {
+                    super::activity::Activity::Test
+                };
+                phase.switch_here(editor);
+            } else if let Some(entry) = editor.session.as_ref().map(|session| session.entry.clone())
+                && let Err(error) = super::activity::open_test_target(editor, &entry)
+            {
                 editor.fail(error);
             }
         }
@@ -759,7 +757,7 @@ pub fn open_selected(editor: &mut Editor) {
         .children()
         .iter()
         .find(|child| child.id.as_str() == id.as_str())
-        && let Err(error) = editor.enter(&child.id)
+        && let Err(error) = super::activity::open_occurrence(editor, &child.id)
     {
         editor.fail(error);
     }

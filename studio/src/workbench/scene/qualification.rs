@@ -57,13 +57,15 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
     assert!(editor.frame_request > fit_before_environment);
     for size in [desktop, compact] {
         let nodes = draw(&ctx, &mut editor, size);
-        let browser = egui::AreaState::load(&ctx, egui::Id::new("scene-browser-overlay"))
+        let browser = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
             .unwrap()
             .rect();
         let inspector = ui::panels::object_rect(&ctx).unwrap();
+        let orientation = widgets::orientation::bounds(editor.canvas);
         let frame = crate::workbench::design_overlay::frame_rect(&editor);
         assert!(editor.canvas.contains_rect(browser));
         assert!(editor.canvas.contains_rect(inspector));
+        assert!(!orientation.intersects(inspector));
         assert!(browser.height() < editor.canvas.height());
         assert!(frame.left() > browser.right());
         assert!(frame.right() < inspector.left());
@@ -80,11 +82,11 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
 
     let narrow = egui::vec2(900., 640.);
     let nodes = draw(&ctx, &mut editor, narrow);
-    assert!(nodes.contains_key("Show Structure"));
+    assert!(nodes.contains_key("Show Scene Browser"));
     assert!(ui::panels::object_rect(&ctx).is_some());
-    click(&ctx, &mut editor, narrow, "Show Structure");
+    click(&ctx, &mut editor, narrow, "Show Scene Browser");
     let nodes = draw(&ctx, &mut editor, narrow);
-    assert!(nodes.contains_key("Hide Structure") && nodes.contains_key("Show Inspector"));
+    assert!(nodes.contains_key("Hide Scene Browser") && nodes.contains_key("Show Inspector"));
     assert!(!nodes.contains_key("Done"));
     assert!(draw(&ctx, &mut editor, desktop).contains_key("Hide Inspector"));
 
@@ -94,6 +96,70 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
     click(&ctx, &mut editor, desktop, "Show Inspector");
     assert!(draw(&ctx, &mut editor, desktop).contains_key("Done"));
     assert_eq!(editor.document().unwrap().digest(), before);
+}
+
+#[test]
+fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
+    let (directory, initial) = fixture();
+    let scene = initial.active.clone().unwrap();
+    drop(initial);
+    let uid = phoxal::model::identity::DefinitionUid::from_bytes([230; 16]).unwrap();
+    std::fs::write(
+        directory.path().join("project.xml"),
+        format!(r#"<project schema="1" uid="{uid}" name="Scene workflow" entry="scene.xml"><definition path="scene.xml"/><definition path="system.xml"/></project>"#),
+    ).unwrap();
+    let mut editor = Editor::testing(crate::documents::DocumentSession::open(&scene).unwrap());
+    let ctx = context();
+    let size = egui::vec2(1280., 800.);
+    let before = editor.document().unwrap().digest();
+    click(&ctx, &mut editor, size, "Environment");
+    assert!(draw(&ctx, &mut editor, size).contains_key("Gravity Z"));
+    toggle(&ctx, &mut editor, size, "Built-in ground");
+    let nodes = draw(&ctx, &mut editor, size);
+    assert!(nodes["Browse System"].1 && nodes["Design"].1);
+    assert!(activity::test_active(&editor));
+    assert!(crate::scene_ui::has_spatial_draft(&editor));
+    click(&ctx, &mut editor, size, "Cancel");
+    click(&ctx, &mut editor, size, "Environment");
+    click(&ctx, &mut editor, size, "Browse System");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !draw(&ctx, &mut editor, size).contains_key("System · Robot") {
+        assert!(Instant::now() < deadline, "System picker did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    click(&ctx, &mut editor, size, "System · Robot");
+    click(&ctx, &mut editor, size, "Develop");
+    let nodes = draw(&ctx, &mut editor, size);
+    assert!(!nodes.contains_key("Gravity Z"));
+    assert!(!crate::scene_ui::environment_open(&editor));
+    click(&ctx, &mut editor, size, "Back in navigation");
+    click(&ctx, &mut editor, size, "Back in navigation");
+    let nodes = draw(&ctx, &mut editor, size);
+    assert!(nodes.contains_key("Environment") && nodes.contains_key("Hide Scene Browser"));
+    assert_eq!(editor.document().unwrap().digest(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_diagnostics_open_logs_in_simulation_and_the_console_in_hardware() {
+    let (_directory, mut editor) = fixture();
+    let ctx = context();
+    let size = egui::vec2(1280., 800.);
+    click(&ctx, &mut editor, size, "Show Test Logs");
+    assert!(draw(&ctx, &mut editor, size).contains_key("Hide Test Logs"));
+    click(&ctx, &mut editor, size, "Hide Test Logs");
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Hardware"));
+    let project = crate::scenario::qualification::fixture();
+    let mut editor = Editor::testing(
+        crate::documents::DocumentSession::open(project.path().join("system.xml")).unwrap(),
+    );
+    click(&ctx, &mut editor, size, "Test");
+    click(&ctx, &mut editor, size, "Hardware");
+    click(&ctx, &mut editor, size, "Console");
+    assert!(draw(&ctx, &mut editor, size).contains_key("Close Console"));
+    assert!(editor.console);
+    assert!(super::super::console_visible(&editor));
+    assert!(!super::super::console_attached_in_test(&editor));
 }
 
 #[test]
@@ -113,11 +179,11 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
     let robot = "Select Robot in the viewport";
     let charger = "Select Charger in the viewport";
     let labels = draw(&ctx, &mut editor, size);
-    let browser = egui::AreaState::load(&ctx, egui::Id::new("scene-browser-overlay"))
+    let browser = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
         .unwrap()
         .rect();
     assert!(editor.canvas.contains_rect(browser));
-    assert!(labels.contains_key("Hide Structure"));
+    assert!(labels.contains_key("Hide Scene Browser"));
     assert!(
         labels.contains_key("Scene"),
         "the command bar names the role once"
@@ -136,7 +202,7 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
                 .unwrap()
                 .rect()
         };
-        let browser = bounds("scene-browser-overlay");
+        let browser = bounds("design-browser-overlay");
         let quick_view = bounds("run-quick-view");
         assert!(editor.canvas.contains_rect(quick_view));
         assert!(quick_view.left() > browser.right());
@@ -168,7 +234,7 @@ fn opening_run_data_keeps_a_framed_capture_clear_of_structure() {
     click(&ctx, &mut editor, size, "Run options");
     click(&ctx, &mut editor, size, "View run data");
     let nodes = draw(&ctx, &mut editor, size);
-    assert!(nodes.contains_key("Close analysis") && nodes.contains_key("Hide Structure"));
+    assert!(nodes.contains_key("Close analysis") && nodes.contains_key("Hide Scene Browser"));
     assert!(nodes.contains_key("Frame all") && !nodes.contains_key("Frame selection"));
     assert!(editor.frame_request > before);
     let frame = design_overlay::frame_rect(&editor);
@@ -181,10 +247,10 @@ fn opening_run_data_keeps_a_framed_capture_clear_of_structure() {
 
     let compact = egui::vec2(1024., 640.);
     let nodes = draw(&ctx, &mut editor, compact);
-    assert!(nodes.contains_key("Show Structure") && nodes.contains_key("Close analysis"));
-    click(&ctx, &mut editor, compact, "Show Structure");
+    assert!(nodes.contains_key("Show Scene Browser") && nodes.contains_key("Close analysis"));
+    click(&ctx, &mut editor, compact, "Show Scene Browser");
     let nodes = draw(&ctx, &mut editor, compact);
-    assert!(nodes.contains_key("Hide Structure") && !nodes.contains_key("Close analysis"));
+    assert!(nodes.contains_key("Hide Scene Browser") && !nodes.contains_key("Close analysis"));
     assert_eq!(editor.run.state.mode, Mode::Paused);
     assert_eq!(editor.run.state.observation.as_ref().unwrap().tick, tick);
 }
@@ -584,7 +650,7 @@ fn empty_scene_context_does_not_offer_actions_for_a_previously_selected_occurren
     let area = crate::workbench::design_overlay::frame_rect(&editor);
     let point = area.left_top() + egui::vec2(20., 200.);
     assert!(crate::viewport::pick(&editor, point).is_none());
-    let browser = egui::AreaState::load(&ctx, egui::Id::new("scene-browser-overlay"))
+    let browser = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
         .unwrap()
         .rect();
     let right_click = |editor: &mut Editor, point| {
@@ -825,14 +891,7 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
                 (44. ..=45.).contains(&header.height()),
                 "the 44-point application header may include its one-point separator at {size:?}: {header:?}"
             );
-            #[cfg(unix)]
-            let top = {
-                let destinations = panel("test-destinations");
-                assert!((destinations.top() - header.bottom()).abs() < 1.);
-                assert!((40. ..=41.).contains(&destinations.height()));
-                destinations.bottom()
-            };
-            #[cfg(not(unix))]
+            assert!(!nodes.contains_key("Hardware"));
             let top = header.bottom();
             let workbench_chrome = editor.canvas.top() - top;
             assert!(

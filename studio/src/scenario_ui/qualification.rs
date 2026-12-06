@@ -18,6 +18,16 @@ fn editor() -> (tempfile::TempDir, Editor) {
     (folder, Editor::testing(session))
 }
 
+fn browse_cube_system(ctx: &egui::Context, editor: &mut Editor) {
+    click(ctx, editor, "Browse System");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !frame(ctx, editor, vec![]).contains_key("System · Cube") {
+        assert!(Instant::now() < deadline, "System picker did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    click(ctx, editor, "System · Cube");
+}
+
 fn capture_free_scene(path: &Path) -> Arc<crate::run::Prepared> {
     crate::run::Prepared::capture_for_play(
         path,
@@ -73,7 +83,7 @@ fn complete_freshness_check(editor: &mut Editor) {
 fn searching_structure_opens_the_same_test_runner_as_the_sidebar() {
     let (_folder, mut editor) = editor();
     let ctx = context();
-    click(&ctx, &mut editor, "Search Structure");
+    click(&ctx, &mut editor, "Search Scene Browser");
     frame(&ctx, &mut editor, vec![egui::Event::Paste("sett".into())]);
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("1 result"));
@@ -797,11 +807,7 @@ fn workspace_rail_restores_parked_scenario_capture_after_system_edit() {
     editor.view.yaw += 0.3;
     let captured_view = editor.view.clone();
 
-    click(&ctx, &mut editor, "Design");
-    assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
-    editor
-        .select_design_target(&folder.path().canonicalize().unwrap().join("system.xml"))
-        .unwrap();
+    browse_cube_system(&ctx, &mut editor);
     assert_eq!(editor.document().unwrap().kind(), Kind::System);
     assert!(!visual_active(&editor));
     assert!(!results_visible(&editor));
@@ -816,7 +822,8 @@ fn workspace_rail_restores_parked_scenario_capture_after_system_edit() {
     assert_eq!(editor.document().unwrap().header().name, "Revised cube");
     assert!(!visual_active(&editor));
 
-    click(&ctx, &mut editor, "Test");
+    click(&ctx, &mut editor, "Back in navigation");
+    click(&ctx, &mut editor, "Back in navigation");
     assert!(visual_active(&editor), "{:?}", editor.error);
     assert!(captured_view == editor.view);
     assert!(Arc::ptr_eq(
@@ -868,15 +875,14 @@ fn rerunning_an_outdated_workspace_capture_uses_applied_project_source() {
     let old_capture = editor.displayed_run().prepared.clone().unwrap();
     let old_report = results::selected_report(&editor).unwrap().clone();
     let ctx = context();
-    click(&ctx, &mut editor, "Design");
-    editor.select_design_target(&system).unwrap();
+    browse_cube_system(&ctx, &mut editor);
     editor
         .apply(&[Edit::RenameRoot("Updated test subject".into())])
         .unwrap();
     let applied = editor.document().unwrap().source().to_owned();
     assert_ne!(saved, applied);
     assert_eq!(std::fs::read_to_string(&system).unwrap(), saved);
-    click(&ctx, &mut editor, "Test");
+    click(&ctx, &mut editor, "Back in navigation");
     assert!(matches!(
         capture_status(&editor),
         Some(CaptureStatus::Outdated(_))
@@ -910,7 +916,7 @@ fn rerunning_an_outdated_workspace_capture_uses_applied_project_source() {
         applied
     );
 
-    click(&ctx, &mut editor, "Design");
+    click(&ctx, &mut editor, "Configure");
     std::fs::write(&system, &saved).unwrap();
     editor
         .session
@@ -919,7 +925,7 @@ fn rerunning_an_outdated_workspace_capture_uses_applied_project_source() {
         .resolve_conflict(&system, crate::documents::ConflictChoice::KeepDraft)
         .unwrap();
     editor.refresh().unwrap();
-    click(&ctx, &mut editor, "Test");
+    click(&ctx, &mut editor, "Run");
     click(&ctx, &mut editor, "Save and run updated test");
     until(&mut editor, |editor| {
         editor.scenarios.replacement.is_none()
@@ -1671,12 +1677,12 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
             "Test context or viewport commands grew: {context:?}, {:?}",
             editor.canvas
         );
-        let structure = egui::AreaState::load(&ctx, egui::Id::new("scene-browser-overlay"))
+        let structure = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
             .unwrap()
             .rect();
         let clear = crate::workbench::design_overlay::frame_rect(&editor);
         assert!(editor.canvas.contains_rect(structure));
-        assert!(structure.contains(labels["Hide Structure"]));
+        assert!(structure.contains(labels["Hide Scene Browser"]));
         assert!(structure.contains(labels["Cube"]));
         assert!(!labels.contains_key("cube"));
         assert!(clear.left() > structure.right());
@@ -1737,15 +1743,8 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
             }
         }
         painted.drop_without_applying_deltas();
-        #[cfg(unix)]
-        {
-            let destinations =
-                egui::containers::panel::PanelState::load(&ctx, egui::Id::new("test-destinations"))
-                    .unwrap()
-                    .outer_rect;
-            assert!(destinations.contains(labels["Simulation"]));
-            assert!(destinations.contains(labels["Hardware"]));
-        }
+        assert!(labels.contains_key("Configure") && labels.contains_key("Run"));
+        assert!(!labels.contains_key("Hardware"));
         assert!(labels.contains_key("Source valid"));
         assert!(labels.contains_key("Scene participants"));
         assert!(!labels.contains_key("scenario"));

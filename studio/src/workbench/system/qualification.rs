@@ -107,10 +107,7 @@ fn standalone_system_offers_simulation_and_create_scenario() {
 fn simulation_preview_header_names_the_subject_at_compact_width() {
     use phoxal::model::identity::InstanceId;
 
-    for (component, subject, repeated) in [
-        (false, "System under test", "System · Robot"),
-        (true, "Component · Drive", "Component under test"),
-    ] {
+    for (component, subject) in [(false, "System · Robot"), (true, "Component · Drive")] {
         let (dir, initial) = fixture();
         drop(initial);
         std::fs::write(
@@ -138,7 +135,7 @@ fn simulation_preview_header_names_the_subject_at_compact_width() {
         let labels = draw(&ctx, &mut editor);
         assert!(labels.contains_key("Default ground"));
         assert!(labels.contains_key(subject), "{:?}", labels.keys());
-        assert!(!labels.contains_key(repeated));
+        assert!(labels.contains_key("Simulation preview · changes affect this setup"));
         assert!(labels.contains_key("Return to source"));
         assert!(labels.contains_key("Save as Scenario…"));
         assert!(!labels.contains_key("Simulation preview"));
@@ -1032,7 +1029,7 @@ fn scene_search_distinguishes_system_and_component_occurrences() {
     let mut editor = Editor::testing(crate::documents::DocumentSession::open(scene).unwrap());
     editor.resolved.as_ref().unwrap().require_valid().unwrap();
     let ctx = context();
-    click(&ctx, &mut editor, "Search Structure");
+    click(&ctx, &mut editor, "Search Scene Browser");
     frame(&ctx, &mut editor, vec![egui::Event::Paste("owned".into())]);
     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
         assert!(crate::workbench::structure::show(ui, &mut editor, false));

@@ -369,7 +369,7 @@ fn run_data_and_console_can_open_together_in_either_order() {
     open_run_data(&mut editor);
     click(&ctx, &mut editor, "Driver logs");
     assert!(editor.run.inspector.logs);
-    click(&ctx, &mut editor, "Console");
+    click(&ctx, &mut editor, "Show Test Logs");
     both_visible(&mut editor);
     click(&ctx, &mut editor, "Problems");
     let problems = frame(&ctx, &mut editor, vec![]);
@@ -390,7 +390,7 @@ fn run_data_and_console_can_open_together_in_either_order() {
     open_run_data(&mut editor);
     both_visible(&mut editor);
     assert!(!editor.run.inspector.logs);
-    click(&ctx, &mut editor, "Console");
+    click(&ctx, &mut editor, "Hide Test Logs");
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Run data"));
     assert!(!labels.contains_key("Filter messages"));

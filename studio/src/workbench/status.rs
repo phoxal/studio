@@ -39,17 +39,31 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
 
 fn show_console_button(ui: &mut egui::Ui, editor: &mut Editor) {
     let log = &editor.console_view.log;
+    let active = console_visible(editor);
+    let test_logs = console_attached_in_test(editor);
+    let label = if test_logs { "Logs" } else { "Console" };
+    let errors = log.count(tracing::Level::ERROR);
+    let warnings = log.count(tracing::Level::WARN);
     let help = format!(
-        "Show or hide Console · {} errors, {} warnings. Search and filter retained application diagnostics.",
-        log.count(tracing::Level::ERROR),
-        log.count(tracing::Level::WARN),
+        "Show or hide {label} · {errors} {}, {warnings} {}. Search and filter retained application diagnostics.",
+        if errors == 1 { "error" } else { "errors" },
+        if warnings == 1 { "warning" } else { "warnings" },
     );
     let response = ui
         .add(egui::Button::selectable(
-            console_visible(editor),
-            egui::RichText::new("Console").small(),
+            active,
+            egui::RichText::new(label).small(),
         ))
         .on_hover_text(help);
+    if test_logs {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_label(if active {
+                "Hide Test Logs"
+            } else {
+                "Show Test Logs"
+            });
+        });
+    }
     theme::focus(ui, &response);
     if response.clicked() {
         toggle_console(editor);

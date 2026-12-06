@@ -17,6 +17,31 @@ pub(crate) fn authoring_setup(editor: &Editor) -> bool {
             || (editor.run.state.mode == Mode::Stopped && !editor.run.preparing))
 }
 
+pub(super) fn linked_scene(editor: &Editor) -> Option<(std::path::PathBuf, String)> {
+    let document = editor.document()?;
+    let Definition::Scenario(scenario) = document.definition() else {
+        return None;
+    };
+    scenario.template.as_ref()?;
+    let root = editor.resolved.as_ref()?;
+    let path = &root.world.as_ref()?.environment_source;
+    let source = root.definitions.get(path)?;
+    Some((path.clone(), source.document.header().name.clone()))
+}
+
+pub(super) fn open_linked_scene(editor: &mut Editor, path: std::path::PathBuf) {
+    if super::activity::project_manifest(editor)
+        .and_then(|manifest| phoxal_tooling::project::Project::open(manifest).ok())
+        .is_some_and(|project| project.definitions.contains(&path))
+    {
+        if let Err(error) = super::activity::open_entity(editor, &path, Kind::Scene) {
+            editor.fail(error);
+        }
+    } else {
+        editor.request(Intent::OpenSource(path));
+    }
+}
+
 pub(crate) fn test_context(
     ui: &mut egui::Ui,
     root: Option<&crate::resolution::ResolvedRoot>,
@@ -468,12 +493,7 @@ fn environment_row(
     let template = scenario.and_then(|scenario| scenario.template.as_ref());
     let from_library =
         template.is_some_and(|link| matches!(link.reference, SceneReference::Library(_)));
-    let linked_scene = template.and_then(|_| {
-        let root = editor.resolved.as_ref()?;
-        let path = &root.world.as_ref()?.environment_source;
-        let scene = root.definitions.get(path)?;
-        Some((path.clone(), scene.document.header().name.clone()))
-    });
+    let linked_scene = linked_scene(editor);
     let can_edit = authoring_setup(editor) && editor.editable() && !editor.has_editor_draft();
     let scene_name = linked_scene
         .as_ref()
@@ -487,7 +507,7 @@ fn environment_row(
                     label: "Environment",
                     icon: Icon::Scene,
                     icon_color: theme::SECONDARY.color(),
-                    selected: false,
+                    selected: crate::scene_ui::environment_open(editor),
                     muted: false,
                 })
                 .show(ui)
@@ -556,7 +576,7 @@ fn environment_row(
                     },
                 )
             {
-                editor.request(Intent::OpenSource(path.clone()));
+                open_linked_scene(editor, path.clone());
             }
             if widgets::submenu::command(
                 ui,
@@ -656,29 +676,16 @@ pub(crate) fn open_selected(editor: &mut Editor) {
         .document()
         .is_some_and(|document| document.kind() == Kind::Scenario)
         && let Ok(child) = phoxal::model::identity::InstanceId::new(id.as_str())
-        && let Err(error) = editor.enter(&child)
+        && let Err(error) = super::activity::open_occurrence(editor, &child)
     {
         editor.fail(error);
     }
 }
 fn open_authored_participant(editor: &mut Editor, id: &ObjectId) {
-    if !super::activity::test_active(editor) {
-        system::open_selected(editor);
-        return;
-    }
-    let Some(entry) = editor.session.as_ref().map(|session| session.entry.clone()) else {
-        return;
-    };
     let Ok(instance) = phoxal::model::identity::InstanceId::new(id.as_str()) else {
         return;
     };
-    if let Err(error) = super::activity::open_authored_target(
-        editor,
-        super::activity::Activity::Design,
-        &entry,
-        &[instance],
-        |_| Ok(()),
-    ) {
+    if let Err(error) = super::activity::open_occurrence(editor, &instance) {
         editor.fail(error);
     }
 }

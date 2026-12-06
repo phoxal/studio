@@ -50,7 +50,7 @@ mod tests {
         ui_qualification::{click, context, frame},
     };
     #[test]
-    fn scene_only_project_keeps_its_context_in_design_and_develop() {
+    fn scene_only_project_keeps_its_context_in_design_and_simulation() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().canonicalize().unwrap();
         let scene = folder.join("scene.xml");
@@ -69,12 +69,12 @@ mod tests {
         assert!(design.contains_key("Open in Test"));
         assert!(!design.contains_key(OPEN_RESOURCES));
 
-        click(&ctx, &mut editor, "Develop");
-        let develop = frame(&ctx, &mut editor, vec![]);
-        assert!(
-            develop.contains_key("This Scene has no participants with a development context yet.")
-        );
-        click(&ctx, &mut editor, "Open Scene in Design");
+        assert!(!design.contains_key("Develop"));
+        click(&ctx, &mut editor, "Simulate");
+        let simulation = frame(&ctx, &mut editor, vec![]);
+        assert!(simulation.contains_key("Play"));
+        assert!(!simulation.contains_key("Hardware"));
+        click(&ctx, &mut editor, "Design");
         assert_eq!(Activity::current(&editor), Activity::Design);
         assert_eq!(editor.active.as_ref(), Some(&scene));
         assert_eq!(editor.session.as_ref().unwrap().recovery_key(), manifest);

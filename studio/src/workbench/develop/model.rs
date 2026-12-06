@@ -32,6 +32,7 @@ impl NodeKey {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Port {
     pub path: String,
     pub direction: Option<Direction>,
@@ -56,6 +57,7 @@ impl Port {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Node {
     pub key: NodeKey,
     pub title: String,
@@ -85,6 +87,7 @@ impl Node {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Edge {
     pub id: EdgeId,
     pub from: (NodeKey, String),
@@ -97,7 +100,7 @@ pub(super) enum EdgeId {
     PublicMapping(String),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Composition {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,

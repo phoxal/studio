@@ -1,8 +1,14 @@
 use super::*;
 mod empty;
+mod entities;
 mod navigation;
+pub(super) use entities::{
+    Phase, can_browse, context_bar, history_shortcut, move_history, open_menu,
+};
 pub(crate) use navigation::DESIGN_KINDS;
-pub(super) use navigation::{open_authored_target, open_test_target, project_manifest};
+pub(super) use navigation::{
+    open_authored_target, open_entity, open_occurrence, open_test_target, project_manifest,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(super) enum Activity {
@@ -15,6 +21,8 @@ pub(super) enum Activity {
 #[derive(Default)]
 pub(crate) struct State {
     selected: Activity,
+    entity_navigation: navigation::EntityNavigation,
+    entity_menu: Option<Kind>,
     locations: std::collections::BTreeMap<Activity, navigation::Location>,
     pub(super) test_tray: super::test_tray::State,
     pub(super) test_targets: Option<super::test_targets::Targets>,
@@ -82,7 +90,9 @@ pub(crate) fn retained_hardware_candidate(
 pub(super) fn hardware_active(_editor: &Editor) -> bool {
     #[cfg(unix)]
     {
-        test_active(_editor) && _editor.activity.in_hardware
+        test_active(_editor)
+            && _editor.activity.in_hardware
+            && entities::current_kind(_editor) == Some(Kind::System)
     }
     #[cfg(not(unix))]
     {
@@ -133,8 +143,6 @@ pub(crate) fn show_test(editor: &mut Editor) {
 }
 
 impl Activity {
-    const ALL: [Self; 3] = [Self::Design, Self::Develop, Self::Test];
-
     pub(super) fn current(editor: &Editor) -> Self {
         editor.activity.selected
     }
@@ -199,27 +207,23 @@ impl Activity {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Design => "Design",
-            Self::Develop => "Develop",
-            Self::Test => "Test",
+    pub(super) fn first_activity(kind: Kind) -> Self {
+        match kind {
+            Kind::Behavior => Self::Develop,
+            _ => Self::Design,
         }
     }
 
-    fn description(self) -> &'static str {
-        match self {
-            Self::Design => "Design Components, assemblies and Scene placement.",
-            Self::Develop => "Compose software, configure Drivers and validate the System.",
-            Self::Test => "Simulate a Scene, run a Scenario, or test a Development Host.",
+    pub(super) fn switch_here(self, editor: &mut Editor) {
+        if self != Self::Design && super::design_setting_geometry::active(editor) {
+            if self == Self::Develop {
+                super::design_setting_geometry::finish(editor);
+                return;
+            }
+            super::design_setting_geometry::dismiss(editor);
         }
-    }
-
-    fn icon(self) -> Icon {
-        match self {
-            Self::Design => Icon::Solid,
-            Self::Develop => Icon::Driver,
-            Self::Test => Icon::Experiment,
+        if let Err(error) = navigation::switch_here(editor, self) {
+            editor.fail(error);
         }
     }
 }
@@ -227,7 +231,8 @@ impl Activity {
 /// Keep navigation hit targets and keyboard behavior independent from form-button decoration.
 fn rail_item(
     ui: &mut egui::Ui,
-    activity: Activity,
+    label: &str,
+    icon: Icon,
     selected: bool,
     enabled: bool,
 ) -> egui::Response {
@@ -242,7 +247,7 @@ fn rail_item(
             egui::WidgetType::Button,
             enabled,
             selected,
-            activity.label(),
+            format!("Browse {label}"),
         )
     });
     let rect = response.rect;
@@ -275,14 +280,14 @@ fn rail_item(
     ui::icons::paint_sized(
         ui.painter(),
         egui::pos2(rect.center().x, rect.top() + 22.),
-        activity.icon(),
+        icon,
         ink,
         20.,
     );
     ui.painter().text(
         egui::pos2(rect.center().x, rect.top() + 44.),
         egui::Align2::CENTER_CENTER,
-        activity.label(),
+        label,
         egui::FontId::proportional(12.),
         ink,
     );
@@ -293,49 +298,16 @@ fn rail_item(
 }
 
 pub(super) fn bar(root: &mut egui::Ui, editor: &mut Editor) -> Activity {
-    let mut activity = Activity::current(editor);
-    let editing_sketch = crate::construction::sketch::active(editor);
-    let editing_component = editor.design_draft.is_some();
-    let importing = crate::construction::import_active(editor);
-    let hardware_locked = super::hardware_navigation_allowed(editor).is_err();
-    egui::Panel::left("activity-bar")
-        .exact_size(76.)
-        .frame(widgets::surface::Surface::Chrome.frame())
-        .show(root, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.;
-            for option in Activity::ALL {
-                let selected = activity == option;
-                let enabled = selected
-                    || !(editing_sketch || editing_component || importing || hardware_locked);
-                let response = ui
-                    .push_id(option, |ui| rail_item(ui, option, selected, enabled))
-                    .inner;
-                let response = if hardware_locked && !selected {
-                    response.on_disabled_hover_text(
-                        "Stop the hardware test before switching workspaces.",
-                    )
-                } else if editing_component && !selected {
-                    response.on_disabled_hover_text(crate::app::DESIGN_DRAFT_FINISH)
-                } else if editing_sketch && !selected {
-                    response.on_disabled_hover_text("Finish or cancel the current sketch.")
-                } else if importing && !selected {
-                    response.on_disabled_hover_text("Finish or cancel the geometry import.")
-                } else {
-                    response.on_hover_text(option.description())
-                };
-                if response.clicked() && !selected {
-                    option.switch_to(editor);
-                    activity = Activity::current(editor);
-                    ui.ctx().request_repaint();
-                }
-            }
-        });
-    activity
+    entities::rail(root, editor);
+    Activity::current(editor)
 }
 
 pub(super) fn test_destinations(_root: &mut egui::Ui, _editor: &mut Editor, _activity: Activity) {
     #[cfg(unix)]
-    if _activity == Activity::Test {
+    if _activity == Activity::Test
+        && entities::current_kind(_editor) == Some(Kind::System)
+        && !crate::try_system::active(_editor)
+    {
         let editor = _editor;
         egui::Panel::top("test-destinations")
             .frame(
@@ -365,11 +337,19 @@ pub(super) fn test_destinations(_root: &mut egui::Ui, _editor: &mut Editor, _act
                             .inner;
                         match choice {
                             Some(1) if current == 0 => {
+                                if crate::scene_ui::has_spatial_draft(editor) {
+                                    editor.fail(
+                                        "Apply or cancel the Scene edit before opening Hardware."
+                                            .into(),
+                                    );
+                                    return;
+                                }
                                 if let Err(error) = crate::run_ui::release_viewport(editor) {
                                     editor.fail(error);
                                     return;
                                 }
                                 crate::scenario_ui::park_for_workspace(editor);
+                                crate::scene_ui::cancel(editor);
                                 editor.activity.in_hardware = true;
                             }
                             Some(0) if current == 1 => {

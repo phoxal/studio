@@ -65,7 +65,9 @@ fn display(ui: &mut egui::Ui, editor: &mut Editor, show_pins: bool) {
         }
     }
     let Some(entity) = entity else {
-        ui.weak("Select a captured object in Structure or in the viewport to see its Charts.");
+        ui.weak(
+            "Select a captured object in the Scene Browser or in the viewport to see its Charts.",
+        );
         return;
     };
     analysis_ui::signals(

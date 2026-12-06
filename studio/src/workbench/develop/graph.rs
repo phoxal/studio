@@ -3,6 +3,7 @@
 use super::{Composition, Edge, EdgeId, Node, NodeKey, Port, Selection};
 use crate::ui::{
     icons::{self, Icon},
+    panels::WorkspacePanel,
     theme, typography,
     widgets::button::toolbar_icon,
 };
@@ -93,7 +94,7 @@ pub(super) struct State {
     signature: Option<u64>,
     zoom: f32,
     pan: Vec2,
-    viewport: Option<Vec2>,
+    pub(super) viewport: Option<Rect>,
     auto_frame: bool,
     cable: Option<Cable>,
 }
@@ -132,11 +133,11 @@ impl State {
         Rect::from_min_max(self.screen(canvas, rect.min), self.screen(canvas, rect.max))
     }
 
-    fn fit(&mut self, canvas: Rect, bounds: Rect) {
-        let room = (canvas.size() - Vec2::splat(2. * FRAME_MARGIN)).max(Vec2::splat(20.));
+    fn fit(&mut self, canvas: Rect, frame: Rect, bounds: Rect) {
+        let room = (frame.size() - Vec2::splat(2. * FRAME_MARGIN)).max(Vec2::splat(20.));
         let size = bounds.size().max(Vec2::ONE);
         self.zoom = (room.x / size.x).min(room.y / size.y).clamp(MIN_ZOOM, 1.);
-        self.pan = canvas.size() * 0.5 - bounds.center().to_vec2() * self.zoom;
+        self.pan = frame.center() - canvas.min - bounds.center().to_vec2() * self.zoom;
     }
 
     fn zoom_at(&mut self, point: Vec2, scale: f32) {
@@ -164,6 +165,7 @@ pub(super) fn show(
     selected: Option<&Selection>,
     filtered: bool,
     connect: bool,
+    [browser_visible, inspector_visible]: [bool; 2],
 ) -> Option<Action> {
     let current = signature(composition);
     let layout_changed = state.signature != Some(current);
@@ -239,10 +241,28 @@ pub(super) fn show(
     );
     let painter = ui.painter().with_clip_rect(canvas);
     painter.rect_filled(canvas, 0, theme::CANVAS.color());
+    let previous_size = state
+        .viewport
+        .replace(canvas)
+        .map(|previous| previous.size());
+    let frame = super::super::design_overlay::clear_frame(
+        canvas,
+        [
+            if browser_visible {
+                WorkspacePanel::Browser.bounds(ui.ctx(), canvas)
+            } else {
+                Rect::NOTHING
+            },
+            if inspector_visible {
+                WorkspacePanel::Inspector.bounds(ui.ctx(), canvas)
+            } else {
+                Rect::NOTHING
+            },
+        ],
+    );
     if !available {
-        state.viewport = None;
         painter.text(
-            canvas.center(),
+            frame.center(),
             egui::Align2::CENTER_CENTER,
             if filtered {
                 "No nodes match the graph filters"
@@ -254,7 +274,6 @@ pub(super) fn show(
         );
         return None;
     }
-    let previous_size = state.viewport.replace(canvas.size());
     if arrange {
         state.layout = Layout::new(composition, None);
         state.cable = None;
@@ -264,11 +283,11 @@ pub(super) fn show(
         && (layout_changed || previous_size != Some(canvas.size()));
     if frame_all || arrange || previous_size.is_none() || (refit && !frame_selection) {
         state.auto_frame = true;
-        state.fit(canvas, state.layout.bounds);
+        state.fit(canvas, frame, state.layout.bounds);
     } else if frame_selection {
         if let Some(bounds) = state.layout.selected(selected) {
             state.auto_frame = false;
-            state.fit(canvas, bounds);
+            state.fit(canvas, frame, bounds);
         }
     } else if let Some(previous) = previous_size {
         state.pan += (canvas.size() - previous) * 0.5;
@@ -280,7 +299,7 @@ pub(super) fn show(
             && let Some(bounds) = state.layout.selected(selected)
             && !canvas.contains_rect(state.rect(canvas, bounds))
         {
-            state.fit(canvas, bounds);
+            state.fit(canvas, frame, bounds);
         }
     }
     state.zoom_at(canvas.size() * 0.5, zoom_button);
@@ -1205,11 +1224,8 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        show(ui, state, &composition, selection, false, false);
-                        canvas = Rect::from_min_size(
-                            ui.max_rect().max - state.viewport.unwrap(),
-                            state.viewport.unwrap(),
-                        );
+                        show(ui, state, &composition, selection, false, false, [false; 2]);
+                        canvas = state.viewport.unwrap();
                     });
                 },
             );
@@ -1311,9 +1327,8 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        action = show(ui, state, &composition, None, false, connect);
-                        let size = state.viewport.unwrap();
-                        canvas = Rect::from_min_size(ui.max_rect().max - size, size);
+                        action = show(ui, state, &composition, None, false, connect, [false; 2]);
+                        canvas = state.viewport.unwrap();
                     });
                 },
             );

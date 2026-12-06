@@ -362,7 +362,31 @@ pub(crate) fn scene_visible(editor: &Editor) -> bool {
         && (editor.run.state.mode != Mode::Stopped || editor.run.preparing);
     crate::workbench::activity::test_active(editor)
         && !preview_running_elsewhere
+        && simulation_owner(editor).is_none_or(|owner| editor.active.as_deref() == Some(owner))
         && editor.document().is_some_and(|d| d.kind().is_world())
+}
+
+pub(crate) fn simulation_owner(editor: &Editor) -> Option<&std::path::Path> {
+    if editor.run.preparing {
+        return editor.run.preparation_source.as_deref();
+    }
+    if editor.run.state.mode == Mode::Stopped {
+        return None;
+    }
+    Some(editor.run.state.prepared.as_ref()?.root.entry.as_path())
+}
+
+pub(crate) fn other_simulation(editor: &Editor) -> Option<&crate::source::SourceDocument> {
+    let owner = simulation_owner(editor)?;
+    if editor.active.as_deref() == Some(owner) || editor.has_preview_return() {
+        return None;
+    }
+    if let Some(capture) = editor.run.state.prepared.as_ref()
+        && capture.root.entry == owner
+    {
+        return Some(capture.root.root());
+    }
+    Some(&editor.session.as_ref()?.files().get(owner)?.document)
 }
 pub(crate) fn inspector(editor: &Editor) -> &Inspection {
     if crate::scenario_ui::visual_active(editor) {

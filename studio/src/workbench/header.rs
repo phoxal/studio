@@ -45,101 +45,112 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                 .inner_margin(egui::Margin::symmetric(12, 0)),
         )
         .show(root, |ui| {
-            let response = ui
+            ui.spacing_mut().interact_size.y = theme::COMPACT_CONTROL_HEIGHT;
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), HEIGHT),
+                egui::Sense::hover(),
+            );
+            let mut actions = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("application-actions")
+                    .max_rect(rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            application_actions(&mut actions, editor);
+
+            let mut project_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("project-identity")
+                    .max_rect(rect.with_max_x(rect.left() + (rect.width() * 0.26).min(330.)))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            ui::identity(&mut project_ui, 84., false);
+            project_ui.separator();
+            project_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            let name_width = (project_ui.available_width() - if dirty { 18. } else { 0. }).max(64.);
+            let menu = project_ui
                 .allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), HEIGHT),
+                    egui::vec2(name_width, 32.),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.spacing_mut().interact_size.y = theme::COMPACT_CONTROL_HEIGHT;
-                        ui::identity(ui, 84., false);
-                        ui.separator();
-                        ui.scope_builder(
-                            egui::UiBuilder::new()
-                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                            |ui| {
-                                ui.set_max_width(260.);
-                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                                let menu = widgets::button::dropdown_action(
-                                    ui,
-                                    Icon::Folder,
-                                    &name,
-                                    widgets::Action::Toolbar,
-                                    true,
-                                )
-                                .on_hover_ui(|ui| {
-                                    ui.label(location.display().to_string());
-                                    if let Some(source) = editor.active.as_deref()
-                                        && source != location
-                                    {
-                                        ui.weak("Open source");
-                                        ui.label(source.display().to_string());
-                                    }
-                                });
-                                widgets::submenu::popup(&menu, |ui| {
-                                    commands(ui, editor, project, &location);
-                                });
-                            },
-                        );
-                        if dirty {
-                            ui.colored_label(theme::WARNING.color(), "Unsaved changes");
-                        }
-                        ui.separator();
-                        for action in [UNDO, REDO] {
-                            if widgets::button::toolbar_icon(
-                                ui,
-                                action.icon,
-                                action.label,
-                                action.detail,
-                                None,
-                                action.available(editor),
-                            )
-                            .clicked()
-                            {
-                                action.invoke(editor);
-                            }
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::button::toolbar_icon(
-                                ui,
-                                SETTINGS.icon,
-                                SETTINGS.label,
-                                SETTINGS.detail,
-                                None,
-                                SETTINGS.available(editor),
-                            )
-                            .clicked()
-                            {
-                                SETTINGS.invoke(editor);
-                            }
-                            if widgets::button::icon_action(
-                                ui,
-                                LIBRARY.icon,
-                                LIBRARY.label,
-                                widgets::Action::Toolbar,
-                                LIBRARY.available(editor),
-                            )
-                            .on_disabled_hover_text(crate::app::DESIGN_DRAFT_FINISH)
-                            .clicked()
-                            {
-                                LIBRARY.invoke(editor);
-                            }
-                            super::search::toolbar(ui, editor);
-                            work_area_control(ui, editor);
-                            super::structure::restore_control(ui, editor);
-                            if let Some((status, color)) = execution_status(editor) {
-                                ui.separator();
-                                ui.label(egui::RichText::new(status).color(color));
-                            }
-                        });
+                        widgets::button::dropdown_action(
+                            ui,
+                            Icon::Folder,
+                            &name,
+                            widgets::Action::Toolbar,
+                            true,
+                        )
                     },
                 )
-                .response;
+                .inner
+                .on_hover_ui(|ui| {
+                    ui.label(&name);
+                    ui.weak(location.display().to_string());
+                });
+            widgets::submenu::popup(&menu, |ui| commands(ui, editor, project, &location));
+            if dirty {
+                let (dot, response) =
+                    project_ui.allocate_exact_size(egui::vec2(12., 20.), egui::Sense::hover());
+                project_ui
+                    .painter()
+                    .circle_filled(dot.center(), 3., theme::WARNING.color());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Unsaved changes")
+                });
+                response.on_hover_text("Unsaved changes");
+            }
+            project_ui.separator();
+
+            let left = project_ui.min_rect().right() + ui.spacing().item_spacing.x;
+            let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(left);
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt("entity-context")
+                    .max_rect(rect.with_min_x(left).with_max_x(right))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| super::activity::context_bar(ui, editor),
+            );
             ui.painter().hline(
-                response.rect.x_range(),
-                response.rect.bottom() - 0.5,
+                rect.x_range(),
+                rect.bottom() - 0.5,
                 egui::Stroke::new(1., theme::DIVIDER.color()),
             );
         });
+}
+
+fn application_actions(ui: &mut egui::Ui, editor: &mut Editor) {
+    for action in [SETTINGS, LIBRARY] {
+        if widgets::button::toolbar_icon(
+            ui,
+            action.icon,
+            action.label,
+            action.detail,
+            None,
+            action.available(editor),
+        )
+        .clicked()
+        {
+            action.invoke(editor);
+        }
+    }
+    super::search::toolbar(ui, editor);
+    work_area_control(ui, editor);
+    super::structure::restore_control(ui, editor);
+    ui.separator();
+    for action in [REDO, UNDO] {
+        if widgets::button::toolbar_icon(
+            ui,
+            action.icon,
+            action.label,
+            action.detail,
+            None,
+            action.available(editor),
+        )
+        .clicked()
+        {
+            action.invoke(editor);
+        }
+    }
 }
 
 fn work_area_control(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -332,19 +343,26 @@ pub(super) fn reveal(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn execution_status(editor: &Editor) -> Option<(&'static str, egui::Color32)> {
+pub(super) fn execution_status(editor: &Editor) -> Option<(&'static str, egui::Color32)> {
     use crate::run::Mode;
+    if !super::activity::test_active(editor) {
+        return None;
+    }
     #[cfg(unix)]
     if super::activity::hardware_active(editor)
         && let Some(status) = super::test_hardware::header_status(&editor.activity.hardware)
     {
         return Some(status);
     }
-    let mode = if crate::scenario_ui::visual_active(editor)
-        && crate::scenario_ui::visual_executing(editor)
-    {
+    let mode = if crate::scenario_ui::visual_active(editor) {
+        if !crate::scenario_ui::visual_executing(editor) {
+            return None;
+        }
         editor.displayed_run().mode
     } else {
+        if !crate::run_ui::scene_visible(editor) {
+            return None;
+        }
         let progress = if editor.run.state.resetting {
             Some("Simulation · Resetting")
         } else if editor.run.preparing {

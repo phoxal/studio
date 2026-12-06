@@ -167,7 +167,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                 follow(editor, scope.clone());
             }
         } else {
-            menu::section(ui, "Select a System in Structure.");
+            menu::section(ui, "Select a System in the Scene Browser.");
         }
         if let Some((_, name)) = &following
             && menu::command(

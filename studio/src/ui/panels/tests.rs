@@ -150,8 +150,8 @@ fn design_panel_headers_reset_saved_position_and_size_without_moving_the_model()
     let source = editor.document().unwrap().digest();
     let camera = editor.view.clone();
     for (panel, offset) in [
-        (DesignPanel::Browser, [100., 60.]),
-        (DesignPanel::Inspector, [-120., -70.]),
+        (WorkspacePanel::Browser, [100., 60.]),
+        (WorkspacePanel::Inspector, [-120., -70.]),
     ] {
         let preference = panel.preference();
         editor

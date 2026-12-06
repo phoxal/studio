@@ -460,7 +460,7 @@ fn mechanics(ui: &mut egui::Ui, editor: &mut Editor) {
             "Detach",
             Mark::Icon(Icon::Close),
             authoring && attachment.is_some(),
-            "Select an attachment in Structure to disconnect the parts. The source Components stay in the assembly.",
+            "Select an attachment in the Assembly Browser to disconnect the parts. The source Components stay in the assembly.",
         ).clicked() && let Some(id) = attachment && let Err(error) = assembly_ui::remove(editor, id) {
             editor.fail(error);
         }

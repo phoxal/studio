@@ -447,7 +447,7 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
         scroll = scroll.vertical_scroll_offset(0.);
     }
     let Some(selection) = selection.as_ref() else {
-        ui.weak("Select a captured object in Structure or in the viewport.");
+        ui.weak("Select a captured object in the Scene Browser or in the viewport.");
         return;
     };
     if !inspector(editor).execution

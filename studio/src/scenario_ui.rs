@@ -96,6 +96,16 @@ pub fn visual_active(editor: &Editor) -> bool {
     editor.scenarios.visual && owned_snapshot(editor).is_some()
 }
 
+pub(crate) fn navigation_results_available(editor: &Editor) -> bool {
+    owned_snapshot(editor).is_some_and(|snapshot| snapshot.results.is_some())
+}
+
+pub(crate) fn show_navigation_results(editor: &mut Editor) {
+    if navigation_results_available(editor) {
+        results::open_results(editor);
+    }
+}
+
 pub(crate) fn visual_preparation(editor: &Editor) -> Option<&Task> {
     let snapshot = owned_snapshot(editor).filter(|_| editor.scenarios.visual)?;
     editor.scenarios.replacement.as_ref().or_else(|| {
@@ -782,7 +792,9 @@ fn start(editor: &mut Editor, selected: Option<String>, visual: bool) -> Result<
         && !matches!(document.definition(), Definition::Scenario(scenario)
                 if scenario.program.as_ref().is_some_and(|program| program.id.as_str() == selected))
     {
-        return Err("The test program changed. Select the current program in Structure.".into());
+        return Err(
+            "The test program changed. Select the current program in the Scene Browser.".into(),
+        );
     }
     editor.save()?;
     let target = if selected.is_some() {
@@ -1049,7 +1061,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                 }
             });
         } else if editor.scenarios.selected.is_some() {
-            ui.colored_label(theme::WARNING.color(), "The Scenario test program changed. Select the current program in Structure.");
+            ui.colored_label(theme::WARNING.color(), "The Scenario test program changed. Select the current program in the Scene Browser.");
         }
         if editor.scenarios.selected.is_none() {
             ui.label("Run all Scenario packages in this folder and its subfolders.");
@@ -1660,13 +1672,15 @@ pub(crate) fn resume_test_after_review(editor: &mut Editor) -> Result<(), String
     editor.scenarios.reviewing_setup = false;
     let (path, document) = owner(editor)?;
     let Some((source, id)) = &editor.scenarios.selected else {
-        return Err("Select the current test program in Structure.".into());
+        return Err("Select the current test program in the Scene Browser.".into());
     };
     if &path != source
         || !matches!(document.definition(), Definition::Scenario(scenario)
             if scenario.program.as_ref().is_some_and(|program| &program.id == id))
     {
-        return Err("The test program changed. Select the current program in Structure.".into());
+        return Err(
+            "The test program changed. Select the current program in the Scene Browser.".into(),
+        );
     }
     editor.scenarios.open = true;
     Ok(())

@@ -11,7 +11,7 @@ pub(super) fn panel<R>(
     let canvas = root
         .data(|data| data.get_temp(egui::Id::new("object-editor-canvas")))
         .unwrap_or_else(|| root.available_rect_before_wrap());
-    crate::ui::panels::DesignPanel::Inspector
+    crate::ui::panels::WorkspacePanel::Inspector
         .show(
             root.ctx(),
             canvas,

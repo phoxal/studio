@@ -44,9 +44,9 @@ pub(crate) fn inline(
             }
             if response.has_focus() && ui.is_enabled() {
                 let next = ui.input_mut(|input| {
-                    if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                    if consume_unmodified_arrow(input, egui::Key::ArrowRight) {
                         Some((index + 1) % labels.len())
-                    } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                    } else if consume_unmodified_arrow(input, egui::Key::ArrowLeft) {
                         Some((index + labels.len() - 1) % labels.len())
                     } else {
                         None
@@ -60,6 +60,20 @@ pub(crate) fn inline(
         }
     });
     activation
+}
+
+fn consume_unmodified_arrow(input: &mut egui::InputState, arrow: egui::Key) -> bool {
+    let event = input.events.iter().position(|event| {
+        matches!(
+            event,
+            egui::Event::Key { key, pressed: true, modifiers, .. }
+                if *key == arrow && modifiers.matches_exact(egui::Modifiers::NONE)
+        )
+    });
+    event.is_some_and(|event| {
+        input.events.remove(event);
+        true
+    })
 }
 
 #[cfg(test)]
@@ -130,6 +144,22 @@ mod tests {
         frame(&mut selected, &mut draft, &mut target, vec![pointer(false)]);
         assert_eq!(selected, 1);
         assert_eq!(draft, "unsaved/path");
+        frame(
+            &mut selected,
+            &mut draft,
+            &mut target,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowLeft,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            }],
+        );
+        assert_eq!(
+            selected, 1,
+            "Modified arrows must leave the selected tab alone"
+        );
         frame(
             &mut selected,
             &mut draft,

@@ -204,7 +204,7 @@ fn managed_build_remains_cancelable_after_its_host_selection_changes() {
 }
 
 #[test]
-fn manual_build_keeps_working_when_the_project_switches_to_test() {
+fn manual_build_keeps_working_when_the_project_switches_to_scene() {
     let folder = crate::scenario::qualification::fixture();
     let session = DocumentSession::open(folder.path().join("system.xml")).unwrap();
     let mut editor = Editor::testing(session);
@@ -213,7 +213,15 @@ fn manual_build_keeps_working_when_the_project_switches_to_test() {
     let selection = current(&editor);
     let (release, canceled) = hold_build(&mut editor, &selection);
 
-    click(&context, &mut editor, "Test");
+    click(&context, &mut editor, "Browse Scenes");
+    let scene = "Scene · Cube drop world · scene.xml";
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !frame(&context, &mut editor, vec![]).contains_key(scene) {
+        assert!(Instant::now() < deadline, "Scene picker did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    click(&context, &mut editor, scene);
+    click(&context, &mut editor, "Simulate");
     assert!(crate::workbench::activity::test_active(&editor));
     assert_eq!(
         editor.session.as_ref().unwrap().recovery_key(),
@@ -226,7 +234,8 @@ fn manual_build_keeps_working_when_the_project_switches_to_test() {
     release.send(()).unwrap();
     await_terminal(&mut editor);
     assert_eq!(status(&context, &mut editor, false), None);
-    click(&context, &mut editor, "Develop");
+    click(&context, &mut editor, "Back in navigation");
+    click(&context, &mut editor, "Back in navigation");
     assert_eq!(
         status(&context, &mut editor, true).as_deref(),
         Some("Virtual Host · Build failed")

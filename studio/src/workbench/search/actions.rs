@@ -12,62 +12,71 @@ pub(in crate::workbench) struct Action {
     run: fn(&mut Editor),
 }
 
-const DESIGN: Action = workspace(
-    "Go to Design",
-    "Open the Design workspace.",
+macro_rules! phase_action {
+    ($phase:ident, $icon:ident, $label:literal, $detail:literal) => {
+        Action {
+            label: $label,
+            detail: $detail,
+            icon: Icon::$icon,
+            shortcut: None,
+            enabled: |editor| activity::Phase::$phase.available(editor),
+            run: |editor| activity::Phase::$phase.select(editor),
+        }
+    };
+}
+
+const SYSTEMS: Action = entity("Browse System", Icon::System, egui::Key::Num1, |editor| {
+    activity::open_menu(editor, Kind::System);
+});
+const COMPONENTS: Action = entity(
+    "Browse Components",
     Icon::Solid,
-    egui::Key::Num1,
-    |editor| workspace_available(editor, Activity::Design),
-    |editor| Activity::Design.switch_to(editor),
-);
-const DEVELOP: Action = workspace(
-    "Go to Develop",
-    "Open the Develop workspace.",
-    Icon::Driver,
     egui::Key::Num2,
-    |editor| workspace_available(editor, Activity::Develop),
-    |editor| Activity::Develop.switch_to(editor),
+    |editor| {
+        activity::open_menu(editor, Kind::Component);
+    },
 );
-const TEST: Action = workspace(
-    "Go to Test",
-    "Open the Test workspace.",
+const SCENES: Action = entity("Browse Scenes", Icon::Scene, egui::Key::Num3, |editor| {
+    activity::open_menu(editor, Kind::Scene);
+});
+const SCENARIOS: Action = entity(
+    "Browse Scenarios",
     Icon::Experiment,
-    egui::Key::Num3,
-    |editor| workspace_available(editor, Activity::Test),
-    |editor| Activity::Test.switch_to(editor),
+    egui::Key::Num4,
+    |editor| {
+        activity::open_menu(editor, Kind::Scenario);
+    },
 );
 
-const fn workspace(
-    label: &'static str,
-    detail: &'static str,
-    icon: Icon,
-    key: egui::Key,
-    enabled: fn(&Editor) -> bool,
-    run: fn(&mut Editor),
-) -> Action {
+const fn entity(label: &'static str, icon: Icon, key: egui::Key, run: fn(&mut Editor)) -> Action {
     Action {
         label,
-        detail,
+        detail: "Browse the current Project's definitions.",
         icon,
         shortcut: Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key)),
-        enabled,
+        enabled: activity::can_browse,
         run,
     }
 }
 
-pub(in crate::workbench) fn workspace_shortcuts(ctx: &egui::Context, editor: &mut Editor) -> bool {
+pub(in crate::workbench) fn workspace_shortcuts(ctx: &egui::Context, editor: &mut Editor) {
     if editor.run.grabbed.is_some() {
-        return false;
+        return;
     }
-    for action in [DESIGN, DEVELOP, TEST] {
+    for action in [SYSTEMS, COMPONENTS, SCENES, SCENARIOS] {
         if let Some(shortcut) = action.shortcut
             && consume_workspace_shortcut(ctx, shortcut)
         {
             action.invoke(editor);
-            return true;
+            return;
         }
     }
-    false
+    for forward in [false, true] {
+        if consume_workspace_shortcut(ctx, activity::history_shortcut(forward)) {
+            activity::move_history(editor, forward);
+            return;
+        }
+    }
 }
 
 // macOS capture chords share these number keys. Extra modifiers belong to the
@@ -200,9 +209,47 @@ pub(super) const ACTIONS: &[Action] = &[
     SAVE,
     UNDO,
     REDO,
-    DESIGN,
-    DEVELOP,
-    TEST,
+    SYSTEMS,
+    COMPONENTS,
+    SCENES,
+    SCENARIOS,
+    phase_action!(
+        Design,
+        Solid,
+        "Go to Design",
+        "Edit the current definition."
+    ),
+    phase_action!(
+        Develop,
+        Driver,
+        "Go to Develop",
+        "Work on the current definition’s software."
+    ),
+    phase_action!(Test, Experiment, "Go to Test", "Test the current assembly."),
+    phase_action!(
+        Simulate,
+        Play,
+        "Go to Simulate",
+        "Open the current Scene’s simulation workspace."
+    ),
+    phase_action!(
+        Configure,
+        Settings,
+        "Go to Configure",
+        "Edit the current Scenario’s setup."
+    ),
+    phase_action!(
+        Run,
+        Play,
+        "Go to Run",
+        "Open the current Scenario’s run workspace."
+    ),
+    phase_action!(
+        Results,
+        Experiment,
+        "Go to Results",
+        "Review the current Scenario’s retained result."
+    ),
     Action {
         label: "Frame Selection",
         detail: "Fit the viewport to the selection.",
@@ -268,16 +315,6 @@ fn can_open_source(editor: &Editor) -> bool {
     editor.design_draft.is_none() && !crate::scenario_ui::visual_active(editor)
 }
 
-fn workspace_available(editor: &Editor, workspace: Activity) -> bool {
-    editor.session.is_some()
-        && Activity::current(editor) != workspace
-        && editor.design_draft.is_none()
-        && !crate::construction::sketch::active(editor)
-        && !editor.edit_in_progress_except_occurrence_inspection()
-        && !super::super::develop::has_cable_draft(editor)
-        && !crate::scenario_ui::editing(editor)
-}
-
 fn project_manifest(editor: &Editor) -> Option<&std::path::Path> {
     Some(
         &editor
@@ -298,7 +335,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn screen_capture_chord_does_not_consume_the_test_workspace_shortcut() {
+    fn screen_capture_chord_does_not_consume_the_scene_shortcut() {
         let ctx = egui::Context::default();
         let event = |modifiers, pressed| egui::Event::Key {
             key: egui::Key::Num3,
@@ -307,7 +344,7 @@ mod tests {
             repeat: false,
             modifiers,
         };
-        let shortcut = TEST.shortcut.unwrap();
+        let shortcut = SCENES.shortcut.unwrap();
         ctx.run_ui(
             egui::RawInput {
                 events: vec![

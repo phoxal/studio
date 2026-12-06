@@ -164,9 +164,10 @@ fn surface<R>(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum DesignPanel {
+pub(crate) enum WorkspacePanel {
     Browser,
     Inspector,
+    SceneInspector,
 }
 
 #[derive(Clone, Copy)]
@@ -176,11 +177,19 @@ struct PanelDrag {
     resize: bool,
 }
 
-impl DesignPanel {
+impl WorkspacePanel {
+    fn for_properties(route: &str) -> Self {
+        if route == "scene-editor" {
+            Self::SceneInspector
+        } else {
+            Self::Inspector
+        }
+    }
+
     fn preference(self) -> &'static str {
         match self {
             Self::Browser => "design-browser-overlay",
-            Self::Inspector => "design-inspector",
+            Self::Inspector | Self::SceneInspector => "design-inspector",
         }
     }
 
@@ -196,11 +205,16 @@ impl DesignPanel {
                 (canvas.width() * 0.235).clamp(224., 248.),
                 canvas.height() * 0.76,
             ),
-            Self::Inspector => {
+            Self::Inspector | Self::SceneInspector => {
                 let width = (canvas.width() * 0.31).clamp(304., 360.);
+                let height_limit = if matches!(self, Self::SceneInspector) {
+                    area.bottom() - widgets::orientation::bounds(canvas).bottom() - 8.
+                } else {
+                    canvas.height() - 115.
+                };
                 let height = (canvas.height() * 0.82)
                     .clamp(240., 460.)
-                    .min((canvas.height() - 115.).max(176.));
+                    .min(height_limit.max(176.));
                 egui::vec2(width, height)
             }
         };
@@ -215,7 +229,7 @@ impl DesignPanel {
             .map_or(egui::Vec2::ZERO, egui::Vec2::from);
         let origin = match self {
             Self::Browser => area.min,
-            Self::Inspector => area.max - size,
+            Self::Inspector | Self::SceneInspector => area.max - size,
         };
         let position = (origin + offset).clamp(area.min, area.max - size);
         egui::Rect::from_min_size(position, size)
@@ -259,7 +273,7 @@ impl DesignPanel {
                     egui::vec2(1., 1.),
                     egui::CursorIcon::ResizeNwSe,
                 ),
-                Self::Inspector => (
+                Self::Inspector | Self::SceneInspector => (
                     bounds.left_top(),
                     egui::vec2(-1., -1.),
                     egui::CursorIcon::ResizeNwSe,
@@ -327,13 +341,13 @@ impl DesignPanel {
         if drag.resize {
             let (direction, limits) = match self {
                 Self::Browser => (1., area.max - min),
-                Self::Inspector => (-1., drag.bounds.max - area.min),
+                Self::Inspector | Self::SceneInspector => (-1., drag.bounds.max - area.min),
             };
             let maximum = limits
                 .min(egui::vec2(500., area.height()))
                 .max(egui::Vec2::splat(1.));
             size = (size + delta * direction).clamp(egui::vec2(224., 176.).min(maximum), maximum);
-            if matches!(self, Self::Inspector) {
+            if !matches!(self, Self::Browser) {
                 min = drag.bounds.max - size;
             }
         } else {
@@ -343,7 +357,7 @@ impl DesignPanel {
         min = min.clamp(area.min, area.max - size);
         let anchor = match self {
             Self::Browser => area.min,
-            Self::Inspector => area.max - size,
+            Self::Inspector | Self::SceneInspector => area.max - size,
         };
         if min.distance(bounds.min) >= 0.5 || (size - bounds.size()).length() >= 0.5 {
             update(ctx, preference, |layout| {
@@ -440,43 +454,23 @@ pub(super) fn begin(ctx: &egui::Context) {
 struct PropertiesSlot {
     route: &'static str,
     rect: Option<egui::Rect>,
-    anchored: bool,
-    design_canvas: Option<egui::Rect>,
+    floating_canvas: Option<egui::Rect>,
 }
 
-pub(crate) fn anchor_properties(
-    ctx: &egui::Context,
-    route: &'static str,
-    rect: Option<egui::Rect>,
-) {
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            egui::Id::new("properties-slot"),
-            PropertiesSlot {
-                route,
-                rect,
-                anchored: true,
-                design_canvas: None,
-            },
-        );
-    });
-}
-
-pub(crate) fn anchor_design_properties(
+pub(crate) fn anchor_workspace_properties(
     ctx: &egui::Context,
     route: &'static str,
     canvas: egui::Rect,
     visible: bool,
 ) -> Option<egui::Rect> {
-    let rect = visible.then(|| DesignPanel::Inspector.bounds(ctx, canvas));
+    let rect = visible.then(|| WorkspacePanel::for_properties(route).bounds(ctx, canvas));
     ctx.data_mut(|data| {
         data.insert_temp(
             egui::Id::new("properties-slot"),
             PropertiesSlot {
                 route,
                 rect,
-                anchored: true,
-                design_canvas: Some(canvas),
+                floating_canvas: Some(canvas),
             },
         );
     });
@@ -574,8 +568,7 @@ pub(crate) fn reserve_properties(
             PropertiesSlot {
                 route,
                 rect,
-                anchored: false,
-                design_canvas: None,
+                floating_canvas: None,
             },
         )
     });
@@ -654,8 +647,8 @@ pub(super) fn object_window(
     let slot = ctx
         .data(|data| data.get_temp::<PropertiesSlot>(egui::Id::new("properties-slot")))
         .filter(|slot| slot.route == route);
-    let design_canvas = slot.and_then(|slot| slot.design_canvas);
-    let detached = design_canvas.is_none() && native(ctx, route);
+    let floating_canvas = slot.and_then(|slot| slot.floating_canvas);
+    let detached = floating_canvas.is_none() && native(ctx, route);
     let key = egui::Id::new(("viewport-panel-session", ctx.viewport_id(), route));
     let frame = ctx.cumulative_frame_nr();
     let (fresh, changed_identity) = ctx.data_mut(|d| {
@@ -666,10 +659,10 @@ pub(super) fn object_window(
         (fresh, changed_identity)
     });
     let suppressed = !detached && docked_properties_suppressed(ctx);
-    if fresh && !detached && !suppressed && design_canvas.is_none() {
+    if fresh && !detached && !suppressed && floating_canvas.is_none() {
         update(ctx, route, |layout| layout.position = None);
     }
-    if !detached && design_canvas.is_none() && request(ctx, route, title) {
+    if !detached && floating_canvas.is_none() && request(ctx, route, title) {
         ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::new("object-editor-rect")));
         return None;
     }
@@ -708,7 +701,8 @@ pub(super) fn object_window(
         }
         safe
     };
-    let anchored_slot = slot.is_some_and(|slot| slot.anchored);
+    let anchored_slot = floating_canvas.is_some();
+    let can_detach = !anchored_slot || route == "scene-editor";
     let compact = !detached && (anchored_slot || bounds.height() < 380.);
     let placement = layout(ctx, route);
     let width = placement
@@ -743,7 +737,7 @@ pub(super) fn object_window(
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::new("object-editor-body-height"),
-                if design_canvas.is_some() {
+                if floating_canvas.is_some() {
                     bounds.bottom() - 8.
                 } else {
                     ui.cursor().top() + height - 32.
@@ -755,7 +749,7 @@ pub(super) fn object_window(
             );
             d.insert_temp(
                 egui::Id::new("object-editor-layout-settled"),
-                design_canvas.is_some() || detached || (slot.is_some() && !anchored_slot),
+                floating_canvas.is_some() || detached || (slot.is_some() && !anchored_slot),
             );
         });
         let header = ui
@@ -785,8 +779,7 @@ pub(super) fn object_window(
                 widgets::dialog::identity_icon(ui, icon, if compact { 24. } else { 30. });
                 ui.allocate_ui_with_layout(
                     egui::vec2(
-                        (ui.available_width() - if design_canvas.is_some() { 36. } else { 82. })
-                            .max(60.),
+                        (ui.available_width() - if can_detach { 82. } else { 36. }).max(60.),
                         if compact { 30. } else { 42. },
                     ),
                     egui::Layout::top_down(egui::Align::Min),
@@ -823,7 +816,7 @@ pub(super) fn object_window(
                         true,
                     )
                     .clicked();
-                    if design_canvas.is_none() {
+                    if can_detach {
                         dock_button(ui, route);
                     }
                 });
@@ -911,19 +904,13 @@ pub(super) fn object_window(
                 },
             );
         None
-    } else if let Some(canvas) = design_canvas {
-        let (rect, ()) =
-            DesignPanel::Inspector.show(ctx, canvas, egui::Id::new((route, identity)), true, draw);
-        super::annotations::protect(ctx, rect);
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new("object-editor-rect"), rect));
-        None
-    } else if anchored_slot {
-        let rect = anchored(
+    } else if let Some(canvas) = floating_canvas {
+        let (rect, ()) = WorkspacePanel::for_properties(route).show(
             ctx,
-            egui::Id::new(("design-properties", route)),
-            bounds,
+            canvas,
+            egui::Id::new((route, identity)),
             true,
-            |ui| ui.push_id(identity, draw).inner,
+            draw,
         );
         super::annotations::protect(ctx, rect);
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("object-editor-rect"), rect));

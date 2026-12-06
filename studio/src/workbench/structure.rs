@@ -82,18 +82,16 @@ pub(super) fn browser(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bo
 }
 
 fn title_for_document(editor: &Editor) -> &'static str {
-    if super::activity::Activity::current(editor) == super::activity::Activity::Design
-        && let Some(document) = editor.document()
-    {
-        match document.kind() {
-            Kind::System => return "Assembly Browser",
-            Kind::Scene | Kind::Scenario => return "Scene Browser",
-            Kind::Component if document.is_composite_component() => return "Assembly Browser",
-            Kind::Component => return "Component Browser",
-            _ => {}
-        }
+    let Some(document) = editor.document() else {
+        return "Structure";
+    };
+    match document.kind() {
+        Kind::System => "Assembly Browser",
+        Kind::Scene | Kind::Scenario => "Scene Browser",
+        Kind::Component if document.is_composite_component() => "Assembly Browser",
+        Kind::Component => "Component Browser",
+        _ => "Structure",
     }
-    "Structure"
 }
 
 pub(crate) fn heading(ui: &mut egui::Ui, editor: &mut Editor, retained: bool) {
@@ -140,7 +138,7 @@ pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
             Icon::PanelLeft,
             &format!("Show {title}"),
             if needs_analysis_space {
-                "Show Structure and close Run data to make room."
+                "Show the browser and close Run data to make room."
             } else {
                 "Show the browser."
             },
@@ -497,7 +495,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bool)
         .show(ui, |ui| {
             if count == 0 {
                 ui.add_space(12.);
-                ui.label("No matches in Structure");
+                ui.label("No matching objects");
                 ui.weak("Search by name, source, ownership, or type.");
             }
             for (id, name, context, icon) in results {

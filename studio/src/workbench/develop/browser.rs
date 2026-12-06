@@ -7,30 +7,22 @@ pub(super) fn show(
     editor: &mut Editor,
     composition: &Composition,
     state: &mut State,
-    popup: bool,
 ) {
-    ui.horizontal(|ui| {
-        heading(ui, "Development");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::button::toolbar_icon(
-                ui,
-                Icon::PanelLeft,
-                "Hide Browser",
-                "Hide the Development Browser.",
-                None,
-                true,
-            )
-            .clicked()
-            {
-                state.browser_collapsed = true;
-                if popup {
-                    ui.close();
-                }
-            }
-        });
+    widgets::panel_header::section(ui, "Development Browser", |ui| {
+        if widgets::button::toolbar_icon(
+            ui,
+            Icon::PanelLeft,
+            "Hide Development Browser",
+            "Collapse the browser.",
+            None,
+            true,
+        )
+        .clicked()
+        {
+            state.browser_collapsed = true;
+            ui.ctx().request_repaint();
+        }
     });
-    let before = state.selection.clone();
-    ui.add_space(8.);
     egui::ScrollArea::vertical()
         .id_salt("development-objects")
         .show(ui, |ui| {
@@ -161,9 +153,6 @@ pub(super) fn show(
                 }
             }
         });
-    if popup && state.selection != before {
-        ui.close();
-    }
 }
 
 pub(super) fn occurrence_label<'a>(

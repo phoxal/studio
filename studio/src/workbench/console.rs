@@ -559,7 +559,7 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor) {
     });
     if close {
         editor.console = false;
-    } else if redock && super::activity::test_active(editor) {
+    } else if redock && super::console_attached_in_test(editor) {
         restore_work_area(editor);
         let view = match editor.console_view.view {
             TrayView::Logs => test_tray::View::Logs,
