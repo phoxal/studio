@@ -585,11 +585,6 @@ pub(crate) fn resume_pending_frame(editor: &mut Editor, previous_revision: u64) 
     if let Some(pending) = editor.pending_frame.take()
         && pending.view == editor.view
         && pending.revision == previous_revision
-        && (editor.assets.errors.is_empty()
-            || matches!(
-                pending.target,
-                FrameTarget::AssemblyReference | FrameTarget::TemporaryReference
-            ))
     {
         frame(editor, pending.target);
     }
@@ -986,8 +981,11 @@ fn frame_points(editor: &Editor, target: &FrameTarget, bodies: &[Body]) -> Optio
             .collect();
     }
     for b in filtered {
-        let (low, high) = body_bounds(editor, b)?;
-        points.extend(body_corners(b.pose, low, high));
+        if let Some((low, high)) = body_bounds(editor, b) {
+            points.extend(body_corners(b.pose, low, high));
+        } else if editor.assets.is_loading() || editor.assets.errors.is_empty() {
+            return None;
+        }
     }
     Some(points)
 }
@@ -3499,6 +3497,32 @@ mod qualification {
         refresh(&mut editor);
         assert!(editor.pending_frame.is_none());
         assert!(editor.view == adjusted);
+    }
+
+    #[test]
+    fn initial_fit_uses_visible_solids_when_an_import_fails() {
+        let (temp, scene) = imported_scene();
+        let source = temp.path().join("component.xml");
+        let text = std::fs::read_to_string(&source).unwrap().replace(
+            "<primary body=\"mesh\"/>",
+            r#"<solid id="pin" geometry="box" size="0.04 0.02 0.01"/><primary body="pin"/>"#,
+        );
+        std::fs::write(&source, text).unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(&scene).unwrap());
+        editor.view.distance = 100.;
+        editor.assets.ready.clear();
+        fit_all(&mut editor);
+        assert!(model_frame_awaits_geometry(&editor));
+        // Complete the failed import while keeping the authored primitive available.
+        editor.assets = Default::default();
+        editor
+            .assets
+            .errors
+            .push("Missing imported geometry".into());
+        let revision = editor.revision;
+        resume_pending_frame(&mut editor, revision);
+        assert!(editor.pending_frame.is_none());
+        assert!(editor.view.distance < 1.);
     }
 
     #[test]

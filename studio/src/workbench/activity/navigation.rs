@@ -291,15 +291,6 @@ impl EntityNavigation {
                     .starts_with(&visit.location.visit.occurrence)
         })
     }
-
-    pub(super) fn recent_roots(&self) -> impl Iterator<Item = (&Path, Kind)> {
-        let mut seen = std::collections::BTreeSet::new();
-        self.recent.iter().filter_map(move |visit| {
-            let location = &visit.location;
-            seen.insert(&location.root)
-                .then_some((location.root.as_path(), location.root_kind))
-        })
-    }
 }
 
 pub(super) fn navigate_entity_history(editor: &mut Editor, forward: bool) -> Result<(), String> {

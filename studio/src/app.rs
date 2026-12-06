@@ -867,7 +867,17 @@ impl Editor {
             self.fail(error);
             return;
         }
-        if self.dirty() && !matches!(intent, Intent::ReturnFromTry) {
+        let creating_project_scenario = matches!(
+            intent,
+            Intent::New {
+                kind: Kind::Scenario,
+                ..
+            }
+        ) && self
+            .new_root
+            .as_ref()
+            .is_some_and(|form| form.scenario_project.is_some());
+        if self.dirty() && !creating_project_scenario && !matches!(intent, Intent::ReturnFromTry) {
             self.pending = Some(intent);
         } else {
             let opening = intent.open_path().cloned();
@@ -1486,7 +1496,11 @@ impl Editor {
         }
         self.session = Some(session);
         self.write_owner = owner;
-        self.activity = crate::workbench::activity::State::for_source(resolved.root().kind());
+        let mut activity = crate::workbench::activity::State::for_source(resolved.root().kind());
+        if preview_transition {
+            activity.keep_project_navigation(&mut self.activity);
+        }
+        self.activity = activity;
         self.recovery = recovery;
         self.history.clear();
         self.occurrence.clear();
@@ -2255,6 +2269,33 @@ impl Editor {
         });
     }
 
+    pub(crate) fn begin_project_scenario(&mut self, manifest: &Path) {
+        if self.new_root.is_some() {
+            return;
+        }
+        let source = (|| {
+            let project = Project::open(manifest)?;
+            let path = project.require_system()?.to_owned();
+            let document = crate::resolution::read_source(&path)?;
+            Ok::<_, String>((project, path, document.header().name.clone()))
+        })();
+        let (project, path, name) = match source {
+            Ok(source) => source,
+            Err(error) => return self.fail(error),
+        };
+        self.begin_create(Kind::Scenario);
+        if let Some(form) = &mut self.new_root {
+            form.parent_location = manifest
+                .with_file_name("scenarios")
+                .to_string_lossy()
+                .into_owned();
+            form.location.clone_from(&form.parent_location);
+            form.primary = Some(path);
+            form.primary_name = Some(name);
+            form.scenario_project = Some(project);
+        }
+    }
+
     fn scenario_project(&self) -> Result<Option<Project>, String> {
         if !self.editable() || crate::try_system::owns_session(self) {
             return Ok(None);
@@ -2279,11 +2320,15 @@ impl Editor {
         name: &str,
     ) -> Result<(), String> {
         let system = project.require_system()?;
-        if self.active.as_deref() != Some(system)
+        if self
+            .session
+            .as_ref()
+            .is_none_or(|session| session.recovery_key() != project.manifest)
             || !self.editable()
+            || self.edit_in_progress_except_occurrence_inspection()
             || crate::try_system::owns_session(self)
         {
-            return Err("Reopen the Project System before creating its Scenario.".into());
+            return Err("Reopen the editable Project before creating its Scenario.".into());
         }
         self.verify_write_owner()?;
         let folder = folder_name(name);
@@ -2311,7 +2356,8 @@ impl Editor {
             step_ns,
             None,
         )?;
-        self.open(entry)
+        crate::workbench::open_project_entity(self, &entry, Kind::Scenario)
+            .map_err(|error| format!("Scenario saved. Could not open it. {error}"))
     }
     pub(crate) fn pick_behavior(&mut self) {
         if let Some(document) = self.document()

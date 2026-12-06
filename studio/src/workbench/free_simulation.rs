@@ -43,6 +43,16 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     let enabled = crate::try_system::available(editor)
         && !editor.edit_in_progress_except_occurrence_inspection()
         && editor.recovery.is_none();
+    let blocked = if document.kind() == Kind::System
+        && matches!(document.definition(), Definition::Assembly(system)
+            if system.solids.is_empty() && system.integration.children.is_empty())
+    {
+        Some(crate::try_system::EMPTY_SYSTEM_HELP)
+    } else if super::system::parts_awaiting_connection(editor) {
+        Some("Connect the loose parts before opening the simulation.")
+    } else {
+        None
+    };
     ui.vertical(|ui| {
         ui.set_max_width(520.);
         ui.label(egui::RichText::new("Free simulation").font(ui::typography::semibold(20.)));
@@ -103,19 +113,41 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                 }
             });
             ui.add_space(theme::GAP);
-            if widgets::button::icon_action(
+            let help = if enabled && blocked.is_none() {
+                "Open an interactive setup in the selected Scene."
+            } else {
+                blocked.unwrap_or("Finish the current edit or stop the existing simulation.")
+            };
+            let open = widgets::button::icon_action(
                 ui,
-                Icon::Scene,
+                Icon::Play,
                 "Set up simulation",
                 widgets::Action::Primary,
-                enabled,
+                enabled && blocked.is_none(),
             )
-            .on_disabled_hover_text("Finish the current edit or stop the existing simulation.")
-            .clicked()
-            {
+            .on_disabled_hover_text(help);
+            ui.ctx()
+                .accesskit_node_builder(open.id, |node| node.set_description(help));
+            if let Some(reason) = blocked {
+                ui.weak(reason);
+            }
+            if open.clicked() {
                 editor.request(Intent::FreeSimulation(scene));
             }
         });
+        ui.add_space(theme::GAP);
+        if widgets::button::icon_action(
+            ui,
+            Icon::Experiment,
+            "Create Scenario",
+            widgets::Action::Ordinary,
+            editor.can_save_work() && super::activity::navigation_blocker(editor).is_none(),
+        )
+        .on_hover_text("Create a repeatable test for this definition.")
+        .clicked()
+        {
+            editor.begin_create(Kind::Scenario);
+        }
     });
 }
 

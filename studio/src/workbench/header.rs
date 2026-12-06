@@ -2,7 +2,7 @@ use super::search::actions::{LIBRARY, NEW_PROJECT, OPEN_PROJECT, REDO, SAVE, SET
 use super::*;
 use std::path::Path;
 
-const HEIGHT: f32 = 44.;
+const HEIGHT: f32 = 48.;
 
 pub(crate) fn work_name(editor: &Editor) -> Option<&str> {
     let session = editor.session.as_ref()?;
@@ -61,7 +61,7 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
             let mut project_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt("project-identity")
-                    .max_rect(rect.with_max_x(rect.left() + (rect.width() * 0.26).min(330.)))
+                    .max_rect(rect.with_max_x(rect.left() + (rect.width() * 0.30).min(380.)))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
             ui::identity(&mut project_ui, 84., false);
@@ -99,17 +99,7 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                 });
                 response.on_hover_text("Unsaved changes");
             }
-            project_ui.separator();
-
-            let left = project_ui.min_rect().right() + ui.spacing().item_spacing.x;
-            let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(left);
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .id_salt("entity-context")
-                    .max_rect(rect.with_min_x(left).with_max_x(right))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| super::activity::context_bar(ui, editor),
-            );
+            super::activity::activity_tabs(ui, editor, rect);
             ui.painter().hline(
                 rect.x_range(),
                 rect.bottom() - 0.5,
@@ -200,7 +190,7 @@ fn commands(ui: &mut egui::Ui, editor: &mut Editor, project: bool, location: &Pa
         branch(
             ui,
             Icon::Plus,
-            "New Definition",
+            "New Standalone…",
             "",
             "Create an authored definition.",
             |ui| {

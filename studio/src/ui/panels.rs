@@ -203,7 +203,7 @@ impl WorkspacePanel {
         let default_size = match self {
             Self::Browser => egui::vec2(
                 (canvas.width() * 0.235).clamp(224., 248.),
-                canvas.height() * 0.76,
+                (canvas.height() * 0.76).max(350.),
             ),
             Self::Inspector | Self::SceneInspector => {
                 let width = (canvas.width() * 0.31).clamp(304., 360.);

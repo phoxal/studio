@@ -746,13 +746,11 @@ mod tests {
     }
     #[test]
     fn returning_to_source_keeps_applied_setup_and_prevents_accidental_replacement() {
-        use crate::ui_qualification::{click, context};
-
         let (_dir, mut editor) = part();
         let origin = editor.active.clone().unwrap();
         let original = std::fs::read(&origin).unwrap();
         let name = editor.document().unwrap().header().name.clone();
-        click(&context(), &mut editor, "Open Simulation");
+        editor.execute(Intent::OpenSimulationPreview).unwrap();
         assert!(active(&editor));
         assert_eq!(editor.document().unwrap().header().name, name);
         let preview = editor.active.clone().unwrap();

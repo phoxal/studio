@@ -182,7 +182,7 @@ pub(super) fn show(
                     .x
             })
             .fold(0., f32::max);
-        let cable_width = (label_width + 4.).clamp(88., (ui.available_width() * 0.25).max(88.));
+        let cable_width = (label_width + 4.).clamp(88., (ui.available_width() * 0.35).max(88.));
         let table = TableBuilder::new(ui)
             .id_salt("physical-wires")
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))

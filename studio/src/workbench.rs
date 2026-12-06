@@ -129,6 +129,14 @@ pub(crate) fn navigate_preview(
     }
 }
 
+pub(crate) fn open_project_entity(
+    editor: &mut Editor,
+    path: &std::path::Path,
+    kind: Kind,
+) -> Result<(), String> {
+    activity::open_entity(editor, path, kind)
+}
+
 pub(crate) fn select_develop_activity(editor: &mut Editor) {
     activity::Activity::Develop.select(editor);
 }
@@ -351,8 +359,12 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     }
     header::show(&mut root, editor);
     status::show(&mut root, editor);
-    let activity = activity::bar(&mut root, editor);
+    activity::explorer::show(&mut root, editor);
+    let activity = activity::Activity::current(editor);
     let setting_geometry = design_setting_geometry::active(editor);
+    if setting_geometry || activity != activity::Activity::Design || !activity.has_model(editor) {
+        activity::context_bar(&mut root, editor);
+    }
     activity::test_destinations(&mut root, editor, activity);
     let hardware = activity::hardware_active(editor);
     crate::run_ui::input_lifecycle(ctx, editor);
@@ -518,10 +530,15 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                             || (sketch_overlays && sketch_panels.palette)
                             || feature_task,
                     };
-                    overlay.shown = if design_overlays {
+                    let inspector_panel = if inspector == Some("scene-editor") {
+                        ui::panels::WorkspacePanel::SceneInspector
+                    } else {
+                        ui::panels::WorkspacePanel::Inspector
+                    };
+                    overlay.shown = if sketch_overlays || feature_task {
                         overlay.requested
                     } else {
-                        overlay.requested.arrange(editor.canvas, overlay.priority)
+                        overlay.requested.arrange_in(ctx, editor.canvas, overlay.priority, inspector_panel)
                     };
                     let panels = overlay.shown;
                     if let Some(route) = inspector {

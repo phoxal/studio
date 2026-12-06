@@ -1,9 +1,11 @@
 use super::*;
 mod empty;
 mod entities;
+pub(super) mod explorer;
 mod navigation;
 pub(super) use entities::{
-    Phase, can_browse, context_bar, history_shortcut, move_history, open_menu,
+    Phase, activity_tabs, can_browse, context_bar, definition_identity, history_shortcut,
+    move_history, navigation_blocker,
 };
 pub(crate) use navigation::DESIGN_KINDS;
 pub(super) use navigation::{
@@ -22,7 +24,7 @@ pub(super) enum Activity {
 pub(crate) struct State {
     selected: Activity,
     entity_navigation: navigation::EntityNavigation,
-    entity_menu: Option<Kind>,
+    explorer_focus: Option<Kind>,
     locations: std::collections::BTreeMap<Activity, navigation::Location>,
     pub(super) test_tray: super::test_tray::State,
     pub(super) test_targets: Option<super::test_targets::Targets>,
@@ -48,6 +50,13 @@ impl State {
             selected: Activity::initial(kind),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn keep_project_navigation(&mut self, previous: &mut Self) {
+        self.entity_navigation = std::mem::take(&mut previous.entity_navigation);
+        self.locations = std::mem::take(&mut previous.locations);
+        self.camera_history = std::mem::take(&mut previous.camera_history);
+        self.simulation_scene = previous.simulation_scene.take();
     }
 
     /// Explicitly opening a definition enters its editor. A rail switch keeps its own destination.
@@ -228,80 +237,6 @@ impl Activity {
     }
 }
 
-/// Keep navigation hit targets and keyboard behavior independent from form-button decoration.
-fn rail_item(
-    ui: &mut egui::Ui,
-    label: &str,
-    icon: Icon,
-    selected: bool,
-    enabled: bool,
-) -> egui::Response {
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new("")
-            .frame(false)
-            .min_size(egui::vec2(ui.available_width(), 64.)),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::Button,
-            enabled,
-            selected,
-            format!("Browse {label}"),
-        )
-    });
-    let rect = response.rect;
-    let surface = rect.shrink2(egui::vec2(4., 0.));
-    if selected || response.hovered() {
-        ui.painter().rect_filled(
-            surface,
-            4.,
-            if selected {
-                theme::SELECTED.color()
-            } else {
-                theme::HOVER.color()
-            },
-        );
-    }
-    if selected {
-        let stripe = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 1.5, rect.center().y),
-            egui::vec2(3., 44.),
-        );
-        ui.painter().rect_filled(stripe, 1.5, theme::ACCENT.color());
-    }
-    let ink = if !enabled {
-        theme::DISABLED.color()
-    } else if selected {
-        theme::ACCENT.color()
-    } else {
-        theme::SECONDARY.color()
-    };
-    ui::icons::paint_sized(
-        ui.painter(),
-        egui::pos2(rect.center().x, rect.top() + 22.),
-        icon,
-        ink,
-        20.,
-    );
-    ui.painter().text(
-        egui::pos2(rect.center().x, rect.top() + 44.),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(12.),
-        ink,
-    );
-    if response.has_focus() {
-        theme::focus_field(ui, surface.shrink(1.), 4);
-    }
-    response
-}
-
-pub(super) fn bar(root: &mut egui::Ui, editor: &mut Editor) -> Activity {
-    entities::rail(root, editor);
-    Activity::current(editor)
-}
-
 pub(super) fn test_destinations(_root: &mut egui::Ui, _editor: &mut Editor, _activity: Activity) {
     #[cfg(unix)]
     if _activity == Activity::Test
@@ -427,7 +362,7 @@ pub(super) fn content(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity
                     ui.label("Return to the Scene to continue its simulation or Scenario.");
                 } else {
                     ui.label(
-                        "Use Open Simulation in Design for a temporary setup, or create a repeatable Scenario.",
+                        "Set up an interactive simulation or create a repeatable Scenario from Test.",
                     );
                 }
             }

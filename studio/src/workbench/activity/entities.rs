@@ -2,20 +2,6 @@
 
 use super::*;
 use phoxal::model::identity::InstanceId;
-use std::path::Path;
-
-pub(super) const CATEGORIES: [Kind; 4] =
-    [Kind::System, Kind::Component, Kind::Scene, Kind::Scenario];
-
-pub(super) fn category(kind: Kind) -> &'static str {
-    match kind {
-        Kind::System => "System",
-        Kind::Component => "Components",
-        Kind::Scene => "Scenes",
-        Kind::Scenario => "Scenarios",
-        Kind::Behavior => "Behaviors",
-    }
-}
 
 pub(super) fn current_kind(editor: &Editor) -> Option<Kind> {
     if crate::try_system::active(editor) {
@@ -50,7 +36,7 @@ fn active_name(editor: &Editor) -> Option<String> {
         .map(|document| document.header().name.clone())
 }
 
-fn navigation_blocker(editor: &Editor) -> Option<&'static str> {
+pub(in crate::workbench) fn navigation_blocker(editor: &Editor) -> Option<&'static str> {
     if super::super::hardware_navigation_allowed(editor).is_err() {
         Some("Stop the hardware test before switching entities.")
     } else if editor.design_draft.is_some() {
@@ -74,89 +60,6 @@ fn navigation_blocker(editor: &Editor) -> Option<&'static str> {
 
 pub(in crate::workbench) fn can_browse(editor: &Editor) -> bool {
     navigation_blocker(editor).is_none() && navigation::project_manifest(editor).is_some()
-}
-
-pub(in crate::workbench) fn open_menu(editor: &mut Editor, kind: Kind) {
-    if can_browse(editor) {
-        editor.activity.entity_menu = Some(kind);
-    }
-}
-
-pub(super) fn rail(root: &mut egui::Ui, editor: &mut Editor) {
-    let current = current_kind(editor);
-    let enabled = can_browse(editor);
-    egui::Panel::left("activity-bar")
-        .exact_size(76.)
-        .frame(widgets::surface::Surface::Chrome.frame())
-        .show(root, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.;
-            for (index, kind) in CATEGORIES.into_iter().enumerate() {
-                let name = category(kind);
-                let response = ui
-                    .push_id(name, |ui| {
-                        rail_item(
-                            ui,
-                            name,
-                            match kind {
-                                Kind::Component => Icon::Solid,
-                                Kind::Scenario => Icon::Experiment,
-                                _ => Icon::definition(kind),
-                            },
-                            current == Some(kind),
-                            enabled,
-                        )
-                    })
-                    .inner
-                    .on_hover_text(format!(
-                        "Browse {name} · {}{}",
-                        if cfg!(target_os = "macos") {
-                            "⌘"
-                        } else {
-                            "Ctrl+"
-                        },
-                        index + 1
-                    ))
-                    .on_disabled_hover_text(
-                        navigation_blocker(editor)
-                            .unwrap_or("Open a Project to browse its entities."),
-                    );
-                let invoked = enabled && editor.activity.entity_menu == Some(kind);
-                if invoked {
-                    editor.activity.entity_menu = None;
-                }
-                widgets::submenu::popup_invoked(
-                    &response,
-                    invoked.then_some(response.id),
-                    egui::RectAlign::BOTTOM_START,
-                    |ui| entity_menu(ui, editor, kind),
-                );
-            }
-        });
-}
-
-fn entity_menu(ui: &mut egui::Ui, editor: &mut Editor, kind: Kind) {
-    let Some(manifest) = navigation::project_manifest(editor).map(Path::to_owned) else {
-        return;
-    };
-    ui.set_width(384_f32.min(ui.ctx().viewport_rect().width() - 40.));
-    widgets::submenu::section(ui, category(kind));
-    if let super::super::design_targets::Choice::Open(path) =
-        super::super::design_targets::entities(ui, editor, &manifest, kind)
-    {
-        if let Err(error) = navigation::open_entity(editor, &path, kind) {
-            editor.fail(error);
-        }
-        ui.close();
-        return;
-    }
-    if kind != Kind::System {
-        widgets::submenu::separator(ui);
-        let label = format!("New {}…", kind.label());
-        if widgets::submenu::command(ui, Icon::Plus, &label, "", editor.can_save_work(), "") {
-            editor.new_document(kind);
-            ui.close();
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,6 +86,21 @@ impl Phase {
         }
     }
 
+    fn icon(self) -> Icon {
+        match self {
+            Self::Design => Icon::Sketch,
+            Self::Develop => Icon::FileCode,
+            Self::Test => Icon::Experiment,
+            Self::Simulate | Self::Run => Icon::Play,
+            Self::Configure => Icon::Settings,
+            Self::Results => Icon::Check,
+        }
+    }
+
+    fn enabled(self, editor: &Editor) -> bool {
+        self != Self::Results || crate::scenario_ui::navigation_results_available(editor)
+    }
+
     fn activity(self) -> Activity {
         match self {
             Self::Design | Self::Configure => Activity::Design,
@@ -193,6 +111,7 @@ impl Phase {
 
     pub(in crate::workbench) fn available(self, editor: &Editor) -> bool {
         navigation_blocker(editor).is_none()
+            && self.enabled(editor)
             && current_kind(editor).is_some_and(|kind| {
                 phases(editor, kind).contains(&self) && active_phase(editor, kind) != self
             })
@@ -221,10 +140,7 @@ fn phases(editor: &Editor, kind: Kind) -> &'static [Phase] {
     match kind {
         Kind::System | Kind::Component => &[Design, Develop, Test],
         Kind::Scene => &[Design, Simulate],
-        Kind::Scenario if crate::scenario_ui::navigation_results_available(editor) => {
-            &[Configure, Run, Results]
-        }
-        Kind::Scenario => &[Configure, Run],
+        Kind::Scenario => &[Configure, Run, Results],
         Kind::Behavior => &[Develop],
     }
 }
@@ -247,89 +163,85 @@ fn active_phase(editor: &Editor, kind: Kind) -> Phase {
     }
 }
 
-pub(in crate::workbench) fn context_bar(ui: &mut egui::Ui, editor: &mut Editor) {
+pub(in crate::workbench) fn context_bar(root: &mut egui::Ui, editor: &mut Editor) {
+    egui::Panel::top("active-definition")
+        .frame(
+            widgets::surface::Surface::Chrome
+                .frame()
+                .inner_margin(egui::Margin::symmetric(10, 0)),
+        )
+        .show(root, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 40.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| definition_identity(ui, editor),
+            );
+        });
+}
+
+pub(in crate::workbench) fn definition_identity(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some((kind, name)) = current_kind(editor).zip(active_name(editor)) else {
         return;
     };
-    let rect = ui.available_rect_before_wrap();
-    let spacing = ui.spacing();
-    let tab_width = phases(editor, kind)
-        .iter()
-        .map(|phase| {
-            ui.painter()
-                .layout_no_wrap(
-                    phase.label().into(),
-                    egui::TextStyle::Button.resolve(ui.style()),
-                    theme::TEXT.color(),
-                )
-                .size()
-                .x
-                + 2. * spacing.button_padding.x
-                + spacing.item_spacing.x
-        })
-        .sum::<f32>()
-        + 16.;
-    let split = (rect.right() - tab_width).max(rect.left());
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .id_salt("entity-activities")
-            .max_rect(rect.with_min_x(split))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| activity_tabs(ui, editor, kind),
-    );
-    let identity = rect.with_max_x((split - 10.).max(rect.left()));
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .id_salt("entity-identity")
-            .max_rect(identity)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.set_clip_rect(ui.clip_rect().intersect(identity));
-            nav_history(ui, editor);
-            related_entities(ui, editor);
-            let title = format!("{} · {name}", kind.label());
-            let width = ui.available_width();
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, 38.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.;
-                    let heading = egui::RichText::new(&title).strong();
-                    ui.add(egui::Label::new(heading).truncate())
-                        .on_hover_ui(|ui| {
-                            ui.label(&title);
-                            if let Some(path) = editor.active.as_ref()
-                                && !crate::try_system::active(editor)
-                            {
-                                ui.weak(path.display().to_string());
-                            }
-                        });
-                    scope_label(ui, editor);
-                },
-            );
-        },
-    );
+    nav_history(ui, editor);
+    related_entities(ui, editor);
+    ui.separator();
+    let title = format!("{} · {name}", kind.label());
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        ui.add(
+            egui::Label::new(egui::RichText::new(&title).font(ui::typography::semibold(14.)))
+                .truncate(),
+        )
+        .on_hover_ui(|ui| {
+            ui.label(&title);
+            if let Some(path) = editor.active.as_ref()
+                && !crate::try_system::active(editor)
+            {
+                ui.weak(path.display().to_string());
+            }
+        });
+        scope_label(ui, editor);
+    });
 }
 
-fn activity_tabs(ui: &mut egui::Ui, editor: &mut Editor, kind: Kind) {
+pub(in crate::workbench) fn activity_tabs(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    header: egui::Rect,
+) {
+    let Some(kind) = current_kind(editor) else {
+        return;
+    };
     let options = phases(editor, kind);
     let current = active_phase(editor, kind);
     let selected = options
         .iter()
         .position(|phase| *phase == current)
         .unwrap_or(0);
-    let labels: Vec<_> = options
+    let id = ui.make_persistent_id("contextual-workspace-tabs");
+    let blocker = navigation_blocker(editor);
+    let enabled: Vec<_> = options
         .iter()
-        .map(|phase| (phase.label(), phase.label()))
+        .map(|phase| *phase == current || (blocker.is_none() && phase.enabled(editor)))
         .collect();
-    let id = ui.make_persistent_id("contextual-activity-tabs");
-    let choice = ui
-        .add_enabled_ui(
-            options.len() > 1 && navigation_blocker(editor).is_none(),
-            |ui| widgets::tabs::inline(ui, id, selected, &labels),
-        )
-        .inner;
-    if let Some(index) = choice {
+    let width = options.len() as f32 * widgets::tabs::WORKSPACE_WIDTH;
+    let rect = egui::Rect::from_center_size(
+        header.center(),
+        egui::vec2(width, widgets::tabs::WORKSPACE_HEIGHT),
+    );
+    let mut tabs = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("activity-switcher")
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let choice = widgets::tabs::row(&mut tabs, id, selected, &enabled, |ui, index, active| {
+        let phase = options[index];
+        widgets::tabs::workspace(ui, phase.icon(), phase.label(), active, enabled[index])
+            .on_disabled_hover_text(blocker.unwrap_or("Run this Scenario to see its results."))
+    });
+    if let Some(index) = choice.filter(|&index| index != selected) {
         options[index].select(editor);
     }
 }
@@ -352,6 +264,8 @@ fn scope_label(ui: &mut egui::Ui, editor: &Editor) {
         && let Some(source) = crate::run_ui::other_simulation(editor)
     {
         format!("Simulation retained · {}", source.header().name)
+    } else if super::design_active(editor) && editor.has_unapplied_editor_draft() {
+        "Draft edits".into()
     } else if let Some(occurrence) = selected_occurrence(editor) {
         let owner = editor.document().expect("selected child has an owner");
         let role = if owner.kind().is_world() {
@@ -513,55 +427,6 @@ fn nav_history(ui: &mut egui::Ui, editor: &mut Editor) {
     {
         move_history(editor, true);
     }
-    let recent: Vec<_> = editor
-        .activity
-        .entity_navigation
-        .recent_roots()
-        .filter(|(path, _)| {
-            editor.active.as_deref() != Some(*path) || !editor.occurrence.is_empty()
-        })
-        .map(|(path, kind)| (path.to_owned(), kind))
-        .collect();
-    let button = widgets::button::toolbar_icon(
-        ui,
-        Icon::Folder,
-        "Recent entities",
-        "Reopen a recently visited Project definition.",
-        None,
-        enabled && !recent.is_empty() && can_browse(editor),
-    );
-    widgets::submenu::popup(&button, |ui| {
-        widgets::submenu::section(ui, "Recent entities");
-        for (path, kind) in recent {
-            let file = editor
-                .session
-                .as_ref()
-                .and_then(|session| session.files().get(&path));
-            let name = file
-                .map(|state| state.document.header().name.clone())
-                .unwrap_or_else(|| {
-                    path.parent()
-                        .and_then(Path::file_name)
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned()
-                });
-            if widgets::submenu::command(
-                ui,
-                Icon::definition(kind),
-                &format!("{} · {name}", kind.label()),
-                "",
-                true,
-                &path.display().to_string(),
-            ) {
-                if let Err(error) = navigation::open_entity(editor, &path, kind) {
-                    editor.fail(error);
-                }
-                ui.close();
-                break;
-            }
-        }
-    });
 }
 
 pub(in crate::workbench) fn history_shortcut(forward: bool) -> egui::KeyboardShortcut {

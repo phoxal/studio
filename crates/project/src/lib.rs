@@ -17,7 +17,7 @@ pub use catalog::{
     LibraryCatalog, builtin_library_catalog, builtin_library_directory, catalog_source,
     library_catalog, library_directory,
 };
-pub use component::create_owned_component;
+pub use component::{create_owned_component, create_owned_scene};
 pub use general::save_project_general;
 pub use library_fetch::{fetch_library, fetch_project_library};
 pub use library_pin::ensure_library_pin;

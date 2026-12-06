@@ -50,12 +50,15 @@ fn button(
 ) -> (egui::Pos2, bool) {
     let node = &nodes
         .iter()
-        .find(|(_, n)| {
+        .filter(|(_, n)| {
             matches!(
                 n.role(),
-                egui::accesskit::Role::Button | egui::accesskit::Role::MenuItem
+                egui::accesskit::Role::Button
+                    | egui::accesskit::Role::MenuItem
+                    | egui::accesskit::Role::Tab
             ) && n.label() == Some(label)
         })
+        .max_by_key(|(_, n)| !n.is_disabled())
         .unwrap_or_else(|| panic!("Missing {label}"))
         .1;
     let bounds = node.bounds().unwrap();
@@ -512,6 +515,8 @@ fn create_scenario_from_system_selects_the_saved_primary_without_changing_it() {
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, vec![]);
+    let nodes = frame(&ctx, &mut editor, vec![]);
+    click(&ctx, &mut editor, button(&nodes, "Test").0);
     let nodes = frame(&ctx, &mut editor, vec![]);
     click(&ctx, &mut editor, button(&nodes, "Create Scenario").0);
     let form = editor.new_root.as_mut().unwrap();

@@ -179,7 +179,7 @@ fn design_overlays_keep_selection_and_frame_it_in_the_clear_canvas() {
     set_test_width(&ctx, 900.);
     frame(&ctx, &mut editor, vec![]);
     let panels = editor.activity.design_overlay.shown;
-    assert!(panels.browser && panels.palette);
+    assert!(!panels.browser && panels.palette);
     set_test_width(&ctx, 1440.);
     frame(&ctx, &mut editor, vec![]);
 

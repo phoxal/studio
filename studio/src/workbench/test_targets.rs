@@ -13,7 +13,6 @@ use super::*;
 use crate::preparation::Job;
 
 const LANDING_WIDTH: f32 = 520.;
-const MENU_WIDTH: f32 = 384.;
 const MAX_UNSCROLLED: usize = 8;
 const SCROLLED_HEIGHT: f32 = 288.;
 
@@ -71,14 +70,6 @@ pub(super) fn landing(ui: &mut egui::Ui, editor: &mut Editor, only_scenarios: bo
     if let Some(path) = chosen.inner {
         open(editor, &path);
     }
-}
-
-pub(super) fn menu_contents(ui: &mut egui::Ui, editor: &mut Editor) -> Option<PathBuf> {
-    let manifest = super::activity::project_manifest(editor)?.to_owned();
-    let enabled = can_choose(editor);
-    ui.set_width(MENU_WIDTH.min(ui.ctx().viewport_rect().width() - 40.));
-    widgets::submenu::section(ui, "Project test targets");
-    choices(ui, editor, &manifest, enabled, true, None)
 }
 
 pub(super) fn scenes(ui: &mut egui::Ui, editor: &mut Editor) -> Option<PathBuf> {
@@ -444,7 +435,7 @@ mod qualification {
     }
 
     #[test]
-    fn test_landing_and_menu_open_declared_targets_in_the_same_project() {
+    fn test_landing_and_explorer_open_declared_targets_in_the_same_project() {
         let (_folder, mut editor) = project(false);
         let ctx = context();
         let owner = editor.session.as_ref().unwrap().recovery_key().to_owned();
@@ -463,7 +454,7 @@ mod qualification {
             ["Scenario · Passive runtime occurrences", scenario].map(|label| labels[label]);
         for center in row_centers {
             assert!(
-                (330. ..=390.).contains(&center.x),
+                (260. ..=320.).contains(&(center.x - editor.canvas.left())),
                 "unbounded target row: {center:?}"
             );
         }
@@ -478,12 +469,12 @@ mod qualification {
         assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
         assert!(editor.scenarios.snapshot.is_none());
 
-        let context = frame(&ctx, &mut editor, vec![]);
-        assert!(context.contains_key("Scenario Basics"));
-        assert!(!context.contains_key("Scenario basics"));
-        click(&ctx, &mut editor, "Scenario");
-        assert!(until_label(&ctx, &mut editor, scene).contains_key(environment));
-        click(&ctx, &mut editor, scene);
+        let scene_row = "Cube drop world · scene.xml, Project Scene definition";
+        assert!(
+            until_label(&ctx, &mut editor, scene_row)
+                .contains_key("Cube drop world · environment.scene.xml, Project Scene definition")
+        );
+        click(&ctx, &mut editor, scene_row);
         let session = editor.session.as_ref().unwrap();
         assert_eq!(session.entry, owner.with_file_name("scene.xml"));
         assert_eq!(session.recovery_key(), &owner);
@@ -529,7 +520,7 @@ mod qualification {
     }
 
     #[test]
-    fn test_target_menu_fits_the_supported_minimum_window() {
+    fn explorer_targets_fit_the_supported_minimum_window() {
         let (_folder, mut editor) = project(false);
         let ctx = context();
         click(&ctx, &mut editor, "Test");
@@ -590,13 +581,8 @@ mod qualification {
             modifiers: egui::Modifiers::NONE,
         };
         render(vec![]);
-        let menu = render(vec![]).0["Scenario"];
-        assert!(screen.contains_rect(menu));
-        let point = menu.center();
-        render(vec![egui::Event::PointerMoved(point)]);
-        render(vec![press(point, true), press(point, false)]);
-        let scene = "Scene · Cube drop world · scene.xml";
-        let environment = "Scene · Cube drop world · environment.scene.xml";
+        let scene = "Cube drop world · scene.xml, Project Scene definition";
+        let environment = "Cube drop world · environment.scene.xml, Project Scene definition";
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let (labels, visible) = loop {
             let (labels, _) = render(vec![]);
@@ -612,21 +598,16 @@ mod qualification {
         for label in [
             scene,
             environment,
-            scenario,
-            "Scenario · Passive runtime occurrences",
+            "Scenario basics, Project Scenario definition",
+            "Passive runtime occurrences, Project Scenario definition",
         ] {
             assert!(
                 screen.contains_rect(labels[label]),
                 "{label}: {:?}",
                 labels[label]
             );
-            assert_eq!(
-                visible.get(label),
-                Some(&true),
-                "Painted text is missing or clipped: {label}"
-            );
         }
-        assert_eq!(visible.get("Current"), Some(&true));
+        assert_eq!(visible.get("Project Explorer"), Some(&true));
         let point = labels[environment].center();
         render(vec![egui::Event::PointerMoved(point)]);
         render(vec![press(point, true), press(point, false)]);

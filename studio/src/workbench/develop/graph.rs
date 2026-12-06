@@ -241,10 +241,9 @@ pub(super) fn show(
     );
     let painter = ui.painter().with_clip_rect(canvas);
     painter.rect_filled(canvas, 0, theme::CANVAS.color());
-    let previous_size = state
-        .viewport
-        .replace(canvas)
-        .map(|previous| previous.size());
+    let previous_canvas = state.viewport.replace(canvas);
+    let previous_size = previous_canvas.map(|previous| previous.size());
+    let explorer_moved = previous_canvas.is_some_and(|previous| canvas.left() != previous.left());
     let frame = super::super::design_overlay::clear_frame(
         canvas,
         [
@@ -280,7 +279,7 @@ pub(super) fn show(
     }
     let refit = state.auto_frame
         && state.cable.is_none()
-        && (layout_changed || previous_size != Some(canvas.size()));
+        && (layout_changed || !explorer_moved && previous_size != Some(canvas.size()));
     if frame_all || arrange || previous_size.is_none() || (refit && !frame_selection) {
         state.auto_frame = true;
         state.fit(canvas, frame, state.layout.bounds);
@@ -289,9 +288,13 @@ pub(super) fn show(
             state.auto_frame = false;
             state.fit(canvas, frame, bounds);
         }
-    } else if let Some(previous) = previous_size {
-        state.pan += (canvas.size() - previous) * 0.5;
-        if (canvas.width() < previous.x || canvas.height() < previous.y)
+    } else if let Some(previous) = previous_canvas {
+        state.pan += if explorer_moved {
+            previous.min - canvas.min
+        } else {
+            (canvas.size() - previous.size()) * 0.5
+        };
+        if (canvas.width() < previous.width() || canvas.height() < previous.height())
             && matches!(
                 selected,
                 Some(Selection::Connection(_) | Selection::PublicMapping(_))

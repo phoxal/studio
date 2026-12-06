@@ -116,18 +116,17 @@ fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
     assert!(draw(&ctx, &mut editor, size).contains_key("Gravity Z"));
     toggle(&ctx, &mut editor, size, "Built-in ground");
     let nodes = draw(&ctx, &mut editor, size);
-    assert!(nodes["Browse System"].1 && nodes["Design"].1);
+    assert!(nodes["Robot, Project System definition"].1 && nodes["Design"].1);
     assert!(activity::test_active(&editor));
     assert!(crate::scene_ui::has_spatial_draft(&editor));
     click(&ctx, &mut editor, size, "Cancel");
     click(&ctx, &mut editor, size, "Environment");
-    click(&ctx, &mut editor, size, "Browse System");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !draw(&ctx, &mut editor, size).contains_key("System · Robot") {
+    while !draw(&ctx, &mut editor, size).contains_key("Robot, Project System definition") {
         assert!(Instant::now() < deadline, "System picker did not load");
         std::thread::sleep(Duration::from_millis(5));
     }
-    click(&ctx, &mut editor, size, "System · Robot");
+    click(&ctx, &mut editor, size, "Robot, Project System definition");
     click(&ctx, &mut editor, size, "Develop");
     let nodes = draw(&ctx, &mut editor, size);
     assert!(!nodes.contains_key("Gravity Z"));
@@ -245,7 +244,7 @@ fn opening_run_data_keeps_a_framed_capture_clear_of_structure() {
     crate::run_ui::select_root(&mut editor);
     assert!(draw(&ctx, &mut editor, size).contains_key("Frame selection"));
 
-    let compact = egui::vec2(1024., 640.);
+    let compact = egui::vec2(948., 640.);
     let nodes = draw(&ctx, &mut editor, compact);
     assert!(nodes.contains_key("Show Scene Browser") && nodes.contains_key("Close analysis"));
     click(&ctx, &mut editor, compact, "Show Scene Browser");
@@ -888,15 +887,15 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
             };
             let header = panel("application-header");
             assert!(
-                (44. ..=45.).contains(&header.height()),
-                "the 44-point application header may include its one-point separator at {size:?}: {header:?}"
+                (48. ..=49.).contains(&header.height()),
+                "the 48-point application header may include its one-point separator at {size:?}: {header:?}"
             );
             assert!(!nodes.contains_key("Hardware"));
             let top = header.bottom();
             let workbench_chrome = editor.canvas.top() - top;
             assert!(
-                (96. ..=100.).contains(&workbench_chrome),
-                "the 56-point command bar and 40-point tool row must fit below the application header at {size:?}: {workbench_chrome}"
+                (128. ..=132.).contains(&workbench_chrome),
+                "the definition header, command bar, and tool row must fit below the application header at {size:?}: {workbench_chrome}"
             );
             let transport = panel("scene-playback");
             assert!(
@@ -1041,11 +1040,11 @@ fn scene_design_round_trip_restarts_from_an_unsaved_component() {
         wait(&mut editor, |e| e.run.state.mode == Mode::Running);
         editor.view.yaw = 0.63;
         let captured = editor.run.state.prepared.clone().unwrap();
-        click(&ctx, &mut editor, size, "Edit in Design");
+        click(&ctx, &mut editor, size, "Design");
         wait(&mut editor, |e| e.run.state.mode == Mode::Paused);
         let design = draw(&ctx, &mut editor, size);
         assert!(design.contains_key("Hide Scene Browser"), "{design:?}");
-        assert!(design.contains_key("Open in Test"));
+        assert!(design.contains_key("Simulate"));
         assert!(!design.contains_key("Play"));
         assert!(!crate::viewport::runtime(&editor));
 
@@ -1067,7 +1066,7 @@ fn scene_design_round_trip_restarts_from_an_unsaved_component() {
         assert!(editor.source_dirty());
         assert!(!source.exists());
         let modified = editor.document().unwrap().digest();
-        click(&ctx, &mut editor, size, "Open in Test");
+        click(&ctx, &mut editor, size, "Simulate");
         assert!((editor.view.yaw - 0.63).abs() < 1e-6);
         assert!(std::sync::Arc::ptr_eq(
             &captured,
@@ -1163,7 +1162,7 @@ fn scene_assembly_is_a_design_action_and_recovers_an_unsaved_project_participant
                 .eq(["assembly-1", "adapter"])
     }));
     assert!(!group.exists() && !staged.path.exists());
-    click(&ctx, &mut editor, size, "Open in Test");
+    click(&ctx, &mut editor, size, "Return to simulation");
     assert_eq!(editor.active.as_ref(), Some(&scene));
 }
 
@@ -1190,7 +1189,7 @@ fn captured_nested_component_opens_in_design_and_returns_to_the_same_run() {
     assert_eq!(editor.occurrence, scope);
     assert_eq!(editor.document().unwrap().kind(), Kind::Component);
 
-    click(&ctx, &mut editor, size, "Open in Test");
+    click(&ctx, &mut editor, size, "Return to simulation");
     assert_eq!(editor.active.as_ref(), Some(&scene));
     assert_eq!(editor.document().unwrap().digest(), digest);
     assert_eq!(editor.view.yaw, 0.62);
@@ -1211,7 +1210,7 @@ fn captured_nested_component_opens_in_design_and_returns_to_the_same_run() {
     editor
         .apply(&[Edit::Remove(ObjectId::new("robot").unwrap())])
         .unwrap();
-    click(&ctx, &mut editor, size, "Open in Test");
+    click(&ctx, &mut editor, size, "Simulate");
     assert!(draw(&ctx, &mut editor, size)["Open in Design"].1);
     assert!(std::sync::Arc::ptr_eq(
         &captured,
@@ -1365,7 +1364,7 @@ fn actual_scene_play_pause_step_reset_stop_and_definition_navigation_use_the_ret
         &capture,
         editor.run.state.prepared.as_ref().unwrap()
     ));
-    click(&ctx, &mut editor, size, "Open in Test");
+    click(&ctx, &mut editor, size, "Return to simulation");
     assert_eq!(editor.document().unwrap().kind(), Kind::Scene);
     click(&ctx, &mut editor, size, "Run options");
     click(&ctx, &mut editor, size, "Reset capture");

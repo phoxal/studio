@@ -11,8 +11,9 @@ Clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Pr
 Start with `getting-started/button-indicator/project.xml` or open the `robotics/controlled-rover` Scene to exercise a complete robot.
 Browse the bundled Library for reusable Components, Systems, Behaviors, and Scenes.
 
-Use **Play** in a Scene for interactive simulation.
-Open a Scenario and run it independently for repeatable assertions.
+Open a definition from the **Project Explorer**, then use the workspace tabs to work on that definition.
+Use **Test** to set up interactive simulation for a Component or System, or **Simulate** and **Play** in a Scene.
+Open a Scenario and use **Configure**, **Run**, and **Results** for repeatable assertions.
 The first managed run may prepare an isolated Linux environment.
 Progress and failures appear in the startup view and Build Output.
 Later runs reuse the prepared environment.
@@ -83,6 +84,7 @@ sh scripts/check-macos-bundle.sh target/release/Phoxal.app "$STUDIO_TAG" "$LIBRA
 ~~~
 
 The bundle includes the pinned Library and SDK, CAD worker and Open Cascade libraries, and managed Linux preparation tools.
+For native CAD work from a Cargo build, set `PHOXAL_STEP_IMPORTER` to the bundled `Phoxal.app/Contents/MacOS/phoxal-step-import` and keep its companion Frameworks directory in place.
 [The release workflow](.github/workflows/release.yml) validates the archive and prepares a draft GitHub Release.
 Qualify first launch, native CAD, and a managed Scenario on the extracted candidate before publishing.
 Studio and its CLI ship together through GitHub Releases.

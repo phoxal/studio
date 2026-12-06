@@ -5,13 +5,16 @@ use bevy::{
     window::{PrimaryWindow, WindowRef},
     winit::{RawWinitWindowEvent, WINIT_WINDOWS},
 };
-use bevy_egui::{EguiInput, EguiZoomFactor, PrimaryEguiContext, egui};
+use bevy_egui::{EguiContext, EguiInput, EguiZoomFactor, PrimaryEguiContext, egui};
 use std::collections::{HashMap, VecDeque};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
+
+pub(crate) const WHEEL_SOURCES: &str = "native-wheel-is-trackpad";
 #[derive(Default)]
 pub struct OrderedPointer {
     modifiers: egui::Modifiers,
     position: egui::Pos2,
+    scrolling_gesture: bool,
 }
 impl OrderedPointer {
     fn correct<'a>(
@@ -19,7 +22,7 @@ impl OrderedPointer {
         scale_zoom: f32,
         events: impl Iterator<Item = &'a WindowEvent>,
         input: &mut egui::RawInput,
-    ) {
+    ) -> Vec<Option<bool>> {
         let mut clicks = VecDeque::new();
         let mut keys = VecDeque::new();
         let mut wheels = VecDeque::new();
@@ -81,17 +84,26 @@ impl OrderedPointer {
                         keys.push_back((key, event.state.is_pressed(), self.modifiers));
                     }
                 }
-                WindowEvent::MouseWheel { .. } => wheels.push_back(self.modifiers),
-                WindowEvent::Focused(false) => self.modifiers = egui::Modifiers::NONE,
+                WindowEvent::MouseWheel { delta, phase, .. } => {
+                    let trackpad = self.wheel_is_trackpad(delta, *phase);
+                    wheels.push_back((self.modifiers, trackpad));
+                }
+                WindowEvent::Focused(false) => {
+                    self.modifiers = egui::Modifiers::NONE;
+                    self.scrolling_gesture = false;
+                }
                 _ => {}
             }
         }
         correct_keys(input, &mut keys);
+        let mut sources = Vec::new();
         for event in &mut input.events {
-            if let egui::Event::MouseWheel { modifiers, .. } = event
-                && let Some(ordered) = wheels.pop_front()
-            {
-                *modifiers = ordered;
+            if let egui::Event::MouseWheel { modifiers, .. } = event {
+                let source = wheels.pop_front().map(|(ordered, trackpad)| {
+                    *modifiers = ordered;
+                    trackpad
+                });
+                sources.push(source);
             }
             if let egui::Event::PointerButton {
                 pos,
@@ -108,6 +120,27 @@ impl OrderedPointer {
                 clicks.pop_front();
             }
         }
+        sources
+    }
+
+    fn wheel_is_trackpad(&mut self, delta: &MouseScrollDelta, phase: TouchPhase) -> bool {
+        if matches!(delta, MouseScrollDelta::LineDelta(..)) {
+            self.scrolling_gesture = false;
+            return false;
+        }
+        if !cfg!(target_os = "macos") {
+            return true;
+        }
+        // AppKit sends phases for finger scrolling, including momentum. Smooth
+        // mouse wheels may also provide pixel deltas but have no gesture start.
+        if phase == TouchPhase::Started {
+            self.scrolling_gesture = true;
+        }
+        let trackpad = self.scrolling_gesture;
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.scrolling_gesture = false;
+        }
+        trackpad
     }
 }
 fn correct_keys(
@@ -149,6 +182,7 @@ type NativeContextInput = (
     &'static EguiZoomFactor,
     Option<&'static RenderTarget>,
     Option<&'static PrimaryEguiContext>,
+    &'static mut EguiContext,
 );
 pub fn ordered_pointer(
     mut events: MessageReader<RawWinitWindowEvent>,
@@ -163,7 +197,7 @@ pub fn ordered_pointer(
         .find(|(_, _, p)| p.is_some())
         .map(|(e, _, _)| e);
     states.retain(|entity, _| contexts.contains(*entity));
-    for (entity, mut input, zoom, target, is_primary) in &mut contexts {
+    for (entity, mut input, zoom, target, is_primary, mut context) in &mut contexts {
         let target = match target {
             Some(RenderTarget::Window(WindowRef::Entity(window))) => Some(*window),
             Some(RenderTarget::Window(WindowRef::Primary)) => primary,
@@ -181,7 +215,7 @@ pub fn ordered_pointer(
         else {
             continue;
         };
-        states.entry(entity).or_default().correct(
+        let sources = states.entry(entity).or_default().correct(
             window.scale_factor() * zoom.zoom_factor,
             events
                 .iter()
@@ -189,6 +223,9 @@ pub fn ordered_pointer(
                 .map(|e| &e.event),
             &mut input.0,
         );
+        context
+            .get_mut()
+            .data_mut(|data| data.insert_temp(egui::Id::new(WHEEL_SOURCES), sources));
     }
 }
 /// Preserve the native window on accessibility input. The upstream integration publishes
@@ -496,6 +533,20 @@ mod qualification {
             matches!(raw.events[0], egui::Event::MouseWheel {modifiers, ..} if modifiers.shift)
         );
         assert!(!state.modifiers.shift);
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn smooth_mouse_wheel_and_trackpad_use_different_native_sequences() {
+        let pixel = MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., 8.));
+        let mut state = OrderedPointer::default();
+        assert!(!state.wheel_is_trackpad(&pixel, TouchPhase::Moved));
+        for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+            assert!(state.wheel_is_trackpad(&pixel, phase));
+        }
+        assert!(!state.wheel_is_trackpad(&pixel, TouchPhase::Moved));
+        assert!(state.wheel_is_trackpad(&pixel, TouchPhase::Started));
+        assert!(!state.wheel_is_trackpad(&MouseScrollDelta::LineDelta(0., 1.), TouchPhase::Moved));
+        assert!(!state.wheel_is_trackpad(&pixel, TouchPhase::Moved));
     }
     #[test]
     fn native_modifier_flags_are_preserved_when_release_and_click_share_one_batch() {

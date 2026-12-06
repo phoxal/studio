@@ -95,18 +95,7 @@ pub(super) fn restore_previous(editor: &mut Editor) {
 }
 
 pub fn menu(ui: &mut egui::Ui, editor: &mut Editor) {
-    widgets::submenu::section(ui, "Camera navigation");
-    if widgets::submenu::command(
-        ui,
-        Icon::Back,
-        "Previous View",
-        "",
-        previous(editor).is_some(),
-        "Return to the view before the last camera change.",
-    ) {
-        restore_previous(editor);
-    }
-    widgets::submenu::separator(ui);
+    widgets::submenu::section(ui, "Navigation input");
     for value in NavigationInput::ALL {
         if widgets::submenu::choice(
             ui,
@@ -126,16 +115,49 @@ pub fn menu(ui: &mut egui::Ui, editor: &mut Editor) {
         }
     }
     widgets::submenu::separator(ui);
-    ui.label(
-        egui::RichText::new("Trackpad: two fingers pan · Shift + two fingers orbit · pinch zoom")
-            .small()
-            .color(theme::SECONDARY.color()),
-    );
-    ui.label(
-        egui::RichText::new("Mouse: wheel zoom · middle drag pan · right drag orbit")
-            .small()
-            .color(theme::SECONDARY.color()),
-    );
+    let selected = editor.preferences.navigation_input;
+    if selected != NavigationInput::Trackpad {
+        gesture_guide(
+            ui,
+            Icon::Mouse,
+            "Mouse",
+            "Wheel to zoom · Shift + wheel to pan",
+            "Middle drag to pan · Right drag to orbit",
+        );
+    }
+    if selected != NavigationInput::Mouse {
+        gesture_guide(
+            ui,
+            Icon::Trackpad,
+            "Trackpad",
+            "Two fingers to pan · Pinch to zoom",
+            "Shift + two fingers to orbit",
+        );
+    }
+    widgets::submenu::separator(ui);
+    if widgets::submenu::command(
+        ui,
+        Icon::Back,
+        "Previous View",
+        "",
+        previous(editor).is_some(),
+        "Return to the view before the last camera change.",
+    ) {
+        restore_previous(editor);
+    }
+}
+
+fn gesture_guide(ui: &mut egui::Ui, icon: Icon, device: &str, first: &str, second: &str) {
+    ui.horizontal_top(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(20., 20.), egui::Sense::hover());
+        ui::icons::paint(ui.painter(), rect.center(), icon, theme::SECONDARY.color());
+        ui.vertical(|ui| {
+            ui.strong(device);
+            ui.label(egui::RichText::new(first).small().weak());
+            ui.label(egui::RichText::new(second).small().weak());
+        });
+    });
+    ui.add_space(3.);
 }
 
 pub fn viewport_scroll(ui: &egui::Ui, editor: &mut Editor, allowed: bool) {
@@ -222,6 +244,10 @@ pub(super) fn scroll(ctx: &egui::Context, editor: &mut Editor, orbit: bool) {
         apply_scroll(editor, Motion::Pinch, egui::vec2(0., zoom), now);
         return;
     }
+    let sources = ctx.data(|data| {
+        data.get_temp::<Vec<Option<bool>>>(egui::Id::new(crate::native_input::WHEEL_SOURCES))
+    });
+    let mut sources = sources.into_iter().flatten();
     for event in events {
         if let egui::Event::MouseWheel {
             unit,
@@ -230,6 +256,7 @@ pub(super) fn scroll(ctx: &egui::Context, editor: &mut Editor, orbit: bool) {
             ..
         } = event
         {
+            let native_trackpad = sources.next().flatten();
             if modifiers.ctrl
                 || modifiers.command
                 || !delta.is_finite()
@@ -238,7 +265,9 @@ pub(super) fn scroll(ctx: &egui::Context, editor: &mut Editor, orbit: bool) {
                 continue;
             }
             let trackpad = match editor.preferences.navigation_input {
-                NavigationInput::Automatic => unit == egui::MouseWheelUnit::Point,
+                NavigationInput::Automatic => {
+                    native_trackpad.unwrap_or(unit == egui::MouseWheelUnit::Point)
+                }
                 NavigationInput::Trackpad => true,
                 NavigationInput::Mouse => false,
             };
@@ -297,6 +326,28 @@ mod qualification {
             },
         }
     }
+    #[test]
+    fn automatic_routes_native_smooth_mouse_wheel_to_zoom() {
+        let (_folder, mut editor) = crate::app::Editor::testing_rover();
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, egui::pos2(1000., 600.), vec![]);
+        }
+        let at = editor.canvas.center();
+        let before = editor.view.clone();
+        let smooth_wheel = wheel(egui::MouseWheelUnit::Point, false);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new(crate::native_input::WHEEL_SOURCES),
+                vec![Some(false)],
+            );
+        });
+        frame(&ctx, &mut editor, at, vec![smooth_wheel]);
+        assert!(editor.view.distance < before.distance);
+        assert_eq!(editor.view.pivot, before.pivot);
+    }
+
     #[test]
     fn previous_view_restores_the_start_of_a_camera_gesture_without_editing() {
         let (folder, _) = Editor::testing_rover();

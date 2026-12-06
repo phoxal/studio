@@ -26,25 +26,25 @@ macro_rules! phase_action {
 }
 
 const SYSTEMS: Action = entity("Browse System", Icon::System, egui::Key::Num1, |editor| {
-    activity::open_menu(editor, Kind::System);
+    activity::explorer::reveal(editor, Kind::System);
 });
 const COMPONENTS: Action = entity(
     "Browse Components",
     Icon::Solid,
     egui::Key::Num2,
     |editor| {
-        activity::open_menu(editor, Kind::Component);
+        activity::explorer::reveal(editor, Kind::Component);
     },
 );
 const SCENES: Action = entity("Browse Scenes", Icon::Scene, egui::Key::Num3, |editor| {
-    activity::open_menu(editor, Kind::Scene);
+    activity::explorer::reveal(editor, Kind::Scene);
 });
 const SCENARIOS: Action = entity(
     "Browse Scenarios",
     Icon::Experiment,
     egui::Key::Num4,
     |editor| {
-        activity::open_menu(editor, Kind::Scenario);
+        activity::explorer::reveal(editor, Kind::Scenario);
     },
 );
 

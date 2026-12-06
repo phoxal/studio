@@ -96,8 +96,11 @@ fn standalone_system_offers_simulation_and_create_scenario() {
     let (_dir, mut editor) = fixture();
     let ctx = context();
     let nodes = draw(&ctx, &mut editor);
-    assert!(nodes.contains_key("Create Scenario"));
-    assert!(!nodes["Open Simulation"].is_disabled());
+    assert!(!nodes.contains_key("Create Scenario"));
+    assert!(!nodes.contains_key("Open Simulation"));
+    click(&ctx, &mut editor, "Test");
+    let nodes = draw(&ctx, &mut editor);
+    assert!(!nodes["Set up simulation"].is_disabled());
     click(&ctx, &mut editor, "Create Scenario");
     assert_eq!(editor.new_root.as_ref().unwrap().kind, Kind::Scenario);
     assert_eq!(editor.new_root.as_ref().unwrap().primary, editor.active);
@@ -131,12 +134,13 @@ fn simulation_preview_header_names_the_subject_at_compact_width() {
                 egui::vec2(1024., 640.),
             );
         });
-        click(&ctx, &mut editor, "Open Simulation");
+        click(&ctx, &mut editor, "Test");
+        click(&ctx, &mut editor, "Set up simulation");
         let labels = draw(&ctx, &mut editor);
         assert!(labels.contains_key("Default ground"));
         assert!(labels.contains_key(subject), "{:?}", labels.keys());
         assert!(labels.contains_key("Simulation preview · changes affect this setup"));
-        assert!(labels.contains_key("Return to source"));
+        assert!(labels.contains_key("Close setup"));
         assert!(labels.contains_key("Save as Scenario…"));
         assert!(!labels.contains_key("Simulation preview"));
     }
@@ -226,15 +230,17 @@ fn connection_guidance_uses_the_active_assembly_during_in_context_design() {
         }
     };
     assert_guidance(&mut editor, true);
+    click(&ctx, &mut editor, "Test");
     let nodes = draw(&ctx, &mut editor);
-    assert!(nodes["Open Simulation"].is_disabled());
+    assert!(nodes["Set up simulation"].is_disabled());
     assert_eq!(
-        nodes["Open Simulation"].description(),
+        nodes["Set up simulation"].description(),
         Some("Connect the loose parts before opening the simulation.")
     );
-    click(&ctx, &mut editor, "Open Simulation");
+    click(&ctx, &mut editor, "Set up simulation");
     assert!(!crate::try_system::active(&editor));
     assert!(editor.error.is_none());
+    click(&ctx, &mut editor, "Design");
 
     crate::assembly_ui::design::begin(&mut editor, "Raven Offset Bracket").unwrap();
     assert!(modeling_context::visible(&editor));
@@ -747,14 +753,17 @@ fn fresh_system_offers_child_component_creation_without_local_solid_controls() {
     assert!(!nodes.contains_key("Resources"));
     assert!(!nodes.contains_key("Add Solid"));
     assert!(!nodes.contains_key("Add to Solids"));
-    assert!(nodes["Open Simulation"].is_disabled());
+    click(&ctx, &mut editor, "Test");
+    let nodes = draw(&ctx, &mut editor);
+    assert!(nodes["Set up simulation"].is_disabled());
     assert_eq!(
-        nodes["Open Simulation"].description(),
+        nodes["Set up simulation"].description(),
         Some(crate::try_system::EMPTY_SYSTEM_HELP)
     );
-    click(&ctx, &mut editor, "Open Simulation");
+    click(&ctx, &mut editor, "Set up simulation");
     assert!(!crate::try_system::active(&editor));
     assert!(editor.error.is_none());
+    click(&ctx, &mut editor, "Design");
     assert_eq!(editor.document().unwrap().digest(), original);
     click(&ctx, &mut editor, "Design a Component");
     let draft = editor.design_draft.as_ref().unwrap();
@@ -915,9 +924,9 @@ fn linked_component_keeps_read_only_visible_in_compact_design() {
     });
     let nodes = draw(&ctx, &mut editor);
     let mode = nodes["Mechanics"].bounds().unwrap();
-    let status = nodes["Read-only"].bounds().unwrap();
-    let simulation = nodes["Open Simulation"].bounds().unwrap();
-    assert!(mode.x1 <= status.x0 && status.x1 < simulation.x0);
+    let status = nodes["Read-only definition"].bounds().unwrap();
+    assert!(status.x1 <= mode.x0 && mode.x1 <= 1024.);
+    assert!(!nodes.contains_key("Open Simulation"));
     assert!(!nodes.contains_key("Save"));
 }
 

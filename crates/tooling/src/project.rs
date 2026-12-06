@@ -396,6 +396,16 @@ impl Project {
         self.with_definition(before, &package.join(Kind::System.entry()), definition)
     }
 
+    /// Register a Scene staged in a reserved Project Scene directory.
+    pub fn with_scene(
+        &self,
+        before: &str,
+        planned_entry: &Path,
+        definition: &SourceDocument,
+    ) -> Result<(Self, String), String> {
+        self.with_world(before, planned_entry, definition, Kind::Scene, "scenes")
+    }
+
     /// Register a Scenario staged in a reserved Project Scenario directory.
     pub fn with_scenario(
         &self,
@@ -403,18 +413,39 @@ impl Project {
         planned_entry: &Path,
         definition: &SourceDocument,
     ) -> Result<(Self, String), String> {
+        self.with_world(
+            before,
+            planned_entry,
+            definition,
+            Kind::Scenario,
+            "scenarios",
+        )
+    }
+
+    fn with_world(
+        &self,
+        before: &str,
+        planned_entry: &Path,
+        definition: &SourceDocument,
+        kind: Kind,
+        collection: &str,
+    ) -> Result<(Self, String), String> {
         let directory = self
             .manifest
             .parent()
             .ok_or("Project has no directory")?
-            .join("scenarios");
-        if definition.kind() != Kind::Scenario
+            .join(collection);
+        if definition.kind() != kind
             || planned_entry
                 .file_name()
-                .is_none_or(|name| name != Kind::Scenario.entry())
+                .is_none_or(|name| name != kind.entry())
             || planned_entry.parent().and_then(Path::parent) != Some(directory.as_path())
         {
-            return Err("Choose a Scenario at scenarios/<folder>/scenario.xml.".into());
+            return Err(format!(
+                "Choose a {} at {collection}/<folder>/{}.",
+                kind.label(),
+                kind.entry()
+            ));
         }
         self.with_definition(before, planned_entry, definition)
     }

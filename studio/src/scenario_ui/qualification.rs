@@ -19,13 +19,12 @@ fn editor() -> (tempfile::TempDir, Editor) {
 }
 
 fn browse_cube_system(ctx: &egui::Context, editor: &mut Editor) {
-    click(ctx, editor, "Browse System");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !frame(ctx, editor, vec![]).contains_key("System · Cube") {
+    while !frame(ctx, editor, vec![]).contains_key("Cube, Project System definition") {
         assert!(Instant::now() < deadline, "System picker did not load");
         std::thread::sleep(Duration::from_millis(5));
     }
-    click(ctx, editor, "System · Cube");
+    click(ctx, editor, "Cube, Project System definition");
 }
 
 fn capture_free_scene(path: &Path) -> Arc<crate::run::Prepared> {

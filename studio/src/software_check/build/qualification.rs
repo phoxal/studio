@@ -213,8 +213,7 @@ fn manual_build_keeps_working_when_the_project_switches_to_scene() {
     let selection = current(&editor);
     let (release, canceled) = hold_build(&mut editor, &selection);
 
-    click(&context, &mut editor, "Browse Scenes");
-    let scene = "Scene · Cube drop world · scene.xml";
+    let scene = "Cube drop world · scene.xml, Project Scene definition";
     let deadline = Instant::now() + Duration::from_secs(5);
     while !frame(&context, &mut editor, vec![]).contains_key(scene) {
         assert!(Instant::now() < deadline, "Scene picker did not load");

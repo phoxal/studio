@@ -1408,8 +1408,11 @@ mod qualification {
         click(&ctx, &mut editor, delay_action);
         assert_eq!(editor.selected().map(ObjectId::as_str), Some("range"));
         click(&ctx, &mut editor, "Done");
-        click(&ctx, &mut editor, "Bench · Spring switch fixture");
-        click(&ctx, &mut editor, "Back to Timing bench");
+        assert_eq!(
+            editor.document().unwrap().kind(),
+            crate::source::Kind::Component
+        );
+        click(&ctx, &mut editor, "Back in navigation");
         open_resources(&mut editor);
         frame(&mut editor);
         let labels = frame(&mut editor);

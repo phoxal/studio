@@ -33,6 +33,7 @@ pub(crate) struct State {
     contents: Contents,
     general: Option<GeneralForm>,
     new_resource: Option<NewResourceForm>,
+    from_explorer: bool,
     library_update: Option<LibraryUpdateForm>,
 }
 
@@ -59,20 +60,26 @@ impl GeneralForm {
 enum NewResourceKind {
     System,
     Component,
+    Scene,
 }
 
 impl NewResourceKind {
-    fn label(self) -> &'static str {
+    fn kind(self) -> Kind {
         match self {
-            Self::System => Kind::System.label(),
-            Self::Component => Kind::Component.label(),
+            Self::System => Kind::System,
+            Self::Component => Kind::Component,
+            Self::Scene => Kind::Scene,
         }
+    }
+    fn label(self) -> &'static str {
+        self.kind().label()
     }
 }
 
 struct NewResourceForm {
     kind: NewResourceKind,
     name: String,
+    focus_name: bool,
     error: Option<String>,
     saving: Option<Job<SavedResource>>,
 }
@@ -274,6 +281,34 @@ pub(crate) fn open_resources(editor: &mut Editor, manifest: PathBuf) {
     open_section(editor, manifest, Section::Resources);
 }
 
+pub(crate) fn create_resource(editor: &mut Editor, manifest: &Path, kind: Kind) {
+    let name = match kind {
+        Kind::System => editor
+            .project_presentation
+            .as_ref()
+            .and_then(|identity| identity.project.as_ref())
+            .map(|project| project.name.clone())
+            .unwrap_or_default(),
+        Kind::Component | Kind::Scene => String::new(),
+        _ => return,
+    };
+    open_section(editor, manifest.to_owned(), Section::Resources);
+    if let Some(state) = &mut editor.project_settings {
+        state.from_explorer = true;
+        state.new_resource = Some(NewResourceForm {
+            kind: match kind {
+                Kind::System => NewResourceKind::System,
+                Kind::Component => NewResourceKind::Component,
+                _ => NewResourceKind::Scene,
+            },
+            name,
+            focus_name: true,
+            error: None,
+            saving: None,
+        });
+    }
+}
+
 fn open_section(editor: &mut Editor, manifest: PathBuf, section: Section) {
     if let Err(error) = editor.require_no_design_draft() {
         editor.fail(error);
@@ -283,6 +318,7 @@ fn open_section(editor: &mut Editor, manifest: PathBuf, section: Section) {
         section,
         general: None,
         new_resource: None,
+        from_explorer: false,
         library_update: None,
         contents: load_snapshot(manifest),
     });
@@ -322,10 +358,11 @@ impl State {
         } else if let Some(form) = &self.new_resource {
             footer.accept = match form.kind {
                 NewResourceKind::System => "Create System",
-                NewResourceKind::Component => "Create and Open",
+                NewResourceKind::Component | NewResourceKind::Scene => "Create and Open",
             };
             footer.enabled = writable
-                && form.can_create(active_project == Some(snapshot.project.manifest.as_path()));
+                && form.can_create(active_project == Some(snapshot.project.manifest.as_path()))
+                && (form.kind != NewResourceKind::System || snapshot.project.system.is_none());
         } else if self.section == Section::General && writable {
             footer.accept = "Save changes";
             footer.enabled = self
@@ -386,6 +423,12 @@ impl State {
                             uid,
                             &name,
                         )?,
+                        NewResourceKind::Scene => phoxal_project::create_owned_scene(
+                            &mut project,
+                            &folder_name(&name),
+                            uid,
+                            &name,
+                        )?,
                     };
                     let resource = Resource::read(&entry);
                     Ok(SavedResource {
@@ -430,7 +473,7 @@ impl State {
         }
     }
 
-    fn poll_new_resource(&mut self) -> Option<PathBuf> {
+    fn poll_new_resource(&mut self) -> Option<(PathBuf, Kind)> {
         let Contents::Ready(snapshot) = &mut self.contents else {
             return None;
         };
@@ -438,7 +481,8 @@ impl State {
         let result = form.saving.as_mut()?.poll()?;
         match result {
             Ok(saved) => {
-                let open = (form.kind == NewResourceKind::Component).then(|| saved.entry.clone());
+                let open = (self.from_explorer || form.kind == NewResourceKind::Component)
+                    .then(|| (saved.entry.clone(), form.kind.kind()));
                 snapshot.project = saved.project;
                 snapshot.resources.push((saved.entry, saved.resource));
                 self.new_resource = None;
@@ -514,20 +558,20 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
             "The Library snapshot was updated. Workbench refresh failed. {error}"
         ));
     }
-    if let Some(path) = editor
+    if let Some((path, kind)) = editor
         .project_settings
         .as_mut()
         .and_then(State::poll_new_resource)
     {
-        match editor.select_design_target(&path) {
+        match crate::workbench::open_project_entity(editor, &path, kind) {
             Ok(()) => {
-                crate::workbench::activity::show_design(editor);
                 editor.project_settings = None;
                 widgets::dialog::close(ctx, ROUTE);
                 return;
             }
             Err(error) => editor.fail(format!(
-                "Component saved. Could not open it in Design. {error}"
+                "{} saved. Could not open it in Design. {error}",
+                kind.label()
             )),
         }
     }
@@ -572,26 +616,35 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
     });
     let mut footer = widgets::dialog::FooterResponse::default();
     let mut open_resource = None;
-    let response = widgets::dialog::show(ctx, ROUTE, "Project Settings", |ui| {
+    let task = settings
+        .new_resource
+        .as_ref()
+        .filter(|_| settings.from_explorer);
+    let dialog_title = task.map(|form| format!("New {}", form.kind.label()));
+    let title = dialog_title.as_deref().unwrap_or("Project Settings");
+    let icon = task.map_or(Icon::Settings, |form| Icon::definition(form.kind.kind()));
+    let response = widgets::dialog::show(ctx, ROUTE, title, |ui| {
         let name = match &settings.contents {
             Contents::Ready(snapshot) => &snapshot.project.name,
             _ => "Saved Project",
         };
-        widgets::dialog::header(ui, Icon::Settings, "Project Settings", name);
-        ui.add_enabled_ui(
-            !saving && settings.library_update.is_none() && settings.new_resource.is_none(),
-            |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (section, title) in [
-                        (Section::General, "General"),
-                        (Section::Resources, "Resources"),
-                        (Section::Dependencies, "Dependencies"),
-                    ] {
-                        ui.selectable_value(&mut settings.section, section, title);
-                    }
-                });
-            },
-        );
+        widgets::dialog::header(ui, icon, title, name);
+        if !settings.from_explorer {
+            ui.add_enabled_ui(
+                !saving && settings.library_update.is_none() && settings.new_resource.is_none(),
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (section, title) in [
+                            (Section::General, "General"),
+                            (Section::Resources, "Resources"),
+                            (Section::Dependencies, "Dependencies"),
+                        ] {
+                            ui.selectable_value(&mut settings.section, section, title);
+                        }
+                    });
+                },
+            );
+        }
         ui.add_space(theme::GAP);
         let body = match settings.section {
             Section::General => "project-general",
@@ -657,7 +710,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
         settings.submit(writer.as_ref());
     } else if !settings.saving()
         && (footer.dismiss || response.should_close() || open_resource.is_some())
-        && settings.new_resource.take().is_none()
+        && (settings.from_explorer || settings.new_resource.take().is_none())
     {
         match settings.library_update.take() {
             Some(LibraryUpdateForm::Failed(_)) => {
@@ -811,6 +864,7 @@ fn resource_actions(
             Some(NewResourceForm {
                 kind: NewResourceKind::System,
                 name: project.name.clone(),
+                focus_name: true,
                 error: None,
                 saving: None,
             })
@@ -818,6 +872,7 @@ fn resource_actions(
             Some(NewResourceForm {
                 kind: NewResourceKind::Component,
                 name: String::new(),
+                focus_name: true,
                 error: None,
                 saving: None,
             })
@@ -837,20 +892,21 @@ fn render_resource_form(ui: &mut egui::Ui, draft: &mut NewResourceForm) {
         });
         return;
     }
-    ui.strong(format!("New {label}"));
-    let component = draft.kind == NewResourceKind::Component;
-    ui.weak(if component {
-        "The Component opens in Design as a Project definition."
-    } else {
-        "The System is added to this Project's resources."
-    });
+    let named_folder = draft.kind != NewResourceKind::System;
     ui.add_space(theme::GAP);
-    if widgets::text_field::labeled(ui, "Name", &mut draft.name).changed() {
+    let name = widgets::text_field::labeled(ui, "Name", &mut draft.name);
+    if std::mem::take(&mut draft.focus_name) {
+        widgets::tree::select_name(&name, &draft.name);
+    }
+    if name.changed() {
         draft.error = None;
     }
     let folder = folder_name(&draft.name);
-    if component && !folder.is_empty() {
-        ui.weak(format!("components/{folder}/component.xml"));
+    if named_folder && !folder.is_empty() {
+        ui.weak(match draft.kind {
+            NewResourceKind::Scene => format!("scenes/{folder}/scene.xml"),
+            _ => format!("components/{folder}/component.xml"),
+        });
     }
     if let Some(error) = &draft.error {
         widgets::dialog::notice(

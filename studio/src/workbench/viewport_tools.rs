@@ -461,13 +461,14 @@ fn camera_menus(ui: &mut egui::Ui, editor: &mut Editor, show_view: bool, compact
                 .show(ui, |ui| view_menu(ui, editor));
         });
     }
-    let help = "Choose trackpad or mouse navigation. Two fingers pan, Shift + two fingers orbit, pinch zoom.";
+    let mode = editor.preferences.navigation_input;
+    let help = format!("Navigation input · {}. {}", mode.label(), mode.help());
     if compact {
-        widgets::button::toolbar_menu(ui, Icon::Navigation, "Navigate", help, true, |ui| {
+        widgets::button::toolbar_menu(ui, Icon::Navigation, "Navigate", &help, true, |ui| {
             super::navigation::menu(ui, editor)
         });
     } else {
-        let navigation = widgets::button::chrome_menu(ui, Icon::Navigation, "Navigate", help);
+        let navigation = widgets::button::chrome_menu(ui, Icon::Navigation, "Navigate", &help);
         widgets::submenu::popup(&navigation, |ui| super::navigation::menu(ui, editor));
     }
 }

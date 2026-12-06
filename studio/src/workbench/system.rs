@@ -40,7 +40,7 @@ pub fn header(ui: &mut egui::Ui, editor: &mut Editor, design_context: bool) {
         }
         return;
     }
-    let height = if design_context { 44. } else { 56. };
+    let height = if design_context { 44. } else { 48. };
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),
@@ -52,7 +52,7 @@ pub fn header(ui: &mut egui::Ui, editor: &mut Editor, design_context: bool) {
             .max_rect(rect)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    header_actions(&mut actions, editor, width);
+    header_actions(&mut actions, editor);
     if design_context && !crate::construction::feature_task_active(editor) {
         super::design_context::actions(&mut actions, editor);
         super::design_overlay::inspector_control(&mut actions, editor);
@@ -130,14 +130,19 @@ fn header_identity(ui: &mut egui::Ui, editor: &mut Editor, width: f32, design_co
         }
         return;
     }
+    if design_context {
+        let identity_width = (ui.available_width() - modes_width - 36.).max(40.);
+        ui.allocate_ui_with_layout(
+            egui::vec2(identity_width, 38.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| super::activity::definition_identity(ui, editor),
+        );
+    }
     let test_context =
         super::activity::Activity::current(editor) == super::activity::Activity::Test;
     let trying = crate::try_system::active(editor);
     let name = doc.header().name.clone();
     let distinct = role.and_then(|_| super::design_context::distinct_breadcrumb(editor, &name));
-    if let Some(role) = role.filter(|_| distinct.is_some()) {
-        ui.weak(role);
-    }
     let test_world = test_context && doc.kind().is_world();
     let test_role = match doc.kind() {
         Kind::System => "System under test",
@@ -165,8 +170,7 @@ fn header_identity(ui: &mut egui::Ui, editor: &mut Editor, width: f32, design_co
             |role| distinct.unwrap_or_else(|| role.into()),
         )
     };
-    let manifest = role.and_then(|_| super::design_targets::manifest(editor));
-    let change_status = if icon_only || editor.design_draft.is_some() {
+    let change_status = if design_context || icon_only || editor.design_draft.is_some() {
         None
     } else if editor.has_unapplied_editor_draft() && (!test_context || trying) {
         Some("Draft edits")
@@ -178,7 +182,7 @@ fn header_identity(ui: &mut egui::Ui, editor: &mut Editor, width: f32, design_co
     let status_width = change_status.map_or(0., |label| {
         header_text_width(ui, label) + ui.spacing().item_spacing.x
     });
-    let read_only = role.is_some() && !editor.editable();
+    let read_only = !design_context && role.is_some() && !editor.editable();
     let read_only_width = if read_only {
         header_text_width(ui, "Read-only") + ui.spacing().item_spacing.x
     } else {
@@ -188,7 +192,9 @@ fn header_identity(ui: &mut egui::Ui, editor: &mut Editor, width: f32, design_co
     if test_context && !test_role_only {
         ui.weak(test_role);
     }
-    let name_width = if test_context {
+    let name_width = if design_context {
+        30.
+    } else if test_context {
         // Share the row with the linked Scene and test subject when they are present.
         let context_width = if test_world {
             ui.available_width() * 0.6
@@ -217,35 +223,25 @@ fn header_identity(ui: &mut egui::Ui, editor: &mut Editor, width: f32, design_co
             } else {
                 &path
             };
-            let menu = widgets::button::dropdown_action(
-                ui,
-                Icon::definition(doc.kind()),
-                label,
-                widgets::Action::Ordinary,
-                true,
-            );
-            if manifest.is_some() && menu.clicked() {
-                editor.activity.design_targets = None;
-            }
+            let menu = if design_context {
+                widgets::button::toolbar_icon(
+                    ui,
+                    Icon::Info,
+                    "Definition actions",
+                    "Details and actions for this definition.",
+                    None,
+                    true,
+                )
+            } else {
+                widgets::button::dropdown_action(
+                    ui,
+                    Icon::definition(doc.kind()),
+                    label,
+                    widgets::Action::Ordinary,
+                    true,
+                )
+            };
             widgets::submenu::popup(&menu, |ui| {
-                if role.is_some()
-                    && super::design_context::navigation(ui, editor, manifest.as_deref())
-                {
-                    return;
-                }
-                if test_context
-                    && doc.kind().is_world()
-                    && super::activity::project_manifest(editor).is_some()
-                {
-                    if let Some(path) = super::test_targets::menu_contents(ui, editor) {
-                        if let Err(error) = super::activity::open_test_target(editor, &path) {
-                            editor.fail(error);
-                        }
-                        ui.close();
-                        return;
-                    }
-                    ui.separator();
-                }
                 crate::reuse_ui::progress(ui, editor);
                 if widgets::submenu::command(
                     ui,
@@ -348,7 +344,8 @@ fn header_identity(ui: &mut egui::Ui, editor: &mut Editor, width: f32, design_co
         ui.available_width() >= header_text_width(ui, label) + status_width
     };
     let kind = format!("{:?}", doc.kind());
-    if role.is_none() && !test_context && !trying && !compact && fits(ui, &kind) {
+    if !design_context && role.is_none() && !test_context && !trying && !compact && fits(ui, &kind)
+    {
         ui.weak(kind);
     }
     let uses = editor.resolved.as_ref().map_or(0, |r| {
@@ -444,11 +441,10 @@ pub(super) fn save_action(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
-fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
+fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
     if editor.design_draft.is_some() {
         return;
     }
-    let icon_only = width < 800.;
     let trying = crate::try_system::active(editor);
     super::source_conflict(ui, editor);
     if crate::construction::feature_task_active(editor)
@@ -463,11 +459,6 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
     }
     let in_test = super::activity::test_active(editor);
     let test_world = in_test && super::scene::active(editor);
-    let design_in_world = !in_test
-        && editor
-            .session
-            .as_ref()
-            .is_some_and(|session| session.root().kind().is_world());
     let editable = editor.editable();
     let read_only_design = super::activity::design_active(editor) && !editable;
     if test_world && !editable && !trying {
@@ -477,109 +468,26 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor, width: f32) {
     {
         save_action(ui, editor);
     }
-    if (test_world || design_in_world)
-        && !trying
-        && !crate::scenario_ui::visual_active(editor)
+    if !in_test
         && !editor.can_return_to_scenario_test()
+        && !super::scene::active(editor)
+        && let Some(entry) = editor
+            .session
+            .as_ref()
+            .filter(|session| session.root().kind().is_world())
+            .map(|session| session.entry.clone())
+        && widgets::button::icon_action(
+            ui,
+            Icon::Back,
+            "Return to simulation",
+            widgets::Action::Ordinary,
+            !editor.edit_in_progress_except_occurrence_inspection(),
+        )
+        .on_hover_text("Return to the Scene's simulation.")
+        .clicked()
+        && let Err(error) = super::activity::open_test_target(editor, &entry)
     {
-        let (label, icon, help) = if test_world {
-            (
-                "Edit in Design",
-                Icon::Solid,
-                "Edit this Scene while keeping the simulation capture in Test.",
-            )
-        } else {
-            (
-                "Open in Test",
-                Icon::Experiment,
-                "Test this Scene and its applied source changes.",
-            )
-        };
-        let enabled = !editor.edit_in_progress_except_occurrence_inspection()
-            && super::hardware_navigation_allowed(editor).is_ok();
-        let action = if test_world {
-            widgets::Action::Ordinary
-        } else {
-            widgets::Action::Primary
-        };
-        let clicked = widgets::button::icon_action(ui, icon, label, action, enabled)
-            .on_hover_text(help)
-            .on_disabled_hover_text("Apply or cancel the current edit first.")
-            .clicked();
-        if clicked {
-            if super::scene::active(editor) {
-                let phase = if test_world {
-                    super::activity::Activity::Design
-                } else {
-                    super::activity::Activity::Test
-                };
-                phase.switch_here(editor);
-            } else if let Some(entry) = editor.session.as_ref().map(|session| session.entry.clone())
-                && let Err(error) = super::activity::open_test_target(editor, &entry)
-            {
-                editor.fail(error);
-            }
-        }
-    }
-    if !in_test && !design_in_world && crate::try_system::available(editor) {
-        let label = "Open Simulation";
-        let empty_system = editor.document().is_some_and(|doc| {
-            doc.kind() == Kind::System
-                && matches!(doc.definition(), Definition::Assembly(system)
-                    if system.solids.is_empty() && system.integration.children.is_empty())
-        });
-        let blocked = if empty_system {
-            Some(crate::try_system::EMPTY_SYSTEM_HELP)
-        } else if parts_awaiting_connection(editor) {
-            Some("Connect the loose parts before opening the simulation.")
-        } else {
-            None
-        };
-        let help = blocked.unwrap_or(
-            "Open a temporary simulation setup. Start it with Play, or save it as a Scenario.",
-        );
-        let action = if icon_only {
-            widgets::button::toolbar_icon(ui, Icon::Scene, label, help, None, blocked.is_none())
-        } else {
-            widgets::button::icon_action(
-                ui,
-                Icon::Scene,
-                label,
-                widgets::Action::Ordinary,
-                blocked.is_none(),
-            )
-            .on_hover_text(help)
-            .on_disabled_hover_text(help)
-        };
-        ui.ctx()
-            .accesskit_node_builder(action.id, |node| node.set_description(help));
-        if action.clicked() {
-            editor.request(Intent::OpenSimulationPreview);
-        }
-    }
-    if active(editor) && !design_in_world && editor.run.state.prepared.is_none() {
-        let enabled = !editor.has_editor_draft();
-        let action = if icon_only {
-            widgets::button::toolbar_icon(
-                ui,
-                Icon::FileCode,
-                "Create Scenario",
-                "Create a Scenario for this System.",
-                None,
-                enabled,
-            )
-        } else {
-            widgets::button::icon_action(
-                ui,
-                Icon::FileCode,
-                "Create Scenario",
-                widgets::Action::Ordinary,
-                enabled,
-            )
-        };
-        if action.clicked() {
-            editor.begin_create(Kind::Scenario);
-        }
+        editor.fail(error);
     }
     if crate::run_ui::scene_visible(editor) {
         crate::run_ui::source_lifecycle(ui, editor);
@@ -2548,8 +2456,6 @@ mod tests {
         let mut right = 0.;
         for label in [
             "An intentionally long System definition for qualification",
-            "Create Scenario",
-            "Open Simulation",
             "Save",
         ] {
             let rect = bounds(label);
@@ -2559,7 +2465,8 @@ mod tests {
             );
             right = rect.x1;
         }
-        for label in ["Create Scenario", "Open Simulation", "Save"] {
+        {
+            let label = "Save";
             assert!(
                 shapes.iter().any(|shape| {
                     let egui::Shape::Text(text) = &shape.shape else {

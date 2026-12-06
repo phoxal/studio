@@ -782,7 +782,7 @@ mod tests {
             }
         };
         let controls = draw(&mut editor, compact);
-        assert!((controls["Solid"].y - controls["Component Design"].y).abs() <= 1.);
+        assert!((controls["Solid"].y - controls["Definition actions"].y).abs() <= 1.);
         assert!((controls["Mechanics"].y - controls["Solid"].y).abs() <= 1.);
         assert!(controls["Mechanics"].x < controls["Save"].x);
         click(&mut editor, compact, controls["Mechanics"]);

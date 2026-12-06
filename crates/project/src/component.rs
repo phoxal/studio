@@ -1,4 +1,4 @@
-//! Register a standalone Component in an existing Project.
+//! Register a new mechanical definition in an existing Project.
 
 use crate::{DocumentSession, catalog, save};
 use phoxal_tooling::{
@@ -21,14 +21,39 @@ pub fn create_owned_component(
     uid: DefinitionUid,
     name: &str,
 ) -> Result<PathBuf, String> {
+    create_owned_definition(project, folder, uid, name, Kind::Component)
+}
+
+/// Save a new Scene and its Project declaration.
+pub fn create_owned_scene(
+    project: &mut Project,
+    folder: &str,
+    uid: DefinitionUid,
+    name: &str,
+) -> Result<PathBuf, String> {
+    create_owned_definition(project, folder, uid, name, Kind::Scene)
+}
+
+fn create_owned_definition(
+    project: &mut Project,
+    folder: &str,
+    uid: DefinitionUid,
+    name: &str,
+    kind: Kind,
+) -> Result<PathBuf, String> {
+    let label = kind.label();
+    let collection = match kind {
+        Kind::Scene => "scenes",
+        _ => "components",
+    };
     if !matches!(Path::new(folder).components().next(), Some(Component::Normal(part)) if part == folder)
         || folder.chars().any(|ch| ch.is_control() || ch == '\\')
     {
-        return Err("Use one ordinary Component folder name.".into());
+        return Err(format!("Use one ordinary {label} folder name."));
     }
     let name = name.trim();
     if name.is_empty() || name.chars().any(char::is_control) {
-        return Err("Enter a Component name without control characters.".into());
+        return Err(format!("Enter a {label} name without control characters."));
     }
     let manifest = &project.manifest;
     let owner = manifest.parent().ok_or("The Project has no directory.")?;
@@ -39,7 +64,9 @@ pub fn create_owned_component(
         return Err("Library Projects are read-only.".into());
     }
     if save::pending(owner) {
-        return Err("Recover the unfinished Project save before creating a Component.".into());
+        return Err(format!(
+            "Recover the unfinished Project save before creating a {label}."
+        ));
     }
     let before = read_text(manifest, MAX_BYTES)?;
     if SourceDigest::capture(before.as_bytes()) != project.revision {
@@ -51,30 +78,39 @@ pub fn create_owned_component(
             .as_ref()
             .is_some_and(|library| library.definitions.values().any(|pinned| pinned == &uid))
     {
-        return Err("The Component needs a fresh definition UID.".into());
+        return Err(format!("The {label} needs a fresh definition UID."));
     }
     for entry in &project.definitions {
         if read_source(entry)?.header().uid.as_ref() == Some(&uid) {
-            return Err("The Component UID already belongs to a Project definition.".into());
+            return Err(format!(
+                "The {label} UID already belongs to a Project definition."
+            ));
         }
     }
 
-    let components = owner.join("components");
-    let directory = components.join(folder);
+    let collection_directory = owner.join(collection);
+    let directory = collection_directory.join(folder);
     let mut created = Vec::new();
     let mut acquired_journal = false;
     let saved: Result<_, String> = (|| {
-        match components.symlink_metadata() {
-            Ok(metadata) if metadata.is_dir() && canonical(&components) => {}
+        match collection_directory.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() && canonical(&collection_directory) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                save::reserve_directory(&components, &mut created)?;
+                save::reserve_directory(&collection_directory, &mut created)?;
             }
-            _ => return Err("Use an ordinary components directory in the Project.".into()),
+            _ => {
+                return Err(format!(
+                    "Use an ordinary {collection} directory in the Project."
+                ));
+            }
         }
         save::reserve_directory(&directory, &mut created)?;
-        let draft = DocumentSession::create(&directory, Kind::Component, uid, name)?;
+        let draft = DocumentSession::create(&directory, kind, uid, name)?;
         let entry = &draft.entry;
-        let (updated, after) = project.with_component(&before, entry, draft.root())?;
+        let (updated, after) = match kind {
+            Kind::Scene => project.with_scene(&before, entry, draft.root())?,
+            _ => project.with_component(&before, entry, draft.root())?,
+        };
         save::transaction_checked(
             owner,
             &[

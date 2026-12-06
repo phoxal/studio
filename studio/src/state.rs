@@ -28,9 +28,7 @@ impl NavigationInput {
     }
     pub fn help(self) -> &'static str {
         match self {
-            Self::Automatic => {
-                "Precise touchpad gestures pan; mouse wheel steps zoom. Pinch zooms."
-            }
+            Self::Automatic => "Use trackpad gestures and mouse wheel zoom with no mode switch.",
             Self::Trackpad => {
                 "Two fingers pan, Shift + two fingers orbit, and pinch zooms. No click or mouse is required."
             }
@@ -48,6 +46,7 @@ pub struct Preferences {
     pub work_sort: WorkSort,
     pub work_metadata: BTreeMap<PathBuf, WorkMetadata>,
     pub tag_catalog: BTreeMap<String, TagDefinition>,
+    pub(crate) project_explorer: ProjectExplorer,
     pub structure_width: f32,
     pub structure_collapsed: bool,
     pub inspection_height: f32,
@@ -72,6 +71,24 @@ pub struct Preferences {
     pub(crate) hardware_hosts: BTreeMap<PathBuf, HardwareHost>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) hardware_enrollments: BTreeMap<PathBuf, PendingHostEnrollment>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ProjectExplorer {
+    pub width: f32,
+    pub collapsed: bool,
+    pub expanded: [bool; 5],
+}
+
+impl Default for ProjectExplorer {
+    fn default() -> Self {
+        Self {
+            width: 240.,
+            collapsed: false,
+            expanded: [true; 5],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -116,6 +133,7 @@ impl Default for Preferences {
             work_sort: WorkSort::default(),
             work_metadata: BTreeMap::new(),
             tag_catalog: BTreeMap::new(),
+            project_explorer: ProjectExplorer::default(),
             structure_width: 248.,
             structure_collapsed: false,
             inspection_height: 224.,
@@ -264,6 +282,7 @@ impl Preferences {
         } else {
             self.clone()
         };
+        next.project_explorer = layout.project_explorer;
         next.structure_width = layout.structure_width;
         next.structure_collapsed = layout.structure_collapsed;
         next.inspection_height = layout.inspection_height;

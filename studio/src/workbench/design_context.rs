@@ -1,7 +1,5 @@
 //! Scope and navigation for the Design command bar.
 
-use std::path::Path;
-
 use super::*;
 
 pub(crate) fn reference_toggle(
@@ -99,39 +97,6 @@ pub(super) fn breadcrumb(editor: &Editor, name: &str) -> String {
             |occurrence| format!("{occurrence} · {name}"),
         );
     format!("{trail} › {destination}")
-}
-
-pub(super) fn navigation(ui: &mut egui::Ui, editor: &mut Editor, manifest: Option<&Path>) -> bool {
-    if let Some(parent) = editor.history.last() {
-        let name = visit_name(editor, parent).unwrap_or_else(|| parent.kind.label());
-        if widgets::submenu::command(
-            ui,
-            Icon::Back,
-            &format!("Back to {name}"),
-            "",
-            !editor.edit_in_progress(),
-            "Return to the containing assembly and restore its view.",
-        ) {
-            editor.back();
-            return true;
-        }
-    }
-    if let Some(manifest) = manifest {
-        let enabled = !editor.edit_in_progress_except_occurrence_inspection()
-            && editor.recovery.is_none()
-            && !crate::scenario_ui::has_draft(editor);
-        match design_targets::choices(ui, editor, manifest, enabled) {
-            design_targets::Choice::Loading => return true,
-            design_targets::Choice::None => {}
-            design_targets::Choice::Open(target) => {
-                if let Err(error) = editor.select_design_target(&target) {
-                    editor.fail(error);
-                }
-                return true;
-            }
-        }
-    }
-    false
 }
 
 #[derive(Clone)]
@@ -356,19 +321,20 @@ mod tests {
         let ctx = context();
         let assert_scope = |editor: &mut Editor, active: &str, cad: bool| {
             let labels = frame(&ctx, editor, vec![]);
-            for role in ["System Assembly", "Component Assembly", "Component Design"] {
-                assert_eq!(labels.contains_key(role), role == active, "{role}");
-            }
+            assert!(
+                labels.contains_key(active),
+                "missing {active}: {:?}",
+                labels.keys()
+            );
             assert_eq!(labels.contains_key("CAD Timeline"), cad);
             assert_eq!(labels.contains_key("Hole · bore"), cad);
         };
         let instance = |id| InstanceId::new(id).unwrap();
-        assert_scope(&mut editor, "System Assembly", false);
+        assert_scope(&mut editor, "System · Robot", false);
         let scope = frame(&ctx, &mut editor, vec![]);
         assert!(scope.contains_key("Assembly Browser"));
         assert!(!scope.contains_key("Design Target"));
-        let open_choice = |editor: &mut Editor, menu, choice| {
-            click(&ctx, editor, menu);
+        let open_definition = |editor: &mut Editor, choice| {
             let stop = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while !frame(&ctx, editor, vec![]).contains_key(choice) {
                 assert!(std::time::Instant::now() < stop, "missing {choice}");
@@ -376,11 +342,11 @@ mod tests {
             }
             click(&ctx, editor, choice);
         };
-        open_choice(&mut editor, "Robot", "Component · Plate");
+        open_definition(&mut editor, "Plate, Project Component definition");
         assert!(editor.occurrence.is_empty());
-        assert_scope(&mut editor, "Component Design", true);
-        open_choice(&mut editor, "Plate", "System · Robot");
-        assert_scope(&mut editor, "System Assembly", false);
+        assert_scope(&mut editor, "Component · Plate", true);
+        open_definition(&mut editor, "Robot, Project System definition");
+        assert_scope(&mut editor, "System · Robot", false);
         crate::assembly_ui::design::begin(&mut editor, "Mounting Bracket").unwrap();
         let draft_path = editor.active.clone().unwrap();
         let minimum = frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 800.));
@@ -404,21 +370,17 @@ mod tests {
         );
         assert!(!draft_path.exists());
         editor.enter(&instance("module")).unwrap();
-        assert_scope(&mut editor, "Component Assembly", false);
+        assert_scope(&mut editor, "Component · Module", false);
         editor.enter(&instance("plate")).unwrap();
-        assert_scope(&mut editor, "Component Design", true);
+        assert_scope(&mut editor, "Component · Plate", true);
         let controls = frame(&ctx, &mut editor, vec![]);
         assert!(controls.contains_key("Component Browser"));
         assert!(!controls.contains_key("Done"));
-        open_choice(
-            &mut editor,
-            "Robot › Module › plate · Plate",
-            "Back to Module",
-        );
-        assert_scope(&mut editor, "Component Assembly", false);
+        click(&ctx, &mut editor, "Back in navigation");
+        assert_scope(&mut editor, "Component · Module", false);
         editor.enter(&instance("spacer")).unwrap();
         let spacer = frame(&ctx, &mut editor, vec![]);
-        assert!(spacer.contains_key("Component Design"));
+        assert!(spacer.contains_key("Component · Spacer"));
         assert!(spacer.contains_key("CAD Timeline"));
         assert!(!spacer.contains_key("Hole · bore"));
     }

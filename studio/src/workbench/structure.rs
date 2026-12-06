@@ -128,7 +128,14 @@ pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
         browser: true,
         palette: false,
     };
-    let needs_analysis_space = !browser.arrange(editor.canvas, Side::Browser).browser
+    let needs_analysis_space = !browser
+        .arrange_in(
+            ui.ctx(),
+            editor.canvas,
+            Side::Browser,
+            ui::panels::WorkspacePanel::Inspector,
+        )
+        .browser
         && crate::analysis_ui::beside_viewport(ui.ctx(), editor);
     if (editor.preferences.structure_collapsed || temporarily_hidden)
         && !work_area_maximized(editor)
@@ -906,7 +913,11 @@ mod qualification {
         click(&ctx, &mut editor, "chassis");
         let compact = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 640.));
         let compact_rect = browser_rect(&ctx);
-        assert!((compact_rect.width() - 224.).abs() < 1., "{compact_rect:?}");
+        let expected = (editor.canvas.width() * 0.235).clamp(224., 248.);
+        assert!(
+            (compact_rect.width() - expected).abs() < 1.,
+            "{compact_rect:?}"
+        );
         assert!(editor.canvas.contains_rect(compact_rect));
         assert!(super::super::design_overlay::frame_rect(&editor).width() >= 360.);
         assert!(compact.contains_key("Name in this assembly"));

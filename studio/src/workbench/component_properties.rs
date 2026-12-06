@@ -408,7 +408,7 @@ mod tests {
         frame_size(&ctx, &mut editor, vec![], minimum);
         let controls = frame_size(&ctx, &mut editor, vec![], minimum);
         let at = controls["Component properties"];
-        assert!(controls["Mechanics"].x < at.x && at.x < controls["Open Simulation"].x);
+        assert!(controls["Mechanics"].x < at.x && at.x < controls["Save"].x);
         for pressed in [true, false] {
             frame_size(
                 &ctx,
