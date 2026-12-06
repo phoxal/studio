@@ -26,9 +26,9 @@ pub(crate) mod measurement;
 pub(crate) mod modeling_context;
 mod mount_marker;
 mod palette;
-pub(crate) mod robot_camera;
 pub(crate) mod section;
 pub(crate) mod selection;
+pub(crate) mod system_camera;
 pub(crate) use mount_marker::OverlayPlugin as MountMarkerOverlayPlugin;
 pub(crate) mod png;
 
@@ -501,12 +501,12 @@ pub fn extent(geometry: &Geometry) -> [f64; 3] {
     }
 }
 pub fn fit_all(editor: &mut Editor) {
-    editor.robot_follow = None;
+    editor.system_follow = None;
     frame(editor, FrameTarget::All);
 }
 
 pub(crate) fn fit_all_in(editor: &mut Editor, available: bevy_egui::egui::Rect) {
-    editor.robot_follow = None;
+    editor.system_follow = None;
     frame_in(editor, FrameTarget::All, available);
 }
 
@@ -561,7 +561,7 @@ enum FrameTarget {
     DisplayedSelection,
     All,
     Bodies(Vec<crate::assembly::Address>),
-    Robot(Vec<phoxal::model::identity::InstanceId>),
+    System(Vec<phoxal::model::identity::InstanceId>),
     AssemblyReference,
     TemporaryReference,
 }
@@ -634,7 +634,7 @@ pub(crate) fn keep_scene_frame_clear(
     use bevy_egui::egui::Rect;
     let canvas = editor.canvas;
     if editor.pending_frame.is_some()
-        || editor.robot_follow.is_some()
+        || editor.system_follow.is_some()
         || editor.run.grabbed.is_some()
         || crate::workbench::spatial::dragging(editor)
         || !previous_canvas.is_finite()
@@ -665,7 +665,7 @@ pub(crate) fn keep_scene_frame_clear(
 pub(crate) fn keep_selection_visible(editor: &mut Editor, previous: bevy_egui::egui::Rect) {
     use bevy_egui::egui::{self, Rect};
     let canvas = editor.canvas;
-    if editor.robot_follow.is_some()
+    if editor.system_follow.is_some()
         || !previous.is_finite()
         || !previous.is_positive()
         || !canvas.is_positive()
@@ -858,7 +858,7 @@ impl EditorFraming {
     }
 }
 pub fn fit(editor: &mut Editor) {
-    editor.robot_follow = None;
+    editor.system_follow = None;
     frame(editor, FrameTarget::Selection);
 }
 
@@ -960,7 +960,7 @@ fn frame_points(editor: &Editor, target: &FrameTarget, bodies: &[Body]) -> Optio
         .filter(|b| match target {
             FrameTarget::All => true,
             FrameTarget::Bodies(parts) => parts.contains(&b.address),
-            FrameTarget::Robot(scope) => b.address.scope.starts_with(scope),
+            FrameTarget::System(scope) => b.address.scope.starts_with(scope),
             FrameTarget::AssemblyReference | FrameTarget::TemporaryReference => false,
             FrameTarget::DisplayedSelection => displayed_selection(editor, b),
             FrameTarget::Selection if inspected => {
@@ -3518,7 +3518,7 @@ mod qualification {
         editor
             .assets
             .errors
-            .push("Missing imported geometry".into());
+            .push("Missing imported geometry".to_owned().into());
         let revision = editor.revision;
         resume_pending_frame(&mut editor, revision);
         assert!(editor.pending_frame.is_none());

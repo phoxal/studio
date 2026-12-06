@@ -435,6 +435,28 @@ mod qualification {
     }
 
     #[test]
+    fn project_menu_exposes_the_open_project_commands() {
+        let (_folder, mut editor) = project(false);
+        let ctx = context();
+        let controls = frame(&ctx, &mut editor, vec![]);
+        assert!((controls["Project"].y - controls["Project menu"].y).abs() <= 2.);
+        assert!(controls["Project"].x < controls["Project menu"].x);
+        click(&ctx, &mut editor, "Project menu");
+        let commands = frame(&ctx, &mut editor, vec![]);
+        for name in [
+            "Project Settings…",
+            "Create Release…",
+            "Show Project Folder",
+            "Close Project",
+        ] {
+            assert!(commands.contains_key(name), "{name}");
+        }
+        assert!(!commands.contains_key("Open Project or File…"));
+        click(&ctx, &mut editor, "Project Settings…");
+        assert!(editor.project_settings.is_some());
+    }
+
+    #[test]
     fn test_landing_and_explorer_open_declared_targets_in_the_same_project() {
         let (_folder, mut editor) = project(false);
         let ctx = context();
@@ -607,7 +629,7 @@ mod qualification {
                 labels[label]
             );
         }
-        assert_eq!(visible.get("Project Explorer"), Some(&true));
+        assert_eq!(visible.get("Project"), Some(&true));
         let point = labels[environment].center();
         render(vec![egui::Event::PointerMoved(point)]);
         render(vec![press(point, true), press(point, false)]);

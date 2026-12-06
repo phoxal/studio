@@ -163,22 +163,6 @@ fn active_phase(editor: &Editor, kind: Kind) -> Phase {
     }
 }
 
-pub(in crate::workbench) fn context_bar(root: &mut egui::Ui, editor: &mut Editor) {
-    egui::Panel::top("active-definition")
-        .frame(
-            widgets::surface::Surface::Chrome
-                .frame()
-                .inner_margin(egui::Margin::symmetric(10, 0)),
-        )
-        .show(root, |ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), 40.),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| definition_identity(ui, editor),
-            );
-        });
-}
-
 pub(in crate::workbench) fn definition_identity(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some((kind, name)) = current_kind(editor).zip(active_name(editor)) else {
         return;
@@ -187,22 +171,46 @@ pub(in crate::workbench) fn definition_identity(ui: &mut egui::Ui, editor: &mut 
     related_entities(ui, editor);
     ui.separator();
     let title = format!("{} · {name}", kind.label());
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.;
-        ui.add(
-            egui::Label::new(egui::RichText::new(&title).font(ui::typography::semibold(14.)))
-                .truncate(),
-        )
-        .on_hover_ui(|ui| {
-            ui.label(&title);
-            if let Some(path) = editor.active.as_ref()
-                && !crate::try_system::active(editor)
-            {
-                ui.weak(path.display().to_string());
-            }
-        });
-        scope_label(ui, editor);
-    });
+    let icon = match kind {
+        Kind::Component => Icon::Solid,
+        Kind::Scenario => Icon::Experiment,
+        _ => Icon::definition(kind),
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(19., 24.), egui::Sense::hover());
+    ui::icons::paint(ui.painter(), rect.center(), icon, theme::SECONDARY.color());
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 33.),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            let label = ui.add(
+                egui::Label::new(egui::RichText::new(&name).font(ui::typography::semibold(14.)))
+                    .truncate(),
+            );
+            label
+                .ctx
+                .accesskit_node_builder(label.id, |node| node.set_label(title.as_str()));
+            label.on_hover_ui(|ui| {
+                ui.label(&title);
+                let breadcrumb = super::super::design_context::breadcrumb(editor, &name);
+                if breadcrumb != name {
+                    ui.weak(breadcrumb);
+                }
+                if let Some(path) = editor.active.as_ref()
+                    && !crate::try_system::active(editor)
+                {
+                    ui.weak(path.display().to_string());
+                }
+            });
+            scope_label(ui, editor, kind);
+        },
+    );
+}
+
+pub(in crate::workbench) fn activity_tabs_width(editor: &Editor) -> f32 {
+    current_kind(editor).map_or(0., |kind| {
+        phases(editor, kind).len() as f32 * widgets::tabs::WORKSPACE_WIDTH
+    })
 }
 
 pub(in crate::workbench) fn activity_tabs(
@@ -225,7 +233,7 @@ pub(in crate::workbench) fn activity_tabs(
         .iter()
         .map(|phase| *phase == current || (blocker.is_none() && phase.enabled(editor)))
         .collect();
-    let width = options.len() as f32 * widgets::tabs::WORKSPACE_WIDTH;
+    let width = header.width();
     let rect = egui::Rect::from_center_size(
         header.center(),
         egui::vec2(width, widgets::tabs::WORKSPACE_HEIGHT),
@@ -246,10 +254,13 @@ pub(in crate::workbench) fn activity_tabs(
     }
 }
 
-fn scope_label(ui: &mut egui::Ui, editor: &Editor) {
+fn scope_label(ui: &mut egui::Ui, editor: &Editor, kind: Kind) {
     if let Some((label, color)) = super::super::header::execution_status(editor) {
-        ui.add(egui::Label::new(egui::RichText::new(label).small().color(color)).truncate())
-            .on_hover_text("Playback uses a captured configuration.");
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(kind.label()).small().weak());
+            ui.add(egui::Label::new(egui::RichText::new(label).small().color(color)).truncate())
+                .on_hover_text("Playback uses a captured configuration.");
+        });
         return;
     }
     let text = if crate::scenario_ui::visual_active(editor) {
@@ -258,6 +269,10 @@ fn scope_label(ui: &mut egui::Ui, editor: &Editor) {
         "Simulation preview · changes affect this setup".into()
     } else if super::hardware_active(editor) {
         "Hardware test".into()
+    } else if crate::construction::sketch::picking_plane(editor) {
+        "Select a sketch plane".into()
+    } else if let Some(sketch) = crate::construction::sketch::editing_label(editor) {
+        sketch
     } else if editor.design_draft.is_some() {
         "In-context Component draft".into()
     } else if Activity::current(editor) == Activity::Test
@@ -281,10 +296,17 @@ fn scope_label(ui: &mut egui::Ui, editor: &Editor) {
         format!("{role} · {label}")
     } else if !editor.editable() {
         "Read-only definition".into()
+    } else if super::test_active(editor) && kind.is_assembly() {
+        match kind {
+            Kind::System => "System under test",
+            Kind::Component => "Component under test",
+            _ => kind.label(),
+        }
+        .into()
     } else if !editor.occurrence.is_empty() {
         "Definition · edits affect every reference".into()
     } else {
-        "Definition".into()
+        kind.label().into()
     };
     ui.add(egui::Label::new(egui::RichText::new(&text).small().weak()).truncate())
         .on_hover_text(text);

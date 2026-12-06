@@ -80,15 +80,6 @@ impl Log {
         state.bytes = 0;
         state.omitted = 0;
     }
-    pub fn count(&self, level: Level) -> usize {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .messages
-            .iter()
-            .filter(|m| m.level == level)
-            .count()
-    }
     pub fn layer(&self) -> Capture {
         Capture(self.clone())
     }

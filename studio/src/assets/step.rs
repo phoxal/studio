@@ -20,6 +20,8 @@ use std::{
     time::Duration,
 };
 
+pub(crate) const IMPORTER_UNAVAILABLE: &str = "The STEP importer is unavailable. Install phoxal-step-import beside Studio or set PHOXAL_STEP_IMPORTER to its path.";
+
 fn importer() -> Result<PathBuf, String> {
     let executable = if cfg!(windows) {
         "phoxal-step-import.exe"
@@ -30,9 +32,11 @@ fn importer() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join(executable)))
         .ok_or("Could not locate the Studio STEP importer")?;
-    executable.canonicalize().ok().filter(|file| file.is_file()).ok_or_else(|| {
-        "The STEP importer is unavailable. Install phoxal-step-import beside Studio or set PHOXAL_STEP_IMPORTER to its path.".into()
-    })
+    executable
+        .canonicalize()
+        .ok()
+        .filter(|file| file.is_file())
+        .ok_or_else(|| IMPORTER_UNAVAILABLE.into())
 }
 
 pub(super) struct PreparedStep {

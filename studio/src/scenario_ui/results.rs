@@ -256,7 +256,7 @@ fn inspect_failure(editor: &mut Editor, body: crate::assembly::Address) -> Resul
     } else if editor.scenarios.results.drawer == Drawer::Maximized {
         editor.scenarios.results.drawer = Drawer::Expanded;
     }
-    editor.robot_follow = None;
+    editor.system_follow = None;
     editor.scenarios.inspector.selection = Some(crate::run_ui::Selection::Solid(body.clone()));
     crate::run_ui::open_inspection(editor);
     editor.revision = editor.revision.wrapping_add(1);

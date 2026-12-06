@@ -54,62 +54,6 @@ pub fn measurements(ctx: &egui::Context, editor: &crate::app::Editor) {
         d.insert_temp(egui::Id::new("display-decimals"), preferences.decimals);
     });
 }
-/// Compact Studio identity for the current appearance.
-pub fn identity(ui: &mut egui::Ui, width: f32, product: bool) {
-    if !theme::is_dark() {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            brand_symbol(ui, (width / 3.).min(28.));
-            ui.label(
-                egui::RichText::new("PHOXAL")
-                    .font(typography::semibold(14.))
-                    .color(theme::TEXT.color()),
-            );
-            if product {
-                ui.label(
-                    egui::RichText::new("STUDIO")
-                        .small()
-                        .color(theme::SECONDARY.color()),
-                );
-            }
-        });
-        return;
-    }
-    let id = egui::Id::new("phoxal-wordmark-texture");
-    let texture = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
-        .unwrap_or_else(|| {
-            let decoded =
-                image::load_from_memory(include_bytes!("../../assets/phoxal-wordmark.png"))
-                    .expect("embedded Phoxal wordmark")
-                    .resize_exact(864, 288, image::imageops::FilterType::Lanczos3)
-                    .to_rgba8();
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [decoded.width() as usize, decoded.height() as usize],
-                decoded.as_raw(),
-            );
-            let texture = ui.ctx().load_texture(
-                "Phoxal Kinetic wordmark",
-                image,
-                egui::TextureOptions::LINEAR,
-            );
-            ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
-            texture
-        });
-    ui.horizontal(|ui| {
-        ui.add(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(width, width / 3.)))
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Phoxal"));
-        if product {
-            ui.label(
-                egui::RichText::new("STUDIO")
-                    .small()
-                    .color(theme::SECONDARY.color()),
-            );
-        }
-    });
-}
-
 /// Compact product signature, shared by entry and other non-document surfaces.
 pub fn brand(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {

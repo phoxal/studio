@@ -167,7 +167,7 @@ fn frame_completed_capture(editor: &mut Editor) {
     let automatic = editor.scenarios.automatic_view.take();
     let available = crate::workbench::design_overlay::frame_rect(editor);
     if automatic.as_ref() == Some(&editor.view)
-        && editor.robot_follow.is_none()
+        && editor.system_follow.is_none()
         && available.is_positive()
         && crate::viewport::bodies(editor).iter().any(|body| {
             crate::viewport::projected_bounds(editor, body)
@@ -607,22 +607,8 @@ pub(crate) fn open_suite(editor: &mut Editor) -> Result<(), String> {
     Ok(())
 }
 
-fn can_run(editor: &Editor) -> bool {
+pub(crate) fn can_run(editor: &Editor) -> bool {
     !visual_executing(editor) && !crate::scene_ui::has_draft(editor) && !editor.run.preparing
-}
-
-pub(crate) fn run_folder_tests(ui: &mut egui::Ui, editor: &mut Editor) {
-    if widgets::submenu::command(
-        ui,
-        Icon::Play,
-        "Run Folder Tests…",
-        "",
-        can_run(editor),
-        "Review the seeds and run the Scenario tests in this folder.",
-    ) && let Err(error) = open_suite(editor)
-    {
-        editor.scenarios.error = Some(error);
-    }
 }
 
 pub(crate) fn test_row(ui: &mut egui::Ui, editor: &mut Editor, id: &ObjectId) {

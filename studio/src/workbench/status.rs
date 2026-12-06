@@ -21,11 +21,7 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                     spacing.interact_size = egui::vec2(0., 20.);
                     spacing.button_padding = egui::vec2(5., 1.);
 
-                    let (length, _) = ui::quantity::preferred(ui.ctx(), "m", 1.);
-                    let (angle, _) = ui::quantity::preferred(ui.ctx(), "rad", 1.);
-                    let angle = ui::quantity::symbol(angle);
-                    ui.label(egui::RichText::new(format!("{length} · {angle}")).small())
-                        .on_hover_text("Display units for length and angle");
+                    show_preferences(ui, editor);
                     ui.separator();
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         show_console_button(ui, editor);
@@ -37,37 +33,126 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
         });
 }
 
-fn show_console_button(ui: &mut egui::Ui, editor: &mut Editor) {
-    let log = &editor.console_view.log;
-    let active = console_visible(editor);
-    let test_logs = console_attached_in_test(editor);
-    let label = if test_logs { "Logs" } else { "Console" };
-    let errors = log.count(tracing::Level::ERROR);
-    let warnings = log.count(tracing::Level::WARN);
-    let help = format!(
-        "Show or hide {label} · {errors} {}, {warnings} {}. Search and filter retained application diagnostics.",
-        if errors == 1 { "error" } else { "errors" },
-        if warnings == 1 { "warning" } else { "warnings" },
+fn show_preferences(ui: &mut egui::Ui, editor: &mut Editor) {
+    use super::{file_actions::FileAction, search::actions::SETTINGS};
+
+    let settings = SETTINGS.available(editor);
+    if widgets::button::toolbar_glyph(
+        ui,
+        "Settings",
+        "Open Studio Settings.",
+        None,
+        settings,
+        egui::vec2(24., 20.),
+        |painter, center, color| {
+            ui::icons::paint_sized(painter, center, Icon::Settings, color, 14.)
+        },
+    )
+    .clicked()
+    {
+        SETTINGS.invoke(editor);
+    }
+    ui.separator();
+    let angle = ui::quantity::symbol(&editor.preferences.angle_unit);
+    if unit_button(
+        ui,
+        angle,
+        "Angle units",
+        "Change angle units in Studio Settings.",
+        settings,
+    ) {
+        crate::settings::open_measurements(editor);
+    }
+    ui.label(egui::RichText::new("·").small().weak());
+    let project_unit = editor.project_length_display_unit().is_some();
+    let help = if project_unit {
+        "This Project sets the length unit. Open Project Settings to change it."
+    } else {
+        "Change length units in Studio Settings."
+    };
+    let enabled = if project_unit {
+        FileAction::ProjectSettings.available(editor)
+    } else {
+        settings
+    };
+    if unit_button(ui, editor.length_unit(), "Length units", help, enabled) {
+        if project_unit {
+            FileAction::ProjectSettings.invoke(editor);
+        } else {
+            crate::settings::open_measurements(editor);
+        }
+    }
+}
+
+fn unit_button(ui: &mut egui::Ui, unit: &str, name: &str, help: &str, enabled: bool) -> bool {
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new(egui::RichText::new(unit).small()).frame_when_inactive(false),
     );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, format!("{name}, {unit}"))
+    });
+    theme::focus(ui, &response);
+    response
+        .on_hover_text(help)
+        .on_disabled_hover_text(help)
+        .clicked()
+}
+
+fn show_console_button(ui: &mut egui::Ui, editor: &mut Editor) {
+    let active = console_visible(editor);
     let response = ui
         .add(egui::Button::selectable(
             active,
-            egui::RichText::new(label).small(),
+            egui::RichText::new("Console").small(),
         ))
-        .on_hover_text(help);
-    if test_logs {
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_label(if active {
-                "Hide Test Logs"
-            } else {
-                "Show Test Logs"
-            });
-        });
-    }
+        .on_hover_text("Show or hide the Console");
     theme::focus(ui, &response);
     if response.clicked() {
         toggle_console(editor);
     }
+    for severity in console::Severity::ALL {
+        let count = editor.console_view.issue_count(severity);
+        if count > 0 && severity_badge(ui, severity, count).clicked() {
+            editor.console_view.show_current(Some(severity));
+            open_console(editor);
+        }
+    }
+}
+
+fn severity_badge(ui: &mut egui::Ui, severity: console::Severity, count: usize) -> egui::Response {
+    let (icon, color) = severity.appearance();
+    let glyph = ui.next_auto_id().with("severity-glyph");
+    let atoms = egui::Atoms::new((
+        egui::Atom::custom(glyph, egui::vec2(13., 13.)),
+        egui::RichText::new(count.to_string())
+            .small()
+            .strong()
+            .color(color),
+    ));
+    let badge = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(5., 1.);
+            let visuals = &mut ui.style_mut().visuals.widgets;
+            visuals.inactive.weak_bg_fill = color.gamma_multiply(0.18);
+            visuals.hovered.weak_bg_fill = color.gamma_multiply(0.30);
+            visuals.active.weak_bg_fill = color.gamma_multiply(0.36);
+            visuals.inactive.bg_stroke = egui::Stroke::NONE;
+            egui::Button::new(atoms)
+                .corner_radius(5.)
+                .gap(4.)
+                .atom_ui(ui)
+        })
+        .inner;
+    if let Some(rect) = badge.rect(glyph) {
+        ui::icons::paint_sized(ui.painter(), rect.center(), icon, color, 12.);
+    }
+    let label = format!("Show {count} current {}", severity.name(count));
+    badge.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, badge.enabled(), &label)
+    });
+    theme::focus(ui, &badge.response);
+    badge.response.on_hover_text(label)
 }
 
 #[derive(Clone, Copy)]
@@ -141,7 +226,7 @@ fn show_item(ui: &mut egui::Ui, editor: &mut Editor, item: &Item, in_menu: bool)
     theme::focus(ui, &response);
     if response.clicked() {
         match action {
-            Action::OpenProblems => open_problems(editor),
+            Action::OpenProblems => open_current_issues(editor),
             Action::OpenBuildOutput => crate::run_ui::open_build_output(editor),
             Action::OpenSimulationBuildOutput => crate::software_check::build::open_output(editor),
             #[cfg(target_os = "macos")]
@@ -216,12 +301,6 @@ fn items(ctx: &egui::Context, editor: &mut Editor) -> Vec<Item> {
         }
         if editor.assets.is_loading() {
             items.push((egui::RichText::new("Loading models…").weak(), None));
-        } else if !editor.assets.errors.is_empty() {
-            items.push(issue(
-                editor.assets.errors.len(),
-                "model import error",
-                "model import errors",
-            ));
         }
         let reviews = editor.assets.attachment_reviews(graph).len();
         if reviews > 0 {
@@ -256,4 +335,42 @@ fn issue(count: usize, singular: &str, plural: &str) -> Item {
         egui::RichText::new(format!("{count} {noun}")).color(theme::WARNING.color()),
         Some(Action::OpenProblems),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        app::Editor,
+        documents::DocumentSession,
+        ui_qualification::{click, context, frame},
+    };
+
+    #[test]
+    fn status_units_open_the_settings_that_own_the_displayed_values() {
+        let directory = crate::scenario::qualification::fixture();
+        let manifest = directory.path().join("project.xml");
+        let project = std::fs::read_to_string(&manifest).unwrap();
+        let project = project.replacen("<project ", r#"<project length_unit="m" "#, 1);
+        std::fs::write(&manifest, project).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&manifest).unwrap());
+        editor.preferences.length_unit = "mm".into();
+        editor.preferences.angle_unit = "deg".into();
+        let ctx = context();
+
+        click(&ctx, &mut editor, "Length units, m");
+        assert!(editor.project_settings.is_some());
+        assert!(!editor.settings);
+        crate::project_settings::cancel(&mut editor);
+
+        click(&ctx, &mut editor, "Angle units, °");
+        assert!(editor.settings);
+        let measurements = frame(&ctx, &mut editor, vec![]);
+        assert!(measurements.contains_key("Angle units"));
+        assert!(measurements.contains_key("Length units"));
+        assert_eq!(editor.length_unit(), "m");
+        crate::settings::cancel(&mut editor);
+
+        click(&ctx, &mut editor, "Settings");
+        assert!(editor.settings);
+    }
 }

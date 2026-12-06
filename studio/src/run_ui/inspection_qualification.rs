@@ -355,29 +355,31 @@ fn run_data_and_console_can_open_together_in_either_order() {
         );
         assert!(
             labels.contains_key("Filter messages"),
-            "opening Run data hid the active Logs tray"
+            "opening Run data hid the Console"
         );
-        assert!(labels.contains_key("Logs"));
+        assert!(labels.contains_key("Console"));
         assert!(labels["Run data"].x >= editor.canvas.right());
         assert!(labels["Filter messages"].y > editor.canvas.bottom());
-        assert!(
-            egui::containers::panel::PanelState::load(&ctx, egui::Id::new("app-console")).is_none(),
-            "Test Logs must share the bottom tray"
-        );
+        let console = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("app-console"))
+            .unwrap()
+            .outer_rect;
+        assert_eq!(console.x_range(), ctx.viewport_rect().x_range());
+        assert!(labels["Run data"].y < console.top());
     };
 
     open_run_data(&mut editor);
     click(&ctx, &mut editor, "Driver logs");
     assert!(editor.run.inspector.logs);
-    click(&ctx, &mut editor, "Show Test Logs");
+    click(&ctx, &mut editor, "Console");
+    click(&ctx, &mut editor, "All messages");
     both_visible(&mut editor);
-    click(&ctx, &mut editor, "Problems");
+    click(&ctx, &mut editor, "Current issues");
     let problems = frame(&ctx, &mut editor, vec![]);
     assert!(problems.contains_key("Run data"));
-    assert!(problems.contains_key("No current source or model problems."));
+    assert!(problems.contains_key("No current issues."));
     assert!(!problems.contains_key("Filter messages"));
     assert!(editor.run.inspector.logs);
-    click(&ctx, &mut editor, "Logs");
+    click(&ctx, &mut editor, "All messages");
     both_visible(&mut editor);
     open_run_data(&mut editor);
     both_visible(&mut editor);
@@ -390,11 +392,11 @@ fn run_data_and_console_can_open_together_in_either_order() {
     open_run_data(&mut editor);
     both_visible(&mut editor);
     assert!(!editor.run.inspector.logs);
-    click(&ctx, &mut editor, "Hide Test Logs");
+    click(&ctx, &mut editor, "Console");
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Run data"));
     assert!(!labels.contains_key("Filter messages"));
-    assert!(labels.contains_key("Expand bottom panel"));
+    assert!(!labels.contains_key("Current issues"));
     assert_eq!(editor.run.inspector.selection, Some(select));
     let current = editor.run.state.observation.as_ref().unwrap();
     assert_eq!(current.identity, observation.identity);

@@ -1,10 +1,15 @@
 use super::*;
 mod empty;
 mod entities;
+#[cfg(target_os = "macos")]
+pub(crate) use explorer::{
+    available as project_panel_available, toggle_visibility as toggle_project,
+    visible as project_panel_visible,
+};
 pub(super) mod explorer;
 mod navigation;
 pub(super) use entities::{
-    Phase, activity_tabs, can_browse, context_bar, definition_identity, history_shortcut,
+    Phase, activity_tabs, activity_tabs_width, can_browse, definition_identity, history_shortcut,
     move_history, navigation_blocker,
 };
 pub(crate) use navigation::DESIGN_KINDS;
@@ -237,65 +242,46 @@ impl Activity {
     }
 }
 
-pub(super) fn test_destinations(_root: &mut egui::Ui, _editor: &mut Editor, _activity: Activity) {
+pub(super) fn test_destinations(_ui: &mut egui::Ui, _editor: &mut Editor) {
     #[cfg(unix)]
-    if _activity == Activity::Test
+    if test_active(_editor)
         && entities::current_kind(_editor) == Some(Kind::System)
         && !crate::try_system::active(_editor)
     {
+        let ui = _ui;
         let editor = _editor;
-        egui::Panel::top("test-destinations")
-            .frame(
-                widgets::surface::Surface::Chrome
-                    .frame()
-                    .inner_margin(egui::Margin::symmetric(12, 0)),
-            )
-            .show(_root, |ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 40.),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        let id = ui.make_persistent_id("test-mode");
-                        let current = usize::from(editor.activity.in_hardware);
-                        let choice = ui
-                            .add_enabled_ui(
-                                super::hardware_navigation_allowed(editor).is_ok(),
-                                |ui| {
-                                    widgets::tabs::inline(
-                                        ui,
-                                        id,
-                                        current,
-                                        &[("Simulation", "Simulation"), ("Hardware", "Hardware")],
-                                    )
-                                },
-                            )
-                            .inner;
-                        match choice {
-                            Some(1) if current == 0 => {
-                                if crate::scene_ui::has_spatial_draft(editor) {
-                                    editor.fail(
-                                        "Apply or cancel the Scene edit before opening Hardware."
-                                            .into(),
-                                    );
-                                    return;
-                                }
-                                if let Err(error) = crate::run_ui::release_viewport(editor) {
-                                    editor.fail(error);
-                                    return;
-                                }
-                                crate::scenario_ui::park_for_workspace(editor);
-                                crate::scene_ui::cancel(editor);
-                                editor.activity.in_hardware = true;
-                            }
-                            Some(0) if current == 1 => {
-                                editor.activity.in_hardware = false;
-                                crate::scenario_ui::resume_for_workspace(editor);
-                            }
-                            _ => (),
-                        }
-                    },
-                );
-            });
+        let id = ui.make_persistent_id("test-mode");
+        let current = usize::from(editor.activity.in_hardware);
+        let choice = ui
+            .add_enabled_ui(super::hardware_navigation_allowed(editor).is_ok(), |ui| {
+                widgets::tabs::inline(
+                    ui,
+                    id,
+                    current,
+                    &[("Simulation", "Simulation"), ("Hardware", "Hardware")],
+                )
+            })
+            .inner;
+        match choice {
+            Some(1) if current == 0 => {
+                if crate::scene_ui::has_spatial_draft(editor) {
+                    editor.fail("Apply or cancel the Scene edit before opening Hardware.".into());
+                    return;
+                }
+                if let Err(error) = crate::run_ui::release_viewport(editor) {
+                    editor.fail(error);
+                    return;
+                }
+                crate::scenario_ui::park_for_workspace(editor);
+                crate::scene_ui::cancel(editor);
+                editor.activity.in_hardware = true;
+            }
+            Some(0) if current == 1 => {
+                editor.activity.in_hardware = false;
+                crate::scenario_ui::resume_for_workspace(editor);
+            }
+            _ => (),
+        }
     }
 }
 

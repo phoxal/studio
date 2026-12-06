@@ -140,25 +140,30 @@ fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
 
 #[cfg(unix)]
 #[test]
-fn test_diagnostics_open_logs_in_simulation_and_the_console_in_hardware() {
+fn console_spans_the_window_in_simulation_and_hardware() {
     let (_directory, mut editor) = fixture();
     let ctx = context();
     let size = egui::vec2(1280., 800.);
-    click(&ctx, &mut editor, size, "Show Test Logs");
-    assert!(draw(&ctx, &mut editor, size).contains_key("Hide Test Logs"));
-    click(&ctx, &mut editor, size, "Hide Test Logs");
+    let assert_console = |editor: &mut Editor| {
+        assert!(draw(&ctx, editor, size).contains_key("Close Console"));
+        let console = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("app-console"))
+            .unwrap()
+            .outer_rect;
+        assert_eq!(console.x_range(), ctx.viewport_rect().x_range());
+    };
+    click(&ctx, &mut editor, size, "Console");
+    assert_console(&mut editor);
+    click(&ctx, &mut editor, size, "Console");
     assert!(!draw(&ctx, &mut editor, size).contains_key("Hardware"));
+    assert!(!editor.console);
     let project = crate::scenario::qualification::fixture();
     let mut editor = Editor::testing(
         crate::documents::DocumentSession::open(project.path().join("system.xml")).unwrap(),
     );
     click(&ctx, &mut editor, size, "Test");
-    click(&ctx, &mut editor, size, "Hardware");
     click(&ctx, &mut editor, size, "Console");
-    assert!(draw(&ctx, &mut editor, size).contains_key("Close Console"));
-    assert!(editor.console);
-    assert!(super::super::console_visible(&editor));
-    assert!(!super::super::console_attached_in_test(&editor));
+    click(&ctx, &mut editor, size, "Hardware");
+    assert_console(&mut editor);
 }
 
 #[test]
@@ -184,8 +189,10 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
     assert!(editor.canvas.contains_rect(browser));
     assert!(labels.contains_key("Hide Scene Browser"));
     assert!(
-        labels.contains_key("Scene"),
-        "the command bar names the role once"
+        labels.contains_key(
+            "Scene · A deliberately long Scene name for the compact shared workspace header"
+        ),
+        "the application header keeps the Scene identity during playback"
     );
     assert!(!labels.contains_key(robot));
     assert!(!labels.contains_key(charger));
@@ -266,19 +273,15 @@ fn scenario_header_distinguishes_scene_and_subject_from_the_project() {
         crate::ui_qualification::frame_size(&ctx, &mut editor, Vec::new(), size);
     }
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, Vec::new(), size);
-    let header = "Phoxal Robot V1";
-    let scenario = "Robot V1 · Depth-guided stop";
+    let scenario = "Scenario · Robot V1 · Depth-guided stop";
     let scene = "Scene · Robot V1 obstacle-stop trial";
-    let subject = "System under test";
-    let expected = [header, scenario, scene, subject, "Read-only"];
-    for label in expected {
+    let subject = "System under test · Phoxal Robot V1";
+    for label in [scenario, scene, subject, "Read-only definition"] {
         assert!(labels.contains_key(label), "{label} is missing: {labels:?}");
     }
-    assert!(labels[header].y < labels[scenario].y);
-    assert!(labels[scenario].x < labels[scene].x && labels[scene].x < labels[subject].x);
-    assert!(labels[subject].x < labels["Read-only"].x);
-    assert!(!labels.contains_key("System under test · Phoxal Robot V1"));
-    assert!(!labels.contains_key("Robot V1 obstacle-stop trial"));
+    assert!(labels[scenario].y < labels[scene].y);
+    assert!(labels[scene].x < labels[subject].x);
+    assert_eq!(labels[scene].y, labels[subject].y);
 }
 
 #[test]
@@ -894,8 +897,8 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
             let top = header.bottom();
             let workbench_chrome = editor.canvas.top() - top;
             assert!(
-                (128. ..=132.).contains(&workbench_chrome),
-                "the definition header, command bar, and tool row must fit below the application header at {size:?}: {workbench_chrome}"
+                (44. ..=46.).contains(&workbench_chrome),
+                "one toolbar should sit between the application header and the Scene at {size:?}: {workbench_chrome}"
             );
             let transport = panel("scene-playback");
             assert!(

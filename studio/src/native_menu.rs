@@ -1,10 +1,15 @@
-//! Native main-thread File/Edit/View menus for root documents.
-use crate::app::{Editor, Intent, PickerPurpose, UiAction};
-use crate::source::Kind;
+//! Native macOS menus and routing to Studio commands.
+use crate::{
+    app::{Editor, Intent, UiAction},
+    workbench::{
+        self,
+        file_actions::{FileAction, recent_label},
+    },
+};
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
 use muda::{
-    Menu, MenuItem, PredefinedMenuItem, Submenu,
+    CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu,
     accelerator::{Accelerator, Code, Modifiers},
 };
 use std::{
@@ -65,10 +70,54 @@ pub fn begin_dialog() -> DialogLease {
     });
     DialogLease
 }
+const FILE_ACTIONS: [(&str, FileAction, Option<Code>); 6] = [
+    ("new-project", FileAction::NewProject, Some(Code::KeyN)),
+    ("open", FileAction::Open, Some(Code::KeyO)),
+    ("library", FileAction::Library, None),
+    ("save", FileAction::Save, Some(Code::KeyS)),
+    ("release", FileAction::Release, None),
+    ("show-folder", FileAction::ShowFolder, None),
+];
+const DEFINITION_IDS: [&str; 7] = [
+    "definition-details",
+    "copy-definition",
+    "copy-progress",
+    "bill-of-materials",
+    "related-scenarios",
+    "folder-tests",
+    "close-preview",
+];
+const STANDALONE_IDS: [&str; 3] = ["new-component", "new-scene", "new-scenario"];
+
+fn file_action(id: &str) -> Option<FileAction> {
+    FILE_ACTIONS
+        .into_iter()
+        .find(|(name, _, _)| *name == id)
+        .map(|(_, action, _)| action)
+        .or_else(|| {
+            DEFINITION_IDS
+                .into_iter()
+                .zip(FileAction::DEFINITION)
+                .find_map(|(name, action)| (name == id).then_some(action))
+        })
+        .or_else(|| {
+            STANDALONE_IDS
+                .into_iter()
+                .zip(FileAction::STANDALONE)
+                .find_map(|(name, kind)| (name == id).then_some(FileAction::NewStandalone(kind)))
+        })
+        .or_else(|| (id == "project-settings").then_some(FileAction::ProjectSettings))
+}
+
 pub(crate) struct NativeMenu {
     _menu: Menu,
     recents: Submenu,
+    standalone: Submenu,
+    definition: Submenu,
     paths: Vec<PathBuf>,
+    recent_ids: BTreeMap<String, PathBuf>,
+    recent_revision: u64,
+    checks: [CheckMenuItem; 4],
     items: BTreeMap<String, MenuItem>,
     edit: Rc<RefCell<EditRouting>>,
 }
@@ -95,11 +144,14 @@ fn add(
     Ok(())
 }
 impl NativeMenu {
-    fn new() -> Result<Self, muda::Error> {
+    fn new(editor: &Editor) -> Result<Self, muda::Error> {
         let menu = Menu::new();
         let mut items = BTreeMap::new();
-        let app = Submenu::new("Phoxal", true);
-        app.append(&PredefinedMenuItem::about(Some("About Phoxal"), None))?;
+        let app = Submenu::new("Phoxal Studio", true);
+        app.append(&PredefinedMenuItem::about(
+            Some("About Phoxal Studio"),
+            None,
+        ))?;
         add(
             &app,
             &mut items,
@@ -116,43 +168,72 @@ impl NativeMenu {
             None,
         )?;
         app.append(&PredefinedMenuItem::separator())?;
+        app.append_items(&[
+            &PredefinedMenuItem::hide(Some("Hide Phoxal Studio")),
+            &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::show_all(None),
+            &PredefinedMenuItem::separator(),
+        ])?;
         add(
             &app,
             &mut items,
             "quit",
-            "Quit Phoxal",
+            "Quit Phoxal Studio",
             Some((Code::KeyQ, false)),
         )?;
         menu.append(&app)?;
+
         let file = Submenu::new("File", true);
-        let new = Submenu::new("New", true);
-        for (id, label, key) in [
-            ("component", "Component…", None),
-            ("system", "System…", Some((Code::KeyN, false))),
-            ("scenario", "Scenario…", None),
-            ("scene", "Scene…", None),
-        ] {
-            add(&new, &mut items, id, label, key)?;
+        let mut add_file = |parent: &Submenu, id: &str| {
+            let action = file_action(id).expect("Studio file command");
+            let key = FILE_ACTIONS
+                .into_iter()
+                .find(|(name, _, _)| *name == id)
+                .and_then(|(_, _, key)| key)
+                .map(|code| (code, false));
+            add(parent, &mut items, id, action.label(editor), key)
+        };
+        add_file(&file, "new-project")?;
+        let standalone = Submenu::new("New Standalone", true);
+        for id in STANDALONE_IDS {
+            add_file(&standalone, id)?;
         }
-        file.append(&new)?;
-        add(
-            &file,
-            &mut items,
-            "open",
-            "Open…",
-            Some((Code::KeyO, false)),
-        )?;
-        let recents = Submenu::new("Open Recent", true);
+        file.append(&standalone)?;
+        add_file(&file, "open")?;
+        let recents = Submenu::new("Open Recent", false);
         file.append(&recents)?;
+        add_file(&file, "library")?;
+
         file.append(&PredefinedMenuItem::separator())?;
-        add(&file, &mut items, "save", "Save", Some((Code::KeyS, false)))?;
+        add_file(&file, "save")?;
         add(
             &file,
             &mut items,
             "close",
-            "Close Root",
+            "Close Window",
             Some((Code::KeyW, false)),
         )?;
+        file.append(&PredefinedMenuItem::separator())?;
+        for id in ["project-settings", "release", "show-folder"] {
+            add(
+                &file,
+                &mut items,
+                id,
+                file_action(id).unwrap().label(editor),
+                None,
+            )?;
+        }
+        let definition = Submenu::new("Definition", true);
+        for id in DEFINITION_IDS {
+            add(
+                &definition,
+                &mut items,
+                id,
+                file_action(id).unwrap().label(editor),
+                None,
+            )?;
+        }
+        file.append(&definition)?;
         menu.append(&file)?;
         let edit = Submenu::new("Edit", true);
         for (id, label, code, shift) in [
@@ -165,27 +246,51 @@ impl NativeMenu {
         ] {
             add(&edit, &mut items, id, label, Some((code, shift)))?;
         }
+        edit.append(&PredefinedMenuItem::separator())?;
+        add(
+            &edit,
+            &mut items,
+            "search-project",
+            "Search Project…",
+            Some((Code::KeyP, false)),
+        )?;
+        add(
+            &edit,
+            &mut items,
+            "find-action",
+            "Find Action…",
+            Some((Code::KeyP, true)),
+        )?;
         menu.append(&edit)?;
+
         let view = Submenu::new("View", true);
-        for (id, label) in [
-            ("console", "Toggle Console"),
-            ("grid", "Toggle Grid"),
-            ("orthographic", "Toggle Orthographic"),
-            ("frame", "Frame Selection"),
-            ("properties", "Definition Properties"),
-        ] {
-            add(&view, &mut items, id, label, None)?;
-        }
+        let checks = [
+            ("project-panel", "Show Project"),
+            ("console", "Show Console"),
+            ("grid", "Show Grid"),
+            ("orthographic", "Orthographic Projection"),
+        ]
+        .map(|(id, label)| CheckMenuItem::with_id(id, label, true, false, None));
+        view.append_items(&[&checks[0], &checks[1]])?;
+        add(&view, &mut items, "work-area", "Maximize Work Area", None)?;
+        view.append(&PredefinedMenuItem::separator())?;
+        view.append_items(&[&checks[2], &checks[3]])?;
+        add(&view, &mut items, "frame", "Frame Selection", None)?;
+        add(&view, &mut items, "frame-all", "Frame All", None)?;
+        view.append(&PredefinedMenuItem::separator())?;
+        view.append(&PredefinedMenuItem::fullscreen(None))?;
         menu.append(&view)?;
+
         let window = Submenu::new("Window", true);
         window.append_items(&[
             &PredefinedMenuItem::minimize(None),
             &PredefinedMenuItem::maximize(None),
-            &PredefinedMenuItem::fullscreen(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::bring_all_to_front(None),
         ])?;
         menu.append(&window)?;
-        window.set_as_windows_menu_for_nsapp();
         menu.init_for_nsapp();
+        window.set_as_windows_menu_for_nsapp();
         let cocoa = Submenu::new("Edit", true);
         cocoa.append_items(&[
             &PredefinedMenuItem::undo(None),
@@ -205,7 +310,12 @@ impl NativeMenu {
         Ok(Self {
             _menu: menu,
             recents,
+            standalone,
+            definition,
             paths: Vec::new(),
+            recent_ids: BTreeMap::new(),
+            recent_revision: 0,
+            checks,
             items,
             edit,
         })
@@ -224,70 +334,114 @@ impl NativeMenu {
             for _ in self.recents.items() {
                 let _ = self.recents.remove_at(0);
             }
-            for (index, path) in editor.preferences.recents.iter().take(20).enumerate() {
-                self.recents.append(&MenuItem::with_id(
-                    format!("recent-{index}"),
-                    path.display().to_string(),
-                    true,
-                    None,
-                ))?;
+            self.recent_ids.clear();
+            self.recent_revision = self.recent_revision.wrapping_add(1);
+            let labels = editor
+                .preferences
+                .recents
+                .iter()
+                .take(20)
+                .map(|path| recent_label(path))
+                .collect::<Vec<_>>();
+            for (index, (path, mut label)) in editor
+                .preferences
+                .recents
+                .iter()
+                .zip(labels.iter().cloned())
+                .enumerate()
+            {
+                if labels.iter().filter(|other| **other == label).count() > 1 {
+                    label = path.display().to_string();
+                }
+                let id = format!("recent-{}-{index}", self.recent_revision);
+                self.recents
+                    .append(&MenuItem::with_id(&id, label, true, None))?;
+                self.recent_ids.insert(id, path.clone());
             }
             self.paths = editor.preferences.recents.clone();
         }
-        for id in ["save", "close", "properties"] {
-            self.items[id].set_enabled(editor.session.is_some());
-        }
+        self.standalone
+            .set_enabled(FileAction::NewProject.available(editor));
+        self.definition.set_enabled(
+            FileAction::DEFINITION
+                .into_iter()
+                .any(|action| action.available(editor)),
+        );
         let blocked = crate::ui::modal::blocks_owner(editor);
-        let designing = editor.design_draft.is_some();
+        let workbench = editor.session.is_some();
+        let viewport = workbench::has_model_viewport(editor);
+        let focused_window = editor.native_modal.is_some() || editor.native_utility_focus.is_some();
+        let maximized = workbench::work_area_maximized(editor);
+        self.recents
+            .set_enabled(!self.recent_ids.is_empty() && FileAction::Open.available(editor));
         for (id, item) in &self.items {
-            if !matches!(
-                id.as_str(),
-                "close"
-                    | "quit"
-                    | "undo"
-                    | "redo"
-                    | "cut"
-                    | "copy"
-                    | "paste"
-                    | "all"
-                    | "save"
-                    | "properties"
-            ) {
-                item.set_enabled(
-                    !blocked
-                        && !(designing
-                            && matches!(
-                                id.as_str(),
-                                "component" | "system" | "scenario" | "scene" | "open"
-                            )),
-                );
+            if let Some(action) = file_action(id) {
+                let label = action.label(editor);
+                if item.text() != label {
+                    item.set_text(label);
+                }
+                item.set_enabled(action.available(editor));
+                continue;
             }
+            let enabled = match id.as_str() {
+                "quit" => true,
+                "close" => {
+                    focused_window
+                        || !blocked && (!workbench || FileAction::Close.available(editor))
+                }
+                "undo" => {
+                    text_edit_focused || !blocked && workbench::history_available(editor, false)
+                }
+                "redo" => {
+                    text_edit_focused || !blocked && workbench::history_available(editor, true)
+                }
+                "cut" | "paste" | "all" => text_edit_focused,
+                "copy" => true, // Read-only labels own text selections too.
+                "search-project" | "find-action" => {
+                    !blocked && workbench::search::native_available(editor, id == "search-project")
+                }
+                "work-area" => {
+                    !blocked && workbench && (maximized || !editor.has_active_editor_draft())
+                }
+                "frame" | "frame-all" => !blocked && viewport,
+                _ => !blocked,
+            };
+            item.set_enabled(enabled);
         }
-        self.recents.set_enabled(!blocked && !designing);
-        let save = &self.items["save"];
-        let label = if crate::try_system::active(editor) {
-            "Save as Scenario…"
-        } else if editor.untitled() {
-            "Save…"
+        let close = if focused_window || !workbench {
+            "Close Window"
         } else {
-            "Save"
+            FileAction::Close.label(editor)
         };
-        if save.text() != label {
-            save.set_text(label);
+        if self.items["close"].text() != close {
+            self.items["close"].set_text(close);
         }
-        save.set_enabled(!blocked && editor.can_save_work());
-        self.items["properties"].set_enabled(!blocked && editor.session.is_some());
-        self.items["close"].set_enabled(editor.session.is_some() || editor.native_modal.is_some());
-        for (id, redo) in [("undo", false), ("redo", true)] {
-            self.items[id].set_enabled(
-                text_edit_focused || crate::workbench::history_available(editor, redo),
-            );
+        let work_area = if maximized {
+            "Restore Work Area"
+        } else {
+            "Maximize Work Area"
+        };
+        if self.items["work-area"].text() != work_area {
+            self.items["work-area"].set_text(work_area);
+        }
+        let ground = crate::viewport::captured_ground(editor);
+        for (item, (available, checked)) in self.checks.iter().zip([
+            (
+                workbench::activity::project_panel_available(editor),
+                workbench::activity::project_panel_visible(editor),
+            ),
+            (workbench, workbench::console_visible(editor)),
+            (viewport, editor.view.grid_visible(ground)),
+            (viewport, editor.view.orthographic),
+        ]) {
+            item.set_enabled(!blocked && available);
+            item.set_checked(checked);
         }
         Ok(())
     }
 }
 pub fn setup(world: &mut World) {
-    match NativeMenu::new() {
+    match NativeMenu::new(world.resource::<Editor>()) {
         Ok(menu) => world.insert_non_send(menu),
         Err(error) => world.resource_mut::<Editor>().fail(error.to_string()),
     }
@@ -310,26 +464,36 @@ pub fn events(
         {
             continue;
         }
-        match event.id.0.as_str() {
-            "component" => editor.new_document(Kind::Component),
-            "system" => editor.new_document(Kind::System),
-            "scenario" => editor.begin_create(Kind::Scenario),
-            "scene" => editor.new_document(Kind::Scene),
-            "open" => editor.picker(PickerPurpose::Open),
-            "save" => {
-                if let Err(e) = editor.save_work() {
-                    editor.fail(e);
-                }
-            }
+        let id = event.id.0.as_str();
+        if let Some(action) = file_action(id) {
+            action.invoke(&mut editor);
+            continue;
+        }
+        if menu.items.get(id).is_some_and(|item| !item.is_enabled())
+            || menu
+                .checks
+                .iter()
+                .any(|item| item.id() == &event.id && !item.is_enabled())
+        {
+            continue;
+        }
+        match id {
             "close" => {
                 if let Some(id) = editor.native_modal.clone() {
-                    crate::workbench::cancel_native_dialog(&mut editor, &id);
+                    workbench::cancel_native_dialog(&mut editor, &id);
+                } else if let Some(route) = &editor.native_utility_focus {
+                    editor
+                        .preferences
+                        .panel_layouts
+                        .update(route, |layout| layout.detached = false);
+                } else if editor.session.is_some() {
+                    FileAction::Close.invoke(&mut editor);
                 } else {
-                    editor.request(Intent::Close);
+                    editor.request(Intent::Quit);
                 }
             }
             "quit" => editor.request(Intent::Quit),
-            "settings" => editor.settings = true,
+            "settings" => crate::settings::open(&mut editor),
             "clear-cache" => crate::cache_ui::begin(&mut editor),
             "undo" => editor.native_actions.push(UiAction::Undo),
             "redo" => editor.native_actions.push(UiAction::Redo),
@@ -337,7 +501,12 @@ pub fn events(
             "copy" => editor.native_actions.push(UiAction::Copy),
             "paste" => editor.native_actions.push(UiAction::Paste),
             "all" => editor.native_actions.push(UiAction::SelectAll),
-            "console" => crate::workbench::toggle_console(&mut editor),
+            "search-project" | "find-action" => {
+                workbench::search::open_native(&mut editor, id == "search-project")
+            }
+            "project-panel" => workbench::activity::toggle_project(&mut editor),
+            "console" => workbench::toggle_console(&mut editor),
+            "work-area" => workbench::toggle_work_area(&mut editor),
             "grid" => {
                 let ground = crate::viewport::captured_ground(&editor);
                 let visible = !editor.view.grid_visible(ground);
@@ -345,12 +514,10 @@ pub fn events(
             }
             "orthographic" => editor.view.orthographic = !editor.view.orthographic,
             "frame" => crate::viewport::fit(&mut editor),
-            "properties" => editor.properties = true,
+            "frame-all" => crate::viewport::fit_all(&mut editor),
             id => {
-                if let Some(index) = id
-                    .strip_prefix("recent-")
-                    .and_then(|s| s.parse::<usize>().ok())
-                    && let Some(path) = menu.paths.get(index)
+                if let Some(path) = menu.recent_ids.get(id)
+                    && FileAction::Open.available(&editor)
                 {
                     editor.request(Intent::Open(path.clone()));
                 }

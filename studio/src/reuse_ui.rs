@@ -442,12 +442,16 @@ pub fn poll(editor: &mut Editor) {
         }
     }
 }
-pub(crate) fn progress(ui: &mut egui::Ui, editor: &mut Editor) {
-    if editor.reuse.publishing.is_some() && ui.button("Source copy progress…").clicked() {
+pub(crate) fn progress_available(editor: &Editor) -> bool {
+    editor.reuse.publishing.is_some()
+}
+
+pub(crate) fn show_progress(editor: &mut Editor) {
+    if progress_available(editor) {
         editor.reuse.show_progress = true;
-        ui.close();
     }
 }
+
 pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     if editor.reuse.show_progress
         && let Some((task, _)) = &editor.reuse.publishing

@@ -253,7 +253,7 @@ pub(super) fn interaction_feedback(ui: &mut egui::Ui, editor: &Editor) {
             (false, false, false) => "Drag a body to apply force",
         })
     } else {
-        crate::viewport::robot_camera::following_name(editor)
+        crate::viewport::system_camera::following_name(editor)
     };
     if let Some(label) = label
         && ui.available_width() >= 52.

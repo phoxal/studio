@@ -1,4 +1,4 @@
-//! Shared workbench tabs for current diagnostics and retained tracing output.
+//! Shared Console for current issues and retained application messages.
 mod problems;
 mod reveal;
 
@@ -14,7 +14,8 @@ pub struct Console {
     expanded: BTreeSet<u64>,
     search: String,
     current: problems::Current,
-    pub(super) view: TrayView,
+    filter: Filter,
+    severity: Option<Severity>,
 }
 impl Default for Console {
     fn default() -> Self {
@@ -25,11 +26,25 @@ impl Default for Console {
             expanded: BTreeSet::new(),
             search: String::new(),
             current: problems::Current::default(),
-            view: TrayView::Logs,
+            filter: Filter::CurrentIssues,
+            severity: None,
         }
     }
 }
 impl Console {
+    pub(super) fn show_current(&mut self, severity: Option<Severity>) {
+        self.filter = Filter::CurrentIssues;
+        self.severity = severity;
+    }
+
+    pub(super) fn show_all(&mut self) {
+        self.filter = Filter::AllMessages;
+    }
+
+    pub(super) fn issue_count(&self, severity: Severity) -> usize {
+        self.current.count(severity)
+    }
+
     fn rows(&self) -> Vec<Row> {
         let query = self.search.to_lowercase();
         // Collapse before filtering so hidden intervening messages remain a boundary.
@@ -103,7 +118,7 @@ mod qualification {
     }
 
     #[test]
-    fn tray_problems_follow_current_authoring_independently_of_console_history() {
+    fn current_issues_follow_authoring_independently_of_console_history() {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(
             folder.path().join("component.xml"),
@@ -118,7 +133,7 @@ mod qualification {
         let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(log.layer()));
         editor.console_view.log = log.clone();
 
-        let messages = |editor: &mut Editor, view| {
+        let messages = |editor: &mut Editor, filter| {
             let ctx = egui::Context::default();
             crate::ui::install(&ctx);
             ctx.enable_accesskit();
@@ -130,7 +145,7 @@ mod qualification {
                     )),
                     ..Default::default()
                 },
-                |ui| tray_content(ui, editor, view),
+                |ui| filtered_content(ui, editor, filter),
             );
             let labels = frame
                 .platform_output
@@ -146,12 +161,12 @@ mod qualification {
         };
 
         let asset_problem = "Cannot load the authored mesh";
-        editor.assets.errors.push(asset_problem.into());
+        editor.assets.errors.push(asset_problem.to_owned().into());
         tracing::dispatcher::with_default(&dispatch, || collect(&mut editor));
-        assert_eq!(problem_count(&editor), 1);
+        assert_eq!(editor.console_view.issue_count(Severity::Error), 1);
         assert!(log.messages().iter().any(|m| m.message == asset_problem));
         log.clear();
-        let labels = messages(&mut editor, TrayView::Problems);
+        let labels = messages(&mut editor, Filter::CurrentIssues);
         assert!(
             labels.iter().any(|label| label == asset_problem),
             "{labels:?}"
@@ -163,15 +178,11 @@ mod qualification {
             tracing::warn!(target: "runtime", "{retained_warning}");
             collect(&mut editor);
         });
-        assert_eq!(problem_count(&editor), 0);
-        let labels = messages(&mut editor, TrayView::Problems);
-        assert!(
-            labels
-                .iter()
-                .any(|label| label == "No current source or model problems.")
-        );
+        assert_eq!(editor.console_view.issue_count(Severity::Error), 0);
+        let labels = messages(&mut editor, Filter::CurrentIssues);
+        assert!(labels.iter().any(|label| label == "No current issues."));
         assert!(!labels.iter().any(|label| label == retained_warning));
-        let labels = messages(&mut editor, TrayView::Logs);
+        let labels = messages(&mut editor, Filter::AllMessages);
         assert!(
             labels.iter().any(|label| label == retained_warning),
             "{labels:?}"
@@ -218,24 +229,93 @@ struct Row {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum TrayView {
-    Logs,
-    Problems,
+enum Filter {
+    CurrentIssues,
+    AllMessages,
 }
 
-fn problem_count(editor: &Editor) -> usize {
-    editor.console_view.current.len()
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Severity {
+    Error,
+    Warning,
 }
 
-pub(super) fn tray_content(ui: &mut egui::Ui, editor: &mut Editor, view: TrayView) {
-    match view {
-        TrayView::Logs => panel(ui, &mut editor.console_view),
-        TrayView::Problems => {
-            if editor.resolved.is_none() && problem_count(editor) == 0 {
-                ui.weak("Open an authored source to review its problems.");
-            } else {
-                problems::show(ui, editor);
-            }
+impl Severity {
+    pub(super) const ALL: [Self; 2] = [Self::Error, Self::Warning];
+
+    fn level(self) -> Level {
+        match self {
+            Self::Error => Level::ERROR,
+            Self::Warning => Level::WARN,
+        }
+    }
+
+    pub(super) fn plural(self) -> &'static str {
+        match self {
+            Self::Error => "errors",
+            Self::Warning => "warnings",
+        }
+    }
+
+    pub(super) fn name(self, count: usize) -> &'static str {
+        match (self, count) {
+            (Self::Error, 1) => "error",
+            (Self::Warning, 1) => "warning",
+            _ => self.plural(),
+        }
+    }
+
+    pub(super) fn appearance(self) -> (Icon, egui::Color32) {
+        match self {
+            Self::Error => (Icon::Error, theme::ERROR.color()),
+            Self::Warning => (Icon::Warning, theme::WARNING.color()),
+        }
+    }
+}
+
+fn filtered_content(ui: &mut egui::Ui, editor: &mut Editor, filter: Filter) {
+    match filter {
+        Filter::AllMessages => panel(ui, &mut editor.console_view),
+        Filter::CurrentIssues => problems::show(ui, editor, editor.console_view.severity),
+    }
+}
+
+fn scope_controls(ui: &mut egui::Ui, console: &mut Console) {
+    if let Some(selected) = widgets::tabs::inline(
+        ui,
+        ui.make_persistent_id("console-scope"),
+        usize::from(console.filter == Filter::AllMessages),
+        &[
+            ("Current issues", "Current issues"),
+            ("All messages", "All messages"),
+        ],
+    ) {
+        if selected == 0 {
+            console.show_current(None);
+        } else {
+            console.show_all();
+        }
+    }
+    if console.filter == Filter::CurrentIssues
+        && let Some(severity) = console.severity
+    {
+        ui.separator();
+        let label = match severity {
+            Severity::Error => "Errors only",
+            Severity::Warning => "Warnings only",
+        };
+        ui.colored_label(severity.appearance().1, label);
+        if widgets::button::toolbar_icon(
+            ui,
+            Icon::Close,
+            "Show all severities",
+            "Clear the severity filter",
+            None,
+            true,
+        )
+        .clicked()
+        {
+            console.show_current(None);
         }
     }
 }
@@ -499,18 +579,22 @@ fn detail(ui: &mut egui::Ui, key: &str, value: &str) {
 }
 
 pub fn show(root: &mut egui::Ui, editor: &mut Editor) {
-    if !editor.console {
-        return;
-    }
+    use ui::panels::{ResizeEdge, dock_grip, dock_resize};
+
+    const PANEL: &str = "app-console";
+    const MIN_HEIGHT: f32 = 140.;
     if crate::ui::panels::request(root.ctx(), "console", "Console") {
         return;
     }
-    let maximum = (root.available_height() - 160.).max(140.);
-    let response = egui::Panel::bottom("app-console")
-        .resizable(true)
-        .default_size(editor.preferences.console_height)
-        .min_size(140.)
-        .max_size(maximum)
+    let maximum = (root.available_height() - 160.).max(MIN_HEIGHT);
+    let mut height = editor.preferences.console_height.clamp(MIN_HEIGHT, maximum);
+    if let Some(resized) = dock_resize(root, PANEL, ResizeEdge::Top, height, MIN_HEIGHT..=maximum) {
+        editor.preferences.console_height = resized;
+        height = resized;
+    }
+    let response = egui::Panel::bottom(PANEL)
+        .resizable(false)
+        .exact_size(height)
         .frame(
             widgets::surface::Surface::Console
                 .frame()
@@ -521,28 +605,15 @@ pub fn show(root: &mut egui::Ui, editor: &mut Editor) {
             // cannot shrink the user's resize back to its natural content height.
             ui.set_min_height(ui.available_height());
             header(ui, editor);
-            tray_content(ui, editor, editor.console_view.view);
+            filtered_content(ui, editor, editor.console_view.filter);
         });
-    editor.preferences.console_height = response.response.rect.height();
-    ui::panels::dock_grip(root, response.response.rect, ui::panels::ResizeEdge::Top);
+    dock_grip(root, response.response.rect, ResizeEdge::Top);
 }
 fn header(ui: &mut egui::Ui, editor: &mut Editor) {
     let mut close = false;
     let mut redock = false;
     ui.horizontal(|ui| {
-        let tabs = ui.make_persistent_id("console-tabs");
-        if let Some(selected) = widgets::tabs::inline(
-            ui,
-            tabs,
-            usize::from(editor.console_view.view == TrayView::Problems),
-            &[("Logs", "Logs"), ("Problems", "Problems")],
-        ) {
-            editor.console_view.view = if selected == 0 {
-                TrayView::Logs
-            } else {
-                TrayView::Problems
-            };
-        }
+        scope_controls(ui, &mut editor.console_view);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close = widgets::button::toolbar_icon(
                 ui,
@@ -559,13 +630,8 @@ fn header(ui: &mut egui::Ui, editor: &mut Editor) {
     });
     if close {
         editor.console = false;
-    } else if redock && super::console_attached_in_test(editor) {
+    } else if redock {
         restore_work_area(editor);
-        let view = match editor.console_view.view {
-            TrayView::Logs => test_tray::View::Logs,
-            TrayView::Problems => test_tray::View::Problems,
-        };
-        test_tray::select(editor, view);
     }
     ui.separator();
 }
@@ -580,7 +646,7 @@ pub fn detached(ctx: &egui::Context, editor: &mut Editor) {
             ),
             |ui| {
                 header(ui, editor);
-                tray_content(ui, editor, editor.console_view.view);
+                filtered_content(ui, editor, editor.console_view.filter);
             },
         );
 }

@@ -113,6 +113,18 @@ fn open(editor: &mut Editor, mode: Mode) {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn native_available(editor: &Editor, project: bool) -> bool {
+    can_open(editor) && (!project || Mode::Project.available(editor))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn open_native(editor: &mut Editor, project: bool) {
+    if native_available(editor, project) {
+        open(editor, if project { Mode::Project } else { Mode::Action });
+    }
+}
+
 pub(super) fn shortcuts(ctx: &egui::Context, editor: &mut Editor) {
     if !can_open(editor)
         || egui::Popup::is_any_open(ctx)

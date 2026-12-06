@@ -213,85 +213,6 @@ pub(super) fn reveal_search_target(
     editor.activity.develop = state;
 }
 
-pub(super) fn commands(ui: &mut egui::Ui, editor: &mut Editor) {
-    sync_owner(editor);
-    let writable = editor.editable();
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 44.),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            let mut page = usize::from(editor.activity.develop.page == Page::Hardware);
-            let tabs = ui.make_persistent_id("develop-page");
-            widgets::tabs::select(ui, tabs, &mut page, &["Software", "Hardware"]);
-            editor.activity.develop.page = if page == 0 {
-                Page::Software
-            } else {
-                Page::Hardware
-            };
-            if editor.activity.develop.page == Page::Software {
-                if writable {
-                    if system::behaviors::menu(ui, editor) {
-                        super::restore_work_area(editor);
-                        let mut state = std::mem::take(&mut editor.activity.develop);
-                        state.select(editor, ui.ctx(), Selection::Behaviors);
-                        editor.activity.develop = state;
-                    }
-                    crate::software_check::validate_action(ui, editor);
-                }
-                let (build_label, build_help) = if crate::software_check::build::building(editor) {
-                    ("Building…", "View build progress or cancel the build.")
-                } else {
-                    ("Build", "Build the simulation application for the System’s Host.")
-                };
-                let build =
-                    widgets::button::chrome_menu(ui, Icon::Hardware, build_label, build_help);
-                widgets::submenu::popup(&build, |ui| {
-                    crate::software_check::build::show(ui, editor)
-                });
-                if let Some((label, color)) = crate::software_check::validation_status(editor)
-                    && ui
-                        .add(
-                            egui::Button::new(egui::RichText::new(label).color(color)).frame(false),
-                        )
-                        .on_hover_text("View the validation report in the Inspector.")
-                        .clicked()
-                {
-                    let mut state = std::mem::take(&mut editor.activity.develop);
-                    super::restore_work_area(editor);
-                    state.select(editor, ui.ctx(), Selection::Composition);
-                    editor.activity.develop = state;
-                }
-            }
-            super::source_conflict(ui, editor);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if writable {
-                    system::save_action(ui, editor);
-                }
-                if !editor.history.is_empty()
-                    && widgets::button::icon_action(
-                        ui,
-                        Icon::Back,
-                        "Back",
-                        widgets::Action::Ordinary,
-                        !editor.edit_in_progress(),
-                    )
-                    .clicked()
-                {
-                    editor.back();
-                }
-                if !writable {
-                    let library = editor.active.as_deref().is_some_and(crate::documents::catalog_source);
-                    ui.weak("Read-only").on_hover_text(if library {
-                        "This Library System is open for inspection. Open a Project copy to edit it."
-                    } else {
-                        "This System is open for inspection."
-                    });
-                }
-            });
-        },
-    );
-}
-
 fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(
         egui::RichText::new(text)
@@ -300,71 +221,92 @@ fn heading(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
-    let Some(doc) = editor.document() else { return };
-    if editor.activity.develop.page == Page::Hardware {
-        hardware::show(ui, editor, &doc);
-        return;
+fn software_commands(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) {
+    if editor.editable() {
+        if system::behaviors::menu(ui, editor) {
+            super::restore_work_area(editor);
+            state.select(editor, ui.ctx(), Selection::Behaviors);
+        }
+        crate::software_check::validate_action(ui, editor);
     }
-    let mut state = std::mem::take(&mut editor.activity.develop);
-    let composition = Composition::read(editor, &doc);
-    state.follow_source(editor, ui.ctx(), &doc, &composition);
-    workspace_toolbar(ui, editor, &doc, &composition, &mut state);
-    let maximized = super::work_area_maximized(editor);
-    let panels = [
-        !maximized && !state.browser_collapsed,
-        !maximized && !state.inspector_collapsed,
-    ];
-    if state.table {
-        table_workspace(ui, editor, &doc, &composition, &mut state, panels);
+    let (label, help) = if crate::software_check::build::building(editor) {
+        ("Building…", "View build progress or cancel the build.")
     } else {
-        graph_workspace(ui, editor, &doc, &composition, &mut state, panels);
-    }
-    editor.activity.develop = state;
+        (
+            "Build",
+            "Build the simulation application for the System’s Host.",
+        )
+    };
+    let build = widgets::button::chrome_menu(ui, Icon::Hardware, label, help);
+    widgets::submenu::popup(&build, |ui| crate::software_check::build::show(ui, editor));
 }
 
-fn workspace_toolbar(
-    ui: &mut egui::Ui,
+fn toolbar(
+    root: &mut egui::Ui,
     editor: &mut Editor,
     doc: &SourceDocument,
-    composition: &Composition,
     state: &mut State,
-) {
-    let maximized = super::work_area_maximized(editor);
-    egui::Panel::top("composition-view-bar")
+) -> Option<Composition> {
+    egui::Panel::top("development-toolbar")
         .frame(
             widgets::surface::Surface::Chrome
                 .frame()
-                .inner_margin(egui::Margin::symmetric(10, 4)),
+                .inner_margin(egui::Margin::symmetric(8, 0)),
         )
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if !maximized
-                    && state.browser_collapsed
-                    && widgets::button::toolbar_icon(
+        .show(root, |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 44.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let tabs = ui.make_persistent_id("develop-page");
+                    if let Some(page) = widgets::tabs::inline(
                         ui,
-                        Icon::PanelLeft,
-                        "Show Development Browser",
-                        "Browse the System's software.",
-                        None,
-                        true,
-                    )
-                    .clicked()
-                {
-                    state.browser_collapsed = false;
-                }
-                heading(ui, "Composition");
-                ui.separator();
-                let tabs = ui.make_persistent_id("composition-view");
-                if let Some(view) = widgets::tabs::inline(
-                    ui,
-                    tabs,
-                    usize::from(state.table),
-                    &[("Graph", "Graph"), ("Table", "Table")],
-                ) {
-                    state.table = view == 1;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        tabs,
+                        usize::from(state.page == Page::Hardware),
+                        &[("Software", "Software"), ("Hardware", "Hardware")],
+                    ) {
+                        state.page = if page == 0 {
+                            Page::Software
+                        } else {
+                            Page::Hardware
+                        };
+                    }
+                    if !editor.editable() {
+                        ui.weak("Read-only")
+                            .on_hover_text("This System is open for inspection.");
+                    }
+                    super::source_conflict(ui, editor);
+                    if state.page == Page::Hardware {
+                        return None;
+                    }
+
+                    let composition = Composition::read(editor, doc);
+                    state.follow_source(editor, ui.ctx(), doc, &composition);
+                    ui.separator();
+                    let view = ui.make_persistent_id("composition-view");
+                    if let Some(index) = widgets::tabs::inline(
+                        ui,
+                        view,
+                        usize::from(state.table),
+                        &[("Graph", "Graph"), ("Table", "Table")],
+                    ) {
+                        state.table = index == 1;
+                    }
+                    let maximized = super::work_area_maximized(editor);
+                    if !maximized
+                        && state.browser_collapsed
+                        && widgets::button::toolbar_icon(
+                            ui,
+                            Icon::PanelLeft,
+                            "Show Development Browser",
+                            "Browse the System's software.",
+                            None,
+                            true,
+                        )
+                        .clicked()
+                    {
+                        state.browser_collapsed = false;
+                    }
                     if !maximized
                         && state.inspector_collapsed
                         && widgets::button::toolbar_icon(
@@ -380,7 +322,7 @@ fn workspace_toolbar(
                         state.inspector_collapsed = false;
                     }
                     if !state.table {
-                        state.filters.menu(ui, &state.selection, composition);
+                        state.filters.menu(ui, &state.selection, &composition);
                     }
                     if editor.editable()
                         && widgets::button::toolbar_icon(
@@ -397,9 +339,58 @@ fn workspace_toolbar(
                         state.select(editor, ui.ctx(), Selection::NewConnection);
                         connections::begin_add(ui.ctx(), editor, doc, None, None);
                     }
-                });
-            });
-        });
+                    ui.separator();
+                    software_commands(ui, editor, state);
+                    if let Some((label, color)) = crate::software_check::validation_status(editor) {
+                        let needed = widgets::button::action_size(ui, label).x;
+                        let help = "View the validation report in the Inspector.";
+                        let status = if ui.available_width() >= needed {
+                            ui.add(
+                                egui::Button::new(egui::RichText::new(label).color(color))
+                                    .frame(false),
+                            )
+                            .on_hover_text(help)
+                        } else {
+                            let icon = if color == theme::ERROR.color() {
+                                Icon::Error
+                            } else {
+                                Icon::Info
+                            };
+                            widgets::button::toolbar_icon(ui, icon, label, help, None, true)
+                        };
+                        if status.clicked() {
+                            super::restore_work_area(editor);
+                            state.select(editor, ui.ctx(), Selection::Composition);
+                        }
+                    }
+                    Some(composition)
+                },
+            )
+            .inner
+        })
+        .inner
+}
+
+pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
+    let Some(doc) = editor.document() else { return };
+    sync_owner(editor);
+    let mut state = std::mem::take(&mut editor.activity.develop);
+    let Some(composition) = toolbar(ui, editor, &doc, &mut state) else {
+        editor.activity.develop = state;
+        hardware::show(ui, editor, &doc);
+        return;
+    };
+    let maximized = super::work_area_maximized(editor);
+    let panels = [
+        !maximized && !state.browser_collapsed,
+        !maximized && !state.inspector_collapsed,
+    ];
+    if state.table {
+        table_workspace(ui, editor, &doc, &composition, &mut state, panels);
+    } else {
+        graph_workspace(ui, editor, &doc, &composition, &mut state, panels);
+    }
+    editor.activity.develop = state;
 }
 
 fn table_workspace(

@@ -1,6 +1,6 @@
 # Phoxal Studio
 
-Design and assemble robots, connect Rust software, simulate behavior, and run repeatable tests in one desktop application.
+Design and assemble Systems, connect Rust software, simulate behavior, and run repeatable tests in one desktop application.
 The included `phoxal-studio` CLI uses the same authored Projects, Scenes, and Scenarios.
 
 ## Open a project
@@ -8,10 +8,13 @@ The included `phoxal-studio` CLI uses the same authored Projects, Scenes, and Sc
 Use [Phoxal Studio downloads](https://studio.phoxal.com/download/) for published Apple silicon macOS builds.
 Studio is currently in V1 alpha development.
 Clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Project or File**.
-Start with `getting-started/button-indicator/project.xml` or open the `robotics/controlled-rover` Scene to exercise a complete robot.
+Start with `getting-started/button-indicator/project.xml` or open the `robotics/controlled-rover` Scene to exercise a complete System.
 Browse the bundled Library for reusable Components, Systems, Behaviors, and Scenes.
 
-Open a definition from the **Project Explorer**, then use the workspace tabs to work on that definition.
+Open a definition from the **Project** panel, then use the workspace tabs to work on that definition.
+The **Project** menu beside the panel heading opens Project settings, reveals its folder, and prepares releases.
+On macOS, use **File** to create, open, save, and close work.
+Click a unit in the status bar to open the settings that control it.
 Use **Test** to set up interactive simulation for a Component or System, or **Simulate** and **Play** in a Scene.
 Open a Scenario and use **Configure**, **Run**, and **Results** for repeatable assertions.
 The first managed run may prepare an isolated Linux environment.

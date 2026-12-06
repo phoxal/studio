@@ -161,6 +161,16 @@ fn new_project_form_survives_idle_frames_in_the_complete_welcome_workbench() {
     for _ in 0..5 {
         frame(&ctx, &mut editor, vec![]);
     }
+    let nodes = frame(&ctx, &mut editor, vec![]);
+    let template_labels: std::collections::BTreeSet<_> = nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::RadioButton)
+        .filter_map(|(_, node)| node.label())
+        .collect();
+    assert_eq!(
+        template_labels,
+        std::collections::BTreeSet::from(["System", "Component", "Behavior"])
+    );
     let form = editor.new_root.as_ref().unwrap();
     assert!(form.project);
     assert_eq!(form.kind, Kind::System);

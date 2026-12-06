@@ -17,35 +17,30 @@ pub fn active(editor: &Editor) -> bool {
         .is_some_and(|doc| doc.kind().is_assembly())
 }
 
-pub fn header(ui: &mut egui::Ui, editor: &mut Editor, design_context: bool) {
-    let sketch_editing = design_context && crate::construction::sketch::drawing_active(editor);
-    if sketch_editing {
-        let context = editor.document().and_then(|doc| {
-            let role = super::design_context::role(&doc)?;
-            Some(
-                super::design_context::distinct_breadcrumb(editor, &doc.header().name)
-                    .map_or_else(|| role.to_owned(), |path| format!("{role} › {path}")),
-            )
-        });
-        if crate::construction::sketch::picking_plane(editor) {
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), 36.),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.label(context.as_deref().unwrap_or("Component Design"));
-                },
-            );
-        } else {
-            crate::construction::sketch::editing_context(ui, editor, context.as_deref());
-        }
-        return;
-    }
-    let height = if design_context { 44. } else { 48. };
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::hover(),
+pub(super) fn draft_bar(ui: &mut egui::Ui, editor: &mut Editor) {
+    let Some(doc) = editor.document() else { return };
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.), egui::Sense::hover());
+    let mut actions = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("draft-actions")
+            .max_rect(rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    let width = rect.width();
+    super::design_context::actions(&mut actions, editor);
+    let room = rect.with_max_x(actions.min_rect().left() - ui.spacing().item_spacing.x);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt("draft-name")
+            .max_rect(room)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| super::design_context::show_draft(ui, editor, &doc.header().name),
+    );
+}
+
+pub(super) fn header(ui: &mut egui::Ui, editor: &mut Editor) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.), egui::Sense::hover());
     let mut actions = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("document-actions")
@@ -53,22 +48,23 @@ pub fn header(ui: &mut egui::Ui, editor: &mut Editor, design_context: bool) {
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
     header_actions(&mut actions, editor);
-    if design_context && !crate::construction::feature_task_active(editor) {
-        super::design_context::actions(&mut actions, editor);
-        super::design_overlay::inspector_control(&mut actions, editor);
-        if !crate::try_system::active(editor) {
-            super::component_properties::button(&mut actions, editor);
-        }
-    }
 
     let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(rect.left());
-    let mut identity = ui.new_child(
+    let mut context = ui.new_child(
         egui::UiBuilder::new()
-            .id_salt("document-identity")
+            .id_salt("test-context")
             .max_rect(rect.with_max_x(right))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    header_identity(&mut identity, editor, width, design_context);
+    if super::activity::test_active(editor) {
+        super::activity::test_destinations(&mut context, editor);
+    }
+    if crate::try_system::active(editor) || super::activity::test_active(editor) {
+        test_context(&mut context, editor);
+    }
+    if super::scene::active(editor) && !super::activity::hardware_active(editor) {
+        super::viewport_tools::world_tools(&mut context, editor);
+    }
 }
 
 fn header_text_width(ui: &egui::Ui, text: &str) -> f32 {
@@ -82,11 +78,99 @@ fn header_text_width(ui: &egui::Ui, text: &str) -> f32 {
         .x
 }
 
-fn header_identity(ui: &mut egui::Ui, editor: &mut Editor, width: f32, design_context: bool) {
-    let compact = width < 1200.;
-    let icon_only = width < 800.;
-    let returning_to_test = editor.can_return_to_scenario_test();
-    if returning_to_test
+fn test_context(ui: &mut egui::Ui, editor: &Editor) {
+    let Some(doc) = editor.document().filter(|doc| doc.kind().is_world()) else {
+        return;
+    };
+    let preview = editor
+        .try_system
+        .as_ref()
+        .filter(|_| crate::try_system::active(editor));
+    let context_name = if let Some(preview) = preview {
+        let name = preview.environment.as_deref().unwrap_or("Default ground");
+        ui.weak("Scene");
+        ui.add(egui::Label::new(name).truncate())
+            .on_hover_text(name);
+        name
+    } else {
+        doc.header().name.as_str()
+    };
+    let root = editor
+        .displayed_capture()
+        .map(|(capture, _)| &capture.root)
+        .or(editor.resolved.as_ref());
+    super::scene::test_context(ui, root, preview, None, context_name);
+    if preview.is_some() && editor.source_dirty() {
+        ui.colored_label(theme::WARNING.color(), "Preview changes");
+    }
+}
+
+pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
+    use crate::construction::{self, sketch};
+
+    if sketch::picking_plane(editor) {
+        widgets::surface::Surface::Chrome
+            .frame()
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .show(ui, |ui| sketch::choose_start_plane(ui, editor));
+        return;
+    }
+    if super::viewport_tools::task_active(editor) {
+        super::viewport_tools::show(ui, editor);
+        return;
+    }
+    widgets::surface::Surface::Chrome
+        .frame()
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.), egui::Sense::hover());
+            let mut actions = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("design-actions")
+                    .max_rect(rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            actions.spacing_mut().item_spacing.x = 4.;
+            let drawing = sketch::drawing_active(editor);
+            if drawing {
+                sketch::editing_controls(&mut actions, editor, rect.width() < 790.);
+            } else if !construction::feature_task_active(editor) {
+                if editor.design_draft.is_none() {
+                    header_actions(&mut actions, editor);
+                }
+                super::design_overlay::inspector_control(&mut actions, editor);
+                super::component_properties::button(&mut actions, editor);
+                if super::viewport_tools::authoring(editor) {
+                    if rect.width() >= 900. {
+                        super::viewport_tools::authoring_tools(&mut actions, editor);
+                    } else {
+                        super::viewport_tools::transform_control(&mut actions, editor);
+                    }
+                }
+            }
+            let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(rect.left());
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt("design-tools")
+                    .max_rect(rect.with_max_x(right))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    if drawing {
+                        sketch::canvas_tools(ui, editor);
+                    } else {
+                        super::cad_commands::toolbar(ui, editor);
+                    }
+                },
+            );
+        });
+}
+
+fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
+    if editor.design_draft.is_some() {
+        return;
+    }
+    if editor.can_return_to_scenario_test()
         && widgets::button::icon_action(
             ui,
             Icon::Back,
@@ -98,352 +182,6 @@ fn header_identity(ui: &mut egui::Ui, editor: &mut Editor, width: f32, design_co
         .clicked()
     {
         editor.return_to_scenario_test();
-    }
-    if !design_context
-        && !editor.history.is_empty()
-        && (!returning_to_test || editor.history.len() > 1)
-        && widgets::button::icon_action(ui, Icon::Back, "Back", widgets::Action::Ordinary, true)
-            .on_hover_text("Return to the containing definition without discarding edits.")
-            .clicked()
-    {
-        editor.back();
-    }
-    let Some(doc) = editor.document() else {
-        return;
-    };
-    let role = design_context
-        .then(|| super::design_context::role(&doc))
-        .flatten();
-    let show_modes = design_context && super::cad_commands::has_mode_tabs(editor);
-    let modes_width = if show_modes {
-        super::cad_commands::MODE_TABS_WIDTH
-    } else {
-        0.
-    };
-    if role.is_some() && editor.design_draft.is_some() {
-        ui.scope(|ui| {
-            ui.set_max_width((ui.available_width() - modes_width).max(0.));
-            super::design_context::show_draft(ui, editor, &doc.header().name);
-        });
-        if show_modes {
-            super::cad_commands::mode_tabs(ui);
-        }
-        return;
-    }
-    if design_context {
-        let identity_width = (ui.available_width() - modes_width - 36.).max(40.);
-        ui.allocate_ui_with_layout(
-            egui::vec2(identity_width, 38.),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| super::activity::definition_identity(ui, editor),
-        );
-    }
-    let test_context =
-        super::activity::Activity::current(editor) == super::activity::Activity::Test;
-    let trying = crate::try_system::active(editor);
-    let name = doc.header().name.clone();
-    let distinct = role.and_then(|_| super::design_context::distinct_breadcrumb(editor, &name));
-    let test_world = test_context && doc.kind().is_world();
-    let test_role = match doc.kind() {
-        Kind::System => "System under test",
-        Kind::Component => "Component under test",
-        kind => kind.label(),
-    };
-    let preview_scene = editor
-        .try_system
-        .as_ref()
-        .filter(|_| trying && test_world)
-        .map(|setup| {
-            setup
-                .environment
-                .as_deref()
-                .unwrap_or("Default ground")
-                .to_owned()
-        });
-    let context_name = preview_scene.as_deref().unwrap_or(&name);
-    let test_role_only = test_context && super::header::work_name_matches(editor, context_name);
-    let path = if test_role_only {
-        test_role.into()
-    } else {
-        role.map_or_else(
-            || context_name.to_owned(),
-            |role| distinct.unwrap_or_else(|| role.into()),
-        )
-    };
-    let change_status = if design_context || icon_only || editor.design_draft.is_some() {
-        None
-    } else if editor.has_unapplied_editor_draft() && (!test_context || trying) {
-        Some("Draft edits")
-    } else if trying && editor.source_dirty() {
-        Some("Preview changes")
-    } else {
-        None
-    };
-    let status_width = change_status.map_or(0., |label| {
-        header_text_width(ui, label) + ui.spacing().item_spacing.x
-    });
-    let read_only = !design_context && role.is_some() && !editor.editable();
-    let read_only_width = if read_only {
-        header_text_width(ui, "Read-only") + ui.spacing().item_spacing.x
-    } else {
-        0.
-    };
-    let name_width = (ui.available_width() - status_width - modes_width - read_only_width).max(64.);
-    if test_context && !test_role_only {
-        ui.weak(test_role);
-    }
-    let name_width = if design_context {
-        30.
-    } else if test_context {
-        // Share the row with the linked Scene and test subject when they are present.
-        let context_width = if test_world {
-            ui.available_width() * 0.6
-        } else {
-            ui.available_width()
-        };
-        name_width
-            .min(context_width)
-            .min(widgets::button::dropdown_action_size(ui, &path).x)
-    } else if show_modes {
-        name_width.min(widgets::button::dropdown_action_size(ui, &path).x)
-    } else {
-        name_width
-    };
-    ui.allocate_ui_with_layout(
-        egui::vec2(name_width, 32.),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.set_max_width(name_width);
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            let fallback = format!("… › {name}");
-            let label = if path.contains(" › ")
-                && widgets::button::dropdown_action_size(ui, &path).x > name_width
-            {
-                &fallback
-            } else {
-                &path
-            };
-            let menu = if design_context {
-                widgets::button::toolbar_icon(
-                    ui,
-                    Icon::Info,
-                    "Definition actions",
-                    "Details and actions for this definition.",
-                    None,
-                    true,
-                )
-            } else {
-                widgets::button::dropdown_action(
-                    ui,
-                    Icon::definition(doc.kind()),
-                    label,
-                    widgets::Action::Ordinary,
-                    true,
-                )
-            };
-            widgets::submenu::popup(&menu, |ui| {
-                crate::reuse_ui::progress(ui, editor);
-                if widgets::submenu::command(
-                    ui,
-                    Icon::Settings,
-                    "Definition details…",
-                    "",
-                    true,
-                    "Name and properties of this source definition.",
-                ) {
-                    editor.properties = true;
-                    ui.close();
-                }
-                if doc.kind() == Kind::System
-                    && editor.occurrence.is_empty()
-                    && editor
-                        .resolved
-                        .as_ref()
-                        .is_some_and(|root| root.root().kind() == Kind::System)
-                    && widgets::submenu::command(
-                        ui,
-                        Icon::Box,
-                        "Bill of Materials…",
-                        "",
-                        true,
-                        "Review the installed Component quantities and modeled materials.",
-                    )
-                {
-                    crate::integration_ui::open_bom(editor);
-                    ui.close();
-                }
-                if doc.kind().is_assembly()
-                    && widgets::submenu::command(
-                        ui,
-                        Icon::FileCode,
-                        "Related Scenarios…",
-                        "",
-                        true,
-                        "Find Scenarios that reference this definition.",
-                    )
-                {
-                    crate::scenario_ui::related(editor);
-                    ui.close();
-                }
-                if doc.kind() == Kind::Scenario && !trying {
-                    crate::scenario_ui::run_folder_tests(ui, editor);
-                }
-                if (trying || editor.has_preview_return())
-                    && widgets::submenu::command(
-                        ui,
-                        Icon::Close,
-                        "Close preview…",
-                        "",
-                        true,
-                        "Close the temporary simulation and keep working on the source.",
-                    )
-                {
-                    editor.request(Intent::ClosePreview);
-                }
-                if widgets::submenu::command(
-                    ui,
-                    Icon::Duplicate,
-                    if editor.editable() {
-                        "Create Independent Copy…"
-                    } else {
-                        "Make Editable Copy…"
-                    },
-                    "",
-                    true,
-                    "Review a copy as an independent source package.",
-                ) {
-                    crate::reuse_ui::begin_definition(editor);
-                    ui.close();
-                }
-            });
-        },
-    )
-    .response
-    .on_hover_text(&path);
-    if show_modes {
-        super::cad_commands::mode_tabs(ui);
-    }
-    if editor.design_draft.is_some() {
-        return;
-    }
-    if test_world {
-        let preview = editor.try_system.as_ref().filter(|_| trying);
-        let root = editor
-            .displayed_capture()
-            .map(|(capture, _)| &capture.root)
-            .or(editor.resolved.as_ref());
-        super::scene::test_context(
-            ui,
-            root,
-            preview,
-            super::header::work_name(editor),
-            context_name,
-        );
-    }
-    let fits = |ui: &egui::Ui, label: &str| {
-        ui.available_width() >= header_text_width(ui, label) + status_width
-    };
-    let kind = format!("{:?}", doc.kind());
-    if !design_context && role.is_none() && !test_context && !trying && !compact && fits(ui, &kind)
-    {
-        ui.weak(kind);
-    }
-    let uses = editor.resolved.as_ref().map_or(0, |r| {
-        r.occurrences
-            .iter()
-            .filter(|o| Some(&o.source) == editor.active.as_ref())
-            .count()
-    });
-    let uses = uses.max(editor.run.state.prepared.as_ref().map_or(0, |capture| {
-        capture
-            .root
-            .occurrences
-            .iter()
-            .filter(|o| Some(&o.source) == editor.active.as_ref())
-            .count()
-    }));
-    let ownership = if crate::try_system::free_simulation(editor) {
-        "Free simulation"
-    } else if crate::try_system::active(editor) {
-        crate::try_system::PREVIEW_LABEL
-    } else if editor.untitled() {
-        "Local draft"
-    } else if editor.editable() {
-        "Owned source"
-    } else {
-        "Linked · read-only"
-    };
-    if role.is_some() {
-        if read_only {
-            ui.weak("Read-only");
-        }
-        let sharing = format!("{uses} uses");
-        if uses > 1 && fits(ui, &sharing) {
-            ui.weak(sharing)
-                .on_hover_text("Number of occurrences of this definition.");
-        }
-    } else if width < 1400. && uses > 1 {
-        let short = if editor.editable() { "Owned" } else { "Linked" };
-        let label = format!("{short} · shared {uses}");
-        if fits(ui, &label) {
-            ui.weak(label)
-                .on_hover_text(format!("{ownership}. This definition has {uses} uses."));
-        }
-    } else if (!compact && !test_context
-        || trying && !test_world
-        || ownership == "Local draft"
-        || !test_world && ownership == "Linked · read-only")
-        && fits(ui, ownership)
-    {
-        ui.weak(ownership);
-        let shared = format!("Shared · {uses} uses");
-        if uses > 1 && fits(ui, &shared) {
-            ui.weak(shared);
-        }
-    }
-    if let Some(status) = change_status {
-        ui.colored_label(theme::WARNING.color(), status)
-            .on_hover_text("Save writes applied source changes to disk. Unapplied edits stay in the editor until Apply or Undo.");
-    }
-}
-
-pub(super) fn save_action(ui: &mut egui::Ui, editor: &mut Editor) {
-    let trying = crate::try_system::active(editor);
-    if widgets::button::icon_action(
-        ui,
-        Icon::Save,
-        if trying {
-            "Save as Scenario…"
-        } else if editor.untitled() {
-            "Save…"
-        } else {
-            "Save"
-        },
-        if super::scene::active(editor) && !trying {
-            widgets::Action::Ordinary
-        } else {
-            widgets::Action::Primary
-        },
-        editor.can_save_work(),
-    )
-    .on_hover_text(if trying {
-        "Save this preview as a reusable Scenario (⌘S)."
-    } else {
-        "Save applied source changes to disk. Unapplied editor fields stay open. (⌘S)"
-    })
-    .on_disabled_hover_text(
-        "Open the owning source to save. Apply or cancel drafts before saving the Scenario.",
-    )
-    .clicked()
-        && let Err(error) = editor.save_work()
-    {
-        editor.fail(error);
-    }
-}
-
-fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
-    if editor.design_draft.is_some() {
-        return;
     }
     let trying = crate::try_system::active(editor);
     super::source_conflict(ui, editor);
@@ -458,16 +196,6 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     }
     let in_test = super::activity::test_active(editor);
-    let test_world = in_test && super::scene::active(editor);
-    let editable = editor.editable();
-    let read_only_design = super::activity::design_active(editor) && !editable;
-    if test_world && !editable && !trying {
-        ui.weak("Read-only");
-    } else if !read_only_design
-        && (!super::activity::test_active(editor) || !active(editor) || editor.source_dirty())
-    {
-        save_action(ui, editor);
-    }
     if !in_test
         && !editor.can_return_to_scenario_test()
         && !super::scene::active(editor)
@@ -2421,66 +2149,18 @@ mod tests {
             )
             .unwrap();
 
-        let ctx = egui::Context::default();
-        crate::ui::install(&ctx);
-        ctx.enable_accesskit();
-        let width = 960.;
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width, 720.),
-                )),
-                ..Default::default()
-            },
-            |ui| header(ui, &mut editor, false),
-        );
-        let nodes = output
-            .platform_output
-            .accesskit_update
-            .as_ref()
-            .unwrap()
-            .nodes
-            .clone();
-        let shapes = std::mem::take(&mut output.shapes);
-        output.drop_without_applying_deltas();
-        let bounds = |label: &str| {
-            nodes
-                .iter()
-                .find(|(_, node)| node.label() == Some(label))
-                .unwrap_or_else(|| panic!("Missing {label} at {width}"))
-                .1
-                .bounds()
-                .unwrap()
-        };
-        let mut right = 0.;
-        for label in [
-            "An intentionally long System definition for qualification",
-            "Save",
-        ] {
-            let rect = bounds(label);
-            assert!(
-                rect.x0 >= right && rect.x1 <= f64::from(width),
-                "{label} at {rect:?} follows {right}"
-            );
-            right = rect.x1;
-        }
-        {
-            let label = "Save";
-            assert!(
-                shapes.iter().any(|shape| {
-                    let egui::Shape::Text(text) = &shape.shape else {
-                        return false;
-                    };
-                    text.galley.job.text == label
-                        && !text.galley.elided
-                        && shape
-                            .clip_rect
-                            .contains_rect(egui::Rect::from_min_size(text.pos, text.galley.size()))
-                }),
-                "{label} must be readable at {width}"
-            );
-        }
+        let ctx = crate::ui_qualification::context();
+        let size = egui::vec2(1024., 640.);
+        let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
+        let definition =
+            labels["System · An intentionally long System definition for qualification"];
+        let design = labels["Design"];
+        let test = labels["Test"];
+        let save = labels["Save"];
+        assert!(definition.x < design.x && design.x < test.x && test.x < save.x);
+        assert!(save.x + 15. < size.x);
+        assert_eq!(design.y, save.y);
+        assert!(labels.contains_key("Draft edits"));
     }
 
     #[test]
@@ -2598,7 +2278,7 @@ mod tests {
                         )),
                         ..Default::default()
                     },
-                    |ui| header(ui, editor, false),
+                    |ui| header(ui, editor),
                 )
             };
             draw(&mut editor).drop_without_applying_deltas();

@@ -119,13 +119,37 @@ pub(crate) fn decode_file(
 
 type Stamp = (Key, Option<(u64, SystemTime)>);
 
+#[derive(Debug)]
+pub(crate) struct LoadFailure {
+    pub location: Option<PathBuf>,
+    pub message: String,
+}
+
+impl From<String> for LoadFailure {
+    fn from(message: String) -> Self {
+        Self {
+            location: None,
+            message,
+        }
+    }
+}
+
+impl std::fmt::Display for LoadFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(location) = &self.location {
+            write!(out, "{}: ", location.display())?;
+        }
+        out.write_str(&self.message)
+    }
+}
+
 #[derive(Default)]
 pub struct Preview {
     pub ready: Prepared,
     pub(crate) mount_frames: MountFrames,
-    pub errors: Vec<String>,
+    pub(crate) errors: Vec<LoadFailure>,
     stamp: Vec<Stamp>,
-    job: Option<Job<(Prepared, Vec<String>)>>,
+    job: Option<Job<(Prepared, Vec<LoadFailure>)>>,
     mount_sources: BTreeSet<SourceDigest>,
     mount_job: Option<Job<MountFrames>>,
 }
@@ -494,14 +518,18 @@ pub fn prepare(
     requests: BTreeMap<Key, Request>,
     cancel: &AtomicBool,
 ) -> Result<(Prepared, Vec<String>), String> {
-    prepare_missing(requests, Prepared::new(), cancel)
+    let (ready, errors) = prepare_missing(requests, Prepared::new(), cancel)?;
+    Ok((
+        ready,
+        errors.into_iter().map(|error| error.to_string()).collect(),
+    ))
 }
 
 fn prepare_missing(
     requests: BTreeMap<Key, Request>,
     mut ready: Prepared,
     cancel: &AtomicBool,
-) -> Result<(Prepared, Vec<String>), String> {
+) -> Result<(Prepared, Vec<LoadFailure>), String> {
     let mut errors = Vec::new();
     let mut total = ready
         .values()
@@ -539,7 +567,10 @@ fn prepare_missing(
             Ok(asset) => {
                 ready.insert(key, asset);
             }
-            Err(e) => errors.push(format!("{}: {e}", key.diagnostic_path().display())),
+            Err(message) => errors.push(LoadFailure {
+                location: Some(key.diagnostic_path().to_owned()),
+                message,
+            }),
         }
     }
     Ok((ready, errors))
@@ -971,7 +1002,7 @@ impl Preview {
         self.mount_job = None;
         match result {
             Ok(frames) => self.mount_frames = frames,
-            Err(error) => self.errors.push(error),
+            Err(error) => self.errors.push(error.into()),
         }
         true
     }
@@ -985,7 +1016,7 @@ impl Preview {
                 self.ready = ready;
                 self.errors = errors;
             }
-            Err(e) => self.errors = vec![e],
+            Err(e) => self.errors = vec![e.into()],
         }
         true
     }

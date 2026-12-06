@@ -28,34 +28,6 @@ pub(crate) fn reference_toggle(
         .clicked()
 }
 
-pub(super) fn role(doc: &crate::source::SourceDocument) -> Option<&'static str> {
-    match doc.kind() {
-        Kind::System => Some("System Assembly"),
-        Kind::Scene => Some("Scene Assembly"),
-        Kind::Scenario => Some("Scenario Setup"),
-        Kind::Component if doc.is_composite_component() => Some("Component Assembly"),
-        Kind::Component => Some("Component Design"),
-        _ => None,
-    }
-}
-
-pub(super) fn distinct_breadcrumb(editor: &Editor, name: &str) -> Option<String> {
-    let path = breadcrumb(editor, name);
-    let Some(work_name) = header::work_name(editor) else {
-        return Some(path);
-    };
-    if path == work_name {
-        return None;
-    }
-    let trail = path
-        .strip_prefix(work_name)
-        .and_then(|path| path.strip_prefix(" › "));
-    Some(match trail {
-        Some(rest) => rest.to_owned(),
-        None => path,
-    })
-}
-
 pub(super) fn actions(ui: &mut egui::Ui, editor: &mut Editor) {
     if editor.design_draft.is_some() {
         if widgets::button::action(

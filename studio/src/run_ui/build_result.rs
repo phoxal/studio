@@ -236,11 +236,8 @@ fn show_failure(ctx: &egui::Context, editor: &mut Editor, failure: &crate::power
                     ui.weak("Fix the reported source errors, then retry.");
                 }
                 widgets::diagnostics::disclosure(ui, "Compiler output", &failure.output);
-                if ui
-                    .button(crate::workbench::show_console_label(editor))
-                    .clicked()
-                {
-                    crate::workbench::open_console(editor);
+                if ui.button("Show in Console").clicked() {
+                    crate::workbench::open_console_history(editor);
                     close = true;
                 }
                 ui.collapsing("Build context", |ui| {

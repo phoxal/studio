@@ -101,7 +101,7 @@ fn consume_workspace_shortcut(ctx: &egui::Context, shortcut: egui::KeyboardShort
 
 pub(in crate::workbench) const NEW_PROJECT: Action = Action {
     label: "New Project",
-    detail: "Start with a Robot, Component, or Behavior.",
+    detail: "Start with a System, Component, or Behavior.",
     icon: Icon::Plus,
     shortcut: None,
     enabled: can_open_source,
@@ -188,7 +188,7 @@ pub(in crate::workbench) const SETTINGS: Action = Action {
         None
     },
     enabled: |_| true,
-    run: |editor| editor.settings = true,
+    run: crate::settings::open,
 };
 
 pub(in crate::workbench) const LIBRARY: Action = Action {

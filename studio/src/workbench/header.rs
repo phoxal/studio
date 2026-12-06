@@ -1,4 +1,5 @@
-use super::search::actions::{LIBRARY, NEW_PROJECT, OPEN_PROJECT, REDO, SAVE, SETTINGS, UNDO};
+use super::file_actions::FileAction;
+use super::search::actions::{REDO, SAVE, UNDO};
 use super::*;
 use std::path::Path;
 
@@ -22,30 +23,19 @@ pub(crate) fn work_name_matches(editor: &Editor, name: &str) -> bool {
 }
 
 pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
-    let Some((name, identity)) = work_name(editor)
-        .map(str::to_owned)
-        .zip(editor.project_presentation.as_ref())
-    else {
+    if editor.project_presentation.is_none() {
         return;
-    };
-    let location = identity.project.as_ref().map_or_else(
-        || identity.entry.clone(),
-        |project| project.manifest.clone(),
-    );
-    let project = identity.project.is_some();
-    let dirty = editor.design_draft.as_ref().map_or_else(
-        || editor.source_dirty() && !crate::try_system::active(editor),
-        |draft| crate::state::source_dirty(&draft.parent),
-    );
-
+    }
     egui::Panel::top("application-header")
+        .exact_size(HEIGHT)
         .frame(
             widgets::surface::Surface::Chrome
                 .frame()
-                .inner_margin(egui::Margin::symmetric(12, 0)),
+                .inner_margin(egui::Margin::symmetric(10, 0)),
         )
         .show(root, |ui| {
             ui.spacing_mut().interact_size.y = theme::COMPACT_CONTROL_HEIGHT;
+            ui.spacing_mut().item_spacing.x = 4.;
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), HEIGHT),
                 egui::Sense::hover(),
@@ -58,48 +48,28 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
             );
             application_actions(&mut actions, editor);
 
-            let mut project_ui = ui.new_child(
+            let gap = 12.;
+            let tabs_width = activity::activity_tabs_width(editor);
+            let tabs_left = (rect.center().x - tabs_width / 2.)
+                .min(actions.min_rect().left() - gap - tabs_width);
+            let identity_rect = rect.with_max_x(tabs_left - gap);
+            let mut identity_ui = ui.new_child(
                 egui::UiBuilder::new()
-                    .id_salt("project-identity")
-                    .max_rect(rect.with_max_x(rect.left() + (rect.width() * 0.30).min(380.)))
+                    .id_salt("definition-identity")
+                    .max_rect(identity_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
-            ui::identity(&mut project_ui, 84., false);
-            project_ui.separator();
-            project_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            let name_width = (project_ui.available_width() - if dirty { 18. } else { 0. }).max(64.);
-            let menu = project_ui
-                .allocate_ui_with_layout(
-                    egui::vec2(name_width, 32.),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        widgets::button::dropdown_action(
-                            ui,
-                            Icon::Folder,
-                            &name,
-                            widgets::Action::Toolbar,
-                            true,
-                        )
-                    },
-                )
-                .inner
-                .on_hover_ui(|ui| {
-                    ui.label(&name);
-                    ui.weak(location.display().to_string());
-                });
-            widgets::submenu::popup(&menu, |ui| commands(ui, editor, project, &location));
-            if dirty {
-                let (dot, response) =
-                    project_ui.allocate_exact_size(egui::vec2(12., 20.), egui::Sense::hover());
-                project_ui
-                    .painter()
-                    .circle_filled(dot.center(), 3., theme::WARNING.color());
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Unsaved changes")
-                });
-                response.on_hover_text("Unsaved changes");
-            }
-            super::activity::activity_tabs(ui, editor, rect);
+            identity_ui.set_clip_rect(identity_rect.intersect(ui.clip_rect()));
+            activity::explorer::toggle(&mut identity_ui, editor);
+            activity::definition_identity(&mut identity_ui, editor);
+            activity::activity_tabs(
+                ui,
+                editor,
+                egui::Rect::from_min_size(
+                    egui::pos2(tabs_left, rect.top()),
+                    egui::vec2(tabs_width, rect.height()),
+                ),
+            );
             ui.painter().hline(
                 rect.x_range(),
                 rect.bottom() - 0.5,
@@ -109,12 +79,36 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
 }
 
 fn application_actions(ui: &mut egui::Ui, editor: &mut Editor) {
-    for action in [SETTINGS, LIBRARY] {
+    #[cfg(not(target_os = "macos"))]
+    widgets::button::toolbar_menu(
+        ui,
+        Icon::Folder,
+        "File menu",
+        "Open, save and manage Studio files.",
+        true,
+        |ui| super::file_actions::portable_menu(ui, editor),
+    );
+    super::search::toolbar(ui, editor);
+    if crate::construction::sketch::active(editor)
+        || crate::construction::feature_task_active(editor)
+        || crate::construction::import_active(editor)
+    {
+        ui.add_space(30.);
+    } else {
+        save(ui, editor);
+    }
+    ui.separator();
+    for action in [REDO, UNDO] {
+        let help = format!(
+            "{} ({})",
+            action.detail,
+            ui.ctx().format_shortcut(&action.shortcut.unwrap()),
+        );
         if widgets::button::toolbar_icon(
             ui,
             action.icon,
             action.label,
-            action.detail,
+            &help,
             None,
             action.available(editor),
         )
@@ -123,27 +117,52 @@ fn application_actions(ui: &mut egui::Ui, editor: &mut Editor) {
             action.invoke(editor);
         }
     }
-    super::search::toolbar(ui, editor);
-    work_area_control(ui, editor);
     super::structure::restore_control(ui, editor);
-    ui.separator();
-    for action in [REDO, UNDO] {
-        if widgets::button::toolbar_icon(
-            ui,
-            action.icon,
-            action.label,
-            action.detail,
-            None,
-            action.available(editor),
-        )
-        .clicked()
-        {
-            action.invoke(editor);
-        }
+    if !has_model_viewport(editor) {
+        work_area_control(ui, editor);
     }
 }
 
-fn work_area_control(ui: &mut egui::Ui, editor: &mut Editor) {
+fn save(ui: &mut egui::Ui, editor: &mut Editor) {
+    let trying = crate::try_system::active(editor);
+    let dirty = editor.source_dirty() && !trying;
+    let help = format!(
+        "{} ({})",
+        if trying {
+            "Save this preview as a reusable Scenario."
+        } else {
+            SAVE.detail
+        },
+        ui.ctx().format_shortcut(&SAVE.shortcut.unwrap()),
+    );
+    let response = widgets::button::toolbar_icon(
+        ui,
+        SAVE.icon,
+        FileAction::Save.label(editor),
+        &help,
+        None,
+        SAVE.available(editor),
+    );
+    if dirty {
+        let center = response.rect.right_top() + egui::vec2(-4., 5.);
+        ui.painter()
+            .circle_filled(center, 2.5, theme::WARNING.color());
+        let dot = ui.interact(
+            egui::Rect::from_center_size(center, egui::vec2(8., 8.)),
+            response.id.with("unsaved"),
+            egui::Sense::hover(),
+        );
+        dot.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Unsaved changes")
+        });
+        dot.on_hover_text("Unsaved changes");
+    }
+    if response.clicked() {
+        SAVE.invoke(editor);
+    }
+}
+
+pub(super) fn work_area_control(ui: &mut egui::Ui, editor: &mut Editor) {
     let maximized = work_area_maximized(editor);
     let enabled = maximized || !editor.has_active_editor_draft();
     let (label, help) = if maximized {
@@ -165,160 +184,7 @@ fn work_area_control(ui: &mut egui::Ui, editor: &mut Editor) {
     if widgets::button::toolbar_icon(ui, Icon::Maximize, label, help, Some(maximized), enabled)
         .clicked()
     {
-        editor.activity.maximized = !maximized;
-    }
-}
-
-fn commands(ui: &mut egui::Ui, editor: &mut Editor, project: bool, location: &Path) {
-    use widgets::submenu::{branch, command};
-
-    let editing_component = editor.design_draft.is_some();
-    let authoring = !editing_component && !crate::scenario_ui::visual_active(editor);
-    ui.add_enabled_ui(authoring, |ui| {
-        for action in [NEW_PROJECT, OPEN_PROJECT] {
-            if command(
-                ui,
-                action.icon,
-                action.label,
-                "",
-                action.available(editor),
-                action.detail,
-            ) {
-                action.invoke(editor);
-            }
-        }
-        branch(
-            ui,
-            Icon::Plus,
-            "New Standalone…",
-            "",
-            "Create an authored definition.",
-            |ui| {
-                for kind in [Kind::Component, Kind::Scene, Kind::Scenario] {
-                    if command(ui, Icon::definition(kind), kind.label(), "", true, "") {
-                        editor.new_document(kind);
-                    }
-                }
-            },
-        );
-        if !editor.preferences.recents.is_empty() {
-            branch(
-                ui,
-                Icon::Folder,
-                "Open Recent",
-                "",
-                "Open a recently used definition.",
-                |ui| {
-                    let recents = editor
-                        .preferences
-                        .recents
-                        .iter()
-                        .take(20)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    for path in recents {
-                        let file = path
-                            .file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy();
-                        let label = path.parent().and_then(Path::file_name).map_or_else(
-                            || file.to_string(),
-                            |folder| format!("{} / {file}", folder.to_string_lossy()),
-                        );
-                        if command(
-                            ui,
-                            Icon::FileCode,
-                            &label,
-                            "",
-                            true,
-                            &path.display().to_string(),
-                        ) {
-                            editor.request(Intent::Open(path));
-                        }
-                    }
-                },
-            );
-        }
-    })
-    .response
-    .on_disabled_hover_text(if editing_component {
-        crate::app::DESIGN_DRAFT_FINISH
-    } else {
-        "Return to the Scenario setup to open or create source."
-    });
-
-    ui.separator();
-    let save = if crate::try_system::active(editor) {
-        "Save as Scenario…"
-    } else if editor.untitled() {
-        "Save…"
-    } else if project {
-        "Save Project"
-    } else {
-        "Save Definition"
-    };
-    if command(ui, SAVE.icon, save, "", SAVE.available(editor), SAVE.detail) {
-        SAVE.invoke(editor);
-    }
-
-    if command(
-        ui,
-        Icon::Settings,
-        "Project Settings",
-        "",
-        project && !editing_component,
-        if editing_component {
-            crate::app::DESIGN_DRAFT_FINISH
-        } else {
-            "Edit Project preferences and review saved resources and dependencies."
-        },
-    ) {
-        crate::project_settings::open(editor, location);
-    }
-    if command(
-        ui,
-        Icon::Save,
-        "Create Release…",
-        "",
-        project && !editing_component,
-        if editing_component {
-            crate::app::DESIGN_DRAFT_FINISH
-        } else {
-            "Freeze the saved Project and its selected existing builds into a ZIP."
-        },
-    ) {
-        crate::release::ui::open(editor, location);
-    }
-    if let Some(directory) = location.parent().filter(|path| path.is_dir())
-        && command(
-            ui,
-            Icon::Folder,
-            "Reveal Folder",
-            "",
-            true,
-            "Show the containing folder in the file manager.",
-        )
-        && let Err(error) = reveal(directory)
-    {
-        editor.fail(format!("Cannot reveal {}: {error}", directory.display()));
-    }
-    if command(
-        ui,
-        Icon::Close,
-        if project {
-            "Close Project"
-        } else {
-            "Close Definition"
-        },
-        "",
-        true,
-        "Close the open work and return to the welcome screen.",
-    ) {
-        editor.request(Intent::Close);
-    }
-    #[cfg(not(target_os = "macos"))]
-    if command(ui, Icon::Close, "Quit", "", true, "Close Studio.") {
-        editor.request(Intent::Quit);
+        toggle_work_area(editor);
     }
 }
 

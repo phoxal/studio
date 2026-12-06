@@ -385,7 +385,7 @@ pub struct Editor {
     pub canvas: egui::Rect,
     pub(crate) viewport_hover: Option<egui::Pos2>,
     pub pending_frame: Option<crate::viewport::PendingFrame>,
-    pub(crate) robot_follow: Option<crate::viewport::robot_camera::Follow>,
+    pub(crate) system_follow: Option<crate::viewport::system_camera::Follow>,
     /// Deliberate framing requests are distinct from free camera gestures for floating tasks.
     pub frame_request: u64,
     pub revision: u64,
@@ -497,7 +497,7 @@ impl Editor {
             canvas: egui::Rect::NOTHING,
             viewport_hover: None,
             pending_frame: None,
-            robot_follow: None,
+            system_follow: None,
             frame_request: 0,
             revision: 0,
             preferences,
@@ -1021,7 +1021,7 @@ impl Editor {
                     return self.create_project_scenario(project, &directory, &name);
                 }
                 if project && !matches!(kind, Kind::System | Kind::Component | Kind::Behavior) {
-                    return Err("Choose a Robot, Component, or Behavior template.".into());
+                    return Err("Choose a System, Component, or Behavior template.".into());
                 }
                 if project && !create_folder {
                     return Err("Choose a new folder for the Project.".into());
@@ -1556,18 +1556,22 @@ impl Editor {
         self.length_display_unit().as_str()
     }
 
-    pub(crate) fn length_display_unit(&self) -> LengthDisplayUnit {
+    pub(crate) fn project_length_display_unit(&self) -> Option<LengthDisplayUnit> {
         self.project_presentation
-            .as_ref()
-            .and_then(|presentation| presentation.project.as_ref())
-            .and_then(|project| project.length_unit)
-            .unwrap_or_else(|| {
-                if self.preferences.length_unit == "mm" {
-                    LengthDisplayUnit::Millimetres
-                } else {
-                    LengthDisplayUnit::Metres
-                }
-            })
+            .as_ref()?
+            .project
+            .as_ref()?
+            .length_unit
+    }
+
+    pub(crate) fn length_display_unit(&self) -> LengthDisplayUnit {
+        self.project_length_display_unit().unwrap_or_else(|| {
+            if self.preferences.length_unit == "mm" {
+                LengthDisplayUnit::Millimetres
+            } else {
+                LengthDisplayUnit::Metres
+            }
+        })
     }
 
     pub fn refresh(&mut self) -> Result<(), String> {
@@ -2711,6 +2715,11 @@ pub(crate) fn is_untitled_entry(entry: &std::path::Path) -> bool {
 }
 
 pub fn run(path: Option<PathBuf>) -> AppExit {
+    #[cfg(target_os = "macos")]
+    if let Some(marker) = objc2::MainThreadMarker::new() {
+        // Studio owns one document window and separate tool and task windows.
+        objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, marker);
+    }
     let mut app = App::new();
     app.insert_resource(Editor::new(path))
         .insert_resource(ClearColor(Color::srgb(0.055, 0.065, 0.08)))

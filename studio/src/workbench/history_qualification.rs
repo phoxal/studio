@@ -147,7 +147,7 @@ fn history_availability_and_button_shortcuts_preserve_text_undo_and_source_owner
     assert!(!disabled(&nodes, "Redo"));
     let header = nodes
         .iter()
-        .find(|(_, n)| n.label() == Some("History"))
+        .find(|(_, n)| n.label() == Some("Search"))
         .unwrap()
         .0;
     frame(

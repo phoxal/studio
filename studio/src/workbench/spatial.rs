@@ -2199,7 +2199,11 @@ mod tests {
             .contains(&l.as_str())
         }));
         assert!(labels.iter().any(|(l, _)| l == "Transform"));
-        assert!(labels.iter().any(|(l, _)| l == "View"));
+        ctx.enable_accesskit();
+        assert!(
+            crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size)
+                .contains_key("View")
+        );
         assert!(editor.spatial.cached.is_none());
         let at = project(&editor, DVec3::ZERO).unwrap();
         workbench_frame_size(
@@ -2298,8 +2302,8 @@ mod tests {
             nodes
         };
         draw(&mut editor, vec![]);
-        let nodes = draw(&mut editor, vec![]);
-        let center = |label: &str| {
+        let center = |editor: &mut Editor, label: &str| {
+            let nodes = draw(editor, vec![]);
             let rect = nodes
                 .iter()
                 .find(|(_, n)| n.label() == Some(label))
@@ -2328,7 +2332,8 @@ mod tests {
             gizmo_radius(&editor, selected.pivot),
             0,
         )[1];
-        click(&mut editor, center("Select only"));
+        let select = center(&mut editor, "Select only");
+        click(&mut editor, select);
         assert!(!editor.spatial.transform_enabled);
         assert!(editor.spatial.cached.is_none());
         draw(
@@ -2378,7 +2383,8 @@ mod tests {
             vec![secondary(b + egui::vec2(40., 20.), false)],
         );
         assert!(editor.view != view);
-        click(&mut editor, center("Transform objects"));
+        let transform = center(&mut editor, "Transform objects");
+        click(&mut editor, transform);
         assert!(editor.spatial.transform_enabled);
         draw(&mut editor, vec![]);
         assert!(editor.spatial.cached.is_some());

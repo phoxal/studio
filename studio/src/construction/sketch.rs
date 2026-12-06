@@ -1103,33 +1103,35 @@ pub(crate) fn choose_start_plane(ui: &mut egui::Ui, editor: &mut Editor) {
     plane_picker::toolbar(ui, editor);
 }
 
-pub(crate) fn editing_context(ui: &mut egui::Ui, editor: &mut Editor, context: Option<&str>) {
+pub(crate) fn editing_label(editor: &Editor) -> Option<String> {
+    let task = editor.construction.sketch.as_ref()?;
+    let Mode::Sketch(draft) = &task.mode else {
+        return None;
+    };
+    if let Some(coincident) = &task.coincident {
+        Some(format!("Coincident · {}", coincident.prompt()))
+    } else if task.profile_join.is_some() {
+        Some(format!("Create Profile · {}", task.name))
+    } else if !panels(editor).palette && draft.selection_count() > 1 {
+        Some(format!(
+            "Editing {} · {} selected",
+            task.name,
+            draft.selection_count()
+        ))
+    } else {
+        Some(format!("Editing {}", task.name))
+    }
+}
+
+pub(crate) fn editing_controls(ui: &mut egui::Ui, editor: &mut Editor, compact: bool) {
     let displayed = panels(editor);
     let document = editor.document();
+    let component = document.as_deref().and_then(sketch_owner);
     let assembly_reference =
         modeling_context::available(editor).then(|| modeling_context::visible(editor));
     let Some(task) = &mut editor.construction.sketch else {
         return;
     };
-    let name = match &task.mode {
-        Mode::Sketch(_) if task.coincident.is_some() => format!(
-            "Coincident · {}",
-            task.coincident.as_ref().unwrap().prompt()
-        ),
-        Mode::Sketch(_) if task.profile_join.is_some() => format!("Create Profile · {}", task.name),
-        Mode::Sketch(draft) if !displayed.palette && draft.selection_count() > 1 => {
-            format!(
-                "Editing {} · {} selected",
-                task.name,
-                draft.selection_count()
-            )
-        }
-        Mode::Sketch(_) => format!("Editing {}", task.name),
-        Mode::Operation(_) => {
-            unreachable!("modeling operations are docked outside the Sketch toolbar")
-        }
-    };
-    let component = document.as_deref().and_then(sketch_owner);
     let ready = !task.busy() && task.sketch_ready();
     let issue = task.sketch_issue();
     let unavailable = issue
@@ -1143,146 +1145,99 @@ pub(crate) fn editing_context(ui: &mut egui::Ui, editor: &mut Editor, context: O
         && !task.busy()
         && task.drawing.can_finish_open();
     let task_busy = task.busy();
-    let (toggle_reference, (cancel, done)) = egui::containers::Sides::new()
-        .height(32.)
-        .shrink_left()
-        .truncate()
-        .show(
+    let (label, enabled, help) = if let Some(join) = &task.profile_join {
+        (
+            "Create Profile",
+            join.ready(),
+            "Select paths that form one closed outline.",
+        )
+    } else if can_finish_open {
+        (
+            "Finish Open Path",
+            true,
+            "Keep the lines and arcs in this Sketch as an open path.",
+        )
+    } else {
+        ("Finish Sketch", ready, unavailable.as_str())
+    };
+    let done = task.coincident.is_none()
+        && if compact {
+            widgets::button::toolbar_icon(ui, Icon::Check, label, label, Some(true), enabled)
+                .on_disabled_hover_text(help)
+                .clicked()
+        } else {
+            widgets::button::action(ui, label, widgets::Action::Primary, enabled)
+                .on_disabled_hover_text(help)
+                .clicked()
+        };
+    let cancel_label = if task.coincident.is_some() {
+        "Cancel Coincident"
+    } else if task.profile_join.is_some() {
+        "Cancel"
+    } else {
+        "Cancel Sketch"
+    };
+    let cancel = if compact {
+        widgets::button::toolbar_icon(ui, Icon::Close, cancel_label, cancel_label, None, true)
+    } else {
+        widgets::button::action(ui, cancel_label, widgets::Action::Ordinary, true)
+    }
+    .on_hover_text("Cancel without applying changes.")
+    .clicked();
+
+    let palette_action = if displayed.palette {
+        "Hide Sketch Palette"
+    } else {
+        "Show Sketch Palette"
+    };
+    if widgets::button::toolbar_icon(
+        ui,
+        Icon::PanelRight,
+        palette_action,
+        palette_action,
+        None,
+        true,
+    )
+    .clicked()
+    {
+        task.collapse_palette = displayed.palette;
+        if !displayed.palette {
+            task.panel_priority = Side::Palette;
+        }
+        ui.ctx().request_repaint();
+    }
+    let browser_action = if displayed.browser {
+        "Hide Component Browser"
+    } else {
+        "Show Component Browser"
+    };
+    if widgets::button::toolbar_icon(
+        ui,
+        Icon::PanelLeft,
+        browser_action,
+        browser_action,
+        None,
+        true,
+    )
+    .clicked()
+    {
+        task.collapse_browser = Some(displayed.browser);
+        if !displayed.browser {
+            task.panel_priority = Side::Browser;
+        }
+        ui.ctx().request_repaint();
+    }
+    let toggle_reference = assembly_reference.is_some_and(|visible| {
+        crate::workbench::reference_toggle(
             ui,
-            |ui| {
-                let name = if let Some(context) = context {
-                    let context = if ui.available_width() < 470. {
-                        context.split(" › ").next().unwrap_or(context)
-                    } else {
-                        context
-                    };
-                    format!("{context}  ›  {name}")
-                } else {
-                    name.clone()
-                };
-                let Some(visible) = assembly_reference else {
-                    ui.add(egui::Label::new(egui::RichText::new(&name).strong()).truncate())
-                        .on_hover_text(&name);
-                    return false;
-                };
-                ui.horizontal(|ui| {
-                    let compact = ui.available_width() < 275.;
-                    let reserve = if compact {
-                        32.
-                    } else {
-                        widgets::button::action_size(ui, "Assembly references").x
-                    } + ui.spacing().item_spacing.x * 2.
-                        + 2.;
-                    let name_width = ui
-                        .painter()
-                        .layout_no_wrap(
-                            name.clone(),
-                            egui::TextStyle::Body.resolve(ui.style()),
-                            theme::TEXT.color(),
-                        )
-                        .size()
-                        .x
-                        + 8.;
-                    ui.add_sized(
-                        egui::vec2(
-                            name_width.min((ui.available_width() - reserve).max(0.)),
-                            24.,
-                        ),
-                        egui::Label::new(egui::RichText::new(&name).strong()).truncate(),
-                    )
-                    .on_hover_text(&name);
-                    ui.separator();
-                    crate::workbench::reference_toggle(
-                        ui,
-                        visible,
-                        compact,
-                        !task_busy && task.reference_line.is_none(),
-                    )
-                })
-                .inner
-            },
-            |ui| {
-                let done = if task.coincident.is_some() {
-                    false
-                } else if let Some(join) = &task.profile_join {
-                    widgets::button::action(
-                        ui,
-                        "Create Profile",
-                        widgets::Action::Primary,
-                        join.ready(),
-                    )
-                    .on_disabled_hover_text("Select paths that form one closed outline.")
-                    .clicked()
-                } else if can_finish_open {
-                    widgets::button::action(ui, "Finish Open Path", widgets::Action::Primary, true)
-                        .on_hover_text("Keep the lines and arcs in this Sketch as an open path.")
-                        .clicked()
-                } else {
-                    widgets::button::action(ui, "Finish Sketch", widgets::Action::Primary, ready)
-                        .on_disabled_hover_text(&unavailable)
-                        .clicked()
-                };
-                let cancel_label = if task.coincident.is_some() {
-                    "Cancel Coincident"
-                } else if task.profile_join.is_none() {
-                    "Cancel Sketch"
-                } else {
-                    "Cancel"
-                };
-                let cancel =
-                    widgets::button::action(ui, cancel_label, widgets::Action::Ordinary, true)
-                        .on_hover_text("Cancel without applying changes.")
-                        .clicked();
-                {
-                    let palette_action = if displayed.palette {
-                        "Hide Sketch Palette"
-                    } else {
-                        "Show Sketch Palette"
-                    };
-                    if widgets::button::toolbar_icon(
-                        ui,
-                        Icon::PanelRight,
-                        palette_action,
-                        palette_action,
-                        None,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        task.collapse_palette = displayed.palette;
-                        if !displayed.palette {
-                            task.panel_priority = Side::Palette;
-                        }
-                        ui.ctx().request_repaint();
-                    }
-                    let browser_action = if displayed.browser {
-                        "Hide Component Browser"
-                    } else {
-                        "Show Component Browser"
-                    };
-                    if widgets::button::toolbar_icon(
-                        ui,
-                        Icon::PanelLeft,
-                        browser_action,
-                        browser_action,
-                        None,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        task.collapse_browser = Some(displayed.browser);
-                        if !displayed.browser {
-                            task.panel_priority = Side::Browser;
-                        }
-                        ui.ctx().request_repaint();
-                    }
-                }
-                (cancel, done)
-            },
-        );
+            visible,
+            true,
+            !task_busy && task.reference_line.is_none(),
+        )
+    });
     if let Some(coincident) = &task.coincident {
         if let Some(error) = coincident.problem() {
-            ui.colored_label(theme::ERROR.color(), error);
+            widgets::button::toolbar_icon(ui, Icon::Error, error, error, None, false);
         }
         if cancel {
             task.coincident = None;
@@ -2963,7 +2918,7 @@ mod qualification {
             .find(|(label, _)| label.contains("Editing Datum layout"))
             .unwrap();
         assert!(context.1.y < labels["Circle"].y);
-        assert!(labels["Finish Sketch"].y < labels["Circle"].y);
+        assert!((labels["Finish Sketch"].y - labels["Circle"].y).abs() <= 2.);
         let names = [
             "Select",
             "Line",

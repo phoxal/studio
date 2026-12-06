@@ -159,7 +159,7 @@ impl Default for Preferences {
         }
     }
 }
-/// Welcome-only organization. Tags and favorites do not edit authored robot sources.
+/// Welcome-only organization. Tags and favorites do not edit authored sources.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkMetadata {

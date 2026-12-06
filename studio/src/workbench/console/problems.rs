@@ -1,11 +1,14 @@
 //! Current diagnostics projected from the owning source and geometry subsystems.
-use super::reveal;
+use super::{Severity, reveal};
 use crate::{
     app::Editor,
     ui::{icons::Icon, theme, widgets},
 };
 use bevy_egui::egui;
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use tracing::Level;
 
 #[derive(Default)]
@@ -15,8 +18,11 @@ pub(super) struct Current {
 }
 
 impl Current {
-    pub(super) fn len(&self) -> usize {
-        self.rows.len()
+    pub(super) fn count(&self, severity: Severity) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| row.severity == severity.level())
+            .count()
     }
 
     pub(super) fn replace(&mut self, mut rows: Vec<Problem>) {
@@ -25,10 +31,10 @@ impl Current {
             let key = (
                 problem.source,
                 problem.context.clone(),
-                problem.log_message().to_owned(),
+                problem.log_message().into_owned(),
             );
             if !self.logged.contains(&key) && !current.contains(&key) {
-                let message = problem.log_message();
+                let message = &key.2;
                 let source = problem.source;
                 let location = &problem.context;
                 if problem.severity == Level::ERROR {
@@ -51,12 +57,17 @@ pub(super) struct Problem {
     message: String,
     context: String,
     detail: Option<String>,
+    guidance: Option<&'static str>,
     target: Option<reveal::Target>,
 }
 
 impl Problem {
-    fn log_message(&self) -> &str {
-        self.detail.as_deref().unwrap_or(&self.message)
+    fn log_message(&self) -> std::borrow::Cow<'_, str> {
+        match (self.guidance, self.source) {
+            (Some(guidance), _) => format!("{}. {guidance}", self.message).into(),
+            (None, "Asset") => self.message.as_str().into(),
+            (None, _) => self.detail.as_deref().unwrap_or(&self.message).into(),
+        }
     }
 
     fn plain(source: &'static str, severity: Level, message: &str, context: &str) -> Self {
@@ -66,6 +77,7 @@ impl Problem {
             message: message.to_owned(),
             context: context.to_owned(),
             detail: None,
+            guidance: None,
             target: None,
         }
     }
@@ -96,6 +108,7 @@ pub(super) fn capture(editor: &Editor) -> Vec<Problem> {
                 message: format.message.clone(),
                 context,
                 detail: None,
+                guidance: None,
                 target,
             });
         }
@@ -118,24 +131,99 @@ pub(super) fn capture(editor: &Editor) -> Vec<Problem> {
                 message: "Attachment geometry needs review".into(),
                 context,
                 detail: Some(message),
+                guidance: None,
                 target,
             });
         }
     }
-    rows.extend(
-        editor
-            .assets
-            .errors
-            .iter()
-            .map(|issue| Problem::plain("Asset", Level::ERROR, issue, &source)),
-    );
+    asset_problems(editor, &mut rows);
     rows
 }
 
-pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
+fn asset_problems(editor: &Editor, rows: &mut Vec<Problem>) {
+    use crate::assets::step::IMPORTER_UNAVAILABLE;
+
+    let mut groups = BTreeMap::<_, Vec<&Path>>::new();
+    for failure in &editor.assets.errors {
+        if let Some(path) = failure.location.as_deref() {
+            let location = (failure.message != IMPORTER_UNAVAILABLE).then_some(path);
+            groups
+                .entry((failure.message.as_str(), location))
+                .or_default()
+                .push(path);
+        } else {
+            rows.push(Problem::plain("Asset", Level::ERROR, &failure.message, ""));
+        }
+    }
+    let package = editor.resolved.as_ref().map(|root| root.package.as_path());
+    let relative = |path: &Path| {
+        package
+            .and_then(|folder| path.strip_prefix(folder).ok())
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+    for ((cause, location), paths) in groups {
+        let detail = paths
+            .into_iter()
+            .fold(BTreeMap::new(), |mut locations, path| {
+                *locations.entry(path).or_insert(0_u32) += 1;
+                locations
+            });
+        let count = detail.values().sum::<u32>();
+        let affected = if count == 1 {
+            "1 model affected".into()
+        } else {
+            format!("{count} models affected")
+        };
+        let missing_worker = cause == IMPORTER_UNAVAILABLE;
+        let mut problem = Problem::plain(
+            "Asset",
+            Level::ERROR,
+            if missing_worker {
+                "STEP importer unavailable"
+            } else {
+                cause
+            },
+            &location.map_or_else(
+                || affected.clone(),
+                |path| format!("{} · {affected}", relative(path)),
+            ),
+        );
+        if missing_worker {
+            problem.guidance = Some(
+                "Install phoxal-step-import beside Studio or set PHOXAL_STEP_IMPORTER to its path.",
+            );
+        }
+        if missing_worker || count > 1 {
+            problem.detail = Some(
+                detail
+                    .into_iter()
+                    .map(|(path, count)| {
+                        if count == 1 {
+                            relative(path)
+                        } else {
+                            format!("{} · {count} models", relative(path))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+        rows.push(problem);
+    }
+}
+
+pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, severity: Option<Severity>) {
     let rows = &editor.console_view.current.rows;
     if rows.is_empty() {
-        ui.weak("No current source or model problems.");
+        ui.weak("No current issues.");
+        return;
+    }
+    if let Some(severity) = severity
+        && editor.console_view.current.count(severity) == 0
+    {
+        ui.weak(format!("No current {}.", severity.plural()));
         return;
     }
 
@@ -146,7 +234,13 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
-            for (index, problem) in rows.iter().enumerate() {
+            for (index, problem) in rows
+                .iter()
+                .filter(|problem| {
+                    severity.is_none_or(|severity| problem.severity == severity.level())
+                })
+                .enumerate()
+            {
                 if index != 0 {
                     ui.separator();
                 }
@@ -202,7 +296,7 @@ fn row(ui: &mut egui::Ui, editor: &Editor, problem: &Problem) -> bool {
                         ui,
                         Icon::Info,
                         &label,
-                        "Show or hide the full diagnostic",
+                        "Show or hide the affected sources and diagnostic details",
                         Some(expanded),
                         true,
                     )
@@ -253,6 +347,13 @@ fn row(ui: &mut egui::Ui, editor: &Editor, problem: &Problem) -> bool {
             },
         )
         .inner;
+    if let Some(guidance) = problem.guidance {
+        ui.add(
+            egui::Label::new(egui::RichText::new(guidance).weak())
+                .wrap()
+                .selectable(true),
+        );
+    }
     if expanded && let Some(detail) = &problem.detail {
         ui.add(egui::Label::new(detail).wrap().selectable(true));
     }

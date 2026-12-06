@@ -610,19 +610,26 @@ pub fn request(ctx: &egui::Context, route: &str, title: &str) -> bool {
 /// The same affordance and vocabulary belongs to Console and every spatial property panel.
 pub fn dock_button(ui: &mut egui::Ui, route: &str) -> egui::Response {
     let detached = native(ui.ctx(), route);
+    let (label, help) = match (detached, route) {
+        (true, "console") => ("Dock in Studio", "Return the Console to the main window."),
+        (true, _) => (
+            "Dock in viewport",
+            "Return this panel to the viewport. Keep its current settings and draft.",
+        ),
+        (false, "console") => (
+            "Open in separate window",
+            "Open the Console in its own window.",
+        ),
+        (false, _) => (
+            "Open in separate window",
+            "Open this panel in a separate window to free viewport space. Keep its current settings and draft.",
+        ),
+    };
     let response = widgets::button::toolbar_icon(
         ui,
         if detached { Icon::Dock } else { Icon::PopOut },
-        if detached {
-            "Dock in viewport"
-        } else {
-            "Open in separate window"
-        },
-        if detached {
-            "Return this panel to the viewport. Keep its current settings and draft."
-        } else {
-            "Open this panel in a separate window to free viewport space. Keep its current settings and draft."
-        },
+        label,
+        help,
         None,
         true,
     );

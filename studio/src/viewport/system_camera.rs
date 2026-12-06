@@ -67,13 +67,13 @@ fn follow(editor: &mut Editor, scope: Vec<InstanceId>) {
         position: pose.position,
     };
     let distance = editor.view.distance;
-    frame(editor, FrameTarget::Robot(scope));
+    frame(editor, FrameTarget::System(scope));
     editor.view.distance = distance;
-    editor.robot_follow = Some(following);
+    editor.system_follow = Some(following);
 }
 
 pub(crate) fn update(editor: &mut Editor) {
-    let Some(mut follow) = editor.robot_follow.take() else {
+    let Some(mut follow) = editor.system_follow.take() else {
         return;
     };
     if !runtime(editor) {
@@ -93,11 +93,11 @@ pub(crate) fn update(editor: &mut Editor) {
         editor.view.pivot[axis] += coordinate - follow.position[axis];
     }
     follow.position = position;
-    editor.robot_follow = Some(follow);
+    editor.system_follow = Some(follow);
 }
 
 pub(crate) fn following_name(editor: &Editor) -> Option<&str> {
-    let follow = editor.robot_follow.as_ref()?;
+    let follow = editor.system_follow.as_ref()?;
     let (prepared, _) = editor.displayed_capture()?;
     prepared.graph.named_scope(&follow.scope)
 }
@@ -118,7 +118,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
             .is_ok_and(|primary| observation.poses.contains_key(&primary.body));
         (scope.to_vec(), name, can_follow)
     });
-    let following = editor.robot_follow.as_ref().map(|follow| {
+    let following = editor.system_follow.as_ref().map(|follow| {
         (
             follow.scope.clone(),
             prepared.graph.scope_name(&follow.scope).to_owned(),
@@ -127,11 +127,11 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     let label = if following.is_some() {
         "Following"
     } else {
-        "Robot"
+        "System"
     };
     let help = following.as_ref().map_or_else(
         || "Frame or follow a System in the simulation.".to_owned(),
-        |(_, name)| format!("Following {name}. Open robot camera actions."),
+        |(_, name)| format!("Following {name}. Open System camera actions."),
     );
     let contents = |ui: &mut egui::Ui| {
         use widgets::submenu as menu;
@@ -140,13 +140,13 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
             if menu::command(
                 ui,
                 Icon::Focus,
-                "Frame Robot",
+                "Frame System",
                 "",
                 true,
                 "Fit this System in the viewport and stop following.",
             ) {
-                editor.robot_follow = None;
-                frame(editor, FrameTarget::Robot(scope.clone()));
+                editor.system_follow = None;
+                frame(editor, FrameTarget::System(scope.clone()));
             }
             if !following
                 .as_ref()
@@ -154,7 +154,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                 && menu::command(
                     ui,
                     Icon::Navigation,
-                    "Follow Robot",
+                    "Follow System",
                     "",
                     *can_follow,
                     if *can_follow {
@@ -179,7 +179,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                 &format!("Stop following {name} and keep the current view."),
             )
         {
-            editor.robot_follow = None;
+            editor.system_follow = None;
         }
     };
     if ui.available_width() < 245. {
@@ -199,7 +199,7 @@ mod tests {
     use std::{fs, sync::Arc, sync::atomic::AtomicBool};
 
     #[test]
-    fn robot_follow_uses_the_selected_system_and_preserves_user_camera_motion() {
+    fn system_follow_uses_the_selected_system_and_preserves_user_camera_motion() {
         let project = tempfile::tempdir().unwrap();
         fs::write(project.path().join("component.xml"), r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Chassis"><solid id="body" geometry="box" size="0.2 0.1 0.1"/><primary body="body"/></component>"#).unwrap();
         fs::write(project.path().join("system.xml"), r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Robot"><include id="chassis" ownership="owned" path="component.xml"/><primary child="chassis"/></system>"#).unwrap();
@@ -232,7 +232,7 @@ mod tests {
 
         fit_all(&mut editor);
         let full_distance = editor.view.distance;
-        frame(&mut editor, FrameTarget::Robot(vec![right.clone()]));
+        frame(&mut editor, FrameTarget::System(vec![right.clone()]));
         let robot_distance = editor.view.distance;
         assert!(robot_distance < full_distance / 2.);
         editor.view.distance *= 1.2;
@@ -254,18 +254,18 @@ mod tests {
         assert_eq!(editor.view.pivot[1], user_view.pivot[1]);
         assert_eq!(editor.view.distance, user_view.distance);
         assert_eq!(editor.view.yaw, user_view.yaw);
-        assert!(editor.robot_follow.is_some());
+        assert!(editor.system_follow.is_some());
 
         let obs = Arc::make_mut(editor.run.state.observation.as_mut().unwrap());
         obs.identity.generation = obs.identity.generation.successor().unwrap();
         let pivot = editor.view.pivot;
         update(&mut editor);
-        assert!(editor.robot_follow.is_none());
+        assert!(editor.system_follow.is_none());
         assert_eq!(editor.view.pivot, pivot);
 
         follow(&mut editor, vec![right]);
         fit_all(&mut editor);
-        assert!(editor.robot_follow.is_none());
+        assert!(editor.system_follow.is_none());
         assert!(!editor.dirty());
     }
 }

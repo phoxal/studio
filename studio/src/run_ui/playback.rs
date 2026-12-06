@@ -40,11 +40,8 @@ pub(crate) fn source_lifecycle(ui: &mut egui::Ui, editor: &mut Editor) {
                     .show(ui, |ui| {
                         ui.label(error);
                     });
-                if ui
-                    .button(crate::workbench::show_console_label(editor))
-                    .clicked()
-                {
-                    crate::workbench::open_console(editor);
+                if ui.button("Show in Console").clicked() {
+                    crate::workbench::open_console_history(editor);
                     ui.close();
                 }
             },

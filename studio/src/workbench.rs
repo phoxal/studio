@@ -15,6 +15,7 @@ pub(crate) mod design_setting_geometry;
 pub(crate) use design_context::reference_toggle;
 mod design_targets;
 mod develop;
+pub(crate) mod file_actions;
 mod free_simulation;
 pub(crate) use free_simulation::select_scene as select_simulation_scene;
 mod header;
@@ -23,7 +24,7 @@ pub(crate) use header::{work_name, work_name_matches};
 mod history_qualification;
 pub(crate) mod object_editor;
 mod scene;
-mod search;
+pub(crate) mod search;
 mod simulation_startup;
 pub(crate) mod solid_visibility;
 mod status;
@@ -150,6 +151,13 @@ pub(crate) fn work_area_maximized(editor: &Editor) -> bool {
     editor.activity.maximized
 }
 
+pub(crate) fn toggle_work_area(editor: &mut Editor) {
+    let maximized = work_area_maximized(editor);
+    if maximized || !editor.has_active_editor_draft() {
+        editor.activity.maximized = !maximized;
+    }
+}
+
 pub(crate) fn restore_work_area(editor: &mut Editor) {
     editor.activity.maximized = false;
 }
@@ -164,37 +172,26 @@ pub(crate) fn restore_work_area_for_panel(editor: &mut Editor, route: &str) {
 }
 
 pub(crate) fn open_console(editor: &mut Editor) {
-    if console_attached_in_test(editor) {
-        show_test_logs(editor);
-    } else {
-        restore_work_area_for_panel(editor, "console");
-        editor.console = true;
-    }
+    restore_work_area_for_panel(editor, "console");
+    editor.console = true;
 }
 
-fn open_problems(editor: &mut Editor) {
-    if console_attached_in_test(editor) {
-        restore_work_area(editor);
-        test_tray::select(editor, test_tray::View::Problems);
-    } else {
-        editor.console_view.view = console::TrayView::Problems;
-        open_console(editor);
-    }
+pub(crate) fn open_current_issues(editor: &mut Editor) {
+    editor.console_view.show_current(None);
+    open_console(editor);
+}
+
+pub(crate) fn open_console_history(editor: &mut Editor) {
+    editor.console_view.show_all();
+    open_console(editor);
 }
 
 pub(crate) fn toggle_console(editor: &mut Editor) {
-    if !console_visible(editor) {
-        open_console(editor);
-    } else if console_attached_in_test(editor) {
-        test_tray::collapse_auxiliary(editor);
-    } else {
+    if console_visible(editor) {
         editor.console = false;
+    } else {
+        open_console(editor);
     }
-}
-
-pub(crate) fn show_test_logs(editor: &mut Editor) {
-    restore_work_area(editor);
-    test_tray::select(editor, test_tray::View::Logs);
 }
 
 pub(crate) fn show_test_charts(editor: &mut Editor) {
@@ -211,31 +208,21 @@ pub(crate) fn test_results_selected(editor: &Editor) -> bool {
 }
 
 pub(crate) fn collapse_test_auxiliary(editor: &mut Editor) -> bool {
-    test_tray::collapse_auxiliary(editor)
-}
-
-fn console_visible(editor: &Editor) -> bool {
-    if console_attached_in_test(editor) {
-        !work_area_maximized(editor) && test_tray::logs_open(editor)
-    } else {
-        editor.console
-            && (!work_area_maximized(editor)
-                || editor.preferences.panel_layouts.get("console").detached)
-    }
-}
-
-fn console_attached_in_test(editor: &Editor) -> bool {
-    activity::test_active(editor)
-        && !activity::hardware_active(editor)
+    if editor.console
+        && !work_area_maximized(editor)
         && !editor.preferences.panel_layouts.get("console").detached
+    {
+        editor.console = false;
+        true
+    } else {
+        test_tray::collapse_auxiliary(editor)
+    }
 }
 
-pub(crate) fn show_console_label(editor: &Editor) -> &'static str {
-    if console_attached_in_test(editor) {
-        "Show in Logs"
-    } else {
-        "Show in Console"
-    }
+pub(crate) fn console_visible(editor: &Editor) -> bool {
+    editor.console
+        && (!work_area_maximized(editor)
+            || editor.preferences.panel_layouts.get("console").detached)
 }
 
 fn follow_selection(ctx: &egui::Context, editor: &mut Editor) {
@@ -277,7 +264,7 @@ fn viewport_transport(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui::EguiClipboard) {
-    crate::viewport::robot_camera::update(editor);
+    crate::viewport::system_camera::update(editor);
     editor.viewport_hover = None;
     design_setting_geometry::reconcile(editor);
     spatial::poll_alignment(editor);
@@ -359,23 +346,26 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     }
     header::show(&mut root, editor);
     status::show(&mut root, editor);
+    // Reserve application chrome before the Explorer and workspace divide the remaining area.
+    if console_visible(editor) {
+        console::show(&mut root, editor);
+    }
     activity::explorer::show(&mut root, editor);
     let activity = activity::Activity::current(editor);
     let setting_geometry = design_setting_geometry::active(editor);
-    if setting_geometry || activity != activity::Activity::Design || !activity.has_model(editor) {
-        activity::context_bar(&mut root, editor);
-    }
-    activity::test_destinations(&mut root, editor, activity);
-    let hardware = activity::hardware_active(editor);
     crate::run_ui::input_lifecycle(ctx, editor);
     if setting_geometry {
         design_setting_geometry::toolbar(&mut root, editor);
-    } else if !hardware && !activity.needs_project_target(editor) {
+    } else if !activity.needs_project_target(editor)
+        && !develop::active(editor, activity)
+        && (activity != activity::Activity::Design
+            || !system::active(editor)
+            || editor.design_draft.is_some()
+                && !crate::construction::sketch::drawing_active(editor))
+    {
         command_bar(&mut root, editor, activity);
     }
-    if console_visible(editor) && !console_attached_in_test(editor) {
-        console::show(&mut root, editor);
-    }
+    let hardware = activity::hardware_active(editor);
     let maximized = work_area_maximized(editor);
     ui::panels::suppress_docked_properties(ctx, maximized);
     let model_visible = activity.has_model(editor);
@@ -426,7 +416,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     if activity == activity::Activity::Test && !hardware {
         crate::analysis_ui::panel(&mut root, editor);
         if !maximized {
-            test_tray::show(&mut root, editor, model_visible);
+            test_tray::show(&mut root, editor);
         }
     }
     if activity == activity::Activity::Design && model_visible && !setting_geometry {
@@ -475,9 +465,10 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             let model = ui::panels::reserve_properties(ui, docked_properties, |ui| {
                 if has_model_viewport(editor) && !setting_geometry {
                     if activity == activity::Activity::Design && system::active(editor) {
-                        cad_commands::canvas_toolbar(ui, editor);
+                        system::design_toolbar(ui, editor);
+                    } else if viewport_tools::task_active(editor) {
+                        viewport_tools::show(ui, editor);
                     }
-                    viewport_tools::show(ui, editor);
                 }
             });
             editor.canvas = model;
@@ -644,7 +635,11 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         && ui.is_enabled()
                         && ctx.input(|input| input.focused)
                         && !egui::Popup::is_any_open(ctx);
-                    crate::construction::sketch::canvas(ui, editor, &response, input_allowed, over_panel);
+                    let over_navigation = !crate::construction::sketch::drawing_active(editor)
+                        && viewport_tools::floating_navigation(ui, editor);
+                    crate::construction::sketch::canvas(
+                        ui, editor, &response, input_allowed && !over_navigation, over_panel,
+                    );
                 } else if crate::scenario_ui::visual_active(editor) {
                     let controls_blocked = viewport_tools::canvas_controls(ui, editor) || over_panel;
                     let markers_blocked = markers::show(
@@ -884,18 +879,16 @@ fn command_bar(root: &mut egui::Ui, editor: &mut Editor, activity: activity::Act
         )
         .show(root, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
-            if develop::active(editor, activity) {
-                develop::commands(ui, editor);
-            } else if activity == activity::Activity::Test
-                && crate::scenario_ui::visual_active(editor)
-            {
+            if activity == activity::Activity::Test && crate::scenario_ui::visual_active(editor) {
                 crate::scenario_ui::header(ui, editor);
+            } else if activity == activity::Activity::Design && system::active(editor) {
+                if editor.design_draft.is_some()
+                    && !crate::construction::sketch::drawing_active(editor)
+                {
+                    system::draft_bar(ui, editor);
+                }
             } else if activity != activity::Activity::Develop && workspace(editor) {
-                system::header(
-                    ui,
-                    editor,
-                    activity == activity::Activity::Design && activity.has_model(editor),
-                );
+                system::header(ui, editor);
             } else {
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 56.),
@@ -914,18 +907,6 @@ fn command_bar(root: &mut egui::Ui, editor: &mut Editor, activity: activity::Act
                             editor.back();
                         }
                         source_conflict(ui, editor);
-                        if widgets::button::icon_action(
-                            ui,
-                            Icon::Info,
-                            "Definition details…",
-                            widgets::Action::Ordinary,
-                            editor.document().is_some()
-                                && !crate::scenario_ui::visual_active(editor),
-                        )
-                        .clicked()
-                        {
-                            editor.properties = true;
-                        }
                     },
                 );
             }
@@ -1455,7 +1436,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
             } else {
                 match new.kind {
                     Kind::Component => "Reusable hardware, geometry, and Driver",
-                    Kind::System => "Compose Components into a robot or workcell",
+                    Kind::System => "Compose Components into a System",
                     Kind::Scene => "Reusable simulation environment",
                     Kind::Scenario => {
                         "Create a test and its Scene. A standalone System is copied into the new package."
@@ -1479,11 +1460,8 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                             ui,
                             label.id,
                             &mut new.kind,
-                            &[
-                                (Kind::System, "Robot"),
-                                (Kind::Component, "Component"),
-                                (Kind::Behavior, "Behavior"),
-                            ],
+                            &[Kind::System, Kind::Component, Kind::Behavior]
+                                .map(|kind| (kind, kind.label())),
                         );
                     });
                     if new.kind != previous {

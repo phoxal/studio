@@ -1,6 +1,11 @@
 use super::*;
 fn fixture() -> (tempfile::TempDir, Editor, egui::Context) {
     let dir = tempfile::tempdir().unwrap();
+    let uid = phoxal::model::identity::DefinitionUid::from_bytes([230; 16]).unwrap();
+    std::fs::write(
+        dir.path().join("project.xml"),
+        format!(r#"<project schema="1" uid="{uid}" name="Console project" entry="component.xml"><definition path="component.xml"/></project>"#),
+    ).unwrap();
     std::fs::write(dir.path().join("component.xml"), r#"<component schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Console review"><solid id="body" geometry="box" size="0.1 0.1 0.1"/><primary body="body"/></component>"#).unwrap();
     let mut editor = Editor::testing(crate::documents::DocumentSession::open(dir.path()).unwrap());
     editor.console = true;
@@ -37,6 +42,7 @@ fn frame(ctx: &egui::Context, editor: &mut Editor, events: Vec<egui::Event>) -> 
 #[test]
 fn console_restores_approved_search_filters_and_actions() {
     let (_dir, mut editor, ctx) = fixture();
+    editor.console_view.show_all();
     frame(&ctx, &mut editor, vec![]);
     let labels = frame(&ctx, &mut editor, vec![]);
     for name in [
@@ -56,7 +62,7 @@ fn console_restores_approved_search_filters_and_actions() {
 }
 
 #[test]
-fn status_opens_current_problems_and_clearing_logs_leaves_them_available() {
+fn severity_badges_filter_current_issues_and_clearing_history_preserves_them() {
     use crate::ui_qualification::{click, frame};
     use tracing_subscriber::prelude::*;
 
@@ -66,36 +72,59 @@ fn status_opens_current_problems_and_clearing_logs_leaves_them_available() {
     let log = crate::diagnostics::Log::default();
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(log.layer()));
     editor.console_view.log = log.clone();
-    let current = "Cannot load the authored example mesh";
+    let current = "STEP importer unavailable";
+    let warning = "Check the authored mechanism";
     let retained = "Previous simulation disconnected";
-    editor.assets.errors.push(current.into());
+    for _ in 0..3 {
+        editor.assets.errors.push(crate::assets::LoadFailure {
+            location: editor.active.clone(),
+            message: crate::assets::step::IMPORTER_UNAVAILABLE.into(),
+        });
+    }
+    editor.graph.as_mut().unwrap().issues.push(warning.into());
 
     tracing::dispatcher::with_default(&dispatch, || {
         tracing::warn!(target: "runtime", "{retained}");
         let labels = frame(&ctx, &mut editor, vec![]);
-        assert!(labels.contains_key("1 model import error"));
-        assert!(!labels.contains_key("Problems"));
+        assert!(labels.contains_key("Show 1 current error"));
+        assert!(labels.contains_key("Show 1 current warning"));
+        assert!(!labels.contains_key("3 model import errors"));
+        assert!(!labels.contains_key("Current issues"));
 
-        click(&ctx, &mut editor, "1 model import error");
-        let problems = frame(&ctx, &mut editor, vec![]);
-        assert!(problems.contains_key("Problems"));
-        assert!(problems.contains_key(current), "{problems:?}");
-        assert!(!problems.contains_key(retained));
-        assert!(!problems.contains_key("Clear"));
+        click(&ctx, &mut editor, "Show 1 current error");
+        let issues = frame(&ctx, &mut editor, vec![]);
+        assert!(issues.contains_key("Current issues"));
+        assert!(issues.contains_key("Errors only"));
+        assert!(issues.contains_key(current), "{issues:?}");
+        assert!(issues.contains_key("Error · Asset · 3 models affected"));
+        assert!(!issues.contains_key(warning));
+        assert!(!issues.contains_key(retained));
+        assert!(!issues.contains_key("Clear"));
 
-        click(&ctx, &mut editor, "Logs");
-        let logs = frame(&ctx, &mut editor, vec![]);
-        assert!(logs.contains_key(retained), "{logs:?}");
-        assert!(logs.contains_key("Filter messages"));
-        assert!(!logs.contains_key("Error · Asset"));
+        click(&ctx, &mut editor, "Show 1 current warning");
+        let issues = frame(&ctx, &mut editor, vec![]);
+        assert!(issues.contains_key(warning));
+        assert!(!issues.contains_key(current));
+        click(&ctx, &mut editor, "Show all severities");
+        let issues = frame(&ctx, &mut editor, vec![]);
+        assert!(issues.contains_key(current) && issues.contains_key(warning));
+
+        click(&ctx, &mut editor, "All messages");
+        let messages = frame(&ctx, &mut editor, vec![]);
+        assert!(messages.contains_key(retained), "{messages:?}");
+        assert!(messages.contains_key("Filter messages"));
         click(&ctx, &mut editor, "Clear");
         assert!(log.messages().is_empty());
 
-        click(&ctx, &mut editor, "1 model import error");
-        let problems = frame(&ctx, &mut editor, vec![]);
-        assert!(problems.contains_key(current), "{problems:?}");
-        assert!(!problems.contains_key(retained));
+        click(&ctx, &mut editor, "Show 1 current error");
+        let issues = frame(&ctx, &mut editor, vec![]);
+        assert!(issues.contains_key(current), "{issues:?}");
+        assert!(!issues.contains_key(retained));
         assert_eq!(editor.document().unwrap().digest(), authored);
+        editor.assets.errors.clear();
+        let recovered = frame(&ctx, &mut editor, vec![]);
+        assert!(!recovered.contains_key("Show 1 current error"));
+        assert!(recovered.contains_key("Show 1 current warning"));
     });
 }
 
@@ -105,9 +134,15 @@ fn console_resize_survives_release_close_reopen_and_a_new_context() {
     for _ in 0..3 {
         frame(&ctx, &mut editor, vec![]);
     }
-    let rect = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("app-console"))
-        .unwrap()
-        .outer_rect;
+    let panel_rect = |ctx: &egui::Context, name: &str| {
+        egui::containers::panel::PanelState::load(ctx, egui::Id::new(name))
+            .unwrap()
+            .outer_rect
+    };
+    let rect = panel_rect(&ctx, "app-console");
+    assert_eq!(rect.x_range(), ctx.viewport_rect().x_range());
+    assert!((rect.top() - panel_rect(&ctx, "project-explorer").bottom()).abs() < 1.);
+    assert!((rect.bottom() - panel_rect(&ctx, "workbench-status").top()).abs() < 1.);
     let at = rect.center_top();
     let end = at - egui::vec2(0., 160.);
     let pointer = |pos, pressed| egui::Event::PointerButton {
@@ -119,10 +154,13 @@ fn console_resize_survives_release_close_reopen_and_a_new_context() {
     frame(
         &ctx,
         &mut editor,
-        vec![egui::Event::PointerMoved(at), pointer(at, true)],
+        vec![
+            egui::Event::PointerMoved(at),
+            pointer(at, true),
+            egui::Event::PointerMoved(end),
+            pointer(end, false),
+        ],
     );
-    frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(end)]);
-    frame(&ctx, &mut editor, vec![pointer(end, false)]);
     for _ in 0..3 {
         frame(&ctx, &mut editor, vec![]);
     }
@@ -136,12 +174,12 @@ fn console_resize_survives_release_close_reopen_and_a_new_context() {
     frame(&ctx, &mut editor, vec![]);
     editor.console = true;
     frame(&ctx, &mut editor, vec![]);
-    assert!((editor.preferences.console_height - height).abs() < 2.);
+    assert!((panel_rect(&ctx, "app-console").height() - height).abs() < 2.);
     let other = egui::Context::default();
     crate::ui::install(&other);
     other.enable_accesskit();
     for _ in 0..3 {
         frame(&other, &mut editor, vec![]);
     }
-    assert!((editor.preferences.console_height - height).abs() < 2.);
+    assert!((panel_rect(&other, "app-console").height() - height).abs() < 2.);
 }

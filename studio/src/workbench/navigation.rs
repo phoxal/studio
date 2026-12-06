@@ -87,7 +87,7 @@ fn previous(editor: &Editor) -> Option<&crate::camera::View> {
 pub(super) fn restore_previous(editor: &mut Editor) {
     if let Some(view) = previous(editor).cloned() {
         let before = std::mem::replace(&mut editor.view, view);
-        editor.robot_follow = None;
+        editor.system_follow = None;
         editor.pending_frame = None;
         editor.frame_request = editor.frame_request.wrapping_add(1);
         remember(editor, before);

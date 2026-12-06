@@ -779,7 +779,7 @@ mod qualification {
         click(&ctx, &mut editor, "Joints");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Shaft joint"));
 
-        click(&ctx, &mut editor, "Solid");
+        click(&ctx, &mut editor, "Geometry");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
         click(&ctx, &mut editor, "Mechanics");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Shaft joint"));
@@ -858,7 +858,7 @@ mod qualification {
         let ctx = context();
         frame(&ctx, &mut editor, vec![]);
         click(&ctx, &mut editor, "chassis");
-        super::super::open_problems(&mut editor);
+        super::super::open_current_issues(&mut editor);
         let initial = frame(&ctx, &mut editor, vec![]);
         let selected = editor.selected().cloned().unwrap();
         let authored = editor.document().unwrap().digest();
@@ -866,14 +866,14 @@ mod qualification {
         let clear_before = super::super::design_overlay::frame_rect(&editor);
         assert!(initial.contains_key("Name in this assembly"));
         assert!(initial.contains_key("Search Assembly Browser"));
-        assert!(initial.contains_key("Problems"));
+        assert!(initial.contains_key("Current issues"));
 
         click(&ctx, &mut editor, "Hide Assembly Browser");
         let hidden = frame(&ctx, &mut editor, vec![]);
         assert!(hidden.contains_key("Show Assembly Browser"));
         assert!(!hidden.contains_key("Search Assembly Browser"));
         assert!(hidden.contains_key("Name in this assembly"));
-        assert!(hidden.contains_key("Problems"));
+        assert!(hidden.contains_key("Current issues"));
         assert_eq!(editor.canvas, before);
         assert!(
             clear_before.left() - super::super::design_overlay::frame_rect(&editor).left() > 240.
@@ -888,7 +888,7 @@ mod qualification {
         assert!(reopened.contains_key("Hide Assembly Browser"));
         assert!(reopened.contains_key("Search Assembly Browser"));
         assert!(reopened.contains_key("Name in this assembly"));
-        assert!(reopened.contains_key("Problems"));
+        assert!(reopened.contains_key("Current issues"));
         assert_eq!(editor.selected(), Some(&selected));
         assert_eq!(editor.document().unwrap().digest(), authored);
     }
@@ -936,7 +936,7 @@ mod qualification {
         });
         frame(&ctx, &mut editor, vec![]);
         click(&ctx, &mut editor, "right");
-        super::super::open_problems(&mut editor);
+        super::super::open_current_issues(&mut editor);
         click(&ctx, &mut editor, "Hide Assembly Browser");
 
         let size = egui::vec2(1024., 640.);

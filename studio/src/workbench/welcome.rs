@@ -274,7 +274,9 @@ fn navigation(ui: &mut egui::Ui, state: &mut State, sidebar: bool) -> Option<Act
     ui.spacing_mut().item_spacing.y = 10.;
     navigation_group(ui, sidebar, |ui| {
         if button::icon_action(ui, Icon::Plus, "New Project", button::Action::Primary, true)
-            .on_hover_text("Create a Project folder from a Robot, Component, or Behavior template.")
+            .on_hover_text(
+                "Create a Project folder from a System, Component, or Behavior template.",
+            )
             .clicked()
         {
             action = Some(Action::NewProject);
@@ -401,7 +403,7 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
         ui.add_space(8.);
         ui.weak("Projects and standalone files you open appear here.");
         ui.add_space(16.);
-        ui.label("New Project creates a folder for a robot, Component, or Behavior.");
+        ui.label("New Project creates a folder for a System, Component, or Behavior.");
         ui.label("New Standalone starts a Component, Scene, or Scenario outside a Project.");
         return action;
     }
@@ -536,11 +538,7 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
         for path in &matches {
             let path = *path;
             let entry = &state.entries[path];
-            let kind = if entry.project_folder.is_some() && entry.kind == Some(Kind::System) {
-                "Robot"
-            } else {
-                kind_label(entry.kind)
-            };
+            let kind = kind_label(entry.kind);
             ui.push_id(path, |ui| {
                 let meta = state.metadata.get(path).cloned().unwrap_or_default();
                 let title = if meta.favorite {

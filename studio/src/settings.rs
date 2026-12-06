@@ -1,4 +1,4 @@
-//! One application-wide Settings task. Drafts never edit authored robot source.
+//! One application-wide Settings task. Drafts never edit authored source.
 use crate::{
     app::Editor,
     preparation::Job,
@@ -163,6 +163,16 @@ pub struct State {
     picker: Option<Job<Option<PathBuf>>>,
     before_reset: Option<Values>,
 }
+pub(crate) fn open(editor: &mut Editor) {
+    editor.settings = true;
+}
+
+pub(crate) fn open_measurements(editor: &mut Editor) {
+    editor.settings_ui.category = Category::Measurements;
+    editor.settings_ui.search.clear();
+    open(editor);
+}
+
 pub fn cancel(editor: &mut Editor) {
     editor.settings = false;
     editor.settings_ui.draft = None;

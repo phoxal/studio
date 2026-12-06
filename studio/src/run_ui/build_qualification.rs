@@ -182,7 +182,7 @@ fn a_real_compiler_failure_has_a_focused_result_and_explicit_retry() {
             .iter()
             .any(|(label, _)| label == "Driver · Build proof")
     );
-    click(&ctx, &mut editor, &labels, "Show in Logs");
+    click(&ctx, &mut editor, &labels, "Show in Console");
     assert!(!editor.run.build_result_open);
     let workbench = crate::ui_qualification::context();
     crate::ui_qualification::frame(&workbench, &mut editor, vec![]);

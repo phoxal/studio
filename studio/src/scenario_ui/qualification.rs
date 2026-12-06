@@ -1672,7 +1672,7 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
                 .outer_rect;
         assert!(
             (context.height() - 56.).abs() <= 1.
-                && (editor.canvas.top() - context.bottom() - 40.).abs() <= 4.,
+                && (editor.canvas.top() - context.bottom()).abs() <= 1.,
             "Test context or viewport commands grew: {context:?}, {:?}",
             editor.canvas
         );
@@ -1806,7 +1806,7 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
     let details = bounds("Test capture details").unwrap();
     let frame_all = bounds("Frame all").unwrap();
     assert!(details.y1 <= navigate.y0 && details.y1 <= frame_all.y0);
-    assert!(navigate.x1 <= frame_all.x0);
+    assert!(frame_all.x1 <= navigate.x0);
     let rail = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("runtime-analysis"))
         .unwrap()
         .outer_rect;

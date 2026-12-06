@@ -15,6 +15,7 @@ pub enum Icon {
     Star,
     Close,
     Search,
+    More,
     Error,
     FileCode,
     Collapse,
@@ -64,6 +65,7 @@ pub enum Icon {
     Reset,
     Stop,
     Focus,
+    Locate,
     PointDistance,
     Clearance,
     Maximize,
@@ -117,6 +119,8 @@ impl Icon {
     fn name(self) -> &'static str {
         match self {
             Self::Plus => "plus",
+            Self::More => "ellipsis-vertical",
+            Self::Locate => "locate-fixed",
             Self::Rename => "file-cog",
             Self::Duplicate => "layers",
             Self::Tags => "library",
@@ -199,6 +203,8 @@ impl Icon {
     }
     fn svg(self) -> &'static [u8] {
         match self {
+            Self::Locate => include_bytes!("../../assets/lucide/locate-fixed.svg"),
+            Self::More => include_bytes!("../../assets/lucide/ellipsis-vertical.svg"),
             Self::Plus => include_bytes!("../../assets/lucide/plus.svg"),
             Self::Rename => include_bytes!("../../assets/lucide/file-cog.svg"),
             Self::Duplicate => include_bytes!("../../assets/lucide/layers.svg"),

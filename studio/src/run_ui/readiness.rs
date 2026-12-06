@@ -252,7 +252,7 @@ impl Setup {
                     let console = ui.button("Open Console");
                     widgets::submenu::register_item(ui, &console, egui::accesskit::Role::MenuItem);
                     if console.clicked() {
-                        crate::workbench::open_console(editor);
+                        crate::workbench::open_current_issues(editor);
                         crate::scenario_ui::cancel_native_task(editor, false);
                         crate::scenario_ui::dismiss_results(editor);
                         ui.close();

@@ -1,4 +1,4 @@
-//! Test shares one resizable bottom panel while the capture Inspector stays beside the viewport.
+//! Test results and charts share a resizable panel inside the workspace.
 use super::*;
 use crate::{run_ui::charts, scenario_ui as results, ui::panels};
 use results::Drawer;
@@ -15,8 +15,6 @@ const PANEL: &str = "scenario-results";
 pub(super) enum View {
     Results,
     Charts,
-    Logs,
-    Problems,
 }
 
 impl View {
@@ -24,8 +22,6 @@ impl View {
         match self {
             Self::Results => "Test results",
             Self::Charts => "Charts",
-            Self::Logs => "Logs",
-            Self::Problems => "Problems",
         }
     }
 }
@@ -49,10 +45,6 @@ pub(super) fn selected(editor: &Editor, view: View) -> bool {
     editor.activity.test_tray.selected.unwrap_or(View::Results) == view
 }
 
-pub(super) fn logs_open(editor: &Editor) -> bool {
-    selected(editor, View::Logs) && editor.activity.test_tray.auxiliary != Drawer::Collapsed
-}
-
 pub(super) fn collapse_auxiliary(editor: &mut Editor) -> bool {
     let tray = &mut editor.activity.test_tray;
     if tray.selected.is_none_or(|view| view == View::Results) || tray.auxiliary == Drawer::Collapsed
@@ -71,25 +63,20 @@ fn set_drawer(editor: &mut Editor, view: View, drawer: Drawer) {
     }
 }
 
-pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor, has_model: bool) {
+pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     let report = results::tray_drawer(editor);
     let chart = charts::available(editor);
-    let detached_logs = panels::layout(root.ctx(), "console").detached;
     let state = &editor.activity.test_tray;
-    if !has_model && report.is_none() && state.selected.is_none() {
-        return;
-    }
-    let mut available = Vec::with_capacity(4);
+    let mut available = Vec::with_capacity(2);
     if report.is_some() {
         available.push(View::Results);
     }
     if chart {
         available.push(View::Charts);
     }
-    if !detached_logs {
-        available.push(View::Logs);
+    if available.is_empty() {
+        return;
     }
-    available.push(View::Problems);
     let requested = state.selected.unwrap_or(View::Results);
     let view = if available.contains(&requested) {
         requested
@@ -149,10 +136,6 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor, has_model: bool) {
                 match view {
                     View::Results => results::tray_body(ui, editor, rect.width() < DETAIL_WIDTH),
                     View::Charts => charts::tray(ui, editor),
-                    View::Logs => console::tray_content(ui, editor, console::TrayView::Logs),
-                    View::Problems => {
-                        console::tray_content(ui, editor, console::TrayView::Problems)
-                    }
                 }
             });
         });
@@ -203,9 +186,6 @@ fn strip(
             }
             if is_results {
                 results::tray_export(ui, editor);
-            } else if current == View::Logs && panels::dock_button(ui, "console").clicked() {
-                editor.console = true;
-                editor.activity.test_tray.auxiliary = Drawer::Collapsed;
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add_space(6.);

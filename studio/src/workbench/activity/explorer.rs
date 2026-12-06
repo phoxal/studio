@@ -27,13 +27,10 @@ pub(in crate::workbench) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     let Some(manifest) = navigation::project_manifest(editor).map(Path::to_owned) else {
         return;
     };
-    if work_area_maximized(editor) {
+    if work_area_maximized(editor) || editor.preferences.project_explorer.collapsed {
         return;
     }
-    let collapsed = editor.preferences.project_explorer.collapsed;
-    let width = if collapsed {
-        40.
-    } else {
+    let width = {
         let maximum = (root.available_width() * 0.31).clamp(MIN_WIDTH, MAX_WIDTH);
         let width = editor
             .preferences
@@ -53,20 +50,14 @@ pub(in crate::workbench) fn show(root: &mut egui::Ui, editor: &mut Editor) {
         .frame(
             widgets::surface::Surface::Structure
                 .frame()
-                .inner_margin(egui::Margin::symmetric(if collapsed { 4 } else { 10 }, 0)),
+                .inner_margin(egui::Margin::symmetric(10, 0)),
         )
         .show(root, |ui| {
-            header(ui, editor, collapsed);
+            header(ui, editor);
             ui.separator();
-            if collapsed {
-                None
-            } else {
-                contents(ui, editor, &manifest)
-            }
+            contents(ui, editor, &manifest)
         });
-    if !collapsed {
-        dock_grip(root, panel.response.rect, ResizeEdge::Right);
-    }
+    dock_grip(root, panel.response.rect, ResizeEdge::Right);
     match panel.inner {
         Some(Choice::Open(path, kind)) => {
             if let Err(error) = navigation::open_entity(editor, &path, kind) {
@@ -86,31 +77,64 @@ enum Choice {
     Create(Kind),
 }
 
-fn header(ui: &mut egui::Ui, editor: &mut Editor, collapsed: bool) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 46.),
-        egui::Layout::left_to_right(egui::Align::Center),
+pub(crate) fn visible(editor: &Editor) -> bool {
+    navigation::project_manifest(editor).is_some()
+        && !editor.preferences.project_explorer.collapsed
+        && !work_area_maximized(editor)
+}
+
+pub(crate) fn available(editor: &Editor) -> bool {
+    navigation::project_manifest(editor).is_some()
+}
+
+pub(crate) fn toggle_visibility(editor: &mut Editor) {
+    if available(editor) {
+        let visible = visible(editor);
+        if !visible {
+            super::super::restore_work_area(editor);
+        }
+        editor.preferences.project_explorer.collapsed = visible;
+    }
+}
+
+pub(in crate::workbench) fn toggle(ui: &mut egui::Ui, editor: &mut Editor) {
+    if !available(editor) {
+        return;
+    }
+    let visible = visible(editor);
+    let label = if visible {
+        "Hide Project"
+    } else {
+        "Show Project"
+    };
+    if widgets::button::toolbar_icon(ui, Icon::PanelLeft, label, label, Some(visible), true)
+        .clicked()
+    {
+        toggle_visibility(editor);
+        ui.ctx().request_repaint();
+    }
+}
+
+fn header(ui: &mut egui::Ui, editor: &mut Editor) {
+    egui::containers::Sides::new().height(35.).show(
+        ui,
+        |ui| ui.label(egui::RichText::new("Project").font(ui::typography::semibold(14.))),
         |ui| {
-            if !collapsed {
-                ui.label(
-                    egui::RichText::new("Project Explorer").font(ui::typography::semibold(14.)),
-                );
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if collapsed {
-                    "Show Project Explorer"
-                } else {
-                    "Hide Project Explorer"
-                };
-                if widgets::button::toolbar_icon(ui, Icon::PanelLeft, label, label, None, true)
-                    .clicked()
-                {
-                    editor.preferences.project_explorer.collapsed = !collapsed;
-                    ui.ctx().request_repaint();
-                }
-            });
+            widgets::button::toolbar_menu(
+                ui,
+                Icon::More,
+                "Project menu",
+                "Manage the open Project.",
+                true,
+                |ui| super::super::file_actions::project_menu(ui, editor),
+            )
         },
     );
+    if let Some(name) = super::super::header::work_name(editor) {
+        ui.add(egui::Label::new(egui::RichText::new(name).small().weak()).truncate())
+            .on_hover_text(name);
+    }
+    ui.add_space(6.);
 }
 
 fn contents(ui: &mut egui::Ui, editor: &mut Editor, manifest: &Path) -> Option<Choice> {
@@ -208,19 +232,6 @@ fn contents(ui: &mut egui::Ui, editor: &mut Editor, manifest: &Path) -> Option<C
                     if entries.is_empty() {
                         if kind == Kind::Scenario && !has_system {
                             ui.weak("Add a System to create Scenarios.");
-                        } else if writable && blocked.is_none() && can_add {
-                            if (widgets::tree::TreeRow {
-                                label: &add_label,
-                                icon: Icon::Plus,
-                                icon_color: theme::SECONDARY.color(),
-                                selected: false,
-                                muted: true,
-                            })
-                            .action(ui, "", false)
-                            .clicked()
-                            {
-                                action = Some(Choice::Create(kind));
-                            }
                         } else {
                             ui.weak("No definitions yet");
                         }
@@ -263,11 +274,7 @@ fn contents(ui: &mut egui::Ui, editor: &mut Editor, manifest: &Path) -> Option<C
                                         selected,
                                         muted: false,
                                     }
-                                    .show_with_detail(
-                                        ui,
-                                        "",
-                                        selected.then_some(Icon::Check),
-                                    )
+                                    .show_with_detail(ui, "", None)
                                 })
                                 .inner
                             })
@@ -302,7 +309,7 @@ fn group(ui: &mut egui::Ui, title: &str, icon: Icon, width: f32, expanded: bool)
         egui::WidgetInfo::labeled(
             egui::WidgetType::CollapsingHeader,
             ui.is_enabled(),
-            format!("{title} in Project Explorer"),
+            format!("{title} in Project"),
         )
     });
     ui.ctx()

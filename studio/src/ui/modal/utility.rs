@@ -62,7 +62,7 @@ fn sync(
                 .panel_layouts
                 .update(route, |layout| layout.detached = false);
             if route == "console" && crate::workbench::activity::test_active(&editor) {
-                crate::workbench::show_test_logs(&mut editor);
+                crate::workbench::open_console(&mut editor);
             }
         }
     }

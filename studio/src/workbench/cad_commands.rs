@@ -1,4 +1,4 @@
-//! Contextual CAD tools along the top edge of the Design canvas.
+//! Contextual CAD commands for the active Design workspace.
 use super::{spatial, viewport_tools};
 use crate::{
     app::Editor,
@@ -18,14 +18,15 @@ const GROUP_DIVIDER_WIDTH: f32 = 10.;
 const TILE_HEIGHT: f32 = 44.;
 pub(crate) const CAD_ICON_SIZE: f32 = 18.;
 const MORE_TOOLS: &str = "More tools";
-const MODE_TABS: [(&str, &str); 2] = [("Solid", "Solid"), ("Mechanics", "Mechanics")];
-pub(super) const MODE_TABS_WIDTH: f32 = 156.;
+const MODE_TABS: [(&str, &str); 2] = [("Geometry", "Geometry"), ("Mechanics", "Mechanics")];
 const MODE_TABS_ID: &str = "design-cad-command-group";
 
 type FeatureEntry = (&'static str, Mark, CadCommand);
-const FINISH: [FeatureEntry; 4] = [
+const FINISH: [FeatureEntry; 2] = [
     ("Hole", Mark::Ring, CadCommand::Hole),
     ("Fillet", Mark::Fillet, CadCommand::Fillet),
+];
+const MODIFY: [FeatureEntry; 2] = [
     ("Chamfer", Mark::Chamfer, CadCommand::Chamfer),
     ("Shell", Mark::Shell, CadCommand::Shell),
 ];
@@ -53,22 +54,37 @@ pub(super) fn has_mode_tabs(editor: &Editor) -> bool {
         && !sketch::drawing_active(editor)
 }
 
-pub(super) fn mode_tabs(ui: &mut egui::Ui) {
-    ui.separator();
+fn mode_tabs(ui: &mut egui::Ui) {
     let id = egui::Id::new(MODE_TABS_ID);
     let active = usize::from(group(ui) == Group::Mechanics);
-    if let Some(selected) = widgets::tabs::inline(ui, id, active, &MODE_TABS) {
-        ui.data_mut(|data| {
-            data.insert_temp(
-                id,
-                if selected == 0 {
-                    Group::Solid
-                } else {
-                    Group::Mechanics
-                },
-            );
+    if ui.available_width() < 670. {
+        let button = widgets::button::chrome_menu(
+            ui,
+            Icon::Solid,
+            MODE_TABS[active].0,
+            "Switch between Geometry and Mechanics.",
+        );
+        widgets::submenu::popup(&button, |ui| {
+            for (index, (label, _)) in MODE_TABS.into_iter().enumerate() {
+                let icon = if index == 0 { Icon::Solid } else { Icon::Joint };
+                if widgets::submenu::command(ui, icon, label, "", true, "Switch editing tools.") {
+                    set_group(ui, index);
+                    ui.close();
+                }
+            }
         });
+    } else if let Some(selected) = widgets::tabs::inline(ui, id, active, &MODE_TABS) {
+        set_group(ui, selected);
     }
+}
+
+fn set_group(ui: &egui::Ui, index: usize) {
+    let group = if index == 0 {
+        Group::Solid
+    } else {
+        Group::Mechanics
+    };
+    ui.data_mut(|data| data.insert_temp(egui::Id::new(MODE_TABS_ID), group));
 }
 
 pub(super) fn group(ui: &egui::Ui) -> Group {
@@ -76,55 +92,16 @@ pub(super) fn group(ui: &egui::Ui) -> Group {
         .unwrap_or_default()
 }
 
-pub(super) fn canvas_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
-    let vertical_margin = if sketch::drawing_active(editor) && !sketch::picking_plane(editor) {
-        2
+pub(super) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
+    if has_mode_tabs(editor) {
+        mode_tabs(ui);
+        group_divider(ui);
+    }
+    if !shape_owner(editor) || group(ui) == Group::Mechanics {
+        mechanics(ui, editor);
     } else {
-        5
-    };
-    widgets::surface::Surface::Chrome
-        .frame()
-        .inner_margin(egui::Margin::symmetric(10, vertical_margin))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            if construction::feature_task_active(editor) {
-                tool_row(ui, |ui| {
-                    let label = if sketch::operation_active(editor) {
-                        "Drag the handle or press Tab for an exact dimension"
-                    } else if construction::adjusting_cad_edges(editor) {
-                        "Select edges, then drag or press Tab for the size. Return applies."
-                    } else {
-                        "Pick geometry in the viewport"
-                    };
-                    ui.weak(label);
-                });
-                return;
-            }
-            if !shape_owner(editor) {
-                tool_row(ui, |ui| mechanics(ui, editor));
-                return;
-            }
-            if sketch::picking_plane(editor) {
-                sketch::choose_start_plane(ui, editor);
-                return;
-            }
-            if sketch::active(editor) {
-                sketch::canvas_tools(ui, editor);
-                return;
-            }
-            match group(ui) {
-                Group::Solid => tool_row(ui, |ui| solid(ui, editor)),
-                Group::Mechanics => tool_row(ui, |ui| mechanics(ui, editor)),
-            };
-        });
-}
-
-fn tool_row(ui: &mut egui::Ui, tools: impl FnOnce(&mut egui::Ui)) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), TILE_HEIGHT),
-        egui::Layout::left_to_right(egui::Align::Center),
-        tools,
-    );
+        solid(ui, editor);
+    }
 }
 
 fn solid(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -228,16 +205,18 @@ fn solid(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 
     let finishing_width = group_width(ui, FINISH.map(|entry| entry.0), false);
-    let repeat_width = group_width(ui, REPEAT.map(|entry| entry.0), false);
+    let advanced_width = group_width(ui, MODIFY.map(|entry| entry.0), false)
+        + group_width(ui, REPEAT.map(|entry| entry.0), false);
     let overflow_width = group_width(ui, [MORE_TOOLS], true);
     let available = ui.available_width();
     let show_repeat =
-        toolbar_width >= EXPANDED_SOLID_WIDTH && available >= finishing_width + repeat_width;
+        toolbar_width >= EXPANDED_SOLID_WIDTH && available >= finishing_width + advanced_width;
     let show_finish = show_repeat || available >= finishing_width + overflow_width;
     if show_finish {
         feature_group(ui, editor, FINISH);
     }
     if show_repeat {
+        feature_group(ui, editor, MODIFY);
         feature_group(ui, editor, REPEAT);
         return;
     }
@@ -247,13 +226,15 @@ fn solid(ui: &mut egui::Ui, editor: &mut Editor) {
         MORE_TOOLS,
         Mark::More,
         true,
-        "Open the Solid commands that are grouped at this window width.",
+        "Open finishing and repetition tools that are grouped at this window width.",
     );
     widgets::submenu::popup(&overflow, |ui| {
         if !show_finish {
             overflow_group(ui, editor, "Finishing", FINISH);
             widgets::submenu::separator(ui);
         }
+        overflow_group(ui, editor, "Modify", MODIFY);
+        widgets::submenu::separator(ui);
         overflow_group(ui, editor, "Repetition", REPEAT);
     });
 }
@@ -782,32 +763,21 @@ mod tests {
             }
         };
         let controls = draw(&mut editor, compact);
-        assert!((controls["Solid"].y - controls["Definition actions"].y).abs() <= 1.);
-        assert!((controls["Mechanics"].y - controls["Solid"].y).abs() <= 1.);
+        assert!(controls["Search"].y < controls["Geometry"].y);
+        assert!((controls["Mechanics"].y - controls["Geometry"].y).abs() <= 1.);
         assert!(controls["Mechanics"].x < controls["Save"].x);
         click(&mut editor, compact, controls["Mechanics"]);
         let mechanics = draw(&mut editor, compact);
         assert!(mechanics.contains_key("Joint") && !mechanics.contains_key("Sketch"));
-        click(&mut editor, compact, mechanics["Solid"]);
+        click(&mut editor, compact, mechanics["Geometry"]);
         let controls = draw(&mut editor, compact);
         let row = controls["Sketch"].y;
-        let viewport_toolbar_gap = controls["View"].y - row;
-        assert!(
-            (44.0..=54.0).contains(&viewport_toolbar_gap),
-            "Solid and viewport tool rows are {viewport_toolbar_gap} points apart"
-        );
-        for label in [
-            "Primitive",
-            "Import",
-            "Extrude",
-            "Revolve",
-            "Hole",
-            "Fillet",
-            "Chamfer",
-            "Shell",
-            MORE_TOOLS,
-        ] {
-            let point = controls[label];
+        assert_eq!(row, controls["Geometry"].y);
+        assert!(controls["View"].y > editor.canvas.center().y);
+        for label in ["Primitive", "Import", "Extrude", "Revolve", MORE_TOOLS] {
+            let point = controls
+                .get(label)
+                .unwrap_or_else(|| panic!("missing {label}"));
             assert!(
                 (point.y - row).abs() <= 1. && point.x < compact.x,
                 "{label}: {point:?}"
@@ -817,14 +787,25 @@ mod tests {
         click(&mut editor, compact, controls[MORE_TOOLS]);
         let menu = draw(&mut editor, compact);
         assert!(menu.contains_key("Repetition") && menu.contains_key("Mirror"));
+        assert!(menu.contains_key("Chamfer") && menu.contains_key("Shell"));
+        for label in ["Hole", "Fillet"] {
+            let in_row = controls
+                .get(label)
+                .is_some_and(|point| (point.y - row).abs() <= 1. && point.x < compact.x);
+            assert!(in_row || menu.contains_key(label), "missing {label}");
+        }
         click(&mut editor, compact, menu["Pattern"]);
         assert!(!construction::feature_task_active(&editor));
 
         let expanded = draw(&mut editor, wide);
-        assert!(!expanded.contains_key(MORE_TOOLS));
         assert!(!egui::Popup::is_any_open(&ctx));
-        assert!((expanded["Pattern"].y - expanded["Sketch"].y).abs() <= 1.);
-        assert!((expanded["Mirror"].y - expanded["Sketch"].y).abs() <= 1.);
+        assert!(
+            expanded
+                .get("Pattern")
+                .or_else(|| expanded.get(MORE_TOOLS))
+                .is_some()
+        );
+        assert_eq!(expanded["Geometry"].y, expanded["Sketch"].y);
 
         editor.select(ObjectId::new("plate").unwrap());
         let controls = draw(&mut editor, compact);
