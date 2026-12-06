@@ -1608,6 +1608,7 @@ fn catalog_rows(ui: &mut egui::Ui, library: &mut Library, matches: &[usize]) {
                         tags: &[],
                         detail: None,
                         height: 58.,
+                        trailing_width: 0.,
                     },
                 )
             })

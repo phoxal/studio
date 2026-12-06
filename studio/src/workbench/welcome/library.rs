@@ -4,8 +4,8 @@ use crate::documents::{CopyPlan, DocumentSession};
 use phoxal::model::identity::DefinitionUid;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Clone, Copy)]
 pub(super) enum Picker {
+    Locate(PathBuf),
     Scan,
     Destination,
 }
@@ -15,6 +15,7 @@ pub(super) struct Scan {
     warning: Option<String>,
 }
 pub(super) enum Task {
+    RemoveMissing(Vec<PathBuf>),
     Rename {
         session: Box<DocumentSession>,
         name: String,
@@ -191,15 +192,23 @@ pub(super) fn act(action: Action, state: &mut State, editor: &mut Editor) {
             state.notice = Some("Removed from the list. Files were kept.".into());
             save(editor);
         }
+        Action::Locate(path) => {
+            let directory = path.ancestors().skip(1).find(|parent| parent.is_dir());
+            let title = format!("Locate {}", state.entries[&path].title);
+            let picker = crate::dialogs::pick_source_with_title(&title, directory);
+            state.picker = Some((Picker::Locate(path), picker));
+        }
         Action::RemoveMissing => {
-            editor.preferences.recents.retain(|p| p.is_file());
-            editor
+            let paths: Vec<_> = editor
                 .preferences
-                .work_metadata
-                .retain(|p, _| editor.preferences.recents.contains(p));
-            state.selected = None;
-            state.notice = Some("Unavailable entries removed. No files were deleted.".into());
-            save(editor);
+                .recents
+                .iter()
+                .filter(|path| !path.is_file())
+                .cloned()
+                .collect();
+            if !paths.is_empty() {
+                state.task = Some(Task::RemoveMissing(paths));
+            }
         }
         Action::Favorite(path) => {
             let meta = editor.preferences.work_metadata.entry(path).or_default();
@@ -260,15 +269,77 @@ pub(super) fn act(action: Action, state: &mut State, editor: &mut Editor) {
         }
     }
 }
-pub(super) fn poll(state: &mut State, editor: &mut Editor) {
-    if let Some((purpose, result)) = state
-        .picker
-        .as_mut()
-        .and_then(|(p, j)| j.poll().map(|r| (*p, r)))
+fn relink(
+    editor: &mut Editor,
+    state: &mut State,
+    previous: &Path,
+    selection: &Path,
+) -> Result<(), String> {
+    let mut preferences = editor.preferences.clone();
+    if previous.is_file() || !preferences.recents.iter().any(|path| path == previous) {
+        return Err("This entry is no longer missing from Recents.".into());
+    }
+    let source = selection
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let source = if source.is_dir() {
+        source.join(project::MANIFEST)
+    } else {
+        source
+    };
+    let (path, entry, _) = discover_entry(&source, &mut BTreeMap::new())?;
+    if let Some(previous_metadata) = preferences.work_metadata.remove(previous) {
+        let metadata = preferences.work_metadata.entry(path.clone()).or_default();
+        let mut previous_metadata = previous_metadata;
+        if previous_metadata.last_opened() > metadata.last_opened() {
+            std::mem::swap(metadata, &mut previous_metadata);
+        }
+        metadata.favorite |= previous_metadata.favorite;
+        for tag in previous_metadata.tags {
+            if !metadata.tags.contains(&tag) {
+                metadata.tags.push(tag);
+            }
+        }
+    }
+    if preferences.recents.contains(&path) {
+        preferences.recents.retain(|recent| recent != previous);
+    } else if let Some(recent) = preferences
+        .recents
+        .iter_mut()
+        .find(|recent| *recent == previous)
     {
-        state.picker = None;
+        *recent = path.clone();
+    }
+    preferences.save()?;
+    editor.preferences = preferences;
+    state.notice = Some(format!("Location updated for {}.", entry.title));
+    state.selected = Some(path);
+    Ok(())
+}
+
+fn remove_missing(paths: &[PathBuf], state: &mut State, editor: &mut Editor) {
+    editor
+        .preferences
+        .recents
+        .retain(|path| !paths.contains(path) || path.is_file());
+    editor
+        .preferences
+        .work_metadata
+        .retain(|path, _| editor.preferences.recents.contains(path));
+    state.notice = Some("Missing entries removed from Recents. Files were kept.".into());
+    save(editor);
+}
+
+pub(super) fn poll(state: &mut State, editor: &mut Editor) {
+    if let Some(result) = state.picker.as_mut().and_then(|(_, job)| job.poll()) {
+        let (purpose, _) = state.picker.take().unwrap();
         match result {
             Ok(Some(path)) => match purpose {
+                Picker::Locate(previous) => {
+                    if let Err(error) = relink(editor, state, &previous, &path) {
+                        editor.fail(error);
+                    }
+                }
                 Picker::Scan => state.scan = Some(Job::spawn(move |token| scan(&path, &token))),
                 Picker::Destination => {
                     if let Some(Task::Duplicate {
@@ -457,6 +528,10 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, editor: &mut Edito
     let mut browse = false;
     let mut apply = false;
     let title = match &task {
+        Task::RemoveMissing(paths) => {
+            let noun = if paths.len() == 1 { "entry" } else { "entries" };
+            format!("Remove {} missing {noun} from Recents?", paths.len())
+        }
         Task::Rename { .. } => "Rename work".into(),
         Task::Tags { path, .. } => state
             .entries
@@ -467,11 +542,13 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, editor: &mut Edito
     };
     let response = widgets::dialog::show(ctx, "work-task", &title, |ui| {
         let icon = match task {
+            Task::RemoveMissing(_) => Icon::Close,
             Task::Rename { .. } => Icon::Rename,
             Task::Tags { .. } => Icon::Tags,
             Task::Duplicate { .. } => Icon::Duplicate,
         };
         let subject = match &task {
+            Task::RemoveMissing(_) => "Recents",
             Task::Duplicate { path, .. } => state
                 .entries
                 .get(path)
@@ -486,6 +563,9 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, editor: &mut Edito
             widgets::dialog::refit(ui.ctx());
         }
         widgets::dialog::body(ui, "work-task-form", |ui| match &mut task {
+            Task::RemoveMissing(_) => {
+                ui.label("Files on disk are kept.");
+            }
             Task::Rename {
                 session,
                 name,
@@ -573,6 +653,7 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, editor: &mut Edito
             }
         });
         let (label, enabled) = match &task {
+            Task::RemoveMissing(_) => ("Remove from Recents", true),
             Task::Rename { name, .. } => ("Rename", !name.trim().is_empty()),
             Task::Tags { draft, .. } => ("Save tags", draft.ready()),
             Task::Duplicate {
@@ -592,6 +673,10 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, editor: &mut Edito
     });
     if apply {
         match &mut task {
+            Task::RemoveMissing(paths) => {
+                remove_missing(paths, state, editor);
+                done = true;
+            }
             Task::Rename {
                 session,
                 name,
@@ -784,6 +869,10 @@ mod tests {
         let missing = temp.path().join("absent.xml");
         editor.preferences.recent(missing);
         act(Action::RemoveMissing, &mut state, &mut editor);
+        let Some(Task::RemoveMissing(paths)) = state.task.take() else {
+            panic!("expected confirmation");
+        };
+        remove_missing(&paths, &mut state, &mut editor);
         assert_eq!(
             editor.preferences.recents.as_slice(),
             std::slice::from_ref(&path)
@@ -791,6 +880,32 @@ mod tests {
         act(Action::Forget(path.clone()), &mut state, &mut editor);
         assert!(editor.preferences.recents.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(editor.session.is_none());
+    }
+    #[test]
+    fn welcome_locate_replaces_only_the_missing_entry_and_keeps_metadata() {
+        let (temp, mut editor) = editor();
+        let other = temp.path().join("another-missing.xml");
+        let previous = temp.path().join("old/system.xml");
+        let replacement = temp.path().join("system.xml").canonicalize().unwrap();
+        editor.preferences.recents = vec![other.clone(), previous.clone()];
+        editor.preferences.work_metadata.insert(
+            previous.clone(),
+            serde_json::from_str(r#"{"favorite":true,"tags":["robot"],"opened_at":42}"#).unwrap(),
+        );
+        let mut state = State::default();
+        assert!(relink(&mut editor, &mut state, &previous, &other).is_err());
+        assert_eq!(
+            editor.preferences.recents,
+            [other.clone(), previous.clone()]
+        );
+        relink(&mut editor, &mut state, &previous, &replacement).unwrap();
+        assert_eq!(editor.preferences.recents, [other, replacement.clone()]);
+        assert!(!editor.preferences.work_metadata.contains_key(&previous));
+        let metadata = &editor.preferences.work_metadata[&replacement];
+        assert!(metadata.favorite);
+        assert_eq!(metadata.tags, ["robot"]);
+        assert_eq!(metadata.last_opened(), Some(42));
         assert!(editor.session.is_none());
     }
     #[test]

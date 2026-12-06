@@ -22,6 +22,7 @@ use std::{
 pub(crate) struct State {
     definition_menu_open: bool,
     search: String,
+    availability: Availability,
     entries: BTreeMap<PathBuf, Entry>,
     selected: Option<PathBuf>,
     sort: WorkSort,
@@ -33,6 +34,24 @@ pub(crate) struct State {
     task: Option<Task>,
     publishing: Option<Job<PathBuf>>,
     notice: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Availability {
+    #[default]
+    All,
+    Available,
+    Missing,
+}
+
+impl Availability {
+    fn includes(self, entry: &Entry) -> bool {
+        match self {
+            Self::All => true,
+            Self::Available => entry.available,
+            Self::Missing => !entry.available,
+        }
+    }
 }
 
 type FileStamp = (SystemTime, u64);
@@ -146,6 +165,7 @@ enum Action {
     Reveal(PathBuf),
     Tags(PathBuf),
     Favorite(PathBuf),
+    Locate(PathBuf),
     RemoveMissing,
     Recent(PathBuf),
     Forget(PathBuf),
@@ -174,7 +194,7 @@ fn subtitle(path: &Path, entry: &Entry) -> String {
     if entry.available {
         folder
     } else {
-        format!("Unavailable · {folder}")
+        format!("Missing · {folder}")
     }
 }
 
@@ -239,11 +259,20 @@ impl State {
     }
 }
 
-fn navigation(ui: &mut egui::Ui, state: &mut State) -> Option<Action> {
+fn navigation_group(ui: &mut egui::Ui, sidebar: bool, contents: impl FnOnce(&mut egui::Ui)) {
+    if sidebar {
+        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), contents);
+    } else {
+        ui.horizontal_wrapped(contents);
+    }
+}
+
+fn navigation(ui: &mut egui::Ui, state: &mut State, sidebar: bool) -> Option<Action> {
     let mut action = None;
     crate::ui::brand(ui);
-    ui.add_space(12.);
-    ui.horizontal_wrapped(|ui| {
+    ui.add_space(18.);
+    ui.spacing_mut().item_spacing.y = 10.;
+    navigation_group(ui, sidebar, |ui| {
         if button::icon_action(ui, Icon::Plus, "New Project", button::Action::Primary, true)
             .on_hover_text("Create a Project folder from a Robot, Component, or Behavior template.")
             .clicked()
@@ -263,15 +292,15 @@ fn navigation(ui: &mut egui::Ui, state: &mut State) -> Option<Action> {
             action = Some(Action::Open);
         }
     });
-    ui.add_space(6.);
+    ui.add_space(8.);
     ui.separator();
-    ui.add_space(6.);
-    ui.horizontal_wrapped(|ui| {
+    ui.add_space(8.);
+    navigation_group(ui, sidebar, |ui| {
         let create = button::dropdown_action(
             ui,
             Icon::Plus,
             "New Standalone…",
-            button::Action::Ordinary,
+            button::Action::Toolbar,
             true,
         )
         .on_hover_text("Start a draft outside a Project.");
@@ -306,7 +335,7 @@ fn navigation(ui: &mut egui::Ui, state: &mut State) -> Option<Action> {
                 Action::BrowseLibrary,
             ),
         ] {
-            if button::icon_action(ui, icon, label, button::Action::Ordinary, true)
+            if button::icon_action(ui, icon, label, button::Action::Toolbar, true)
                 .on_hover_text(help)
                 .clicked()
             {
@@ -314,18 +343,25 @@ fn navigation(ui: &mut egui::Ui, state: &mut State) -> Option<Action> {
             }
         }
     });
-    ui.add_space(6.);
-    if button::icon_action(
-        ui,
-        Icon::Settings,
-        "Settings",
-        button::Action::Ordinary,
-        true,
-    )
-    .clicked()
-    {
-        action = Some(Action::Settings);
+    if sidebar {
+        let control_height = ui.spacing().interact_size.y.max(theme::CONTROL_HEIGHT);
+        ui.add_space((ui.available_height() - control_height).max(10.));
+    } else {
+        ui.add_space(10.);
     }
+    navigation_group(ui, sidebar, |ui| {
+        if button::icon_action(
+            ui,
+            Icon::Settings,
+            "Settings",
+            button::Action::Toolbar,
+            true,
+        )
+        .clicked()
+        {
+            action = Some(Action::Settings);
+        }
+    });
     action
 }
 
@@ -335,13 +371,13 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
             .exact_size(224.)
             .resizable(false)
             .frame(Surface::Chrome.frame().inner_margin(16.))
-            .show(ui, |ui| navigation(ui, state))
+            .show(ui, |ui| navigation(ui, state, true))
             .inner
     } else {
         let action = Surface::Chrome
             .frame()
             .inner_margin(12.)
-            .show(ui, |ui| navigation(ui, state))
+            .show(ui, |ui| navigation(ui, state, false))
             .inner;
         ui.add_space(4.);
         action
@@ -360,7 +396,7 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
     );
     let ui = &mut body;
     ui.set_width(width);
-    ui.label(egui::RichText::new("Recents").font(typography::semibold(typography::PAGE_TITLE)));
+    ui.label(egui::RichText::new("Recent work").font(typography::semibold(typography::PAGE_TITLE)));
     if paths.is_empty() {
         ui.add_space(8.);
         ui.weak("Projects and standalone files you open appear here.");
@@ -414,26 +450,68 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
     }
     let paths = ordered(state, paths);
     let query = state.search.trim().to_lowercase();
-    let matches: Vec<_> = paths
+    let missing_count = paths
         .iter()
-        .filter(|path| matches_query(state, path, &query))
-        .collect();
-    ui.horizontal_wrapped(|ui| {
-        if !query.is_empty() {
-            ui.weak(format!(
-                "{} of {} recent entries",
-                matches.len(),
-                paths.len()
-            ));
-        }
-        if state.entries.values().any(|entry| !entry.available)
-            && widgets::action(ui, "Remove missing", widgets::Action::Ordinary, true)
-                .on_hover_text("Remove unavailable entries from the list. Files are kept.")
-                .clicked()
+        .filter(|path| !state.entries[*path].available)
+        .count();
+    let before = state.availability;
+    ui.horizontal(|ui| {
+        let filters = [
+            Availability::All,
+            Availability::Available,
+            Availability::Missing,
+        ];
+        let missing = format!("Missing ({missing_count})");
+        let labels = [
+            ("All", "All"),
+            ("Available", "Available"),
+            (&missing, &missing),
+        ];
+        let selected = filters
+            .iter()
+            .position(|filter| *filter == state.availability)
+            .unwrap();
+        if let Some(index) =
+            widgets::tabs::inline(ui, ui.id().with("availability"), selected, &labels)
         {
-            action = Some(Action::RemoveMissing);
+            state.availability = filters[index];
+        }
+        if state.availability == Availability::Missing && missing_count > 0 && query.is_empty() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let menu = overflow(ui, "Missing item actions");
+                widgets::submenu::popup(&menu, |ui| {
+                    ui.set_width(320.);
+                    let noun = if missing_count == 1 {
+                        "entry"
+                    } else {
+                        "entries"
+                    };
+                    if widgets::submenu::command(
+                        ui,
+                        Icon::Close,
+                        &format!("Remove {missing_count} missing {noun} from Recents…"),
+                        "",
+                        true,
+                        "",
+                    ) {
+                        action = Some(Action::RemoveMissing);
+                        ui.close();
+                    }
+                });
+            });
         }
     });
+    let matches: Vec<_> = paths
+        .iter()
+        .filter(|path| {
+            state.availability.includes(&state.entries[*path])
+                && (query.is_empty() || matches_query(state, path, &query))
+        })
+        .collect();
+    if !query.is_empty() {
+        ui.weak(format!("{} matching entries", matches.len()));
+    }
+    ui.add_space(8.);
     if !state
         .selected
         .as_ref()
@@ -446,141 +524,148 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
             .cloned();
     }
     let list_height = ui.available_height().max(40.);
-    egui::ScrollArea::vertical()
+    let mut list = egui::ScrollArea::vertical()
         .id_salt("welcome-recents")
         .max_height(list_height)
         .min_scrolled_height(0.)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for path in &matches {
-                let path = *path;
-                let entry = &state.entries[path];
-                let kind = if entry.project_folder.is_some() && entry.kind == Some(Kind::System) {
-                    "Robot"
+        .auto_shrink([false, false]);
+    if before != state.availability {
+        list = list.vertical_scroll_offset(0.);
+    }
+    list.show(ui, |ui| {
+        for path in &matches {
+            let path = *path;
+            let entry = &state.entries[path];
+            let kind = if entry.project_folder.is_some() && entry.kind == Some(Kind::System) {
+                "Robot"
+            } else {
+                kind_label(entry.kind)
+            };
+            ui.push_id(path, |ui| {
+                let meta = state.metadata.get(path).cloned().unwrap_or_default();
+                let title = if meta.favorite {
+                    format!("★ {}", entry.title)
                 } else {
-                    kind_label(entry.kind)
+                    entry.title.clone()
                 };
-                ui.push_id(path, |ui| {
-                    let meta = state.metadata.get(path).cloned().unwrap_or_default();
-                    let title = if meta.favorite {
-                        format!("★ {}", entry.title)
+                let location = subtitle(path, entry);
+                let source_kind = if entry.project_folder.is_some() {
+                    format!("{kind} Project")
+                } else {
+                    format!("Standalone {kind}")
+                };
+                let detail = meta.opened_date().map_or_else(
+                    || source_kind.clone(),
+                    |date| format!("{source_kind} · Last opened {date}"),
+                );
+                let tags: Vec<_> = meta
+                    .tags
+                    .iter()
+                    .filter_map(|name| {
+                        state
+                            .tag_catalog
+                            .get(name)
+                            .map(|definition| widgets::tag::Tag {
+                                name,
+                                color: definition.color,
+                            })
+                    })
+                    .collect();
+                let gap = ui.spacing().item_spacing.x;
+                let actions_width = button::action_size(ui, "…").x
+                    + if entry.available {
+                        0.
                     } else {
-                        entry.title.clone()
+                        button::action_size(ui, "Locate…").x + gap
                     };
-                    let location = subtitle(path, entry);
-                    let source_kind = if entry.project_folder.is_some() {
-                        format!("{kind} Project")
-                    } else {
-                        format!("Standalone {kind}")
-                    };
-                    let detail = meta.opened_date().map_or_else(
-                        || source_kind.clone(),
-                        |date| format!("{source_kind} · Last opened {date}"),
-                    );
-                    let tags: Vec<_> = meta
-                        .tags
-                        .iter()
-                        .filter_map(|name| {
-                            state
-                                .tag_catalog
-                                .get(name)
-                                .map(|definition| widgets::tag::Tag {
-                                    name,
-                                    color: definition.color,
-                                })
-                        })
-                        .collect();
-                    ui.horizontal(|ui| {
-                        let gap = ui.spacing().item_spacing.x;
-                        let locate_width = if entry.available {
-                            0.
-                        } else {
-                            button::action_size(ui, "Locate…").x + gap
-                        };
-                        let row_width = ui.available_width()
-                            - locate_width
-                            - button::action_size(ui, "…").x
-                            - gap;
-                        let response = ui
-                            .allocate_ui_with_layout(
-                                egui::vec2(row_width.max(0.), 72.),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    ui.set_width(row_width.max(0.));
-                                    button::selected_item(
-                                        ui,
-                                        kind_icon(entry.kind),
-                                        &title,
-                                        &location,
-                                        kind,
-                                        button::ItemState {
-                                            available: entry.available,
-                                            selected: state.selected.as_ref() == Some(path),
-                                            tags: &tags,
-                                            detail: Some(&detail),
-                                            height: 72.,
-                                        },
-                                    )
-                                    .on_hover_text(path.display().to_string())
-                                },
-                            )
-                            .inner;
-                        if entry.available
-                            && (response.clicked()
-                                || !egui::Popup::is_any_open(ui.ctx())
-                                    && response.has_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        {
-                            state.selected = Some(path.clone());
-                            action = Some(Action::Recent(
-                                entry.project_folder.as_ref().unwrap_or(path).to_owned(),
-                            ));
-                        }
-                        if !entry.available
-                            && widgets::action(ui, "Locate…", widgets::Action::Ordinary, true)
-                                .clicked()
-                        {
-                            action = Some(Action::Open);
-                        }
-                        let menu = widgets::action(ui, "…", widgets::Action::Ordinary, true)
-                            .on_hover_text("Recent item actions");
-                        menu.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
-                                true,
-                                format!("Actions for {}", entry.title),
-                            )
-                        });
-                        ui.ctx().accesskit_node_builder(menu.id, |node| {
-                            node.set_has_popup(egui::accesskit::HasPopup::Menu)
-                        });
-                        let mut commands = |ui: &mut egui::Ui| {
-                            ui.set_min_width(180.);
-                            action =
-                                document_actions(ui, path, entry, meta.favorite).or(action.take());
-                        };
-                        widgets::submenu::popup(&menu, &mut commands);
-                        response.context_menu(commands);
-                    });
-                });
-                ui.add_space(8.);
-            }
-            if matches.is_empty() {
-                Surface::Card.show(ui, |ui| {
-                    ui.set_width((width - 40.).max(0.));
-                    ui.label(
-                        egui::RichText::new("No matching work").font(typography::semibold(15.)),
-                    );
-                    ui.weak("Search by document name, folder, or tag.");
-                    if widgets::action(ui, "Show all documents", widgets::Action::Ordinary, true)
+                let inset = 12.;
+                let response = button::selected_item(
+                    ui,
+                    kind_icon(entry.kind),
+                    &title,
+                    &location,
+                    kind,
+                    button::ItemState {
+                        available: entry.available,
+                        selected: state.selected.as_ref() == Some(path),
+                        tags: &tags,
+                        detail: Some(&detail),
+                        height: 72.,
+                        trailing_width: actions_width + inset,
+                    },
+                )
+                .on_hover_text(path.display().to_string());
+                if entry.available
+                    && (response.clicked()
+                        || !egui::Popup::is_any_open(ui.ctx())
+                            && response.has_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    state.selected = Some(path.clone());
+                    action = Some(Action::Recent(
+                        entry.project_folder.as_ref().unwrap_or(path).to_owned(),
+                    ));
+                }
+                let mut controls = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_max(
+                            egui::pos2(
+                                response.rect.right() - inset - actions_width,
+                                response.rect.top(),
+                            ),
+                            response.rect.right_bottom() - egui::vec2(inset, 0.),
+                        ))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                if !entry.available
+                    && widgets::action(&mut controls, "Locate…", widgets::Action::Ordinary, true)
+                        .on_hover_text(format!("Choose a new location for {}", entry.title))
                         .clicked()
-                    {
-                        state.search.clear();
-                    }
-                });
-            }
-        });
+                {
+                    action = Some(Action::Locate(path.clone()));
+                }
+                let menu = overflow(&mut controls, &format!("Actions for {}", entry.title));
+                let mut commands = |ui: &mut egui::Ui| {
+                    ui.set_min_width(180.);
+                    action = document_actions(ui, path, entry, meta.favorite).or(action.take());
+                };
+                widgets::submenu::popup(&menu, &mut commands);
+                response.context_menu(commands);
+            });
+            ui.add_space(8.);
+        }
+        if matches.is_empty() {
+            Surface::Card.show(ui, |ui| {
+                ui.set_width((width - 40.).max(0.));
+                ui.label(
+                    egui::RichText::new(if !query.is_empty() {
+                        "No matching work"
+                    } else if state.availability == Availability::Missing {
+                        "No missing items"
+                    } else {
+                        "No available items"
+                    })
+                    .font(typography::semibold(15.)),
+                );
+                if !query.is_empty()
+                    && widgets::action(ui, "Clear search", widgets::Action::Ordinary, true)
+                        .clicked()
+                {
+                    state.search.clear();
+                }
+            });
+        }
+    });
     action
+}
+
+fn overflow(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let menu = widgets::action(ui, "…", widgets::Action::Toolbar, true).on_hover_text(label);
+    menu.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    ui.ctx().accesskit_node_builder(menu.id, |node| {
+        node.set_has_popup(egui::accesskit::HasPopup::Menu);
+    });
+    menu
 }
 
 fn matches_query(state: &State, path: &Path, query: &str) -> bool {
@@ -672,7 +757,7 @@ fn document_actions(
     };
     command(pin, Icon::Star, Action::Favorite(path.to_owned()));
     command(
-        "Remove from list",
+        "Remove from Recents",
         Icon::Close,
         Action::Forget(path.to_owned()),
     );
@@ -699,7 +784,7 @@ mod tests {
         let missing = path.with_file_name("missing.xml");
         let entry = Entry::read(&missing, EntryStamp::read(&missing));
         assert!(!entry.available);
-        assert!(subtitle(&missing, &entry).starts_with("Unavailable · "));
+        assert!(subtitle(&missing, &entry).starts_with("Missing · "));
         assert!(!path.parent().unwrap().join(".phoxal").exists());
     }
     #[test]
@@ -742,13 +827,19 @@ mod tests {
             };
             let _ = draw("robot");
             let nodes = draw("robot");
-            for label in [
+            let navigation = [
                 "New Project",
                 "Open Project or File…",
                 "New Standalone…",
+                "Find in Folder…",
+                "Browse Library…",
+                "Settings",
+            ];
+            let mut sidebar_bounds = None;
+            for label in navigation.into_iter().chain([
                 "Search recent work",
                 "A very long authored robot review name · Scene",
-            ] {
+            ]) {
                 let node = &nodes
                     .iter()
                     .find(|(_, n)| n.label() == Some(label))
@@ -762,6 +853,11 @@ mod tests {
                         && rect.y1 <= f64::from(height),
                     "{width}: {label} at {rect:?}"
                 );
+                if width >= 720. && navigation.contains(&label) {
+                    let bounds = (rect.x0, rect.x1);
+                    assert!(rect.x1 - rect.x0 >= 190., "{label}: {rect:?}");
+                    assert_eq!(*sidebar_bounds.get_or_insert(bounds), bounds, "{label}");
+                }
             }
             let search = nodes
                 .iter()
@@ -888,7 +984,7 @@ mod tests {
                 "Duplicate…",
                 "Tags…",
                 "Favorite",
-                "Remove from list",
+                "Remove from Recents",
             ] {
                 within_window(label, rect(&nodes, label));
             }
@@ -929,24 +1025,29 @@ mod tests {
             output.drop_without_applying_deltas();
             (action, nodes)
         };
-        let position = |nodes: &Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>, label| {
-            let rect = nodes
-                .iter()
-                .find(|(_, n)| {
-                    matches!(
-                        n.role(),
-                        egui::accesskit::Role::Button | egui::accesskit::Role::MenuItem
-                    ) && n.label() == Some(label)
-                })
-                .unwrap_or_else(|| panic!("Missing {label}"))
-                .1
-                .bounds()
-                .unwrap();
-            egui::pos2(
-                ((rect.x0 + rect.x1) / 2.) as f32,
-                ((rect.y0 + rect.y1) / 2.) as f32,
-            )
-        };
+        let position =
+            |nodes: &Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>, label, right_edge| {
+                let rect = nodes
+                    .iter()
+                    .find(|(_, n)| {
+                        matches!(
+                            n.role(),
+                            egui::accesskit::Role::Button | egui::accesskit::Role::MenuItem
+                        ) && n.label() == Some(label)
+                    })
+                    .unwrap_or_else(|| panic!("Missing {label}"))
+                    .1
+                    .bounds()
+                    .unwrap();
+                egui::pos2(
+                    if right_edge {
+                        rect.x1 - 4.
+                    } else {
+                        (rect.x0 + rect.x1) / 2.
+                    } as f32,
+                    ((rect.y0 + rect.y1) / 2.) as f32,
+                )
+            };
         let pointer = |pos, pressed| {
             vec![
                 egui::Event::PointerMoved(pos),
@@ -962,9 +1063,12 @@ mod tests {
         for (label, action) in [
             ("New Project", Action::NewProject),
             ("Open Project or File…", Action::Open),
+            ("Find in Folder…", Action::Scan),
+            ("Browse Library…", Action::BrowseLibrary),
+            ("Settings", Action::Settings),
         ] {
             let nodes = draw(vec![]).1;
-            let at = position(&nodes, label);
+            let at = position(&nodes, label, true);
             draw(pointer(at, true));
             assert_eq!(draw(pointer(at, false)).0, Some(action));
         }
@@ -974,17 +1078,21 @@ mod tests {
             ("Scenario", Kind::Scenario),
         ] {
             let nodes = draw(vec![]).1;
-            let at = position(&nodes, "New Standalone…");
+            let at = position(&nodes, "New Standalone…", true);
             draw(pointer(at, true));
             draw(pointer(at, false));
             let nodes = draw(vec![]).1;
-            let at = position(&nodes, label);
+            let at = position(&nodes, label, false);
             draw(pointer(at, true));
             assert_eq!(draw(pointer(at, false)).0, Some(Action::Create(kind)));
         }
         let nodes = draw(vec![]).1;
         assert!(!egui::Popup::is_any_open(&ctx));
-        let at = position(&nodes, "A very long authored robot review name · Scene");
+        let at = position(
+            &nodes,
+            "A very long authored robot review name · Scene",
+            false,
+        );
         assert!(draw(pointer(at, true)).0.is_none());
         assert_eq!(draw(pointer(at, false)).0, Some(Action::Recent(path)));
     }

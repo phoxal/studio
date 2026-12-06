@@ -42,10 +42,17 @@ pub(crate) fn save_file(
 /// One source-opening action. AppKit supports selecting files and folders together.
 /// Other supported desktops retain the file picker supplied by rfd.
 pub fn pick_source(directory: Option<&std::path::Path>) -> Job<Option<std::path::PathBuf>> {
+    pick_source_with_title("Open Phoxal source", directory)
+}
+
+pub(crate) fn pick_source_with_title(
+    title: &str,
+    directory: Option<&std::path::Path>,
+) -> Job<Option<std::path::PathBuf>> {
     #[cfg(target_os = "macos")]
     let lease = crate::native_menu::begin_dialog();
     let dialog = rfd::AsyncFileDialog::new()
-        .set_title("Open Phoxal source")
+        .set_title(title)
         .add_filter("Phoxal source files", &["xml"]);
     let dialog = if let Some(directory) = directory {
         dialog.set_directory(directory)

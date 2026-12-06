@@ -476,7 +476,11 @@ fn icon_action_inner(
             ))
             .color(text),
     ));
+    let full_width = ui.layout().horizontal_justify();
     let arrow = glyph.with("chevron");
+    if full_width {
+        atoms.push_right(egui::Atom::grow());
+    }
     if dropdown {
         atoms.push_right(egui::Atom::custom(arrow, egui::vec2(16., 16.)));
     }
@@ -487,7 +491,11 @@ fn icon_action_inner(
     } else {
         icon_action_size(ui, label)
     };
-    let width = target.x.min(ui.available_width().max(64.));
+    let width = if full_width {
+        ui.available_width()
+    } else {
+        target.x.min(ui.available_width().max(64.))
+    };
     let height = ui.spacing().interact_size.y.max(theme::CONTROL_HEIGHT);
     let output = ui
         .allocate_ui_with_layout(
@@ -539,6 +547,7 @@ pub struct ItemState<'a> {
     pub tags: &'a [super::tag::Tag<'a>],
     pub detail: Option<&'a str>,
     pub height: f32,
+    pub trailing_width: f32,
 }
 /// Selected library entry retains the shared row's activation, focus and accessible label.
 pub fn selected_item(
@@ -584,6 +593,7 @@ pub fn menu_item(ui: &mut egui::Ui, icon: Icon, title: &str, subtitle: &str) -> 
             tags: &[],
             detail: None,
             height: 64.,
+            trailing_width: 0.,
         },
         true,
     );
@@ -604,11 +614,14 @@ fn item_inner(
         egui::vec2(ui.available_width(), state.height),
         egui::Sense::hover(),
     );
-    let response = ui.interact(
-        rect,
+    let mut hit_rect = rect;
+    hit_rect.max.x -= state.trailing_width;
+    let mut response = ui.interact(
+        hit_rect,
         ui.next_auto_id().with("item-button"),
         egui::Sense::click(),
     );
+    response.rect = rect;
     let active = response.hovered() || response.has_focus();
     ui.painter().rect(
         rect,
@@ -663,7 +676,7 @@ fn item_inner(
         egui::UiBuilder::new()
             .max_rect(egui::Rect::from_min_max(
                 rect.min + egui::vec2(60., top_padding),
-                rect.max - egui::vec2(trailing, 10.),
+                rect.max - egui::vec2(trailing + state.trailing_width, 10.),
             ))
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
@@ -757,7 +770,7 @@ fn item_inner(
             label.push_str(&format!(" · {kind}"));
         }
         if !available {
-            label.push_str(" · unavailable");
+            label.push_str(" · missing");
         }
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
@@ -913,6 +926,7 @@ mod qualification {
                             tags: &tags,
                             detail: None,
                             height: 64.,
+                            trailing_width: 0.,
                         },
                     )
                     .rect;
@@ -928,6 +942,7 @@ mod qualification {
                             tags: &[],
                             detail: None,
                             height: 64.,
+                            trailing_width: 0.,
                         },
                     );
                 },
