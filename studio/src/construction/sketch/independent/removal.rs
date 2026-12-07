@@ -45,15 +45,38 @@ impl Draft {
                 Selection::Profile(index) => &self.profiles[index].id,
                 Selection::OpenPath(index) => self.open_paths[index].id(),
                 Selection::ConstructionLine(index) => &self.construction_lines[index].id,
+                Selection::Point(index) => &self.reference_points[index].id,
             };
-            if self.uses_line_constraint(owner)
+            if matches!(item, Selection::Point(_)) && self.point_has_symmetry(owner) {
+                return Err("Remove the point’s Symmetry relationship before deleting it.");
+            }
+            if self.path_drives_profile(owner) {
+                return Err("Remove the closed profile before removing its outline path.");
+            }
+            if self.uses_tangent_arc(owner) {
+                return Err("Detach the tangent arc before removing its geometry.");
+            }
+            if (self.uses_offset(owner)
                 && parts
                     .iter()
-                    .any(|part| matches!(part, Picked::Whole | Picked::Segment(_)))
+                    .any(|part| matches!(part, Picked::Whole | Picked::Segment(_))))
+                || (self.uses_offset_cutout(owner)
+                    && parts.iter().any(|part| matches!(part, Picked::Cutout(_))))
             {
-                return Err("Remove the line relationship before deleting this geometry.");
+                return Err("Detach the offset before removing its geometry.");
             }
             if parts.contains(&Picked::Whole) {
+                if self.uses_midpoint_source(owner) {
+                    return Err("Detach the midpoint before deleting its source geometry.");
+                }
+                if self.uses_mirror_line(owner) {
+                    return Err(
+                        "Remove the Symmetry relationship before deleting its mirror line.",
+                    );
+                }
+                if self.uses_line_constraint(owner) {
+                    return Err("Remove the line relationship before deleting this geometry.");
+                }
                 if self.used_profile(item, &linked) {
                     return Err("A CAD feature uses the selected profile.");
                 }
@@ -106,6 +129,9 @@ impl Draft {
                 Removal::Item(Selection::OpenPath(index)) => {
                     self.open_paths.remove(index);
                 }
+                Removal::Item(Selection::Point(index)) => {
+                    self.reference_points.remove(index);
+                }
                 Removal::Segments(edit) => self.apply_trim(edit),
                 Removal::Cutouts(profile, cutouts) => {
                     for cutout in cutouts {
@@ -131,17 +157,32 @@ impl Draft {
                 let path = self.open_paths[index]
                     .authored()
                     .map_err(|_| "Correct the path coordinates before removing a segment.")?;
-                session.open_path(index, path);
+                let owner = path.id.clone();
+                session.open_path(index, path, None);
+                self.protect_referenced_segments(
+                    &mut session,
+                    trim::Target::OpenPath(index),
+                    &owner,
+                );
                 trim::Target::OpenPath(index)
             }
             Selection::Profile(index) => {
                 let profile = self.profiles[index]
                     .authored()
                     .map_err(|_| "Correct the profile coordinates before opening it.")?;
-                session.profile(index, profile, linked);
+                let protection = linked(&profile.id).then_some(trim::Protection::LinkedFeature);
+                let owner = profile.id.clone();
+                session.profile(index, profile, protection);
+                self.protect_referenced_segments(
+                    &mut session,
+                    trim::Target::Profile(index),
+                    &owner,
+                );
                 trim::Target::Profile(index)
             }
-            Selection::ConstructionLine(_) => return Err("Select a line or an arc to remove."),
+            Selection::ConstructionLine(_) | Selection::Point(_) => {
+                return Err("Select a line or an arc to remove.");
+            }
         };
         session.remove_segments(target, segments)
     }

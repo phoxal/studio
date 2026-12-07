@@ -158,22 +158,22 @@ impl State {
     }
 
     pub(super) fn use_coordinates(&mut self) {
-        self.label = None;
+        self.label = Some("Coordinates".into());
     }
 }
 
 pub(super) fn controls(ui: &mut egui::Ui, editor: &Editor, form: &mut JointForm) {
     let mut reference = None;
     let mut pick = None;
+    let default_anchor = if form.align {
+        "Alignment point"
+    } else {
+        "Current placement"
+    };
     ui.horizontal_wrapped(|ui| {
         ui.label("Anchor");
         egui::ComboBox::from_id_salt("joint-anchor-reference")
-            .selected_text(
-                form.reference
-                    .label
-                    .as_deref()
-                    .unwrap_or("Current placement"),
-            )
+            .selected_text(form.reference.label.as_deref().unwrap_or(default_anchor))
             .show_ui(ui, |ui| {
                 if ui.button("Point on surface…").clicked() {
                     pick = Some(Pick::Point);

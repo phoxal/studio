@@ -459,6 +459,123 @@ pub(crate) enum PlanarCurve {
     Arc([[f64; 3]; 3]),
 }
 
+/// One planar region, with the exterior first and any holes after it.
+pub(crate) type PlanarOutline = Vec<Vec<PlanarCurve>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SectionTarget {
+    #[default]
+    Solid,
+    Face,
+    Edge,
+}
+
+impl SectionTarget {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid",
+            Self::Face => "Face",
+            Self::Edge => "Edge",
+        }
+    }
+
+    fn token(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Face => "face",
+            Self::Edge => "edge",
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SectionStatus {
+    Ok,
+    NoTarget,
+    UnsupportedCurve,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SketchSection {
+    version: u8,
+    status: SectionStatus,
+    pub(crate) profiles: Vec<PlanarOutline>,
+    pub(crate) curves: Vec<PlanarCurve>,
+    pub(crate) points: Vec<[f64; 3]>,
+}
+
+pub(super) fn sketch_section(
+    part: ExportPart,
+    plane: Pose,
+    target: SectionTarget,
+    ray: PickRay,
+    cancel: &AtomicBool,
+) -> Result<SketchSection, String> {
+    let [x, y, z] = plane.position.map(|value| value * 1000.);
+    let [nx, ny, nz] = (DQuat::from_array(plane.rotation) * DVec3::Z).to_array();
+    let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let parameters = scratch.path().join("plane");
+    let output = scratch.path().join("section");
+    let input = stage_parts(
+        scratch.path(),
+        &part.name,
+        std::slice::from_ref(&part),
+        "part",
+        crate::imported::MAX_SOURCE_BYTES,
+        cancel,
+    )?;
+    fs::write(
+        &parameters,
+        format!(
+            "sketch-section-v2 {} {x} {y} {z} {nx} {ny} {nz}\n{}",
+            target.token(),
+            pick_ray_fields(&ray)?,
+        ),
+    )
+    .map_err(|error| error.to_string())?;
+    run(
+        scratch.path(),
+        [
+            OsString::from("--sketch-section"),
+            input.into_os_string(),
+            parameters.into_os_string(),
+            output.clone().into_os_string(),
+        ],
+        Duration::from_secs(8),
+        cancel,
+    )?;
+    let bytes = crate::file_io::read(&output, 8 * 1024 * 1024)
+        .map_err(|error| format!("Could not read the Sketch Intersect report: {error}"))?;
+    let report: SketchSection = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Invalid Sketch Intersect report: {error}"))?;
+    if report.version != 2 {
+        return Err("Unrecognized Sketch Intersect report version".into());
+    }
+    match report.status {
+        SectionStatus::Ok => {}
+        SectionStatus::NoTarget => {
+            return Err(match target {
+                SectionTarget::Face => "Choose the interior of a visible face.",
+                SectionTarget::Edge => "Choose a visible edge away from a corner.",
+                SectionTarget::Solid => "Choose a visible Solid.",
+            }
+            .into());
+        }
+        SectionStatus::UnsupportedCurve => {
+            return Err("Sketch intersections support lines and circular arcs.".into());
+        }
+    }
+    if report.profiles.len() > crate::source::ComponentSketch::MAX_PROFILES
+        || report.curves.len() > crate::source::SketchPath::MAX_SEGMENTS
+        || report.points.len() > crate::source::ComponentSketch::MAX_POINTS
+    {
+        return Err("This intersection exceeds the Sketch geometry limit.".into());
+    }
+    Ok(report)
+}
+
 pub(super) fn pick(
     part: ExportPart,
     ray: PickRay,
@@ -562,6 +679,14 @@ pub(super) fn pick(
 }
 
 fn pick_request(ray: &PickRay) -> Result<String, String> {
+    Ok(format!(
+        "step-pick-v1 {} {}",
+        ray.kind.name(),
+        pick_ray_fields(ray)?
+    ))
+}
+
+fn pick_ray_fields(ray: &PickRay) -> Result<String, String> {
     let [x, y, z] = ray.origin.map(|value| value * 1000.);
     let range = ray.range * 1000.;
     let tolerance = ray.tolerance * 1000.;
@@ -573,10 +698,7 @@ fn pick_request(ray: &PickRay) -> Result<String, String> {
         .try_normalize()
         .ok_or("Use a finite nonzero CAD ray direction")?
         .to_array();
-    Ok(format!(
-        "step-pick-v1 {} {x} {y} {z} {dx} {dy} {dz} {range} {tolerance}\n",
-        ray.kind.name()
-    ))
+    Ok(format!("{x} {y} {z} {dx} {dy} {dz} {range} {tolerance}\n"))
 }
 
 fn valid_face_boundary(boundary: &[Vec<[f64; 3]>]) -> bool {
@@ -586,16 +708,15 @@ fn valid_face_boundary(boundary: &[Vec<[f64; 3]>]) -> bool {
         })
 }
 
-pub(super) fn stock_edge(
+fn cad_pick_report(
+    operation: &str,
     model: &str,
     base: Option<&[u8]>,
-    ray: PickRay,
+    ray: &PickRay,
+    limit: usize,
     cancel: &AtomicBool,
-) -> Result<Option<super::StockEdgeHit>, String> {
-    if !matches!(ray.kind, PickKind::Edge | PickKind::BaseEdge) {
-        return Err("Choose an edge ray for a CAD base reference.".into());
-    }
-    let request = pick_request(&ray)?;
+) -> Result<Vec<u8>, String> {
+    let request = pick_request(ray)?;
     let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
     let input = scratch.path().join("model");
     let parameters = scratch.path().join("ray");
@@ -612,7 +733,7 @@ pub(super) fn stock_edge(
     run(
         scratch.path(),
         [
-            OsString::from("--pick-stock-edge"),
+            OsString::from(operation),
             input.into_os_string(),
             parameters.into_os_string(),
             output.clone().into_os_string(),
@@ -622,7 +743,43 @@ pub(super) fn stock_edge(
         Duration::from_secs(30),
         cancel,
     )?;
+    crate::file_io::read(&output, limit)
+        .map_err(|error| format!("Could not read the CAD selection report: {error}"))
+}
 
+pub(super) fn repeat_source(
+    model: &str,
+    base: Option<&[u8]>,
+    ray: PickRay,
+    cancel: &AtomicBool,
+) -> Result<Option<ObjectId>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Report {
+        version: u8,
+        feature: Option<String>,
+    }
+    let bytes = cad_pick_report("--pick-repeat-source", model, base, &ray, 4096, cancel)?;
+    let report: Report = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Invalid CAD feature pick report: {error}"))?;
+    if report.version != 1 {
+        return Err("Unrecognized CAD feature pick report version".into());
+    }
+    report
+        .feature
+        .map(|feature| ObjectId::new(feature).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+pub(super) fn stock_edge(
+    model: &str,
+    base: Option<&[u8]>,
+    ray: PickRay,
+    cancel: &AtomicBool,
+) -> Result<Option<super::StockEdgeHit>, String> {
+    if !matches!(ray.kind, PickKind::Edge | PickKind::BaseEdge) {
+        return Err("Choose an edge ray for a CAD base reference.".into());
+    }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Report {
@@ -638,8 +795,7 @@ pub(super) fn stock_edge(
         endpoints_m: [[f64; 3]; 2],
         distance_m: f64,
     }
-    let bytes = crate::file_io::read(&output, 4096)
-        .map_err(|error| format!("Could not read the CAD base-edge report: {error}"))?;
+    let bytes = cad_pick_report("--pick-stock-edge", model, base, &ray, 4096, cancel)?;
     let report: Report = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Invalid CAD base-edge report: {error}"))?;
     if report.version != 2 {
@@ -765,35 +921,14 @@ pub(super) fn stock_face(
     if !matches!(ray.kind, PickKind::StockFace | PickKind::BaseFace) {
         return Err("Choose a stock-face ray for a CAD base reference.".into());
     }
-    let request = pick_request(&ray)?;
-    let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let input = scratch.path().join("model");
-    let parameters = scratch.path().join("ray");
-    let output = scratch.path().join("pick");
-    fs::write(&input, model).map_err(|error| error.to_string())?;
-    fs::write(&parameters, request).map_err(|error| error.to_string())?;
-    let step_base = step_base
-        .map(|bytes| {
-            let path = scratch.path().join("base.step");
-            fs::write(&path, bytes).map_err(|error| error.to_string())?;
-            Ok::<_, String>(path.into_os_string())
-        })
-        .transpose()?;
-    run(
-        scratch.path(),
-        [
-            OsString::from("--pick-stock-face"),
-            input.into_os_string(),
-            parameters.into_os_string(),
-            output.clone().into_os_string(),
-        ]
-        .into_iter()
-        .chain(step_base),
-        Duration::from_secs(30),
+    let bytes = cad_pick_report(
+        "--pick-stock-face",
+        model,
+        step_base,
+        &ray,
+        256 * 1024,
         cancel,
     )?;
-    let bytes = crate::file_io::read(&output, 256 * 1024)
-        .map_err(|error| format!("Could not read the CAD stock-face report: {error}"))?;
     let report: StockFaceReport = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Invalid CAD stock-face report: {error}"))?;
     if report.version != 1 || report.hit.is_some() == report.reason.is_some() {

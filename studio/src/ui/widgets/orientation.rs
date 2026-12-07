@@ -13,32 +13,34 @@ pub fn bounds(viewport: egui::Rect) -> egui::Rect {
         egui::vec2(108., 121.),
     )
 }
-pub fn show(ui: &mut egui::Ui, view: &mut View, viewport: egui::Rect) -> bool {
-    let painter = ui.painter().with_clip_rect(viewport);
-    draw(ui, view, &painter, bounds(viewport), true)
+pub(crate) struct Response {
+    pub(crate) blocks_pointer: bool,
+    pub(crate) preset_changed: bool,
 }
 
-pub(crate) fn show_axes(ui: &mut egui::Ui, view: &mut View, viewport: egui::Rect) -> bool {
-    let painter = ui.painter().with_clip_rect(viewport);
-    draw(ui, view, &painter, bounds(viewport), false)
+pub(crate) fn show(ui: &mut egui::Ui, view: &mut View, viewport: egui::Rect) -> Response {
+    show_avoiding(ui, view, viewport, egui::Rect::NOTHING)
 }
 
-pub(crate) fn projection_button(ui: &mut egui::Ui, view: &mut View) {
-    let response = super::button::action(ui, projection_name(view), super::Action::Ordinary, true);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            response.enabled(),
-            "Toggle perspective and orthographic projection",
-        )
-    });
-    if response
-        .on_hover_text("Switch between perspective depth and parallel orthographic projection.")
-        .clicked()
-    {
-        view.orthographic = !view.orthographic;
+pub(crate) fn show_avoiding(
+    ui: &mut egui::Ui,
+    view: &mut View,
+    viewport: egui::Rect,
+    panel: egui::Rect,
+) -> Response {
+    let mut rect = bounds(viewport);
+    let gap = crate::ui::panels::PANEL_GAP;
+    if panel.is_positive() && rect.expand(gap).intersects(panel) {
+        let left = panel.left() - gap - rect.width();
+        if left >= viewport.left() + gap {
+            rect = rect.translate(egui::vec2(left - rect.left(), 0.));
+        }
     }
+    crate::ui::annotations::protect(ui.ctx(), rect);
+    let painter = ui.painter().with_clip_rect(viewport);
+    draw(ui, view, &painter, rect)
 }
+
 fn axis_name(axis: usize, sign: f32) -> &'static str {
     match (axis, sign > 0.) {
         (0, true) => "Front view (+X)",
@@ -69,13 +71,7 @@ fn projection_name(view: &View) -> &'static str {
     }
 }
 
-fn draw(
-    ui: &mut egui::Ui,
-    view: &mut View,
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    with_projection: bool,
-) -> bool {
+fn draw(ui: &mut egui::Ui, view: &mut View, painter: &egui::Painter, rect: egui::Rect) -> Response {
     let enabled = ui.is_enabled();
     let center = egui::pos2(rect.center().x, rect.top() + 47.);
     let response = ui.interact(
@@ -194,9 +190,7 @@ fn draw(
         }
     }
     let orbiting = response.hovered() || response.dragged() || axis_drag.is_some();
-    if !with_projection {
-        return enabled && orbiting;
-    }
+
     let label = egui::Rect::from_center_size(center + egui::vec2(0., 61.), egui::vec2(108., 26.));
     let response_label = ui.interact(label, ui.id().with("projection"), egui::Sense::click());
     painter.rect_filled(
@@ -226,10 +220,14 @@ fn draw(
     response_label
         .clone()
         .on_hover_text("Switch between perspective depth and parallel orthographic projection.");
-    if response_label.clicked() {
+    let projection_changed = response_label.clicked();
+    if projection_changed {
         view.orthographic = !view.orthographic;
     }
-    enabled && (orbiting || response_label.hovered())
+    Response {
+        blocks_pointer: enabled && (orbiting || response_label.hovered()),
+        preset_changed: clicked_axis.is_some() || projection_changed,
+    }
 }
 
 #[cfg(test)]

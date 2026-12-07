@@ -6,15 +6,14 @@ use phoxal::model::identity::{ObjectId, SourceDigest};
 
 use super::cad_edit::{LengthDisplayUnit, LengthInput};
 use super::{
-    Editor, Fields, PendingStockPick, axes, cad_canvas, cad_edit, cad_task, egui, theme, widgets,
+    Editor, Fields, PendingStockPick, StockResult, axes, cad_canvas, cad_edit, cad_task, egui,
+    theme, widgets,
 };
 use crate::{
     assets::{StockEdgeHit, StockPick},
     imported::DisplaySegment,
     model::Axis,
-    source::{
-        CadEdge, CadEdgeTreatment, CadFeature, CadGeometry, CadLength, CadOperation, Edit, Pose,
-    },
+    source::{CadEdge, CadEdgeTreatment, CadFeature, CadGeometry, CadLength, CadOperation, Pose},
     ui::quantity,
 };
 use bevy::math::{DQuat, DVec3};
@@ -53,13 +52,6 @@ impl Kind {
         }
     }
 
-    fn preview(self) -> &'static str {
-        match self {
-            Self::Fillet => "Preview Fillet",
-            Self::Chamfer => "Preview Chamfer",
-        }
-    }
-
     fn initial_length(self) -> f64 {
         match self {
             Self::Fillet => 0.002,
@@ -82,10 +74,8 @@ pub(super) struct Task {
     pub(super) preview: cad_edit::Preview,
     failure: Option<cad_edit::PreviewError>,
     drag: cad_canvas::Drag,
-    preview_at: Option<std::time::Instant>,
     original: Option<Original>,
     guide: Option<EdgeGuide>,
-    accept_on_ready: bool,
 }
 
 struct Original {
@@ -141,6 +131,10 @@ impl SelectedEdge {
 }
 
 impl Task {
+    pub(super) fn command_label(&self) -> &'static str {
+        self.kind.title()
+    }
+
     pub(super) fn title(&self) -> &'static str {
         match (&self.original, self.kind) {
             (Some(_), Kind::Fillet) => "Edit Fillet",
@@ -172,10 +166,8 @@ impl Task {
             preview: cad_edit::Preview::default(),
             failure: None,
             drag: Default::default(),
-            preview_at: None,
             original: None,
             guide: None,
-            accept_on_ready: false,
         }
     }
 
@@ -208,22 +200,20 @@ impl Task {
         &mut self,
         revision: SourceDigest,
         result: Result<(StockPick<Option<StockEdgeHit>>, Pose), String>,
+        explicit: bool,
     ) {
         match result {
-            Ok((pick, pose)) => {
-                self.picking = Some(PendingStockPick {
-                    revision,
-                    pick,
-                    pose,
-                });
+            Ok(hit) => {
+                self.picking = Some(PendingStockPick::new(revision, hit, explicit));
                 self.failure = None;
             }
-            Err(error) => self.failure = Some(cad_edit::PreviewError::Action(error)),
+            Err(error) if explicit => self.failure = Some(cad_edit::PreviewError::Action(error)),
+            Err(_) => {}
         }
     }
 
     pub(super) fn can_pick(&self) -> bool {
-        self.picking.is_none() && !self.preview.building() && !self.preview.ready()
+        self.picking.is_none()
     }
 
     pub(super) fn editing_feature(&self) -> Option<&ObjectId> {
@@ -268,7 +258,13 @@ impl Task {
         })
     }
 
-    pub(super) fn viewport(&mut self, ui: &mut egui::Ui, editor: &Editor, enable: bool) -> bool {
+    pub(super) fn viewport(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor: &Editor,
+        solid: &ObjectId,
+        enable: bool,
+    ) -> bool {
         if self.edges.is_empty() {
             return false;
         }
@@ -311,16 +307,19 @@ impl Task {
                 },
             )
         });
-        let mut changed = value.is_some();
-        if let Some(value) = value {
-            self.length = LengthInput::new(value, self.length.unit());
-        }
-        let rect = cad_canvas::anchored(
+        let mut changed = value.is_some_and(|value| self.length.set_from_pointer(ui.ctx(), value));
+        let body_bounds = crate::viewport::bodies(editor)
+            .into_iter()
+            .find(|body| body.address.scope == editor.occurrence && &body.address.object == solid)
+            .and_then(|body| crate::viewport::projected_bounds(editor, &body))
+            .unwrap_or(egui::Rect::NOTHING);
+        let rect = cad_canvas::anchored_avoiding(
             ui,
             editor,
             "cad-edge-exact",
             anchor,
             egui::vec2(164., 75.),
+            &[body_bounds],
             |ui| {
                 if ui.input(|input| input.focused) && !egui::Popup::is_any_open(ui.ctx()) {
                     changed |= self.length.edit(ui, label, viewport_length);
@@ -329,10 +328,7 @@ impl Task {
             },
         );
         if changed {
-            self.preview = cad_edit::Preview::Editing;
             self.failure = None;
-            self.accept_on_ready = false;
-            self.preview_at = Some(std::time::Instant::now() + Duration::from_millis(100));
             ui.ctx().request_repaint();
         }
         blocking
@@ -353,27 +349,30 @@ impl Task {
         source_current: bool,
     ) -> bool {
         let mut guide = None;
-        let (working, treatment) = cad_task::body(ui, |ui| {
-            let working = self.picking.is_some() || self.preview.building();
-            if self.preview.ready() {
-                ui.horizontal(|ui| {
-                    ui.colored_label(theme::SUCCESS.color(), "Exact preview");
-                    if widgets::button::action(
-                        ui,
-                        "Edit Edges",
-                        widgets::Action::Ordinary,
-                        source_current,
-                    )
-                    .clicked()
-                    {
-                        self.preview = cad_edit::Preview::Editing;
-                    }
-                });
-                cad_task::preview_swatch(ui, "Affected edges", crate::viewport::CAD_AFFECTED_EDGE);
-            } else if !working {
+        cad_task::body(ui, |ui| {
+            let working = self.picking.is_some();
+            let selected = match self.edges.len() {
+                0 => "Select straight edges".into(),
+                1 => "1 edge".into(),
+                count => format!("{count} edges"),
+            };
+            let selection = cad_task::selection_with_clear(
+                ui,
+                "Edges",
+                &selected,
+                source_current && !working,
+                self.can_pick(),
+                (!self.edges.is_empty()).then_some("Clear selected edges"),
+            );
+            if matches!(selection, cad_task::SelectionAction::Clear) {
+                self.edges.clear();
+            }
+            if !matches!(selection, cad_task::SelectionAction::Wait) {
+                self.repick_edges();
+            }
+            if self.edges.is_empty() && !working {
                 ui.label("Click base edges to select or deselect.");
             }
-            self.preview.progress(ui);
 
             let treatment = ui
                 .add_enabled_ui(source_current && !working, |ui| {
@@ -382,9 +381,7 @@ impl Task {
                         Kind::Chamfer => "Distance",
                     };
                     if self.length.edit(ui, label, widgets::text_field::inline) {
-                        self.preview = cad_edit::Preview::Editing;
                         self.failure = None;
-                        self.accept_on_ready = false;
                     }
                     self.treatment(ui)
                 })
@@ -402,42 +399,67 @@ impl Task {
                     "Source changed. Reopen the Solid to edit its base edges.",
                 );
             }
+            ui.add_space(4.);
+            ui.add_enabled_ui(source_current && !working, |ui| {
+                guide = self.selected_edges(ui);
+                egui::CollapsingHeader::new("Select by Reference")
+                    .id_salt("cad-edge-reference")
+                    .show(ui, |ui| {
+                        guide = self.select_edges(ui).or(guide.take());
+                    });
+            });
+            let candidate = treatment
+                .filter(|_| {
+                    source_current && !working && !self.edges.is_empty() && self.has_changes()
+                })
+                .map(|treatment| {
+                    cad_edit::PreviewInput::Edges(
+                        self.edges
+                            .iter()
+                            .map(|edge| edge.reference().clone())
+                            .collect(),
+                        treatment,
+                        self.original.is_some(),
+                    )
+                });
+            let base_digest = self.base_digest();
+            self.preview
+                .update(ui, candidate, &mut self.failure, |input| {
+                    cad_edit::prepare_solid(
+                        editor,
+                        owner,
+                        solid,
+                        base_digest,
+                        vec![input.edit(solid, &self.feature)],
+                    )
+                });
+            if self.preview.prepared().is_some() {
+                cad_task::preview_swatch(ui, "Affected edges", crate::viewport::CAD_AFFECTED_EDGE);
+            }
             match &self.failure {
                 Some(cad_edit::PreviewError::Action(message)) => {
                     ui.colored_label(theme::ERROR.color(), message);
                 }
                 Some(cad_edit::PreviewError::Build(diagnostic)) => {
-                    let message =
-                        if diagnostic.contains(&format!("CAD feature '{}':", self.feature)) {
-                            match self.kind {
-                                Kind::Fillet => "Reduce the radius or change the edges.",
-                                Kind::Chamfer => "Reduce the distance or change the edges.",
-                            }
-                        } else {
-                            "Could not build the CAD preview."
-                        };
+                    let message = if diagnostic
+                        .message
+                        .contains(&format!("CAD feature '{}':", self.feature))
+                    {
+                        match self.kind {
+                            Kind::Fillet => "Reduce the radius or change the edges.",
+                            Kind::Chamfer => "Reduce the distance or change the edges.",
+                        }
+                    } else {
+                        "Could not build the CAD preview."
+                    };
                     ui.colored_label(theme::ERROR.color(), message);
                 }
                 None => {}
             }
 
-            ui.add_space(4.);
-            ui.add_enabled_ui(source_current && !working, |ui| {
-                guide = self.selected_edges(ui);
-            });
             if let Some(cad_edit::PreviewError::Build(diagnostic)) = &self.failure {
-                widgets::diagnostics::disclosure(ui, "Details", diagnostic);
+                widgets::diagnostics::disclosure(ui, "Details", &diagnostic.message);
             }
-            if !self.preview.ready() {
-                ui.add_enabled_ui(source_current && !working, |ui| {
-                    egui::CollapsingHeader::new("Select by Reference")
-                        .id_salt("cad-edge-reference")
-                        .show(ui, |ui| {
-                            guide = self.select_edges(ui).or(guide.take());
-                        });
-                });
-            }
-            (working, treatment)
         });
         let guide = guide.or_else(|| {
             self.edges.iter().rev().find_map(|selected| match selected {
@@ -446,78 +468,22 @@ impl Task {
             })
         });
         self.update_guide(ui, editor, solid, guide.filter(|_| source_current));
-        let actions = cad_task::actions(
+        let actions = self.preview.actions(
             ui,
-            if self.preview.ready() {
-                if self.original.is_some() {
-                    "Apply Edit"
-                } else {
-                    self.kind.apply()
-                }
+            if self.original.is_some() {
+                "Apply Edit"
             } else {
-                self.kind.preview()
+                self.kind.apply()
             },
-            source_current
-                && !working
-                && treatment.is_some()
-                && !self.edges.is_empty()
-                && self.has_changes(),
         );
-        let keyboard = source_current
-            && treatment.is_some()
-            && !self.edges.is_empty()
-            && self.has_changes()
-            && self.picking.is_none()
-            && !egui::Popup::is_any_open(ui.ctx())
-            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        let automatic = self.preview_at.is_some_and(|at| {
-            if let Some(remaining) = at.checked_duration_since(std::time::Instant::now()) {
-                ui.ctx().request_repaint_after(remaining);
-                false
-            } else {
-                true
-            }
-        });
-        if keyboard {
-            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-            self.accept_on_ready = true;
-        }
-        if (actions.accept || self.accept_on_ready) && self.preview.ready() {
+        if actions.accept {
             self.preview.apply();
-        } else if (actions.accept || self.accept_on_ready || automatic)
-            && !working
-            && self.has_changes()
-            && let Some(treatment) = treatment
+        } else if !actions.cancel
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+            && self.preview.apply_when_ready()
         {
-            self.preview_at = None;
-            self.failure = None;
-            let edges = self
-                .edges
-                .iter()
-                .map(|edge| edge.reference().clone())
-                .collect();
-            let edit = if self.original.is_some() {
-                Edit::SetCadEdgeTreatment {
-                    solid: solid.clone(),
-                    feature: self.feature.clone(),
-                    edges,
-                    treatment,
-                }
-            } else {
-                Edit::AddCadEdgeTreatment {
-                    solid: solid.clone(),
-                    feature: self.feature.clone(),
-                    edges,
-                    treatment,
-                }
-            };
-            match cad_edit::prepare_solid(editor, owner, solid, self.base_digest(), vec![edit]) {
-                Ok(job) => self.preview = cad_edit::Preview::Building(job),
-                Err(error) => {
-                    self.accept_on_ready = false;
-                    self.failure = Some(cad_edit::PreviewError::Action(error));
-                }
-            }
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         actions.cancel
     }
@@ -602,65 +568,69 @@ impl Task {
 
     fn selected_edges(&mut self, ui: &mut egui::Ui) -> Option<CadEdge> {
         if self.edges.is_empty() {
-            ui.weak("No edges selected");
             return None;
         }
-        ui.strong(match self.edges.len() {
-            1 => "1 edge selected".into(),
-            count => format!("{count} edges selected"),
-        });
         let mut remove = None;
         let mut hovered = None;
-        egui::ScrollArea::vertical()
-            .max_height(130.)
-            .show(ui, |ui| {
-                for (index, selected) in self.edges.iter().enumerate() {
-                    let edge = selected.reference();
-                    ui.push_id(index, |ui| {
-                        ui.horizontal(|ui| {
-                            let planes = planes_label(edge.planes);
-                            let name = format!("Edge {} · {planes}", index + 1);
-                            let response =
-                                ui.label(name).on_hover_text(if let Some(at) = edge.at {
-                                    let direction = ["X", "Y", "Z"][remaining_axis(edge.planes)];
-                                    format!(
-                                        "{planes} · Local {direction} {} mm",
-                                        quantity::compact(at * 1000., 4)
-                                    )
-                                } else {
-                                    planes
-                                });
-                            if response.hovered() {
-                                hovered = Some(edge.clone());
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let name = format!("Remove edge {}", index + 1);
-                                    if widgets::button::toolbar_icon(
-                                        ui,
+        ui.scope(|ui| {
+            const EDGE_ROW_HEIGHT: f32 = 22.;
+            ui.spacing_mut().interact_size.y = EDGE_ROW_HEIGHT;
+            ui.spacing_mut().item_spacing.y = 2.;
+            for (index, selected) in self.edges.iter().enumerate() {
+                let edge = selected.reference();
+                ui.push_id(index, |ui| {
+                    ui.horizontal(|ui| {
+                        let planes = planes_label(edge.planes);
+                        let name = format!("Edge {} · {planes}", index + 1);
+                        let response = ui.label(name).on_hover_text(if let Some(at) = edge.at {
+                            let direction = ["X", "Y", "Z"][remaining_axis(edge.planes)];
+                            format!(
+                                "{planes} · Local {direction} {} mm",
+                                quantity::compact(at * 1000., 4)
+                            )
+                        } else {
+                            planes
+                        });
+                        if response.hovered() {
+                            hovered = Some(edge.clone());
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let name = format!("Remove edge {}", index + 1);
+                            if widgets::button::toolbar_glyph(
+                                ui,
+                                &name,
+                                &name,
+                                None,
+                                true,
+                                egui::vec2(28., EDGE_ROW_HEIGHT),
+                                |painter, center, color| {
+                                    crate::ui::icons::paint(
+                                        painter,
+                                        center,
                                         crate::ui::icons::Icon::Close,
-                                        &name,
-                                        &name,
-                                        None,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        remove = Some(index);
-                                    }
+                                        color,
+                                    );
                                 },
-                            );
+                            )
+                            .clicked()
+                            {
+                                remove = Some(index);
+                            }
                         });
                     });
-                }
-            });
+                });
+            }
+        });
         if let Some(index) = remove {
             self.edges.remove(index);
-            self.preview = cad_edit::Preview::Editing;
-            self.failure = None;
+            self.repick_edges();
         }
         hovered
+    }
+
+    fn repick_edges(&mut self) {
+        self.preview.reset();
+        self.failure = None;
     }
 
     fn update_guide(
@@ -713,36 +683,33 @@ impl Task {
         owner: &Path,
         revision: SourceDigest,
     ) -> bool {
-        if let Some(pending) = &mut self.picking
-            && let Some(result) = pending.pick.job.poll()
-        {
-            let revision = pending.revision;
-            let base_digest = pending.pick.base_digest;
-            let pose = pending.pose;
-            match result {
-                Ok(_) if editor.authoring_digest().as_ref() != Ok(&revision) => {
-                    self.failure = Some(cad_edit::PreviewError::Action(
-                        "Geometry changed during selection. Choose the edge again in the viewport."
-                            .into(),
-                    ));
-                }
-                Ok(Some(hit)) => self.toggle(hit, pose, base_digest),
-                Ok(None) => {
-                    self.failure = Some(cad_edit::PreviewError::Action(
-                        "No selectable edge here. Click a visible straight base edge.".into(),
-                    ));
-                }
-                Err(error) => self.failure = Some(cad_edit::PreviewError::Action(error)),
-            }
+        if let Some(result) = self.picking.as_mut().and_then(PendingStockPick::poll) {
             self.picking = None;
+            self.accept_pick(editor, result);
         }
         match self.preview.poll(editor, owner, revision) {
             Ok(applied) => applied,
             Err(error) => {
-                self.accept_on_ready = false;
                 self.failure = Some(error);
                 false
             }
+        }
+    }
+
+    pub(super) fn accept_pick(&mut self, editor: &Editor, pick: StockResult<Option<StockEdgeHit>>) {
+        let error = match pick.result {
+            Ok(_) if editor.authoring_digest().as_ref() != Ok(&pick.revision) => {
+                "Geometry changed. Choose the edge again in the viewport.".into()
+            }
+            Ok(Some(hit)) => {
+                self.toggle(hit, pick.pose, pick.base_digest);
+                return;
+            }
+            Ok(None) => "No selectable edge here. Click a visible straight base edge.".into(),
+            Err(error) => error,
+        };
+        if pick.explicit {
+            self.failure = Some(cad_edit::PreviewError::Action(error));
         }
     }
 
@@ -907,7 +874,6 @@ mod tests {
                 click(&ctx, editor, "Select by Reference");
             }
             click(&ctx, editor, "Add Edge");
-            click(&ctx, editor, "Preview Fillet");
             let deadline = Instant::now() + Duration::from_secs(8);
             while crate::construction::cad_modifier_preview(editor).is_none() {
                 assert!(Instant::now() < deadline, "CAD preview did not open");
@@ -926,6 +892,13 @@ mod tests {
             assert!(!editor.session.as_ref().unwrap().has_undo());
         };
         preview(&mut editor);
+        click(&ctx, &mut editor, "Clear selected edges");
+        let labels = frame(&ctx, &mut editor, vec![]);
+        assert!(labels.contains_key("Select straight edges"));
+        assert!(labels.contains_key("Add Fillet"));
+        assert!(crate::construction::cad_modifier_preview(&editor).is_none());
+        assert!(!editor.has_unapplied_editor_draft());
+        assert_eq!(editor.document().unwrap().digest(), original.digest());
         click(&ctx, &mut editor, "Cancel");
         assert!(crate::construction::cad_modifier_preview(&editor).is_none());
         assert_eq!(editor.document().unwrap().digest(), original.digest());

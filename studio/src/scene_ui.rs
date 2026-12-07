@@ -697,7 +697,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                 }
                 widgets::dialog::compact_body_with_footer(ui, "scene-environment-fields", if form.changed() { 64. } else { 48. }, |ui| {
                     let environment = &mut form.value;
-                    let label_width = (ui.available_width() >= 332.).then_some(204.);
+                    let label_width = (ui.available_width() >= 300.)
+                        .then(|| (ui.available_width() * 0.38).clamp(112., 152.));
                     if let Some(template) = &mut form.template {
                         widgets::dialog::section(ui, "World physics");
                         widgets::choice_card::toggle(ui, &mut template.overridden, "Override linked Scene step");
@@ -711,7 +712,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                     if !form.lighting_only {
                         widgets::dialog::section(ui, "World physics");
                         step_valid = step_field(ui, form.step_field, &mut form.step_ms, &mut environment.step_ns, label_width);
-                        widgets::form::stacked_choice(
+                        widgets::form::choice(
                             ui,
                             "solver-quality",
                             "Solver quality",
@@ -751,7 +752,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         }
                     }
                     if form.lighting_only {
-                        lighting_fields(ui, &mut environment.lighting, label_width);
+                        lighting_fields(ui, &mut environment.lighting);
                     } else if crate::workbench::scene_authoring_setup(editor) {
                         widgets::dialog::disclosure(
                             ui,
@@ -759,7 +760,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                             egui::Id::new("environment-lighting"),
                             false,
                             |ui| {
-                                lighting_fields(ui, &mut environment.lighting, label_width);
+                                lighting_fields(ui, &mut environment.lighting);
                             },
                         );
                     }
@@ -839,7 +840,7 @@ fn step_nanoseconds(milliseconds: f64) -> Option<u64> {
     (nanoseconds as f64 / 1_000_000. == milliseconds).then_some(nanoseconds)
 }
 
-fn lighting_fields(ui: &mut egui::Ui, light: &mut WorldLighting, label_width: Option<f32>) {
+fn lighting_fields(ui: &mut egui::Ui, light: &mut WorldLighting) {
     widgets::dialog::section(ui, "Sun");
     let sun_fields = |ui: &mut egui::Ui, light: &mut WorldLighting, label_width| {
         light_quantities(
@@ -864,26 +865,27 @@ fn lighting_fields(ui: &mut egui::Ui, light: &mut WorldLighting, label_width: Op
             ],
         );
     };
-    if let Some(width) = label_width {
+    let globe_gap = 12.;
+    let side_by_side = ui.available_width() >= sun::GLOBE_WIDTH + globe_gap + 180.;
+    if side_by_side {
         ui.horizontal_top(|ui| {
             let field_gap = ui.spacing().item_spacing.x;
-            let globe_gap = 12.;
             ui.spacing_mut().item_spacing.x = globe_gap;
             sun::globe(ui, light);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.x = field_gap;
-                sun_fields(ui, light, Some(width - sun::GLOBE_WIDTH - globe_gap));
+                sun_fields(ui, light, Some(72.));
             });
         });
     } else {
         sun::globe(ui, light);
-        sun_fields(ui, light, label_width);
+        sun_fields(ui, light, None);
     }
     widgets::choice_card::toggle(ui, &mut light.shadows, "Cast sun shadows");
     widgets::dialog::section(ui, "Environment");
     light_quantities(
         ui,
-        label_width,
+        None,
         [
             (
                 "Ambient light",

@@ -81,7 +81,8 @@ pub(super) fn enabled(editor: &Editor) -> bool {
         && !super::runtime(editor)
         && !editor.view.collision_only
         && (!crate::construction::sketch::drawing_active(editor)
-            || crate::construction::sketch::picking_plane(editor))
+            || crate::construction::sketch::picking_plane(editor)
+            || crate::construction::sketch::projection_view_active(editor))
 }
 
 fn draw(
@@ -92,7 +93,8 @@ fn draw(
     if !enabled(&editor) {
         return;
     }
-    let shaded_only = editor.view.cad_display == camera::CadDisplay::Shaded;
+    let shaded_only = editor.view.cad_display == camera::CadDisplay::Shaded
+        && !crate::construction::sketch::projection_view_active(&editor);
     let default_color = if crate::ui::theme::is_dark() {
         Color::srgba(0.55, 0.61, 0.69, 0.81)
     } else {

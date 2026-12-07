@@ -57,6 +57,7 @@ pub(in crate::workbench) fn command(ui: &mut egui::Ui, editor: &mut Editor) {
         if let Err(error) = create(editor, &participants) {
             editor.fail(error);
         }
+        ui.close();
     }
 }
 

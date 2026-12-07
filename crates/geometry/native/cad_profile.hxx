@@ -58,8 +58,8 @@ struct Extrusion {
 };
 
 struct Revolution {
-    unsigned axis;
-    double offset;
+    std::array<double, 3> origin;
+    std::array<double, 3> direction;
     double angle;
 };
 
@@ -167,9 +167,34 @@ inline Sweep read_sweep(std::istream& input, const std::string& operation) {
         result.operation = Extrusion{depth};
     } else {
         Revolution revolve{};
-        if (!(input >> revolve.axis >> revolve.offset >> revolve.angle) || revolve.axis > 1 ||
-            !std::isfinite(revolve.offset) || std::abs(revolve.offset) > 1e6 ||
-            !(revolve.angle > 0. && revolve.angle <= 2. * std::acos(-1.))) {
+        std::string axis;
+        input >> axis;
+        if (axis == "line" || axis == "line3d") {
+            std::array<double, 3> end{};
+            const auto dimensions = axis == "line3d" ? 3u : 2u;
+            for (auto* point : {&revolve.origin, &end}) {
+                for (std::size_t i = 0; i < dimensions; ++i) {
+                    if (!(input >> (*point)[i]) || !(std::abs((*point)[i]) <= 1e6)) {
+                        throw std::runtime_error("Invalid revolution axis line");
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < dimensions; ++i) {
+                revolve.direction[i] = end[i] - revolve.origin[i];
+            }
+            if (std::hypot(revolve.direction[0], revolve.direction[1]) < 0.001) {
+                throw std::runtime_error("Revolution axis must span at least 1 µm along the sketch plane");
+            }
+        } else {
+            double distance{};
+            if ((axis != "0" && axis != "1") || !(input >> distance) || !(std::abs(distance) <= 1e6)) {
+                throw std::runtime_error("Invalid revolution origin axis or offset");
+            }
+            const auto parallel = axis == "0" ? 0u : 1u;
+            revolve.origin[1 - parallel] = distance;
+            revolve.direction[parallel] = 1.;
+        }
+        if (!(input >> revolve.angle) || !(revolve.angle > 0. && revolve.angle <= 2. * std::acos(-1.))) {
             throw std::runtime_error("Invalid revolution axis, offset or angle");
         }
         result.operation = revolve;
@@ -330,23 +355,29 @@ inline TopoDS_Shape sweep_shape(const Sweep& sweep, double tolerance) {
         return extrude.Shape();
     }
     const auto& rotation = std::get<Revolution>(sweep.operation);
-    const unsigned radial = 1 - rotation.axis;
-    // Measure the exact boundary in sketch coordinates. A trimmed arc can reach
+    const auto x = gp_Vec(profile.frame.XDirection());
+    const auto y = gp_Vec(profile.frame.YDirection());
+    const auto normal = gp_Vec(profile.frame.Direction());
+    const auto projected_origin = profile.frame.Location().Translated(x * rotation.origin[0] + y * rotation.origin[1]);
+    const auto projected_direction = x * rotation.direction[0] + y * rotation.direction[1];
+    // Measure the exact boundary perpendicular to the axis projection. A trimmed arc can reach
     // farther across the axis than its endpoints and authored through point.
-    gp_Trsf to_sketch;
-    to_sketch.SetTransformation(gp_Ax3(profile.frame));
+    gp_Trsf to_axis;
+    to_axis.SetTransformation(gp_Ax3(projected_origin, profile.frame.Direction(), gp_Dir(projected_direction)));
     Bnd_Box bounds;
-    BRepBndLib::AddOptimal(BRepTools::OuterWire(face).Moved(TopLoc_Location(to_sketch)),
+    BRepBndLib::AddOptimal(BRepTools::OuterWire(face).Moved(TopLoc_Location(to_axis)),
                            bounds, /*useTriangulation=*/false, /*useShapeTolerance=*/false);
     std::array<double, 3> low{}, high{};
     bounds.Get(low[0], low[1], low[2], high[0], high[1], high[2]);
     // A profile spanning the axis can sweep the same material twice.
-    if (low[radial] < rotation.offset - tolerance && high[radial] > rotation.offset + tolerance) {
-        throw std::runtime_error("Sketch profile crosses the revolution axis");
+    if (low[1] < -tolerance && high[1] > tolerance) {
+        throw std::runtime_error(rotation.origin[2] == 0. && rotation.direction[2] == 0.
+            ? "Sketch profile crosses the revolution axis"
+            : "Sketch profile crosses the projection of the revolution axis");
     }
-    const std::array<gp_Dir, 2> directions{profile.frame.XDirection(), profile.frame.YDirection()};
-    const auto origin = profile.frame.Location().Translated(gp_Vec(directions[radial]) * rotation.offset);
-    BRepPrimAPI_MakeRevol revolve(face, gp_Ax1(origin, directions[rotation.axis]), rotation.angle);
+    const auto origin = projected_origin.Translated(normal * rotation.origin[2]);
+    const auto direction = gp_Dir(projected_direction + normal * rotation.direction[2]);
+    BRepPrimAPI_MakeRevol revolve(face, gp_Ax1(origin, direction), rotation.angle);
     if (!revolve.IsDone()) {
         throw std::runtime_error("Open Cascade could not revolve the sketch");
     }

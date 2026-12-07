@@ -99,12 +99,18 @@ impl Change {
                 if !properties.is_valid() {
                     return Err("Supply a positive density, friction from 0 to 4, and restitution from 0 to 1.".into());
                 }
+                let id = id(&local)?;
+                let appearance_color = document
+                    .materials()
+                    .get(&id)
+                    .and_then(|material| material.appearance_color);
                 Ok(Edit::SetMaterial(MaterialDefinition {
-                    id: id(&local)?,
+                    id,
                     name: super::name_for_edit(name)?,
                     properties,
                     provenance: None,
                     preset: None,
+                    appearance_color,
                 }))
             }
             Self::SetSolidPhysics {

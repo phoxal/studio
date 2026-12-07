@@ -8,14 +8,59 @@ pub fn combo(
     selected: &str,
     contents: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
+    combo_with_wrap(ui, id, selected, egui::TextWrapMode::Truncate, contents)
+}
+
+/// Keep long choice names readable without widening the form or its menu.
+pub(crate) fn wrapping_combo(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    selected: &str,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    combo_with_wrap(ui, id, selected, egui::TextWrapMode::Wrap, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        contents(ui);
+    })
+}
+
+fn combo_with_wrap(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    selected: &str,
+    wrap: egui::TextWrapMode,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
     let width = ui.available_width();
+    let trigger = ui.make_persistent_id(egui::IdSalt::new(&id));
+    let was_open = egui::ComboBox::is_open(ui.ctx(), trigger);
+    let pending_focus = trigger.with("pending-choice-focus");
     let response = egui::ComboBox::from_id_salt(id)
         .selected_text(selected)
-        .truncate()
+        .wrap_mode(wrap)
         .width(width)
-        .show_ui(ui, contents)
+        .show_ui(ui, |ui| {
+            if !was_open {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(pending_focus, false));
+            }
+            super::submenu::begin_focus_items(ui);
+            contents(ui);
+            super::submenu::focus_items(ui, pending_focus);
+        })
         .response;
+    debug_assert_eq!(trigger, response.id);
     let open = egui::ComboBox::is_open(ui.ctx(), response.id);
+    if was_open
+        && !open
+        && ui.input(|input| {
+            [egui::Key::Escape, egui::Key::Enter, egui::Key::Space]
+                .into_iter()
+                .any(|key| input.key_pressed(key))
+        })
+    {
+        response.request_focus();
+    }
     // Escape closes the popup without also surrendering keyboard focus.
     ui.memory_mut(|memory| {
         memory.set_focus_lock_filter(
@@ -26,6 +71,9 @@ pub fn combo(
             },
         );
     });
+    if wrap == egui::TextWrapMode::Wrap {
+        return response;
+    }
     let text_width = ui
         .painter()
         .layout_no_wrap(
@@ -44,10 +92,10 @@ pub fn combo(
 
 /// Close a choice menu after pointer, keyboard, or accessibility activation.
 pub(crate) fn menu_choice<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, option: T, label: &str) {
-    if ui
-        .selectable_value(value, option, button::selection_text(label))
-        .clicked()
-    {
+    let response = ui.selectable_value(value, option, button::selection_text(label));
+    super::submenu::track_focus_item(ui, &response);
+    theme::focus(ui, &response);
+    if response.clicked() {
         ui.close();
     }
 }
@@ -270,6 +318,56 @@ mod tests {
     }
 
     #[test]
+    fn a_form_choice_keeps_arrow_keys_and_activation_inside_the_popup() {
+        let ctx = egui::Context::default();
+        let mut selected = "X axis";
+        let mut draw = |key: Option<egui::Key>| {
+            let mut trigger = egui::Id::NULL;
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events: key
+                        .into_iter()
+                        .map(|key| egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = ui.button("Earlier toolbar control");
+                    trigger = stacked_choice(ui, "axis", "Axis reference", selected, |ui| {
+                        for label in ["X axis", "Y axis", "Sketch · Segment 3"] {
+                            menu_choice(ui, &mut selected, label, label);
+                        }
+                    })
+                    .id;
+                },
+            )
+            .drop_without_applying_deltas();
+            (trigger, selected)
+        };
+        let (trigger, _) = draw(None::<egui::Key>);
+        ctx.memory_mut(|memory| memory.request_focus(trigger));
+        draw(Some(egui::Key::Space));
+        draw(None);
+        let first = ctx.memory(|memory| memory.focused());
+        assert!(first.is_some() && first != Some(trigger));
+        draw(Some(egui::Key::ArrowDown));
+        let second = ctx.memory(|memory| memory.focused());
+        assert!(second.is_some() && second != first && second != Some(trigger));
+        draw(Some(egui::Key::End));
+        let (_, selected) = draw(Some(egui::Key::Enter));
+        assert_eq!(selected, "Sketch · Segment 3");
+        assert!(!egui::ComboBox::is_open(&ctx, trigger));
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(trigger));
+    }
+
+    #[test]
     fn escape_closes_a_choice_and_keeps_keyboard_focus_on_the_trigger() {
         let ctx = egui::Context::default();
         let frame = |key: Option<egui::Key>, focus| {
@@ -307,6 +405,61 @@ mod tests {
         assert_eq!(frame(None, true), (false, true));
         assert_eq!(frame(Some(egui::Key::Space), false), (true, true));
         assert_eq!(frame(Some(egui::Key::Escape), false), (false, true));
+    }
+
+    #[test]
+    fn long_feature_names_wrap_in_the_control_and_its_menu() {
+        let ctx = egui::Context::default();
+        let width = 246.;
+        let short = "Hole · Bore 01";
+        let long = "Hole · Left mounting bracket top flange assembly bore 02 · Suppressed";
+        let frame = |value, open, focus| {
+            let mut trigger = egui::Rect::NOTHING;
+            let mut rows = Vec::new();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width + 16., 480.),
+                    )),
+                    events: if open {
+                        vec![egui::Event::Key {
+                            key: egui::Key::Space,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    let response = wrapping_combo(ui, "features", value, |ui| {
+                        for label in [short, long] {
+                            rows.push(ui.selectable_label(false, label).rect);
+                        }
+                    });
+                    trigger = response.rect;
+                    if focus {
+                        response.request_focus();
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+            (trigger, rows)
+        };
+        let (short_trigger, _) = frame(short, false, true);
+        let (long_trigger, rows) = frame(long, true, false);
+        let [short_row, long_row] = rows.as_slice() else {
+            panic!("expected two menu rows, got {rows:?}");
+        };
+        assert!(long_trigger.height() > short_trigger.height());
+        assert!(long_row.height() > short_row.height());
+        assert!(long_trigger.width() <= width + 1.);
+        assert!(long_row.width() <= width + 1.);
     }
 
     #[test]

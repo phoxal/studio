@@ -25,6 +25,19 @@ pub(crate) enum Assignment {
     Region(String),
     Ground,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SolidMaterialChoice {
+    Assignment(MaterialRef),
+    Preset(ObjectId),
+}
+
+#[derive(Clone)]
+pub(crate) struct SolidMaterialOption {
+    pub choice: SolidMaterialChoice,
+    pub name: String,
+    pub color: Option<[f64; 3]>,
+    pub available: bool,
+}
 impl Assignment {
     pub(crate) fn apply_to_solid(&self, solid: &mut Solid, material: MaterialRef) {
         match self {
@@ -68,6 +81,77 @@ impl Draft {
         solid: &Solid,
     ) -> Result<crate::mechanics::SolidMaterials, String> {
         crate::mechanics::SolidMaterials::capture(solid, &self.definitions)
+    }
+
+    pub(crate) fn resolve(&self, material: &MaterialRef) -> Option<ResolvedMaterial> {
+        material.resolve(&self.definitions)
+    }
+
+    pub(crate) fn solid_options(
+        &self,
+    ) -> (
+        Vec<SolidMaterialOption>,
+        Result<Vec<SolidMaterialOption>, &str>,
+    ) {
+        let mut local = vec![SolidMaterialOption {
+            choice: SolidMaterialChoice::Assignment(MaterialRef::Default),
+            name: "Default".into(),
+            color: None,
+            available: true,
+        }];
+        local.extend(
+            ordered(&self.definitions)
+                .into_iter()
+                .map(|material| SolidMaterialOption {
+                    choice: SolidMaterialChoice::Assignment(MaterialRef::Local(
+                        material.id.clone(),
+                    )),
+                    name: display_name(material, &self.definitions),
+                    color: material.appearance_color,
+                    available: true,
+                }),
+        );
+        let library = self
+            .presets
+            .as_ref()
+            .map_err(String::as_str)
+            .map(|presets| {
+                presets
+                    .iter()
+                    .map(|preset| SolidMaterialOption {
+                        choice: SolidMaterialChoice::Preset(preset.id.clone()),
+                        name: preset.name.clone(),
+                        color: preset.appearance_color,
+                        available: self.definitions.len() < 256
+                            || self.reusable_preset(preset).is_some(),
+                    })
+                    .collect()
+            });
+        (local, library)
+    }
+
+    pub(crate) fn assign_solid(
+        &mut self,
+        solid: &mut Solid,
+        choice: &SolidMaterialChoice,
+    ) -> Result<(), String> {
+        match choice {
+            SolidMaterialChoice::Assignment(reference) => solid.physical = reference.clone(),
+            SolidMaterialChoice::Preset(id) => {
+                let preset = self
+                    .presets
+                    .as_ref()
+                    .ok()
+                    .and_then(|presets| presets.iter().find(|preset| &preset.id == id))
+                    .ok_or("This material preset is unavailable.")?
+                    .clone();
+                if self.definitions.len() >= 256 && self.reusable_preset(&preset).is_none() {
+                    return Err("This Component already has 256 materials.".into());
+                }
+                self.copy_preset(preset, &mut solid.physical);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn changed(&self) -> bool {
@@ -144,7 +228,17 @@ impl Draft {
             (reference, _) => reference,
         };
         if let Some(material) = effective.resolve(&self.definitions) {
-            readout(ui, &material, target != Assignment::Ground);
+            if target == Assignment::Solid {
+                widgets::dialog::disclosure(
+                    ui,
+                    "Material details",
+                    egui::Id::new("solid-material-details"),
+                    false,
+                    |ui| readout(ui, &material, true),
+                );
+            } else {
+                readout(ui, &material, target != Assignment::Ground);
+            }
         }
         ui.horizontal_wrapped(|ui| {
             if let MaterialRef::Local(id) = selection
@@ -362,7 +456,9 @@ impl Draft {
 
     fn reusable_preset(&self, preset: &MaterialDefinition) -> Option<&MaterialDefinition> {
         self.definitions.values().find(|material| {
-            material.preset == preset.preset && material.properties == preset.properties
+            material.preset == preset.preset
+                && material.properties == preset.properties
+                && material.appearance_color == preset.appearance_color
         })
     }
 
@@ -402,15 +498,14 @@ impl Draft {
             MaterialRef::Default => None,
         }
         .unwrap_or_else(|| "New material".into());
+        let source = self.resolve(selection).unwrap_or_default();
         self.stage(MaterialDefinition {
             id: fresh_id(),
             name: self.available_name(&name),
-            properties: selection
-                .resolve(&self.definitions)
-                .unwrap_or_default()
-                .properties,
+            properties: source.properties,
             provenance: None,
             preset: None,
+            appearance_color: source.appearance_color,
         })
     }
 

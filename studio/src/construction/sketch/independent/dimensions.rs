@@ -1,17 +1,36 @@
 //! Resolve and edit viewport dimensions against their authored Sketch geometry.
-use super::{Draft, Outline, Picked, Profile, ProfileDraft, Selection, annotation, egui};
+use super::{Draft, Outline, Pick, Picked, Profile, ProfileDraft, Selection, annotation, egui};
 use annotation::{Entry, Kind, Role, Target};
 use phoxal::model::identity::ObjectId;
 
 impl Draft {
     pub(in crate::construction::sketch) fn has_dimension_selection(&self) -> bool {
-        let Some(pick) = self.primary() else {
+        self.primary()
+            .is_some_and(|pick| self.accepts_dimension(pick))
+    }
+
+    pub(in crate::construction::sketch) fn has_dimension_geometry(&self) -> bool {
+        !self.construction_lines.is_empty()
+            || !self.open_paths.is_empty()
+            || self.profiles.iter().any(|profile| {
+                profile.section.is_none() && !matches!(profile.shape, Profile::Polygon(_))
+            })
+    }
+
+    pub(super) fn accepts_dimension(&self, pick: Pick) -> bool {
+        if matches!(pick.item, Selection::Point(_)) {
             return false;
-        };
+        }
+        if self.offset_driven(pick) {
+            return self.can_dimension_offset(pick);
+        }
         let Selection::Profile(index) = pick.item else {
             return matches!(pick.part, None | Some(Picked::Whole | Picked::Segment(_)));
         };
         let profile = &self.profiles[index];
+        if profile.section.is_some() {
+            return false;
+        }
         match pick.part {
             Some(Picked::Cutout(_)) => true,
             Some(Picked::Segment(_)) => !matches!(profile.shape, Profile::Polygon(_)),
@@ -26,6 +45,13 @@ impl Draft {
         let Some(pick) = self.primary() else {
             return false;
         };
+        if self.offset_driven(pick) {
+            let editable = self.can_dimension_offset(pick);
+            if editable {
+                self.viewport_dimension.request();
+            }
+            return editable;
+        }
         let Selection::Profile(index) = pick.item else {
             let editable = match (pick.item, pick.part) {
                 (Selection::ConstructionLine(index), None | Some(Picked::Whole)) => {
@@ -45,6 +71,9 @@ impl Draft {
             return editable;
         };
         let profile = &self.profiles[index];
+        if profile.section.is_some() {
+            return false;
+        }
         let editable = match (&profile.shape, pick.part) {
             (_, Some(Picked::Cutout(cutout))) => profile.cutouts.dimension_editable(cutout),
             (_, Some(Picked::CutoutPoint { .. })) => false,
@@ -77,6 +106,22 @@ impl Draft {
         edit_bounds: egui::Rect,
     ) {
         let mut entries = self.annotations(view);
+        for entry in &mut entries {
+            if self
+                .profiles
+                .iter()
+                .any(|profile| profile.id == entry.target.owner && profile.section.is_some())
+            {
+                entry.measurement.role = Role::Measured;
+                entry.measurement.unavailable =
+                    Some("Detach the linked outline to edit this dimension.".into());
+            } else if self.offset_drives(&entry.target.owner, entry.target.cutout) {
+                entry.measurement.role = Role::Measured;
+                entry.measurement.unavailable =
+                    Some("Edit the offset distance to change this measurement.".into());
+            }
+        }
+        entries.extend(self.offset_dimension(view));
         let mut interaction = std::mem::take(&mut self.viewport_dimension);
         interaction.show(
             ui,
@@ -186,6 +231,12 @@ impl Draft {
         metres: f64,
         ctx: &egui::Context,
     ) -> Result<(), String> {
+        if target.kind == Kind::Offset {
+            return self.edit_offset_distance(&target.owner, target.cutout, metres);
+        }
+        if self.offset_drives(&target.owner, target.cutout) {
+            return Err("Select the offset geometry and edit its driving distance.".into());
+        }
         if target.cutout.is_none()
             && let Kind::Line(segment) = target.kind
         {
@@ -214,6 +265,9 @@ impl Draft {
             .iter_mut()
             .find(|profile| profile.id == target.owner)
             .ok_or("Select the profile again to edit this dimension.")?;
+        if profile.section.is_some() {
+            return Err("Detach the linked outline to edit this dimension.".into());
+        }
         if let Some(cutout) = target.cutout {
             profile
                 .cutouts

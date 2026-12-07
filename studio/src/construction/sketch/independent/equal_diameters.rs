@@ -12,10 +12,12 @@ pub(super) struct Circle {
 
 impl Draft {
     pub(in crate::construction::sketch) fn can_link_diameters(&self) -> bool {
-        self.circle_pair().is_some_and(|pair| {
-            pair.iter()
-                .all(|circle| self.equal_pair_for(circle).is_none())
-        }) && self.valid()
+        !self.selection.iter().any(|&pick| self.offset_driven(pick))
+            && self.circle_pair().is_some_and(|pair| {
+                pair.iter()
+                    .all(|circle| self.equal_pair_for(circle).is_none())
+            })
+            && self.valid()
     }
 
     pub(in crate::construction::sketch) fn link_diameters(&mut self) {

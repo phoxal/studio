@@ -99,6 +99,36 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
 }
 
 #[test]
+fn environment_fits_its_collapsed_fields_and_resizes_when_lighting_opens() {
+    let (_directory, mut editor) = fixture();
+    let ctx = crate::ui_qualification::context();
+    let size = egui::vec2(1280., 720.);
+    let before = editor.document().unwrap().digest();
+    click(&ctx, &mut editor, size, "Environment");
+
+    let compact = draw(&ctx, &mut editor, size);
+    let card = ui::panels::object_rect(&ctx).unwrap();
+    let footer = compact["Done"].0;
+    assert!((8. ..=12.).contains(&(f64::from(card.bottom()) - footer.y1)));
+    assert!(compact["Lighting"].0.y1 < footer.y0);
+
+    click(&ctx, &mut editor, size, "Lighting");
+    let expanded = draw(&ctx, &mut editor, size);
+    let taller = ui::panels::object_rect(&ctx).unwrap();
+    assert!(taller.height() > card.height());
+    assert!(editor.canvas.contains_rect(taller));
+    assert!(expanded["Done"].0.y1 < f64::from(taller.bottom()));
+    let globe = expanded["Sun direction preview"].0;
+    let azimuth = expanded["Azimuth"].0;
+    assert!(azimuth.x0 > globe.x1 && azimuth.y1 < globe.y1);
+
+    click(&ctx, &mut editor, size, "Lighting");
+    draw(&ctx, &mut editor, size);
+    assert_eq!(ui::panels::object_rect(&ctx).unwrap(), card);
+    assert_eq!(editor.document().unwrap().digest(), before);
+}
+
+#[test]
 fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
     let (directory, initial) = fixture();
     let scene = initial.active.clone().unwrap();
@@ -114,19 +144,20 @@ fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
     let before = editor.document().unwrap().digest();
     click(&ctx, &mut editor, size, "Environment");
     assert!(draw(&ctx, &mut editor, size).contains_key("Gravity Z"));
+    let system = "Robot, Project System definition";
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !draw(&ctx, &mut editor, size).contains_key(system) {
+        assert!(Instant::now() < deadline, "Project System did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     toggle(&ctx, &mut editor, size, "Built-in ground");
     let nodes = draw(&ctx, &mut editor, size);
-    assert!(nodes["Robot, Project System definition"].1 && nodes["Design"].1);
+    assert!(nodes[system].1 && nodes["Design"].1);
     assert!(activity::test_active(&editor));
     assert!(crate::scene_ui::has_spatial_draft(&editor));
     click(&ctx, &mut editor, size, "Cancel");
     click(&ctx, &mut editor, size, "Environment");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !draw(&ctx, &mut editor, size).contains_key("Robot, Project System definition") {
-        assert!(Instant::now() < deadline, "System picker did not load");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    click(&ctx, &mut editor, size, "Robot, Project System definition");
+    click(&ctx, &mut editor, size, system);
     click(&ctx, &mut editor, size, "Develop");
     let nodes = draw(&ctx, &mut editor, size);
     assert!(!nodes.contains_key("Gravity Z"));
@@ -624,7 +655,6 @@ fn viewport_view_options_are_inert_during_a_retained_paused_run() {
     assert!(editor.view.collisions);
     assert!(editor.view.contact_marks);
     assert!(editor.view.mass_centers);
-    click(&ctx, &mut editor, size, "Camera projection");
     click(&ctx, &mut editor, size, "Orthographic");
     assert!(editor.view.orthographic);
     assert_eq!(editor.document().unwrap().digest(), source);
@@ -1140,7 +1170,9 @@ fn scene_assembly_is_a_design_action_and_recovers_an_unsaved_project_participant
     assert!(!draw(&ctx, &mut editor, size)["Create Assembly"].1);
     click(&ctx, &mut editor, size, "Create Assembly");
     let group = editor.active.clone().unwrap();
+    click(&ctx, &mut editor, size, "Assemble");
     assert!(draw(&ctx, &mut editor, size).contains_key("Attach"));
+    click(&ctx, &mut editor, size, "Assemble");
     assert!(group.ends_with("components/assembly-1/component.xml"));
     assert_eq!(editor.document().unwrap().definition().children().len(), 2);
 

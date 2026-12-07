@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 const POSITION_TOLERANCE_M: f64 = 1e-9;
-pub(crate) const ROUTE: &str = "alignment-editor";
 
 pub(super) struct Task {
     stamp: Stamp,
@@ -163,13 +162,8 @@ pub(in crate::workbench) fn poll(editor: &mut Editor) {
     }
 }
 
-pub(in crate::workbench) fn properties_route(editor: &Editor) -> Option<&'static str> {
-    editor
-        .spatial
-        .alignment
-        .as_ref()
-        .filter(|task| !task.picking())
-        .map(|_| ROUTE)
+pub(crate) fn active(editor: &Editor) -> bool {
+    editor.spatial.alignment.is_some()
 }
 
 pub(in crate::workbench) fn frame(editor: &mut Editor, previous_canvas: egui::Rect) {
@@ -184,24 +178,6 @@ pub(in crate::workbench) fn frame(editor: &mut Editor, previous_canvas: egui::Re
             .collect();
         crate::viewport::fit_bodies(editor, parts);
     }
-}
-
-pub(in crate::workbench) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
-    if !picking(editor) {
-        return false;
-    }
-    let task = editor.spatial.alignment.take().unwrap();
-    if !task.current(editor) {
-        editor.fail("Source or selection changed. Reopen Align to Plane.".into());
-        return false;
-    }
-    let Mode::Plane(selection) = &task.mode else {
-        unreachable!("only plane alignment uses viewport picking");
-    };
-    if !selection.toolbar(ui, editor, &task.stamp) {
-        editor.spatial.alignment = Some(task);
-    }
-    true
 }
 
 pub(in crate::workbench) fn indicators(ui: &egui::Ui, editor: &Editor) {
@@ -249,12 +225,26 @@ pub(in crate::workbench) fn input(
     editor.spatial.alignment = Some(task);
 }
 
-pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
+pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor, mut task: Task) {
+    use crate::construction::cad_task;
+
     if task.picking() {
-        if task.current(editor) {
-            editor.spatial.alignment = Some(task);
-        } else {
+        if !task.current(editor) {
             editor.fail("Source or selection changed. Reopen Align to Plane.".into());
+            return;
+        }
+        let title = task.mode.title();
+        let Mode::Plane(selection) = &mut task.mode else {
+            unreachable!("only plane alignment uses viewport picking");
+        };
+        let cancel = cad_task::panel(root, title, cad_task::Context::Pick, "Align", |ui| {
+            cad_task::body(ui, |ui| {
+                selection.show_picker(ui, editor, &task.stamp);
+            });
+            cad_task::actions(ui, "Apply Alignment", false).cancel
+        });
+        if !cancel {
+            editor.spatial.alignment = Some(task);
         }
         return;
     }
@@ -267,17 +257,15 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
             task.mode.title()
         ));
     }
-    let mut open = true;
-    let mut actions = widgets::dialog::FooterResponse::default();
     let mut repeat = false;
     let (unit, factor) = crate::construction::length_display(editor);
-    let id = egui::Id::new((task.mode.title(), &task.stamp.source, &task.stamp.scope));
-    widgets::dialog::object_editor(ctx, task.mode.title())
-        .route(ROUTE)
-        .id(id)
-        .open(&mut open)
-        .show(ctx, |ui| {
-            widgets::dialog::body(ui, "align-fields", |ui| {
+    let actions = cad_task::panel(
+        root,
+        task.mode.title(),
+        cad_task::Context::None,
+        "Align",
+        |ui| {
+            cad_task::body(ui, |ui| {
                 let before_offset = task.offset;
                 let mut inputs_changed = false;
                 ui.add_enabled_ui(current, |ui| {
@@ -287,9 +275,14 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
                         }
                         Mode::Plane(selection) => {
                             let fixed = &selection.fixed().id;
-                            ui.weak("Fixed plane");
-                            ui.strong(part_label(editor, fixed))
-                                .on_hover_text(fixed.as_str());
+                            repeat = cad_task::selection(
+                                ui,
+                                "Fixed face",
+                                &part_label(editor, fixed),
+                                true,
+                                false,
+                            );
+                            selection.show_moving_points(ui, editor);
                             ui.add_space(theme::GAP);
                         }
                     }
@@ -308,20 +301,20 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
                     );
                     if task.mode.is_plane() {
                         ui.weak("Positive offset follows the face normal.");
-                        repeat = widgets::action(
-                            ui,
-                            "Pick References Again…",
-                            widgets::Action::Ordinary,
-                            true,
-                        )
-                        .clicked();
                     }
                 });
-                if inputs_changed || task.offset != before_offset || !task.fields.all_valid() {
+                let valid = task.fields.all_valid() && widgets::numeric::form_valid(ui.ctx());
+                if inputs_changed || task.offset != before_offset || !valid {
                     preview_changed |= task.review.take().is_some();
                     if current {
                         task.notice = None;
                     }
+                }
+                if current && valid && !repeat && task.review.is_none() && task.notice.is_none() {
+                    if let Err(error) = task.preview(editor) {
+                        task.notice = Some(error);
+                    }
+                    preview_changed |= task.review.is_some();
                 }
                 if let Some(review) = &task.review {
                     show_movement(ui, editor, &review.movement, task.mode.is_plane());
@@ -330,19 +323,14 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
                     ui.colored_label(theme::SECONDARY.color(), notice);
                 }
             });
-            actions = widgets::dialog::Footer {
-                accept: if task.review.is_some() {
-                    "Apply Alignment"
-                } else {
-                    "Preview Alignment"
-                },
-                enabled: current && task.fields.all_valid() && widgets::numeric::form_valid(ctx),
-                dismiss: "Cancel",
-                remove: None,
-            }
-            .show(ui);
-        });
-    if !open || actions.dismiss {
+            cad_task::actions(
+                ui,
+                "Apply Alignment",
+                current && !repeat && task.review.is_some(),
+            )
+        },
+    );
+    if actions.cancel {
         editor.revision = editor.revision.wrapping_add(1);
         return;
     }
@@ -354,24 +342,15 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut task: Task) {
         editor.revision = editor.revision.wrapping_add(1);
         return;
     }
-    if actions.accept && current {
-        if let Some(review) = task.review.take() {
-            match editor.apply(&review.movement.edits) {
-                Ok(()) => {
-                    crate::construction::refresh_clean(editor);
-                    return;
-                }
-                Err(error) => {
-                    task.notice = Some(error);
-                    preview_changed = true;
-                }
+    if actions.accept
+        && let Some(review) = &task.review
+    {
+        match editor.apply(&review.movement.edits) {
+            Ok(()) => {
+                crate::construction::refresh_clean(editor);
+                return;
             }
-        } else {
-            task.notice = None;
-            if let Err(error) = task.preview(editor) {
-                task.notice = Some(error);
-            }
-            preview_changed |= task.review.is_some();
+            Err(error) => task.notice = Some(error),
         }
     }
     editor.spatial.alignment = Some(task);
@@ -418,13 +397,10 @@ fn show_movement(ui: &mut egui::Ui, editor: &Editor, movement: &Movement, plane:
             let distance = movement.direction.dot(displacement);
             let length = crate::ui::quantity::display_length(ui.ctx(), distance);
             let positive = if distance > 0. { "+" } else { "" };
-            widgets::inspector::readout(
-                ui,
-                &part_label(editor, id),
-                &format!("{positive}{length}"),
-                "",
-            )
-            .on_hover_text(id.as_str());
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(part_label(editor, id)).on_hover_text(id.as_str());
+                ui.strong(format!("{positive}{length}"));
+            });
         }
     }
 }
@@ -449,7 +425,7 @@ fn origin_fields(
         },
     );
     ui.horizontal(|ui| {
-        ui.label("Axis in this definition");
+        ui.label("Axis").on_hover_text("Axis in this definition");
         for (index, label) in AXES.into_iter().enumerate() {
             ui.selectable_value(axis, index, label);
         }

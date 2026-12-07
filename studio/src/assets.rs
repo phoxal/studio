@@ -10,6 +10,7 @@ use crate::imported;
 pub(crate) use export::{
     EdgeReference, PlanarFace, SolidExport, export, pick, pick_cad_base, pick_planar_face,
     pick_reference, pick_stock_face, pick_surface_point, planar_face, resolve_stock_face,
+    sketch_section,
 };
 pub(crate) use step::PlanarCurve;
 
@@ -243,7 +244,7 @@ fn cad_model(cad: &CadGeometry) -> String {
                 side,
                 depth,
             } => {
-                let [x, y] = center.map(|length| length * 1000.);
+                let [x, y] = center.metres().map(|length| length * 1000.);
                 write!(
                     report,
                     "hole {id} {} {x} {y} {} ",
@@ -316,7 +317,16 @@ fn cad_model(cad: &CadGeometry) -> String {
                     .expect("Writing to a String cannot fail");
                 match placement {
                     CadRepetition::Mirror { plane, offset } => {
-                        writeln!(report, "{} {}", plane.name(), offset.metres() * 1000.,)
+                        let distance = match plane {
+                            crate::source::CadMirrorPlane::Principal(_) => 0.,
+                            crate::source::CadMirrorPlane::Face { distance_m, .. } => *distance_m,
+                        };
+                        writeln!(
+                            report,
+                            "{} {}",
+                            plane.to_string().replace(' ', ","),
+                            (distance + offset.metres()) * 1000.,
+                        )
                     }
                     CadRepetition::Linear {
                         axis,
@@ -327,7 +337,7 @@ fn cad_model(cad: &CadGeometry) -> String {
                         write!(
                             report,
                             "{} {count} {}",
-                            axis.name(),
+                            axis.to_string().replace(' ', ","),
                             spacing.metres() * 1000.
                         )
                         .expect("Writing to a String cannot fail");
@@ -335,7 +345,7 @@ fn cad_model(cad: &CadGeometry) -> String {
                             write!(
                                 report,
                                 " {} {} {}",
-                                second.axis.name(),
+                                second.axis.to_string().replace(' ', ","),
                                 second.count,
                                 second.spacing.metres() * 1000.
                             )
@@ -353,7 +363,7 @@ fn cad_model(cad: &CadGeometry) -> String {
                         writeln!(
                             report,
                             "{} {count} {x} {y} {z} {}",
-                            axis.name(),
+                            axis.to_string().replace(' ', ","),
                             angle.radians()
                         )
                     }
@@ -400,6 +410,21 @@ fn worker_sweep(report: &mut String, sweep: &CadSweep) -> std::fmt::Result {
                 offset.metres() * 1000.,
                 angle.radians()
             )?;
+        }
+        CadSweepOperation::RevolveAboutLine { angle, .. } => {
+            let [[x0, y0, z0], [x1, y1, z1]] = sweep
+                .evaluated_axis_line()
+                .expect("validated Sketch axis line")
+                .map(|point| point.map(|coordinate| coordinate * 1000.));
+            if z0 == 0. && z1 == 0. {
+                write!(report, "line {x0} {y0} {x1} {y1} {} ", angle.radians())?;
+            } else {
+                write!(
+                    report,
+                    "line3d {x0} {y0} {z0} {x1} {y1} {z1} {} ",
+                    angle.radians()
+                )?;
+            }
         }
     }
     if !sketch.cutouts.is_empty() {
@@ -848,6 +873,24 @@ pub(crate) fn prepare_stock_face(
     )
 }
 
+pub(crate) fn prepare_repeat_source(
+    root: &ResolvedRoot,
+    source: &Path,
+    cad: &CadGeometry,
+    displayed: &Key,
+    prepared: &imported::Asset,
+    ray: step::PickRay,
+) -> Result<StockPick<Option<ObjectId>>, String> {
+    prepare_stock_pick(
+        root,
+        source,
+        cad,
+        displayed,
+        prepared,
+        move |model, bytes, cancel| step::repeat_source(model, bytes, ray, cancel),
+    )
+}
+
 pub(crate) fn resolve_stock_edge(
     root: &ResolvedRoot,
     source: &Path,
@@ -1120,6 +1163,99 @@ pub(crate) fn setup_warnings(
 mod qualification {
     use super::*;
     use phoxal::model::identity::DefinitionUid;
+
+    #[test]
+    #[ignore = "requires the native Open Cascade worker"]
+    fn repetition_picks_the_original_feature_across_downstream_edits() {
+        let cancel = AtomicBool::new(false);
+        let model = "cad-v9\n\
+            extrude stock xy 0 8 polygon 4 -80 -50 80 -50 80 50 -80 50\n\
+            extrude round_cut cut xy 8 -8 circle -46 -24 6\n\
+            extrude slot_cut cut xy 8 -8 polygon 4 29 -26 39 -26 39 -20 29 -20\n\
+            hole drill +Z -17 15 8 through\n\
+            extrude boss add xy 8 4 circle 35 25 10\n\
+            linear_pattern row slot_cut x 2 -30\n\
+            mirror reflected round_cut yz 8\n\
+            linear_pattern drills drill x 2 20\n";
+        for (x, y, expected) in [
+            (-46., -24., Some("round_cut")),
+            (34., -19.8, Some("slot_cut")),
+            (34., -20., Some("slot_cut")),
+            (-17., 15., Some("drill")),
+            (35., 25., Some("boss")),
+            (4., -19.8, None),
+            (62., -24., None),
+            (3., 15., None),
+            (0., 0., None),
+            (90., 0., None),
+        ] {
+            let ray = step::PickRay {
+                kind: step::PickKind::Face,
+                origin: [x * 0.001, y * 0.001, 0.05],
+                direction: [0., 0., -1.],
+                range: 0.1,
+                tolerance: 0.0007,
+            };
+            let result = step::repeat_source(model, None, ray, &cancel).unwrap();
+            assert_eq!(result.as_ref().map(ObjectId::as_str), expected, "{x}, {y}");
+        }
+        let revolve = "cad-v9\nbox stock 100 100 10\n\
+            revolve lathe add xz 0 1 0 6.283185307179586 polygon 4 11 5 19 5 19 9 11 9\n";
+        let intersect = "cad-v9\nbox stock 100 100 10\n\
+            extrude trim intersect xy -5 10 polygon 4 -40 -40 40 -40 40 40 -40 40\n";
+        for (model, origin, direction, expected) in [
+            (revolve, [0.015, 0., 0.05], [0., 0., -1.], Some("lathe")),
+            (intersect, [0.1, 0., 0.], [-1., 0., 0.], Some("trim")),
+            // The common top surface belongs to both the stock and the intersection tool.
+            (intersect, [0., 0., 0.05], [0., 0., -1.], None),
+        ] {
+            let ray = step::PickRay {
+                kind: step::PickKind::Face,
+                origin,
+                direction,
+                range: 0.2,
+                tolerance: 0.0007,
+            };
+            let result = step::repeat_source(model, None, ray, &cancel).unwrap();
+            assert_eq!(result.as_ref().map(ObjectId::as_str), expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the native Open Cascade worker"]
+    fn repetition_picks_an_authored_hole_from_either_opening_on_every_axis() {
+        use crate::model::Axis;
+        let cancel = AtomicBool::new(false);
+        for side in [
+            Axis::PositiveX,
+            Axis::NegativeX,
+            Axis::PositiveY,
+            Axis::NegativeY,
+            Axis::PositiveZ,
+            Axis::NegativeZ,
+        ] {
+            let model = format!(
+                "cad-v9\nbox stock 100 100 100\nhole drill {} 17 -21 8 through\n",
+                side.name()
+            );
+            let [u, v] = side.plane_indices();
+            for sign in [1., -1.] {
+                let outward = DVec3::from_array(side.vector()) * sign;
+                let mut origin = (outward * 0.1).to_array();
+                origin[u] = 0.017;
+                origin[v] = -0.021;
+                let ray = step::PickRay {
+                    kind: step::PickKind::Face,
+                    origin,
+                    direction: (-outward).to_array(),
+                    range: 0.2,
+                    tolerance: 0.0007,
+                };
+                let result = step::repeat_source(&model, None, ray, &cancel).unwrap();
+                assert_eq!(result.as_ref().map(ObjectId::as_str), Some("drill"));
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires the native Open Cascade worker"]

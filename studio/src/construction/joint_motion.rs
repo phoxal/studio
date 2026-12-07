@@ -240,6 +240,7 @@ fn rotation_handle(
         },
         units_per_point: 0.1_f64.to_degrees() / f64::from(tangent.length().max(2.)),
         angle: true,
+        arrow_follows_sign: false,
     })
 }
 
@@ -250,24 +251,21 @@ mod tests {
 
     #[test]
     fn joint_viewport_handles_preview_the_moving_group_within_limits_and_cancel() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("component.xml");
-        std::fs::write(
-            &path,
-            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Link">
+        let source = r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Link">
   <solid id="a" geometry="box" size="0.05 0.05 0.05"/>
   <solid id="b" geometry="box" size="0.05 0.05 0.05" position="0.08 0 0"/>
   <solid id="c" geometry="box" size="0.05 0.05 0.05" position="0.16 0 0"/>
   <joint id="seat" kind="fixed" a="b" b="c" frame_a="0.08 0 0"/>
   <primary body="a"/>
-</component>"#,
-        )
-        .unwrap();
+</component>"#;
         let [a, b, c] = ["a", "b", "c"].map(|id| ObjectId::new(id).unwrap());
         for (kind, label) in [
             (JointKind::Linear, "Drag to preview linear travel"),
             (JointKind::Rotational, "Drag to preview rotation"),
         ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("component.xml");
+            std::fs::write(&path, source).unwrap();
             let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
             let ctx = ui::context();
             let doc = editor.document().unwrap();

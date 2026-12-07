@@ -62,7 +62,10 @@ pub(super) fn header(ui: &mut egui::Ui, editor: &mut Editor) {
     if crate::try_system::active(editor) || super::activity::test_active(editor) {
         test_context(&mut context, editor);
     }
-    if super::scene::active(editor) && !super::activity::hardware_active(editor) {
+    if super::scene::active(editor)
+        && !super::activity::hardware_active(editor)
+        && !super::activity::design_active(editor)
+    {
         super::viewport_tools::world_tools(&mut context, editor);
     }
 }
@@ -108,14 +111,11 @@ fn test_context(ui: &mut egui::Ui, editor: &Editor) {
 pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     use crate::construction::{self, sketch};
 
-    if sketch::picking_plane(editor) {
-        widgets::surface::Surface::Chrome
-            .frame()
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .show(ui, |ui| sketch::choose_start_plane(ui, editor));
-        return;
-    }
-    if super::viewport_tools::task_active(editor) {
+    let picking_plane = sketch::picking_plane(editor);
+    let drawing = sketch::drawing_active(editor);
+    let sketch_active = picking_plane || drawing;
+    let feature_active = !sketch_active && construction::feature_task_active(editor);
+    if !sketch_active && !feature_active && super::viewport_tools::task_active(editor) {
         super::viewport_tools::show(ui, editor);
         return;
     }
@@ -123,8 +123,10 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
         .frame()
         .inner_margin(egui::Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), super::cad_commands::TOOLBAR_HEIGHT),
+                egui::Sense::hover(),
+            );
             let mut actions = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt("design-actions")
@@ -132,22 +134,19 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
             actions.spacing_mut().item_spacing.x = 4.;
-            let drawing = sketch::drawing_active(editor);
-            if drawing {
-                sketch::editing_controls(&mut actions, editor, rect.width() < 790.);
-            } else if !construction::feature_task_active(editor) {
-                if editor.design_draft.is_none() {
-                    header_actions(&mut actions, editor);
-                }
-                super::design_overlay::inspector_control(&mut actions, editor);
-                super::component_properties::button(&mut actions, editor);
-                if super::viewport_tools::authoring(editor) {
-                    if rect.width() >= 900. {
-                        super::viewport_tools::authoring_tools(&mut actions, editor);
-                    } else {
-                        super::viewport_tools::transform_control(&mut actions, editor);
+            if feature_active {
+                super::viewport_tools::feature_tools(&mut actions, editor, rect.width() < 740.);
+            } else {
+                actions.add_enabled_ui(!sketch_active, |ui| {
+                    if editor.design_draft.is_none() {
+                        header_actions(ui, editor);
                     }
-                }
+                    super::design_overlay::inspector_control(ui, editor);
+                    if super::scene::active(editor) {
+                        super::scene::assembly_command(ui, editor);
+                        super::free_simulation::placement_action(ui, editor);
+                    }
+                });
             }
             let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(rect.left());
             ui.scope_builder(
@@ -155,15 +154,36 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     .id_salt("design-tools")
                     .max_rect(rect.with_max_x(right))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    if drawing {
-                        sketch::canvas_tools(ui, editor);
-                    } else {
-                        super::cad_commands::toolbar(ui, editor);
-                    }
-                },
+                |ui| super::cad_commands::toolbar(ui, editor, sketch_active, feature_active),
             );
         });
+    if sketch_active && !picking_plane {
+        widgets::surface::Surface::Chrome
+            .frame()
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 40.),
+                    egui::Sense::hover(),
+                );
+                let mut controls = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("sketch-controls")
+                        .max_rect(rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                controls.spacing_mut().item_spacing.x = 4.;
+                sketch::editing_controls(&mut controls, editor, rect.width() < 660.);
+                let right = (controls.min_rect().left() - 8.).max(rect.left());
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt("sketch-tools")
+                        .max_rect(rect.with_max_x(right))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| sketch::canvas_tools(ui, editor),
+                );
+            });
+    }
 }
 
 fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -190,8 +210,6 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
         || crate::construction::pending_import_label(editor).is_some()
         || crate::assembly_ui::tentative_active(editor)
         || crate::assembly_ui::reviewing_attachment(editor)
-        || super::spatial::alignment_picking(editor)
-        || super::spatial::alignment_properties_route(editor).is_some()
     {
         return;
     }
@@ -506,7 +524,12 @@ fn object_row_preview(
             RowText::WrappedDetail(_, Some(color)) => color,
             _ => theme::SECONDARY.color(),
         },
-        selected: editor.selected() == Some(id) || editor.construction.additional.contains(id),
+        selected: crate::assembly_ui::current_attachment::occurrence_selected(editor, id)
+            .or_else(|| crate::assembly_ui::surface_attachment::occurrence_selected(editor, id))
+            .or_else(|| crate::assembly_ui::mount_connection::occurrence_selected(editor, id))
+            .unwrap_or_else(|| {
+                editor.selected() == Some(id) || editor.construction.additional.contains(id)
+            }),
         muted: hidden,
     };
     let (detail, subtitle) = match text {
@@ -555,6 +578,22 @@ fn object_row_preview(
         super::object_editor::name_field(ui, editor, id, name_rect);
         return response;
     }
+    if spatial::move_task_active(editor) {
+        if response.clicked() {
+            crate::construction::move_browser_pick(editor, id);
+        }
+        super::structure::row(ui, editor, id, &response);
+        return response;
+    }
+    if spatial::placement_task_active(editor)
+        || crate::assembly_ui::placement_contact::task_active(editor)
+        || crate::assembly_ui::current_attachment::active(editor)
+        || crate::assembly_ui::surface_attachment::active(editor)
+        || crate::assembly_ui::mount_connection::active(editor)
+    {
+        super::structure::row(ui, editor, id, &response);
+        return response;
+    }
     if response.clicked() {
         crate::construction::select(
             editor,
@@ -584,8 +623,11 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
     use widgets::submenu as menu;
     let Some(doc) = editor.document() else { return };
     let sketch = matches!(doc.definition(), Definition::Assembly(c) if c.sketches.iter().any(|s| &s.id == id));
-    let solid =
-        matches!(doc.definition(),Definition::Assembly(c) if c.solids.iter().any(|s| s.id == *id));
+    let local_solid = match doc.definition() {
+        Definition::Assembly(component) => component.solids.iter().find(|solid| &solid.id == id),
+        _ => None,
+    };
+    let solid = local_solid.is_some();
     if !sketch && spatial::transform_available(editor) {
         menu::branch(
             ui,
@@ -638,7 +680,19 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         editor.select(id.clone());
         open_selected(editor);
     }
-    if solid && super::activity::design_active(editor) {
+    if let Some(solid) = local_solid
+        && super::activity::design_active(editor)
+    {
+        if menu::command(
+            ui,
+            Icon::Settings,
+            "Physical properties…",
+            "",
+            !editor.edit_in_progress(),
+            "Review this Solid’s physical material, collision shape and mass properties.",
+        ) {
+            crate::construction::open_solid_physics(editor, solid.clone());
+        }
         solid_visibility_menu(ui, editor, id);
     }
     if !sketch
@@ -1346,8 +1400,10 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
     };
     let component = doc.kind() == Kind::Component;
     let composite = doc.is_composite_component();
-    collision_policy(ui, editor, c.self_collision);
-    ui.add_space(4.);
+    if !component {
+        collision_policy(ui, editor, c.self_collision);
+        ui.add_space(4.);
+    }
     widgets::tree::scroll(ui, "system-structure", |ui| {
         if super::activity::Activity::current(editor) != super::activity::Activity::Design {
             responsibility(
@@ -1384,17 +1440,23 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                 Some(crate::construction::sketch_add_menu),
                 |ui, editor| {
                     for sketch in &c.sketches {
-                        let [profiles, paths, lines] =
+                        let [profiles, paths, lines, points] =
                             crate::construction::sketch::draft_counts(editor, &sketch.id)
                                 .unwrap_or([
                                     sketch.profiles.len(),
-                                    sketch.open_paths.len(),
+                                    sketch
+                                        .open_paths
+                                        .iter()
+                                        .filter(|path| !sketch.path_drives_profile(&path.id))
+                                        .count(),
                                     sketch.construction_lines.len(),
+                                    sketch.points.len(),
                                 ]);
                         let contents = [
                             (profiles, "profile"),
                             (paths, "open path"),
                             (lines, "construction line"),
+                            (points, "point"),
                         ]
                         .into_iter()
                         .filter(|(count, _)| *count != 0)
@@ -1404,6 +1466,27 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                         })
                         .collect::<Vec<_>>();
                         let summary = contents.first().map_or("Empty", String::as_str);
+                        if let Some(problem) = sketch.unavailable_section() {
+                            let name = ui::object_summary::label(&doc, &sketch.id);
+                            let row = object_row_preview(
+                                ui,
+                                editor,
+                                &sketch.id,
+                                Icon::Warning,
+                                RowText::WrappedDetail(
+                                    "Link unavailable",
+                                    Some(theme::WARNING.color()),
+                                ),
+                                &name,
+                                None,
+                            );
+                            let detail = format!("Link unavailable. {problem}");
+                            ui.ctx().accesskit_node_builder(row.id, |node| {
+                                node.set_description(detail.as_str())
+                            });
+                            row.on_hover_text(detail);
+                            continue;
+                        }
                         let row =
                             object_row_with_detail(ui, editor, &sketch.id, Icon::Sketch, summary);
                         if contents.len() > 1 {
@@ -1572,7 +1655,11 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
     });
 }
 
-fn collision_policy(ui: &mut egui::Ui, editor: &mut Editor, current: crate::source::SelfCollision) {
+pub(super) fn collision_policy(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    current: crate::source::SelfCollision,
+) {
     use crate::source::SelfCollision;
 
     let mut policy = current;
@@ -1977,7 +2064,14 @@ pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
 
 /// These guides project existing source frames and qualified surface picks; they own no physics.
 pub fn viewport_feedback(ui: &mut egui::Ui, editor: &Editor) {
-    if crate::assembly_ui::placing_reference(editor) {
+    if crate::assembly_ui::surface_attachment::active(editor) {
+        crate::assembly_ui::surface_attachment::viewport_indicators(ui, editor);
+        return;
+    }
+    if crate::assembly_ui::placing_reference(editor)
+        || crate::assembly_ui::current_attachment::active(editor)
+        || crate::assembly_ui::mount_connection::active(editor)
+    {
         return;
     }
     use bevy::math::DVec3;
@@ -2029,13 +2123,8 @@ pub fn viewport_feedback(ui: &mut egui::Ui, editor: &Editor) {
     if spatial::dragging(editor) {
         return;
     }
-    let fixed = crate::assembly_ui::surface_repick_fixed(editor).or_else(|| {
-        editor
-            .construction
-            .connect_pick
-            .as_ref()
-            .and_then(Option::as_ref)
-    });
+    let fixed = crate::assembly_ui::surface_repick_fixed(editor)
+        .or_else(|| crate::construction::fixed_joint_surface(editor));
     if let Some(point) = fixed
         .and_then(|first| project(first.position))
         .filter(|point| editor.canvas.contains(*point))

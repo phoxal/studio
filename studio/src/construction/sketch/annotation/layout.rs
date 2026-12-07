@@ -13,6 +13,9 @@ pub(in crate::construction::sketch) enum Geometry {
         rims: [Pos2; 4],
         diameter: bool,
     },
+    Offset {
+        witnesses: [Option<[Pos2; 2]>; 8],
+    },
 }
 
 pub(super) enum Layout {
@@ -27,6 +30,12 @@ pub(super) enum Layout {
         elbow: Pos2,
         label: Rect,
         diameter: bool,
+    },
+    Offset {
+        witnesses: [Pos2; 2],
+        tip: Pos2,
+        elbow: Pos2,
+        label: Rect,
     },
 }
 
@@ -133,6 +142,40 @@ impl Geometry {
                             .all(|region| clip_line(*dimension, region.expand(3.)).is_none())
                 })
             }
+            Self::Offset { witnesses } => {
+                let candidates = witnesses.into_iter().flatten().filter(|witnesses| {
+                    witnesses
+                        .iter()
+                        .all(|&point| bounds.expand(3.).contains(point))
+                });
+                candidates
+                    .flat_map(|witnesses| {
+                        [witnesses, [witnesses[1], witnesses[0]]]
+                            .into_iter()
+                            .flat_map(move |[start, tip]| {
+                                let direction = (tip - start).normalized();
+                                [direction, direction.rot90(), -direction.rot90()]
+                                    .into_iter()
+                                    .flat_map(move |direction| {
+                                        [18., 36.].into_iter().map(move |length| {
+                                            let elbow = tip + length * direction;
+                                            let side = if direction.x < 0. { -1. } else { 1. };
+                                            let label = Rect::from_center_size(
+                                                elbow + egui::vec2(side * (9. + size.x * 0.5), 0.),
+                                                size,
+                                            );
+                                            Layout::Offset {
+                                                witnesses,
+                                                tip,
+                                                elbow,
+                                                label,
+                                            }
+                                        })
+                                    })
+                            })
+                    })
+                    .find(fits)
+            }
             Self::Radial {
                 center,
                 rims,
@@ -175,7 +218,9 @@ impl Geometry {
 impl Layout {
     pub(super) fn label(&self) -> Rect {
         match self {
-            Self::Linear { label, .. } | Self::Radial { label, .. } => *label,
+            Self::Linear { label, .. }
+            | Self::Radial { label, .. }
+            | Self::Offset { label, .. } => *label,
         }
     }
 
@@ -205,6 +250,25 @@ impl Layout {
                 let direction = (b - a).normalized();
                 arrow(painter, a, direction, stroke, role);
                 arrow(painter, b, -direction, stroke, role);
+            }
+            Self::Offset {
+                witnesses,
+                tip,
+                elbow,
+                label,
+            } => {
+                primary(witnesses);
+                let witness = (witnesses[1] - witnesses[0]).normalized().rot90() * 4.;
+                for point in witnesses {
+                    painter.line_segment([point - witness, point + witness], stroke);
+                }
+                primary([tip, elbow]);
+                let label_edge = if elbow.x < label.center().x {
+                    label.left()
+                } else {
+                    label.right()
+                };
+                primary([elbow, egui::pos2(label_edge, elbow.y)]);
             }
             Self::Radial {
                 origin,

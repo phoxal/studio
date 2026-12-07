@@ -278,10 +278,7 @@ pub fn footer(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
             );
             (key, ui.cursor().top())
         });
-    let compact = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(egui::Id::new("compact-object-editor")))
-        .unwrap_or(false);
+    let compact = widgets::dialog::uses_compact_footer(ui.ctx());
     ui.add_space(if compact { 0. } else { 20. });
     ui.separator();
     ui.add_space(if compact { 0. } else { 12. });

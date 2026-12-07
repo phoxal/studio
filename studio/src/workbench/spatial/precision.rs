@@ -2,7 +2,7 @@ use super::{Motion, Target, axis, edits, preview, project, stamp};
 use crate::{
     app::Editor,
     assembly::Graph,
-    construction::{self, cad_canvas},
+    construction::{self, cad_canvas, cad_task},
     source::Pose,
     ui::{quantity, theme, widgets},
 };
@@ -182,23 +182,38 @@ impl Draft {
         ui: &mut egui::Ui,
         editor: &mut Editor,
         graph: &mut Option<Graph>,
+        guide_bounds: egui::Rect,
     ) -> Option<Self> {
         if self.inspector {
             return Some(self);
         }
         let mut controls = Actions::default();
         let anchor = project(editor, self.target.pivot + self.offset());
-        cad_canvas::anchored(
+        let error_height = self.error.as_ref().map_or(0., |error| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            ui.fonts_mut(|fonts| {
+                fonts
+                    .layout(error.clone(), font, theme::ERROR.color(), 156.)
+                    .size()
+                    .y
+            }) + ui.spacing().item_spacing.y
+        });
+        cad_canvas::anchored_avoiding(
             ui,
             editor,
             "viewport-transform",
             anchor,
-            egui::vec2(176., 214.),
+            egui::vec2(176., 190. + error_height),
+            &[guide_bounds.expand(5.)],
             |ui| {
                 ui.strong(self.title());
                 self.fields(ui, (ui.available_width()).min(156.), &mut controls);
-                ui.weak("Tab cycles axes");
-                ui.weak("Return applies · Esc cancels");
+                let ready = self
+                    .requested(ui.ctx())
+                    .is_ok_and(|delta| delta != Pose::default());
+                let actions = cad_task::actions(ui, "Apply", ready);
+                controls.commit |= actions.accept;
+                controls.cancel |= actions.cancel;
             },
         );
         self.update(ui.ctx(), editor, graph, controls)

@@ -37,6 +37,15 @@ impl Coincident {
         ui: &mut egui::Ui,
         linked: impl Fn(&ObjectId) -> bool,
     ) -> bool {
+        if let Some(moving) = self.moving {
+            let path = &draft.open_paths[moving.path];
+            let label = format!("{} · {}", path.label(), moving.end.label());
+            if crate::construction::cad_task::selection(ui, "Moving endpoint", &label, true, false)
+            {
+                self.moving = None;
+                self.error = None;
+            }
+        }
         let mut next = None;
         widgets::form::stacked_choice(
             ui,
@@ -46,7 +55,7 @@ impl Coincident {
             } else {
                 "Moving endpoint"
             },
-            "Choose an endpoint",
+            "Select an open endpoint",
             |ui| {
                 for (endpoint, _) in draft
                     .endpoints()
@@ -58,18 +67,6 @@ impl Coincident {
                 }
             },
         );
-        if let Some(moving) = self.moving {
-            let path = &draft.open_paths[moving.path];
-            ui.weak(format!(
-                "Moving {} · {}",
-                path.label().to_lowercase(),
-                moving.end.label()
-            ));
-            if widgets::button::action(ui, "Clear Pick", widgets::Action::Ordinary, true).clicked()
-            {
-                *self = Self::default();
-            }
-        }
         next.is_some_and(|endpoint| self.pick(draft, endpoint, linked))
     }
 
@@ -170,7 +167,7 @@ impl Draft {
         let fixed_source = self.open_paths[fixed.path].authored()?;
         if [&moving_source.id, &fixed_source.id]
             .iter()
-            .any(|id| self.uses_line_constraint(id))
+            .any(|id| self.retains_topology(id))
         {
             return Err("Remove line relationships before joining these paths.".into());
         }

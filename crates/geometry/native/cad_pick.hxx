@@ -84,6 +84,65 @@ inline const char* surface_name(GeomAbs_SurfaceType surface) {
 
 inline void pick_face_boundary(std::ostream& output, const TopoDS_Face& face);
 
+inline bool write_planar_edge(std::ostream& output, const TopoDS_Edge& edge, int& count) {
+    if (BRep_Tool::Degenerated(edge)) {
+        return false;
+    }
+    const BRepAdaptor_Curve curve(edge);
+    const auto type = curve.GetType();
+    const bool circle = type == GeomAbs_Circle;
+    const bool line = type == GeomAbs_Line ||
+        ((type == GeomAbs_BezierCurve || type == GeomAbs_BSplineCurve) && curve.Degree() == 1);
+    if (!line && !circle) {
+        return false;
+    }
+    const double start = curve.FirstParameter();
+    const double end = curve.LastParameter();
+    if (!std::isfinite(start) || !std::isfinite(end) || end <= start) {
+        return false;
+    }
+    std::vector<double> breaks{start};
+    if (circle && BRep_Tool::IsClosed(edge)) {
+        breaks.push_back((start + end) / 2.);
+    } else if (type == GeomAbs_BSplineCurve) {
+        // A degree-one span traces a line, including rational spans.
+        const auto spline = curve.BSpline();
+        for (int knot = 1; knot <= spline->NbKnots(); ++knot) {
+            const auto parameter = spline->Knot(knot);
+            if (parameter > start && parameter < end) {
+                breaks.push_back(parameter);
+                if (count + breaks.size() > 64) {
+                    return false;
+                }
+            }
+        }
+    }
+    breaks.push_back(end);
+    if (edge.Orientation() == TopAbs_REVERSED) {
+        std::reverse(breaks.begin(), breaks.end());
+    }
+    for (std::size_t part = 1; part < breaks.size(); ++part) {
+        if (count++ != 0) {
+            output << ',';
+        }
+        const double a = breaks[part - 1];
+        const double b = breaks[part];
+        output << '[';
+        pick_point(output, curve.Value(a));
+        if (circle) {
+            output << ',';
+            pick_point(output, curve.Value((a + b) / 2.));
+        }
+        output << ',';
+        pick_point(output, curve.Value(b));
+        output << ']';
+    }
+    if (count > 64) {
+        return false;
+    }
+    return true;
+}
+
 // Emit an outer wire followed by any holes, only when every edge is exactly representable.
 inline void pick_face_outline(std::ostream& output, const TopoDS_Face& face) {
     std::ostringstream outline;
@@ -114,64 +173,7 @@ inline void pick_face_outline(std::ostream& output, const TopoDS_Face& face) {
             outline << '[';
             int count = 0;
             for (BRepTools_WireExplorer edges(wires[index], face); edges.More(); edges.Next()) {
-                const auto edge = edges.Current();
-                if (BRep_Tool::Degenerated(edge)) {
-                    output << "[]";
-                    return;
-                }
-                const BRepAdaptor_Curve curve(edge);
-                const auto type = curve.GetType();
-                const bool circle = type == GeomAbs_Circle;
-                const bool line = type == GeomAbs_Line ||
-                    ((type == GeomAbs_BezierCurve || type == GeomAbs_BSplineCurve) && curve.Degree() == 1);
-                if (!line && !circle) {
-                    output << "[]";
-                    return;
-                }
-                const double start = curve.FirstParameter();
-                const double end = curve.LastParameter();
-                if (!std::isfinite(start) || !std::isfinite(end) || end <= start) {
-                    output << "[]";
-                    return;
-                }
-                std::vector<double> breaks{start};
-                if (circle && BRep_Tool::IsClosed(edge)) {
-                    breaks.push_back((start + end) / 2.);
-                } else if (type == GeomAbs_BSplineCurve) {
-                    // A degree-one span traces a line, including rational spans.
-                    const auto spline = curve.BSpline();
-                    for (int knot = 1; knot <= spline->NbKnots(); ++knot) {
-                        const auto parameter = spline->Knot(knot);
-                        if (parameter > start && parameter < end) {
-                            breaks.push_back(parameter);
-                            if (count + breaks.size() > 64) {
-                                output << "[]";
-                                return;
-                            }
-                        }
-                    }
-                }
-                breaks.push_back(end);
-                if (edge.Orientation() == TopAbs_REVERSED) {
-                    std::reverse(breaks.begin(), breaks.end());
-                }
-                for (std::size_t part = 1; part < breaks.size(); ++part) {
-                    if (count++ != 0) {
-                        outline << ',';
-                    }
-                    const double a = breaks[part - 1];
-                    const double b = breaks[part];
-                    outline << '[';
-                    pick_point(outline, curve.Value(a));
-                    if (circle) {
-                        outline << ',';
-                        pick_point(outline, curve.Value((a + b) / 2.));
-                    }
-                    outline << ',';
-                    pick_point(outline, curve.Value(b));
-                    outline << ']';
-                }
-                if (count > 64) {
+                if (!write_planar_edge(outline, edges.Current(), count)) {
                     output << "[]";
                     return;
                 }
@@ -352,6 +354,7 @@ struct BoreOpening {
     double span;
     double distance;
     double from_center;
+    int owner;
 };
 
 inline bool is_bore_wall(const TopoDS_Face& face, const gp_Circ& rim, const gp_Dir& outward,
@@ -377,8 +380,9 @@ inline bool is_bore_wall(const TopoDS_Face& face, const gp_Circ& rim, const gp_D
     return normal && gp_Vec(*normal).Dot(gp_Vec(middle, surface.Value(u, v))) < 0.;
 }
 
-inline void pick_bore(std::ostream& output, const TopoDS_Shape& shape, const PickRay& ray,
-                       double visible_distance, double tolerance) {
+inline std::optional<BoreOpening> nearest_bore(const TopoDS_Shape& shape, const PickRay& ray,
+                                               double visible_distance, double tolerance,
+                                               const RepeatSources* sources = nullptr) {
     TopTools_IndexedDataMapOfShapeListOfShape adjacent;
     TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, adjacent);
     std::vector<BoreOpening> candidates;
@@ -418,10 +422,12 @@ inline void pick_bore(std::ostream& output, const TopoDS_Shape& shape, const Pic
                 continue;
             }
             bool inward = false;
+            int owner = 0;
             for (const auto& other : adjacent(i)) {
                 if (is_bore_wall(TopoDS::Face(other), rim, outward, tolerance)) {
+                    const int wall_owner = sources ? sources->owner(other) : 0;
+                    owner = !inward || owner == wall_owner ? wall_owner : RepeatSources::ambiguous;
                     inward = true;
-                    break;
                 }
             }
             if (!inward) {
@@ -433,9 +439,12 @@ inline void pick_bore(std::ostream& output, const TopoDS_Shape& shape, const Pic
                        std::abs(candidate.radius - rim.Radius()) <= tolerance && candidate.outward.Dot(outward) > 1. - 1e-10;
             });
             if (existing == candidates.end()) {
-                candidates.push_back({center, outward, rim.Radius(), span, distance, radial});
+                candidates.push_back({center, outward, rim.Radius(), span, distance, radial, owner});
             } else {
                 existing->span += span;
+                if (existing->owner != owner) {
+                    existing->owner = RepeatSources::ambiguous;
+                }
             }
             break;
         }
@@ -456,7 +465,13 @@ inline void pick_bore(std::ostream& output, const TopoDS_Shape& shape, const Pic
             ambiguous = true;
         }
     }
-    if (!selected || ambiguous) {
+    return selected && !ambiguous ? std::optional<BoreOpening>(*selected) : std::nullopt;
+}
+
+inline void pick_bore(std::ostream& output, const TopoDS_Shape& shape, const PickRay& ray,
+                       double visible_distance, double tolerance) {
+    const auto selected = nearest_bore(shape, ray, visible_distance, tolerance);
+    if (!selected) {
         output << "null";
         return;
     }
@@ -485,6 +500,40 @@ inline int first_visible_hit(IntCurvesFace_ShapeIntersector& hits, const TopoDS_
         }
     }
     return first;
+}
+
+inline int repeat_source(const TopoDS_Shape& shape, const RepeatSources& sources,
+                         const PickRay& ray, double tolerance) {
+    IntCurvesFace_ShapeIntersector hits;
+    const int first = first_visible_hit(hits, shape, ray, tolerance);
+    const double distance = first ? hits.WParameter(first) : ray.distance;
+    if (const auto bore = nearest_bore(shape, ray, distance, tolerance, &sources)) {
+        return bore->owner;
+    }
+    if (!first) {
+        return 0;
+    }
+    if (const auto edge = nearest_edge(hits, first, ray, tolerance)) {
+        TopTools_IndexedDataMapOfShapeListOfShape adjacent;
+        TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, adjacent);
+        const int index = adjacent.FindIndex(edge->edge);
+        int owner = 0;
+        if (index != 0) {
+            for (const auto& face : adjacent(index)) {
+                const int next = sources.owner(face);
+                if (next == RepeatSources::ambiguous || (next > 0 && owner > 0 && next != owner)) {
+                    return 0;
+                }
+                if (next > 0) {
+                    owner = next;
+                }
+            }
+        }
+        if (owner > 0) {
+            return owner;
+        }
+    }
+    return unique_nearest_face(hits, first, tolerance) ? sources.owner(hits.Face(first)) : 0;
 }
 
 inline void pick(std::ostream& output, const TopoDS_Shape& shape, const PickRay& ray,

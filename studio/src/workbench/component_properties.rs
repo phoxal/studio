@@ -1,4 +1,4 @@
-//! Inspect Component mass in the authored pose and tune the Solids that contribute to it.
+//! Inspect and edit physical properties owned by a Component.
 
 use super::*;
 
@@ -33,9 +33,9 @@ pub(super) fn button(ui: &mut egui::Ui, editor: &mut Editor) {
         ui,
         Icon::Settings,
         "Component properties",
-        "Review physical materials, total mass and center of mass.",
+        "Review physical materials and mass properties, and set self-collision.",
         Some(active(editor)),
-        !editor.edit_in_progress(),
+        !editor.edit_in_progress() && !crate::construction::sketch::active(editor),
     )
     .clicked()
     {
@@ -243,109 +243,101 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
         return;
     };
     let mut open = true;
-    let mut edit = None;
     let mut adjustment = None;
     widgets::dialog::object_editor(ctx, format!("{} · Properties", document.header().name))
         .route(ROUTE)
         .open(&mut open)
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("component-physics")
-                .show(ui, |ui| {
-                    ui.strong("Mass properties");
-                    let (unit, factor) = crate::construction::length_display(editor);
-                    match mass(editor) {
-                        Ok(
-                            total @ Totals {
-                                mass,
-                                center,
-                                inertia,
-                            },
-                        ) => {
-                            widgets::inspector::numeric_readout(
-                                ui,
-                                "Total mass",
-                                mass * 1000.,
-                                "g",
-                            );
-                            ui.label("Center of mass in Component");
-                            for (name, value) in ["X", "Y", "Z"].into_iter().zip(center) {
-                                let value = crate::ui::quantity::compact_trimmed(value / factor, 4);
-                                widgets::inspector::readout(ui, name, &value, unit);
-                            }
-                            widgets::dialog::disclosure(
-                                ui,
-                                "Inertia at center",
-                                egui::Id::new("component-inertia"),
-                                false,
-                                |ui| {
-                                    for (name, value) in ["Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz"]
-                                        .into_iter()
-                                        .zip(inertia)
-                                    {
-                                        widgets::inspector::readout(
-                                            ui,
-                                            name,
-                                            &format!("{value:.4e}"),
-                                            "kg m²",
-                                        );
-                                    }
-                                },
-                            );
-                            if editor.editable()
-                                && let Some(crate::source::Primary::Body(primary)) =
-                                    &component.primary
-                            {
-                                adjustment = tune(ui, editor, &document, primary, total);
-                            }
-                        }
-                        Err(error) => {
-                            ui.weak(error);
-                        }
-                    }
-                    ui.separator();
-                    ui.strong("Solids");
-                    for solid in &component.solids {
-                        ui.push_id(&solid.id, |ui| {
-                            let name = document.object_name(&solid.id);
-                            let material = solid.physical.resolve(document.materials());
-                            ui.horizontal(|ui| {
-                                if widgets::button::icon_action(
+            crate::ui::panels::fitted_body(ui, "component-physics", 0., |ui| {
+                super::system::collision_policy(ui, editor, component.self_collision);
+                ui.separator();
+                ui.strong("Mass properties");
+                match mass(editor) {
+                    Ok(
+                        total @ Totals {
+                            mass,
+                            center,
+                            inertia,
+                        },
+                    ) => {
+                        widgets::inspector::numeric_readout(ui, "Total mass", mass * 1000., "g");
+                        widgets::inspector::vector_with_format(
                             ui,
-                            Icon::Solid,
-                            &name,
-                            widgets::Action::Ordinary,
-                            true,
-                        )
-                        .on_hover_text(
-                            "Assign a material or tune mass, center and inertia for this Solid.",
-                        )
-                        .clicked()
-                        {
-                            edit = Some(solid.clone());
-                        }
-                                if let Some(material) = material {
-                                    ui.weak(material.name());
+                            "Center of mass in Component",
+                            "m",
+                            center,
+                            |value| crate::ui::quantity::compact_trimmed(value, 4),
+                        );
+                        widgets::dialog::disclosure(
+                            ui,
+                            "Inertia at center (kg m²)",
+                            egui::Id::new("component-inertia"),
+                            false,
+                            |ui| {
+                                let names = ["Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz"];
+                                let readouts =
+                                    |ui: &mut egui::Ui, range: std::ops::Range<usize>| {
+                                        for index in range {
+                                            widgets::inspector::readout(
+                                                ui,
+                                                names[index],
+                                                &format!("{:.4e}", inertia[index]),
+                                                "",
+                                            );
+                                        }
+                                    };
+                                if ui.available_width() >= 272. {
+                                    ui.scope(|ui| {
+                                        ui.spacing_mut().item_spacing.x = theme::SECTION_GAP;
+                                        ui.columns(2, |columns| {
+                                            readouts(&mut columns[0], 0..3);
+                                            readouts(&mut columns[1], 3..6);
+                                        });
+                                    });
+                                } else {
+                                    readouts(ui, 0..6);
                                 }
-                            });
-                        });
+                            },
+                        );
+                        if editor.editable()
+                            && let Some(crate::source::Primary::Body(primary)) = &component.primary
+                        {
+                            adjustment = tune(ui, editor, &document, primary, total);
+                        }
                     }
-                    if component.solids.is_empty() && !component.integration.children.is_empty() {
-                        ui.weak("Open an included Component to edit its Solids.");
+                    Err(error) => {
+                        ui.weak(error);
                     }
-                });
+                }
+                let materials = physical_materials(editor);
+                if !materials.is_empty() {
+                    ui.separator();
+                    ui.strong("Physical materials");
+                    ui.label(materials.into_iter().collect::<Vec<_>>().join(", "));
+                }
+            });
         });
     if let Some(solid) = adjustment
         && let Err(error) = editor.apply(&[Edit::ReplaceSolid(solid)])
     {
         editor.fail(error);
     }
-    if !open || edit.is_some() {
+    if !open {
         editor.activity.component_properties = None;
     }
-    if let Some(solid) = edit {
-        crate::construction::open_solid_physics(editor, solid);
-    }
+}
+
+fn physical_materials(editor: &Editor) -> std::collections::BTreeSet<String> {
+    editor
+        .graph
+        .iter()
+        .flat_map(|graph| graph.bodies.values())
+        .filter(|body| body.address.scope.starts_with(&editor.occurrence))
+        .flat_map(|body| {
+            std::iter::once(&body.materials.primary).chain(body.materials.regions.values())
+        })
+        .map(|material| material.name().to_owned())
+        .collect()
 }
 
 fn mass(editor: &Editor) -> Result<Totals, String> {
@@ -404,12 +396,16 @@ mod tests {
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
         let before = editor.document().unwrap().digest();
         let ctx = context();
-        let minimum = egui::vec2(1024., 640.);
+        let minimum = egui::vec2(1280., 720.);
         frame_size(&ctx, &mut editor, vec![], minimum);
         let controls = frame_size(&ctx, &mut editor, vec![], minimum);
         let at = controls["Component properties"];
-        assert!(controls["Mechanics"].x < at.x && at.x < minimum.x);
-        assert!(controls["Save"].y < at.y);
+        let browser = ctx
+            .memory(|memory| memory.area_rect(egui::Id::new("design-browser-overlay")))
+            .unwrap();
+        assert!(browser.contains(at));
+        assert!(controls["Configure"].y < at.y);
+        assert!(!controls.contains_key("Self-collision"));
         for pressed in [true, false] {
             frame_size(
                 &ctx,
@@ -427,6 +423,12 @@ mod tests {
             );
         }
         assert!(active(&editor));
+        frame_size(&ctx, &mut editor, vec![], minimum);
+        let properties = frame_size(&ctx, &mut editor, vec![], minimum);
+        assert!(!browser.contains(properties["Self-collision"]));
+        assert!(browser.contains(properties["Solids"]));
+        assert!(properties.contains_key("Total mass"));
+        assert!(properties.contains_key("Physical materials"));
         assert_eq!(editor.document().unwrap().digest(), before);
     }
 

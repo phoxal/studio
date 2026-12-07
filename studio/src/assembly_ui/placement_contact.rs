@@ -6,11 +6,14 @@ use crate::{
     app::Editor,
     assembly::{Address, Graph},
     assets::Prepared,
+    construction::cad_task,
     mechanics,
     preparation::Job,
     source::{Attachment, AttachmentMethod, Collider, Edit, Endpoint, Geometry, Pose},
+    ui::{icons::Icon, theme, widgets},
 };
 use bevy::math::DVec3;
+use bevy_egui::egui;
 use phoxal::model::identity::{InstanceId, SourceDigest};
 use phoxal_geometry::contact;
 use std::collections::BTreeSet;
@@ -124,6 +127,13 @@ pub(super) struct Draft {
     inspection: Option<Job<step::Fit>>,
     connected: BTreeSet<Address>,
     fallback: Option<(Endpoint, Endpoint, AttachmentMethod)>,
+    picking: Option<BodyRole>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyRole {
+    Parent,
+    Attached,
 }
 
 impl Draft {
@@ -169,6 +179,228 @@ impl Draft {
     }
 }
 
+pub(crate) fn task_active(editor: &Editor) -> bool {
+    crate::workbench::activity::design_active(editor) && super::selecting_placement_parent(editor)
+}
+
+pub(crate) fn viewport_input(editor: &mut Editor, response: &egui::Response, allowed: bool) {
+    let Some(form) = editor.assembly.named.as_ref() else {
+        return;
+    };
+    let Some(draft) = &form.placement else { return };
+    let Some(role) = draft.picking.filter(|_| !draft.checking_fasteners()) else {
+        return;
+    };
+    if !allowed || response.dragged() || response.ctx.input(|input| input.modifiers.alt) {
+        return;
+    }
+    let pointer = response.hover_pos().or(response.interact_pointer_pos());
+    let endpoint = pointer
+        .and_then(|point| crate::viewport::surface(editor, point))
+        .and_then(|hit| body_endpoint(&editor.occurrence, &hit.body));
+    let choices = match role {
+        BodyRole::Parent => &draft.parents,
+        BodyRole::Attached => &draft.children,
+    };
+    let candidate = endpoint
+        .as_ref()
+        .and_then(|endpoint| choices.iter().position(|(_, choice)| choice == endpoint));
+    if candidate.is_some() {
+        response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+        let form = editor
+            .assembly
+            .named
+            .as_mut()
+            .expect("active placement review");
+        if let Some(index) = candidate {
+            choose_body(form, role, index);
+        } else if endpoint.is_some() {
+            form.error = Some(
+                match role {
+                    BodyRole::Parent => "Choose a parent connected to the primary body.",
+                    BodyRole::Attached => "Choose a body in the moving group.",
+                }
+                .into(),
+            );
+        }
+    }
+}
+
+fn choose_body(form: &mut Named, role: BodyRole, index: usize) {
+    let draft = form.placement.as_mut().expect("active placement review");
+    match role {
+        BodyRole::Parent => form.a = index,
+        BodyRole::Attached => form.b = index,
+    }
+    draft.picking = if draft.parents.get(form.a).is_none() {
+        Some(BodyRole::Parent)
+    } else if draft.children.get(form.b).is_none() {
+        Some(BodyRole::Attached)
+    } else {
+        None
+    };
+    form.error = None;
+}
+
+pub(super) fn body_picker(
+    ui: &mut egui::Ui,
+    role: BodyRole,
+    choices: &[(String, Endpoint)],
+    index: usize,
+    picking: Option<BodyRole>,
+) -> (bool, Option<usize>) {
+    let (label, placeholder, menu) = match role {
+        BodyRole::Parent => ("Parent body", "Select parent", "Choose parent from list"),
+        BodyRole::Attached => (
+            "Attached body",
+            "Select attached body",
+            "Choose attached body from list",
+        ),
+    };
+    reference_picker(
+        ui,
+        [label, placeholder, menu],
+        Icon::Solid,
+        choices,
+        index,
+        picking == Some(role),
+    )
+}
+
+pub(super) fn reference_picker(
+    ui: &mut egui::Ui,
+    [label, placeholder, menu]: [&str; 3],
+    icon: Icon,
+    choices: &[(String, Endpoint)],
+    index: usize,
+    picking: bool,
+) -> (bool, Option<usize>) {
+    let name = choices.get(index).map_or(placeholder, |(name, _)| name);
+    ui.label(label);
+    ui.push_id(label, |ui| {
+        ui.horizontal(|ui| {
+            let reserve = widgets::button::TOOLBAR_ICON_SIZE + ui.spacing().item_spacing.x;
+            let width = (ui.available_width() - reserve)
+                .min(widgets::button::icon_action_size(ui, name).x)
+                .max(1.);
+            let pick = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(width, widgets::button::TOOLBAR_ICON_SIZE),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| cad_task::selection_button(ui, name, !choices.is_empty(), picking),
+                )
+                .inner;
+            let list = widgets::button::toolbar_icon(
+                ui,
+                Icon::More,
+                menu,
+                menu,
+                None,
+                !choices.is_empty(),
+            );
+            let mut selected = None;
+            widgets::submenu::popup_above(&list, |ui| {
+                for (choice, (name, _)) in choices.iter().enumerate() {
+                    if widgets::submenu::choice(
+                        ui,
+                        icon,
+                        name,
+                        choice == index,
+                        "Use this reference for the attachment.",
+                    ) {
+                        selected = Some(choice);
+                        ui.close();
+                    }
+                }
+            });
+            (pick, selected)
+        })
+        .inner
+    })
+    .inner
+}
+
+pub(crate) fn task(root: &mut egui::Ui, editor: &mut Editor) {
+    let mut form = editor
+        .assembly
+        .named
+        .take()
+        .expect("active placement review");
+    let draft = form.placement.as_ref().expect("active placement draft");
+    let checking = draft.checking_fasteners();
+    let mut pick = None;
+    let mut choice = None;
+    let actions = cad_task::panel(
+        root,
+        "Place & Attach",
+        cad_task::Context::None,
+        "Attach",
+        |ui| {
+            cad_task::body(ui, |ui| {
+                if checking {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Checking STEP fastener fit…");
+                    });
+                    return;
+                }
+                if let Some(error) = &form.error {
+                    ui.colored_label(theme::WARNING.color(), error);
+                } else if draft.parents.get(form.a).is_none() && !draft.reason.is_empty() {
+                    ui.weak(draft.reason);
+                }
+                for (role, choices, index) in [
+                    (BodyRole::Parent, &draft.parents, form.a),
+                    (BodyRole::Attached, &draft.children, form.b),
+                ] {
+                    let (picking, selected) = body_picker(ui, role, choices, index, draft.picking);
+                    if picking {
+                        pick = Some(role);
+                    }
+                    if let Some(index) = selected {
+                        choice = Some((role, index));
+                    }
+                }
+            });
+            cad_task::actions(
+                ui,
+                "Place and attach",
+                !checking
+                    && draft.picking.is_none()
+                    && draft.parents.get(form.a).is_some()
+                    && draft.children.get(form.b).is_some(),
+            )
+        },
+    );
+    if actions.cancel
+        || !egui::Popup::is_any_open(root.ctx())
+            && root.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        editor.revision = editor.revision.wrapping_add(1);
+        return;
+    }
+    if let Some((role, index)) = choice {
+        choose_body(&mut form, role, index);
+    } else if let Some(role) = pick {
+        let draft = form.placement.as_mut().unwrap();
+        draft.picking = Some(role).filter(|role| Some(*role) != draft.picking);
+        form.error = None;
+    } else if actions.accept {
+        let parent = draft.parents[form.a].1.clone();
+        let child = draft.children[form.b].1.clone();
+        match draft.commit(editor, parent, child, AttachmentMethod::Explicit) {
+            Ok(()) => {
+                editor.revision = editor.revision.wrapping_add(1);
+                return;
+            }
+            Err(error) => form.error = Some(error),
+        }
+    }
+    editor.assembly.named = Some(form);
+}
+
 pub(crate) fn place(
     editor: &mut Editor,
     bodies: &Bodies,
@@ -205,6 +437,7 @@ pub(crate) fn place(
         connected: bodies.connected.clone(),
         inspection: None,
         fallback: contact.ok(),
+        picking: Some(BodyRole::Parent),
     };
     match step::start(bodies, &draft.graph, &editor.assets.ready) {
         Ok(None) => {

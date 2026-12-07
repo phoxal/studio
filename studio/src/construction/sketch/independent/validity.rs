@@ -15,6 +15,12 @@ impl Draft {
     }
 
     pub(in crate::construction::sketch) fn geometry_problem(&self) -> Option<String> {
+        if !self.offset_distance_fields.all_valid() {
+            return Some("Enter a valid offset distance.".into());
+        }
+        if let Some(error) = &self.derived_geometry_problem {
+            return Some(error.clone());
+        }
         if !self.offset_fields.all_valid() || !(-1e3..=1e3).contains(&self.offset) {
             return Some("Correct the offset in Sketch settings.".into());
         }
@@ -29,6 +35,13 @@ impl Draft {
             if let Err(problem) = result {
                 return Some(format!("{}. {problem}", profile.label()));
             }
+        }
+        if let Some(point) = self
+            .reference_points
+            .iter()
+            .find(|point| !point.coordinates.valid())
+        {
+            return Some(format!("{}. Correct the point coordinates.", point.label()));
         }
         self.open_paths
             .iter()
@@ -130,6 +143,8 @@ mod tests {
                 size: [length(60.), length(32.)],
             },
             cutouts: vec![circle(-12.), circle(12.)],
+            section: None,
+            source_paths: Vec::new(),
         };
         let check = BoundaryCheck::default();
         assert_eq!(check.check(region.clone()), Ok(()));

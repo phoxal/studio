@@ -2,13 +2,12 @@
 mod align;
 mod precision;
 pub(crate) use align::{
-    ROUTE as ALIGNMENT_ROUTE, SurfaceWitness, align_component_origins, align_surface_points,
+    SurfaceWitness, active as alignment_active, align_component_origins, align_surface_points,
     hovered_boundary as hovered_alignment_boundary,
 };
 pub(super) use align::{
     frame as frame_alignment, indicators as alignment_indicators, input as alignment_input,
     picking as alignment_picking, poll as poll_alignment,
-    properties_route as alignment_properties_route, toolbar as alignment_toolbar,
 };
 
 #[cfg(test)]
@@ -94,6 +93,7 @@ struct Numeric {
     pose: Pose,
     fields: crate::construction::Fields,
     error: Option<String>,
+    preview_error: Option<String>,
     attachment: Option<Bodies>,
     attach: bool,
 }
@@ -595,6 +595,37 @@ pub(super) fn placing(editor: &Editor) -> bool {
     editor.spatial.placement.is_some()
 }
 
+pub(crate) fn placement_task_active(editor: &Editor) -> bool {
+    super::activity::design_active(editor) && placing(editor)
+}
+
+pub(crate) fn placement_task(root: &mut egui::Ui, editor: &mut Editor) {
+    use crate::construction::cad_task;
+
+    let placement = editor.spatial.placement.as_ref().expect("active placement");
+    let names = affected_objects(editor, &placement.target);
+    let actions = cad_task::panel(
+        root,
+        "Place & Attach",
+        cad_task::Context::Label(&names),
+        "Attach",
+        |ui| {
+            cad_task::body(ui, |ui| {
+                ui.weak("Drag the viewport handles to move or rotate the part.");
+                if let Some(message) = &editor.spatial.message {
+                    ui.label(message);
+                }
+            });
+            cad_task::actions(ui, "Place", !dragging(editor))
+        },
+    );
+    if actions.cancel {
+        cancel(editor);
+    } else if actions.accept {
+        finish_placement(editor);
+    }
+}
+
 pub(crate) fn preview_graph(editor: &Editor) -> Option<&Graph> {
     let state = &editor.spatial;
     state
@@ -614,6 +645,8 @@ pub fn highlighted(editor: &Editor, address: &Address) -> bool {
     if connecting(editor)
         || crate::assembly_ui::picking_surfaces(editor)
         || crate::assembly_ui::reviewing_attachment(editor)
+        || crate::assembly_ui::surface_attachment::active(editor)
+        || crate::assembly_ui::mount_connection::active(editor)
     {
         return false;
     }
@@ -652,6 +685,7 @@ pub fn cancel(editor: &mut Editor) -> bool {
         || placing(editor)
         || editor.spatial.preview.is_some();
     if let Some(form) = editor.spatial.numeric.take() {
+        crate::construction::end_move_repick(editor);
         clear_exact(
             editor,
             &form.target.stamp.source,
@@ -676,6 +710,9 @@ pub fn transform_available(editor: &Editor) -> bool {
 }
 
 pub(crate) fn select_only(editor: &mut Editor) {
+    if editor.spatial.transform_enabled && super::activity::design_active(editor) {
+        super::object_editor::selection_clicked(editor);
+    }
     cancel(editor);
     if connecting(editor) {
         crate::construction::cancel(editor);
@@ -684,6 +721,7 @@ pub(crate) fn select_only(editor: &mut Editor) {
 }
 pub fn connecting(editor: &Editor) -> bool {
     editor.construction.connect_pick.is_some()
+        || crate::construction::replacing_joint_endpoint(editor)
 }
 pub fn connect_available(editor: &Editor) -> bool {
     if editor.construction.placing.is_some()
@@ -782,16 +820,29 @@ pub(super) fn alignment_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             Icon::Move,
             "Align to Plane…",
             "",
-            align::available(editor, true),
+            crate::construction::cad_command_available(
+                editor,
+                crate::construction::CadCommand::AlignPlane,
+            ),
             "Select the parts to move. Pick a fixed planar face and one point on each mover.",
         )
     {
-        align::begin(editor, true);
+        crate::construction::begin_cad_command(editor, crate::construction::CadCommand::AlignPlane);
     }
 }
 
-pub(super) fn alignment_available(editor: &Editor) -> bool {
+pub(crate) fn align_to_plane(editor: &mut Editor) {
+    align::begin(editor, true);
+}
+
+pub(crate) fn alignment_available(editor: &Editor) -> bool {
     align::available(editor, true)
+}
+
+pub(crate) fn alignment_task(root: &mut egui::Ui, editor: &mut Editor) {
+    if let Some(task) = editor.spatial.alignment.take() {
+        align::show(root, editor, task);
+    }
 }
 
 fn transform_settings_menu(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -915,26 +966,63 @@ pub fn open_exact(editor: &mut Editor) {
             crate::mechanism_edit::cancel(editor);
             crate::assembly_ui::cancel(editor);
             crate::integration_ui::cancel(editor);
-            let document = editor.document().unwrap();
-            let pose = selected_pose(document.definition(), &target.stamp.selection).unwrap();
-            let fields = crate::construction::Fields::load_with_prefix(
-                editor,
-                &target.stamp.selection,
-                "construction.transform.",
-            );
-            let attachment = attachment_bodies(editor, &target);
-            editor.spatial.numeric = Some(Numeric {
-                target: Arc::new(target),
-                pose,
-                fields,
-                error: None,
-                attach: attachment.is_some(),
-                attachment,
-            });
+            set_numeric_target(editor, target);
         }
         Err(error) => editor.fail(error),
     }
 }
+
+fn set_numeric_target(editor: &mut Editor, target: Target) {
+    let document = editor.document().expect("resolved transform target");
+    let pose = selected_pose(document.definition(), &target.stamp.selection)
+        .expect("authored transform target");
+    let fields = crate::construction::Fields::load_with_prefix(
+        editor,
+        &target.stamp.selection,
+        "construction.transform.",
+    );
+    let attachment = attachment_bodies(editor, &target);
+    editor.spatial.numeric = Some(Numeric {
+        target: Arc::new(target),
+        pose,
+        fields,
+        error: None,
+        preview_error: None,
+        attach: attachment.is_some(),
+        attachment,
+    });
+}
+
+pub(crate) fn replace_move_target(editor: &mut Editor, id: ObjectId) -> Result<(), String> {
+    let form = editor.spatial.numeric.as_ref().expect("active Move task");
+    if !exact_current(editor, form) {
+        return Err("Source changed. Cancel and reopen Move.".into());
+    }
+    if id == form.target.stamp.selection {
+        return Ok(());
+    }
+    if editor
+        .document()
+        .and_then(|document| selected_pose(document.definition(), &id))
+        .is_none()
+    {
+        return Err("Choose an editable Solid or occurrence.".into());
+    }
+    if super::solid_visibility::hidden(editor, &id) {
+        return Err("Show this Solid before moving it.".into());
+    }
+    let stamp = Stamp {
+        selection: id.clone(),
+        additional: BTreeSet::new(),
+        ..form.target.stamp.clone()
+    };
+    let replacement = target(editor, stamp)?;
+    cancel(editor);
+    super::object_editor::select_for_task(editor, id);
+    set_numeric_target(editor, replacement);
+    Ok(())
+}
+
 fn selected_pose(definition: &Definition, id: &ObjectId) -> Option<Pose> {
     definition
         .children()
@@ -1021,8 +1109,16 @@ pub(super) fn editing_exact(editor: &Editor) -> bool {
             .is_some_and(precision::Draft::in_inspector)
 }
 
+pub(crate) fn move_task_active(editor: &Editor) -> bool {
+    super::activity::design_active(editor) && editor.spatial.numeric.is_some()
+}
+
+pub(crate) fn move_task(root: &mut egui::Ui, editor: &mut Editor) {
+    let ctx = root.ctx().clone();
+    numeric_editor(&ctx, Some(root), editor);
+}
+
 pub fn exact_window(ctx: &egui::Context, editor: &mut Editor) {
-    use crate::ui::widgets;
     if editor
         .spatial
         .precision
@@ -1033,91 +1129,144 @@ pub fn exact_window(ctx: &egui::Context, editor: &mut Editor) {
         editor.spatial.precision = draft.inspector(ctx, editor);
         return;
     }
-    if let Some(task) = editor.spatial.alignment.take() {
-        align::show(ctx, editor, task);
-        return;
+    if !move_task_active(editor) {
+        numeric_editor(ctx, None, editor);
     }
+}
+
+fn numeric_editor(ctx: &egui::Context, root: Option<&mut egui::Ui>, editor: &mut Editor) {
+    use crate::{construction::cad_task, ui::widgets};
+
     let Some(mut form) = editor.spatial.numeric.take() else {
         return;
     };
     let source = form.target.stamp.source.clone();
     let id = form.target.stamp.selection.clone();
-    let identity = egui::Id::new(("transform-editor", &source, &form.target.stamp.scope, &id));
     let mut open = true;
-    let mut apply = false;
-    let mut canceled = false;
-    let (unit, factor) = crate::construction::length_display(editor);
+    let display = crate::construction::length_display(editor);
     let current = exact_current(editor, &form);
+    let previous_preview_error = form.preview_error.clone();
+    let names = editor.document().map_or_else(
+        || id.to_string(),
+        |_| affected_objects(editor, &form.target),
+    );
     if !current {
         form.error = Some("Source changed. Cancel and reopen Position & Rotation.".into());
     }
-    widgets::dialog::object_editor(ctx, "Position & Rotation")
-        .route("transform-editor")
-        .id(identity)
-        .open(&mut open)
-        .show(ctx, |ui| {
-            widgets::dialog::body(ui, "transform-pose-fields", |ui| {
-                ui.strong(affected_objects(editor, &form.target));
-                ui.weak(
-                    "Positions use this definition’s coordinates. Connected bodies move together.",
-                );
-                form.fields.valid = true;
-                form.pose.position = form.fields.vector(
-                    ui,
-                    "transform.position",
-                    "Position",
-                    form.pose.position,
-                    (unit, factor),
-                    false,
-                );
-                let (x, y, z) =
-                    DQuat::from_array(form.pose.rotation).to_euler(bevy::math::EulerRot::XYZ);
-                let angles = [x.to_degrees(), y.to_degrees(), z.to_degrees()];
-                let next = form.fields.vector(
-                    ui,
-                    "transform.rotation",
-                    "Rotation XYZ",
-                    angles,
-                    ("deg", 1.),
-                    false,
-                );
-                if next != angles {
-                    form.pose.rotation = DQuat::from_euler(
-                        bevy::math::EulerRot::XYZ,
-                        next[0].to_radians(),
-                        next[1].to_radians(),
-                        next[2].to_radians(),
-                    )
-                    .to_array();
-                }
-                if form.attachment.is_some() {
-                    widgets::choice_card::toggle(ui, &mut form.attach, "Attach at this placement");
-                }
-                if let Some(error) = &form.error {
-                    ui.colored_label(theme::ERROR.color(), error);
-                }
-            });
-            let valid = form.fields.valid
-                && form.fields.all_valid()
-                && crate::ui::widgets::numeric::form_valid(ctx);
-            let placing = form.attach;
-            let changed = form.fields.has_changes() || !valid || placing;
-            let actions = widgets::dialog::Footer {
-                accept: if placing {
-                    "Place"
-                } else if changed {
-                    "Apply"
-                } else {
-                    ""
-                },
-                enabled: current && valid,
-                dismiss: if changed { "Cancel" } else { "Done" },
-                remove: None,
+    let fields = |ui: &mut egui::Ui, form: &mut Numeric| {
+        let previous_pose = form.pose;
+        let previous_attach = form.attach;
+        form.fields.valid = true;
+        form.pose.position = form.fields.vector(
+            ui,
+            "transform.position",
+            "Position",
+            form.pose.position,
+            display,
+            false,
+        );
+        let (x, y, z) = DQuat::from_array(form.pose.rotation).to_euler(bevy::math::EulerRot::XYZ);
+        let angles = [x.to_degrees(), y.to_degrees(), z.to_degrees()];
+        let next = form.fields.vector(
+            ui,
+            "transform.rotation",
+            "Rotation XYZ",
+            angles,
+            ("deg", 1.),
+            false,
+        );
+        if next != angles {
+            form.pose.rotation = DQuat::from_euler(
+                bevy::math::EulerRot::XYZ,
+                next[0].to_radians(),
+                next[1].to_radians(),
+                next[2].to_radians(),
+            )
+            .to_array();
+        }
+        if form.attachment.is_some() {
+            widgets::choice_card::toggle(ui, &mut form.attach, "Attach at this placement");
+        }
+        if form.pose != previous_pose || form.attach != previous_attach {
+            if current {
+                form.error = None;
             }
-            .show(ui);
-            apply = actions.accept;
-            canceled = actions.dismiss;
+            form.preview_error = None;
+        }
+        if let Some(error) = form.error.as_ref().or(form.preview_error.as_ref()) {
+            ui.colored_label(theme::ERROR.color(), error);
+        }
+    };
+    let action_state = |form: &Numeric| {
+        let valid = form.fields.valid
+            && form.fields.all_valid()
+            && crate::ui::widgets::numeric::form_valid(ctx);
+        let changed = form.fields.has_changes() || !valid || form.attach;
+        let label = if form.attach { "Place" } else { "Apply" };
+        let enabled = current && changed && valid && form.preview_error.is_none();
+        (label, enabled, changed)
+    };
+    let (apply, canceled) = if let Some(root) = root {
+        let feedback = crate::construction::move_pick_feedback(editor);
+        let picking = feedback.is_some();
+        let mut pick = false;
+        let actions = cad_task::panel(root, "Move", cad_task::Context::None, "Move", |ui| {
+            cad_task::body(ui, |ui| {
+                pick = cad_task::selection(ui, "Moving parts", &names, current, picking);
+                if let Some(feedback) = feedback {
+                    ui.weak(feedback);
+                }
+                ui.add_enabled_ui(!picking, |ui| fields(ui, &mut form));
+            });
+            let (label, enabled, _) = action_state(&form);
+            cad_task::actions_with_dismiss(
+                ui,
+                label,
+                enabled && !picking && !pick,
+                if picking { "Back" } else { "Cancel" },
+            )
         });
+        if picking || pick {
+            if picking
+                && (pick
+                    || actions.cancel
+                    || !egui::Popup::is_any_open(ctx)
+                        && ctx.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                        }))
+            {
+                crate::construction::end_move_repick(editor);
+            } else if pick {
+                crate::construction::begin_move_repick(editor);
+            }
+            editor.spatial.numeric = Some(form);
+            return;
+        }
+        (actions.accept, actions.cancel)
+    } else {
+        let identity = egui::Id::new(("transform-editor", &source, &form.target.stamp.scope, &id));
+        let mut actions = widgets::dialog::FooterResponse::default();
+        widgets::dialog::object_editor(ctx, "Position & Rotation")
+            .route("transform-editor")
+            .id(identity)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                widgets::dialog::body(ui, "transform-pose-fields", |ui| {
+                    ui.strong(&names);
+                    ui.weak("Positions use this definition’s coordinates. Connected bodies move together.");
+                    fields(ui, &mut form);
+                });
+                let (label, enabled, changed) = action_state(&form);
+                actions = widgets::dialog::Footer {
+                    accept: if changed { label } else { "" },
+                    enabled,
+                    dismiss: if changed { "Cancel" } else { "Done" },
+                    remove: None,
+                }
+                .show(ui);
+            });
+        (actions.accept, actions.dismiss)
+    };
     if !open || canceled {
         clear_exact(editor, &source, &id);
         editor.spatial.preview = None;
@@ -1129,6 +1278,7 @@ pub fn exact_window(ctx: &egui::Context, editor: &mut Editor) {
             .and_then(|edits| preview(editor, &edits).map(|graph| (edits, graph)))
         {
             Ok((edits, graph)) => {
+                form.preview_error = None;
                 if apply {
                     let result = match form.attachment.as_ref().filter(|_| form.attach) {
                         Some(bodies) => placement_contact::place(editor, bodies, graph, edits),
@@ -1150,12 +1300,16 @@ pub fn exact_window(ctx: &egui::Context, editor: &mut Editor) {
                 }
             }
             Err(error) => {
-                form.error = Some(error);
+                form.preview_error = Some(error);
                 editor.spatial.preview = None;
             }
         }
     } else {
+        form.preview_error = None;
         editor.spatial.preview = None;
+    }
+    if form.preview_error != previous_preview_error {
+        ctx.request_repaint();
     }
     form.fields.persist(editor, &source, &id);
     editor.spatial.numeric = Some(form);
@@ -1180,6 +1334,7 @@ pub(super) fn begin_placement(editor: &mut Editor) {
         return;
     };
     cancel(editor);
+    crate::assembly_ui::dismiss_clean_occurrence(editor);
     editor.spatial.placement = Some(Placement {
         target,
         bodies,
@@ -1647,7 +1802,17 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
     let placing = state.placement.is_some();
     if let Some(draft) = state.precision.take() {
         let mut graph = state.preview.take();
-        state.precision = draft.viewport(ui, editor, &mut graph);
+        let guide_bounds = project(editor, pivot).map_or(egui::Rect::NOTHING, |center| {
+            egui::Rect::from_center_size(center, egui::Vec2::splat(2. * ROTATION_RADIUS))
+        });
+        let guide_bounds = handles
+            .iter()
+            .flatten()
+            .fold(guide_bounds, |mut bounds, &point| {
+                bounds.extend_with(point);
+                bounds
+            });
+        state.precision = draft.viewport(ui, editor, &mut graph, guide_bounds);
         state.preview = graph;
         return true;
     }
@@ -2031,11 +2196,14 @@ mod tests {
         let preview = editor.spatial.preview.as_ref().unwrap().bodies[&b].pose;
         assert!((preview.position[0] - 0.20254).abs() < 1e-10, "{preview:?}");
         assert!((preview.position[1] - 0.001).abs() < 1e-10, "{preview:?}");
-        workbench_frame(
-            &ctx,
-            &mut editor,
-            transform_key(egui::Key::Enter, egui::Modifiers::NONE),
-        );
+        let offset = editor.spatial.precision.as_ref().unwrap().offset();
+        let center = project(&editor, target.pivot + offset).unwrap();
+        let gizmo = egui::Rect::from_center_size(center, egui::Vec2::splat(2. * ROTATION_RADIUS));
+        let card = ctx
+            .memory(|memory| memory.area_rect(egui::Id::new("viewport-transform")))
+            .unwrap();
+        assert!(!card.intersects(gizmo), "{card:?} intersects {gizmo:?}");
+        click_workbench_label(&ctx, &mut editor, "Apply");
         assert!(editor.spatial.precision.is_none());
         assert!(editor.spatial.preview.is_none());
         assert_ne!(editor.document().unwrap().digest(), before);
@@ -2185,25 +2353,15 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
         let size = egui::vec2(1280., 720.);
+        workbench_frame_size(&ctx, &mut editor, size, vec![]);
         let labels = workbench_frame_size(&ctx, &mut editor, size, vec![]);
         assert!(!labels.iter().any(|(l, _)| {
-            [
-                "Move",
-                "Rotate",
-                "Select",
-                "World",
-                "Local",
-                "Snap",
-                "Δ Exact…",
-            ]
-            .contains(&l.as_str())
+            ["Rotate", "Select", "World", "Local", "Snap", "Δ Exact…"].contains(&l.as_str())
         }));
-        assert!(labels.iter().any(|(l, _)| l == "Transform"));
+        assert!(!labels.iter().any(|(l, _)| l == "Transform"));
         ctx.enable_accesskit();
-        assert!(
-            crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size)
-                .contains_key("View")
-        );
+        let controls = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
+        assert!(controls.contains_key("View") && controls.contains_key("Transform"));
         assert!(editor.spatial.cached.is_none());
         let at = project(&editor, DVec3::ZERO).unwrap();
         workbench_frame_size(
@@ -2217,18 +2375,9 @@ mod tests {
         assert_eq!(editor.selected().unwrap().as_str(), "a");
         assert!(transform_available(&editor));
         assert!(editor.spatial.cached.is_none());
-        assert!(labels.iter().any(|(l, _)| l == "Transform"));
+        assert!(!labels.iter().any(|(l, _)| l == "Transform"));
         assert!(!labels.iter().any(|(l, _)| {
-            [
-                "Move",
-                "Rotate",
-                "Select",
-                "World",
-                "Local",
-                "Snap",
-                "Δ Exact…",
-            ]
-            .contains(&l.as_str())
+            ["Rotate", "Select", "World", "Local", "Snap", "Δ Exact…"].contains(&l.as_str())
         }));
         let target = target(&editor, stamp(&editor).unwrap()).unwrap();
         for index in 0..9 {
@@ -2262,8 +2411,8 @@ mod tests {
             "new Solid placement owns the pointer before existing object handles"
         );
         assert!(!connect_available(&editor));
-        let labels = workbench_frame_size(&ctx, &mut editor, size, vec![]);
-        assert!(labels.iter().any(|(l, _)| l == "Transform"));
+        let controls = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
+        assert!(controls.contains_key("Transform"));
         assert_eq!(editor.document().unwrap().digest(), before);
     }
 
@@ -2333,6 +2482,17 @@ mod tests {
             0,
         )[1];
         let select = center(&mut editor, "Select only");
+        let move_objects = center(&mut editor, "Transform objects");
+        let menu = center(&mut editor, "Transform");
+        let overlay = ctx
+            .memory(|memory| memory.area_rect(egui::Id::new("viewport-navigation")))
+            .unwrap();
+        assert!(overlay.bottom() <= editor.canvas.bottom());
+        assert!(
+            [select, move_objects, menu]
+                .into_iter()
+                .all(|at| overlay.contains(at))
+        );
         click(&mut editor, select);
         assert!(!editor.spatial.transform_enabled);
         assert!(editor.spatial.cached.is_none());
@@ -2383,11 +2543,21 @@ mod tests {
             vec![secondary(b + egui::vec2(40., 20.), false)],
         );
         assert!(editor.view != view);
+        crate::workbench::system::open_selected(&mut editor);
+        assert!(crate::construction::editing(&editor).is_some());
         let transform = center(&mut editor, "Transform objects");
         click(&mut editor, transform);
         assert!(editor.spatial.transform_enabled);
         draw(&mut editor, vec![]);
         assert!(editor.spatial.cached.is_some());
+        assert!(crate::construction::editing(&editor).is_none());
+        editor.select(ObjectId::new("a").unwrap());
+        draw(&mut editor, vec![]);
+        assert!(crate::construction::editing(&editor).is_none());
+        let select = center(&mut editor, "Select only");
+        click(&mut editor, select);
+        draw(&mut editor, vec![]);
+        assert_eq!(crate::construction::editing(&editor), editor.selected());
         assert_eq!(editor.document().unwrap().digest(), before);
         assert!(!editor.dirty());
     }
@@ -2582,7 +2752,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |_| exact_window(&ctx, editor),
+                |_| numeric_editor(&ctx, None, editor),
             )
         };
         let point = |out: &egui::FullOutput, name: &str| {
@@ -3264,6 +3434,113 @@ mod tests {
     }
 
     #[test]
+    fn move_keeps_the_viewport_task_and_browser_after_picking_a_part() {
+        let (_directory, mut editor) = editor();
+        editor.preferences.length_unit = "mm".into();
+        editor.session.as_mut().unwrap().selection = None;
+        let original = editor.document().unwrap().digest();
+        let ctx = crate::ui_qualification::context();
+
+        click_workbench_label(&ctx, &mut editor, "Move");
+        assert!(crate::construction::picking_cad_target(&editor));
+        let position = project(&editor, DVec3::new(0.2, 0., 0.)).unwrap();
+        for pressed in [true, false] {
+            workbench_frame(
+                &ctx,
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    pointer(position, pressed),
+                ],
+            );
+        }
+        workbench_frame(&ctx, &mut editor, vec![]);
+        let labels = workbench_frame(&ctx, &mut editor, vec![]);
+        let card = crate::workbench::design_overlay::task_rect(&editor);
+        assert!(card.is_positive() && card.width() <= 273., "{card:?}");
+        assert!(card.left() > editor.canvas.center().x, "{card:?}");
+        assert!(card.bottom() >= editor.canvas.bottom() - 12., "{card:?}");
+        for label in ["Component Browser", "b + a", "Apply", "Cancel"] {
+            assert!(labels.iter().any(|(text, _)| text == label), "{labels:?}");
+        }
+        let controls =
+            crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 720.));
+        assert_eq!(controls["Position X mm"].y, controls["Position Z mm"].y);
+        assert_eq!(
+            controls["Rotation XYZ X deg"].y,
+            controls["Rotation XYZ Z deg"].y
+        );
+
+        click_workbench_label(&ctx, &mut editor, "Cancel");
+        assert!(!has_draft(&editor));
+        assert_eq!(editor.document().unwrap().digest(), original);
+        assert!(!editor.session.as_mut().unwrap().undo().unwrap());
+    }
+
+    #[test]
+    fn move_repick_keeps_the_draft_until_a_different_physical_target_is_chosen() {
+        use crate::ui_qualification as ui;
+
+        let (_directory, mut editor) = editor();
+        editor.preferences.length_unit = "mm".into();
+        let original = editor.document().unwrap().digest();
+        let ctx = ui::context();
+        let size = egui::vec2(1280., 720.);
+        let click = |editor: &mut Editor, at| {
+            for pressed in [true, false] {
+                ui::frame_size(
+                    &ctx,
+                    editor,
+                    vec![egui::Event::PointerMoved(at), pointer(at, pressed)],
+                    size,
+                );
+            }
+        };
+        let a = ObjectId::new("a").unwrap();
+        let b = ObjectId::new("b").unwrap();
+
+        click_workbench_label(&ctx, &mut editor, "Move");
+        let labels = ui::frame_size(&ctx, &mut editor, vec![], size);
+        click(&mut editor, labels["Position Z mm"]);
+        let mut input = transform_key(egui::Key::A, egui::Modifiers::COMMAND);
+        input.push(egui::Event::Text("20".into()));
+        ui::frame_size(&ctx, &mut editor, input, size);
+        let draft = editor.spatial.numeric.as_ref().unwrap().pose;
+        assert_eq!(draft.position[2], 0.02);
+        let b_point = project(&editor, DVec3::new(0.2, 0., 0.02)).unwrap();
+        click(&mut editor, b_point);
+        assert_eq!(editor.selected(), Some(&a));
+
+        click_workbench_label(&ctx, &mut editor, "a + b");
+        assert!(crate::construction::picking_cad_target(&editor));
+        let empty = editor.canvas.center_top() + egui::vec2(0., 12.);
+        click(&mut editor, empty);
+        assert!(crate::construction::picking_cad_target(&editor));
+        crate::construction::move_browser_pick(&mut editor, &ObjectId::new("hinge").unwrap());
+        assert_eq!(
+            crate::construction::move_pick_feedback(&editor),
+            Some("Choose an editable Solid or occurrence.")
+        );
+        click_workbench_label(&ctx, &mut editor, "Back");
+        assert!(!crate::construction::picking_cad_target(&editor));
+        assert_eq!(editor.spatial.numeric.as_ref().unwrap().pose, draft);
+        assert!(editor.spatial.preview.is_some());
+
+        click_workbench_label(&ctx, &mut editor, "a + b");
+        click(&mut editor, b_point);
+        assert!(!crate::construction::picking_cad_target(&editor));
+        assert_eq!(editor.selected(), Some(&b));
+        assert_eq!(
+            editor.spatial.numeric.as_ref().unwrap().pose.position,
+            [0.2, 0., 0.]
+        );
+        assert!(editor.spatial.preview.is_none());
+        assert_eq!(editor.document().unwrap().digest(), original);
+        click_workbench_label(&ctx, &mut editor, "Cancel");
+        assert!(!editor.session.as_mut().unwrap().undo().unwrap());
+    }
+
+    #[test]
     fn viewport_context_selects_the_hit_object_and_camera_drag_does_not_open_actions() {
         let (_directory, mut editor) = editor();
 
@@ -3501,6 +3778,7 @@ mod tests {
         crate::construction::open_solid(&mut editor, c.solids[0].clone());
         workbench_frame(&ctx, &mut editor, vec![]);
         let mut labels = workbench_frame(&ctx, &mut editor, vec![]);
+        scroll_editor_to_end(&ctx, &mut editor);
         click_workbench_label(&ctx, &mut editor, "Position & Rotation");
         labels.extend(workbench_frame(&ctx, &mut editor, vec![]));
         // Compact panels preserve orientation controls and scroll their extended quantities.
@@ -3879,8 +4157,17 @@ mod tests {
         let before = editor.document().unwrap().digest();
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
-        workbench_frame(&ctx, &mut editor, vec![]);
-        click_workbench_label(&ctx, &mut editor, "Transform");
+        ctx.enable_accesskit();
+        let size = egui::vec2(1280., 720.);
+        crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
+        let at = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size)["Transform"];
+        for pressed in [true, false] {
+            workbench_frame(
+                &ctx,
+                &mut editor,
+                vec![egui::Event::PointerMoved(at), pointer(at, pressed)],
+            );
+        }
         click_workbench_label(&ctx, &mut editor, "Place & attach…");
         assert!(placing(&editor));
         let translate = |editor: &mut Editor, amount: f64| {
@@ -3952,6 +4239,50 @@ mod tests {
                 .position[2],
             0.16
         );
+
+        begin_placement(&mut editor);
+        assert!((translate(&mut editor, -0.02) - 0.14).abs() < 1e-6);
+        click_workbench_label(&ctx, &mut editor, "Place");
+        assert!(crate::assembly_ui::selecting_placement_parent(&editor));
+        let click_body = |editor: &mut Editor, point: DVec3| {
+            let position = project(editor, point).unwrap();
+            for pressed in [true, false] {
+                workbench_frame(
+                    &ctx,
+                    editor,
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        pointer(position, pressed),
+                    ],
+                );
+            }
+        };
+        click_body(&mut editor, DVec3::new(0., 0., 0.14));
+        let labels = workbench_frame(&ctx, &mut editor, vec![]);
+        assert!(labels.iter().any(|(label, _)| label == "Assembly Browser"));
+        assert!(
+            labels
+                .iter()
+                .any(|(label, _)| label.contains("primary body"))
+        );
+        assert_eq!(editor.document().unwrap().digest(), before);
+        click_body(&mut editor, DVec3::new(0.06, 0.06, 0.01));
+        click_workbench_label(&ctx, &mut editor, "Place and attach");
+        assert!(!crate::assembly_ui::selecting_placement_parent(&editor));
+        let document = editor.document().unwrap();
+        let attachment = &document.definition().integration().unwrap().attachments[0];
+        assert_eq!(attachment.method, crate::source::AttachmentMethod::Explicit);
+        assert!(
+            (editor.graph.as_ref().unwrap().bodies[&address]
+                .pose
+                .position[2]
+                - 0.14)
+                .abs()
+                < 1e-6
+        );
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(editor.document().unwrap().digest(), before);
     }
 
     #[test]
@@ -4353,7 +4684,9 @@ mod tests {
         };
         crate::construction::open_solid(&mut editor, c.solids[0].clone());
         workbench_frame(&ctx, &mut editor, vec![]);
+        scroll_editor_to_end(&ctx, &mut editor);
         click_workbench_label(&ctx, &mut editor, "Position & Rotation");
+        scroll_editor_to_end(&ctx, &mut editor);
         let target = target(&editor, stamp(&editor).unwrap()).unwrap();
         let changes = edits(
             &editor,

@@ -7,6 +7,49 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(crate) const PANEL_GAP: f32 = 8.;
+pub(crate) const MIN_DRAWING_WIDTH: f32 = 360.;
+pub(crate) const MIN_FIT_DRAWING_WIDTH: f32 = 304.;
+pub(crate) const FULL_VIEWPORT_NAVIGATION_WIDTH: f32 = 400.;
+pub(crate) const COMPACT_VIEWPORT_NAVIGATION_WIDTH: f32 = 250.;
+pub(crate) const VIEWPORT_NAVIGATION_BOTTOM_MARGIN: f32 = 12.;
+pub(crate) const VIEWPORT_NAVIGATION_HEIGHT: f32 = 40.;
+pub(crate) const VIEWPORT_NAVIGATION_ID: &str = "viewport-navigation";
+
+pub(crate) fn viewport_navigation_fits(bounds: egui::Rect) -> bool {
+    bounds.width() >= COMPACT_VIEWPORT_NAVIGATION_WIDTH && bounds.height() >= 100.
+}
+
+pub(crate) fn viewport_clear_frame(canvas: egui::Rect, panels: [egui::Rect; 2]) -> egui::Rect {
+    let clear = viewport_clear_strip(canvas, panels);
+    if clear.width() >= MIN_FIT_DRAWING_WIDTH {
+        clear
+    } else {
+        canvas
+    }
+}
+
+pub(crate) fn viewport_clear_strip(canvas: egui::Rect, panels: [egui::Rect; 2]) -> egui::Rect {
+    if !canvas.is_positive() || !canvas.is_finite() {
+        return canvas;
+    }
+    let mut panels = panels.map(|panel| panel.intersect(canvas));
+    panels.sort_by(|first, second| first.left().total_cmp(&second.left()));
+    let mut cursor = canvas.left();
+    let mut widest = egui::Rangef::new(cursor, cursor);
+    for panel in panels.into_iter().filter(egui::Rect::is_positive) {
+        let next = panel.left() - PANEL_GAP;
+        if next - cursor > widest.span() {
+            widest = egui::Rangef::new(cursor, next);
+        }
+        cursor = cursor.max((panel.right() + PANEL_GAP).min(canvas.right()));
+    }
+    if canvas.right() - cursor > widest.span() {
+        widest = egui::Rangef::new(cursor, canvas.right());
+    }
+    egui::Rect::from_x_y_ranges(widest, canvas.y_range())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum ResizeEdge {
     Left,
@@ -67,7 +110,7 @@ pub(crate) fn dock_resize(
     resized.filter(|value| (*value - size).abs() >= 0.5)
 }
 
-fn primary_pointer(
+pub(crate) fn primary_pointer(
     ui: &egui::Ui,
 ) -> (
     Option<egui::Pos2>,
@@ -129,7 +172,54 @@ pub(crate) fn anchored(
     enabled: bool,
     body: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
-    surface(ctx, id, bounds, enabled, body).0
+    surface(ctx, id, bounds, enabled, false, body).0
+}
+
+#[derive(Clone, Copy, Default)]
+struct FittedBody {
+    footer: Option<f32>,
+    end: Option<f32>,
+    overflow: f32,
+}
+
+fn fitted_body_id(ui: &egui::Ui) -> egui::Id {
+    ui.layer_id().id.with("fitted-body")
+}
+
+pub(crate) fn has_fitted_body(ui: &egui::Ui) -> bool {
+    ui.data(|data| data.get_temp::<FittedBody>(fitted_body_id(ui)).is_some())
+}
+
+pub(crate) fn fitted_body<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    initial_footer: f32,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let key = fitted_body_id(ui);
+    let footer = ui
+        .data(|data| data.get_temp::<FittedBody>(key))
+        .and_then(|body| body.footer)
+        .unwrap_or(initial_footer);
+    let height = (ui.available_height() - footer).max(0.);
+    let output = ui.scope(|ui| {
+        ui.spacing_mut().scroll = theme::solid_scroll_style();
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .min_scrolled_height(0.)
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, contents)
+    });
+    ui.data_mut(|data| {
+        if let Some(mut body) = data.get_temp::<FittedBody>(key) {
+            body.end = Some(output.response.rect.bottom());
+            body.overflow =
+                (output.inner.content_size.y - output.inner.inner_rect.height()).max(0.);
+            data.insert_temp(key, body);
+        }
+    });
+    output.inner.inner
 }
 
 fn surface<R>(
@@ -137,6 +227,7 @@ fn surface<R>(
     id: egui::Id,
     bounds: egui::Rect,
     enabled: bool,
+    measuring: bool,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
     egui::Area::new(id)
@@ -146,6 +237,7 @@ fn surface<R>(
         .default_size(bounds.size())
         .fade_in(false)
         .enabled(enabled)
+        .sizing_pass(measuring)
         .sense(egui::Sense::click_and_drag())
         .show(ctx, |ui| {
             ui.set_max_size(bounds.size());
@@ -166,8 +258,11 @@ fn surface<R>(
 #[derive(Clone, Copy)]
 pub(crate) enum WorkspacePanel {
     Browser,
+    SketchPalette { command: bool },
     Inspector,
     SceneInspector,
+    FitInspector { beside_orientation: bool },
+    CadTask(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -177,46 +272,134 @@ struct PanelDrag {
     resize: bool,
 }
 
+const CAD_TASK: &str = "design-cad-task";
+
+pub(crate) fn reset_cad_task(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove::<egui::Vec2>(egui::Id::new((CAD_TASK, "offset")));
+        data.remove::<PanelDrag>(egui::Id::new((CAD_TASK, "panel-drag")));
+    });
+}
+
+pub(crate) fn begin_cad_task_frame(ctx: &egui::Context, command: &str) {
+    let frame = ctx.cumulative_frame_nr();
+    let key = egui::Id::new((CAD_TASK, "shown"));
+    let continues = ctx.data_mut(|data| {
+        let previous = data.get_temp::<(u64, egui::Id)>(key);
+        let command = egui::Id::new(command);
+        data.insert_temp(key, (frame, command));
+        previous.is_some_and(|(last, active)| frame <= last + 1 && active == command)
+    });
+    if !continues {
+        reset_cad_task(ctx);
+    }
+}
+
 impl WorkspacePanel {
-    fn for_properties(route: &str) -> Self {
-        if route == "scene-editor" {
-            Self::SceneInspector
-        } else {
-            Self::Inspector
+    pub(crate) fn minimum_drawing_width(self) -> f32 {
+        match self {
+            Self::FitInspector {
+                beside_orientation: true,
+            } => MIN_FIT_DRAWING_WIDTH,
+            _ => MIN_DRAWING_WIDTH,
         }
+    }
+
+    pub(crate) fn sketch_palette_width(canvas: egui::Rect) -> f32 {
+        (canvas.width() * 0.29).clamp(320., 344.)
     }
 
     fn preference(self) -> &'static str {
         match self {
             Self::Browser => "design-browser-overlay",
-            Self::Inspector | Self::SceneInspector => "design-inspector",
+            Self::SketchPalette { .. } => "sketch-palette-overlay",
+            Self::Inspector => "design-inspector",
+            Self::SceneInspector => "scene-environment-overlay",
+            Self::FitInspector { .. } => "design-inspector-fit",
+            Self::CadTask(_) => CAD_TASK,
         }
     }
 
-    fn area(self, canvas: egui::Rect) -> egui::Rect {
-        canvas.shrink(10.)
+    fn fits_content(self) -> bool {
+        matches!(
+            self,
+            Self::SceneInspector
+                | Self::FitInspector { .. }
+                | Self::CadTask(_)
+                | Self::SketchPalette { .. }
+        )
+    }
+
+    fn fitted_area(self, ctx: &egui::Context, canvas: egui::Rect, x: egui::Rangef) -> egui::Rect {
+        let mut area = canvas.shrink(10.);
+        if matches!(self, Self::FitInspector { .. } | Self::SceneInspector)
+            && !leaves_navigation_clear(ctx, canvas, x)
+        {
+            // The navigation overlay sits 12 points from the canvas bottom and is 40 points tall.
+            area.max.y -= 48.0_f32.min((area.height() - 176.).max(0.));
+        }
+        area
+    }
+
+    fn anchor(self, area: egui::Rect, size: egui::Vec2) -> egui::Pos2 {
+        match self {
+            Self::Browser => area.min,
+            Self::SketchPalette { .. } | Self::SceneInspector | Self::FitInspector { .. } => {
+                egui::pos2(area.right() - size.x, area.top())
+            }
+            Self::Inspector | Self::CadTask(_) => area.max - size,
+        }
+    }
+
+    fn resize_direction(self) -> egui::Vec2 {
+        match self {
+            Self::Browser => egui::vec2(1., 1.),
+            Self::SketchPalette { .. } | Self::SceneInspector | Self::FitInspector { .. } => {
+                egui::vec2(-1., 1.)
+            }
+            Self::Inspector | Self::CadTask(_) => egui::vec2(-1., -1.),
+        }
     }
 
     pub(crate) fn bounds(self, ctx: &egui::Context, canvas: egui::Rect) -> egui::Rect {
-        let area = self.area(canvas);
+        let area = canvas.shrink(10.);
+        if let Self::CadTask(width) = self {
+            if !area.is_positive() {
+                return canvas;
+            }
+            let width = width.min(area.width());
+            let offset = ctx
+                .data(|data| data.get_temp::<egui::Vec2>(egui::Id::new((CAD_TASK, "offset"))))
+                .unwrap_or_default();
+            let right = (area.right() + offset.x).clamp(area.left() + width, area.right());
+            let bottom = (area.bottom() + offset.y)
+                .clamp((area.top() + 176.).min(area.bottom()), area.bottom());
+            return egui::Rect::from_min_max(
+                egui::pos2(right - width, area.top()),
+                egui::pos2(right, bottom),
+            );
+        }
         let placement = layout(ctx, self.preference());
         let default_size = match self {
             Self::Browser => egui::vec2(
                 (canvas.width() * 0.235).clamp(224., 248.),
-                (canvas.height() * 0.76).max(350.),
+                (canvas.height() * 0.76).clamp(240., 560.),
             ),
-            Self::Inspector | Self::SceneInspector => {
+            Self::SketchPalette { .. } => {
+                egui::vec2(Self::sketch_palette_width(canvas), area.height())
+            }
+            Self::Inspector => {
                 let width = (canvas.width() * 0.31).clamp(304., 360.);
-                let height_limit = if matches!(self, Self::SceneInspector) {
-                    area.bottom() - widgets::orientation::bounds(canvas).bottom() - 8.
-                } else {
-                    canvas.height() - 115.
-                };
+                let height_limit =
+                    area.bottom() - widgets::orientation::bounds(canvas).bottom() - 8.;
                 let height = (canvas.height() * 0.82)
                     .clamp(240., 460.)
                     .min(height_limit.max(176.));
                 egui::vec2(width, height)
             }
+            Self::SceneInspector => egui::vec2(360., area.height()),
+            Self::FitInspector { .. } => egui::vec2(332., area.height()),
+            Self::CadTask(_) => unreachable!(),
         };
         let maximum = egui::vec2(area.width().clamp(1., 500.), area.height().max(1.));
         let minimum = egui::vec2(224., 176.).min(maximum);
@@ -227,10 +410,34 @@ impl WorkspacePanel {
         let offset = placement
             .position
             .map_or(egui::Vec2::ZERO, egui::Vec2::from);
-        let origin = match self {
-            Self::Browser => area.min,
-            Self::Inspector | Self::SceneInspector => area.max - size,
-        };
+        let origin = self.anchor(area, size);
+        if self.fits_content() {
+            let orientation = widgets::orientation::bounds(canvas);
+            let beside = egui::pos2(orientation.left() - PANEL_GAP - size.x, area.top());
+            let position = if placement.position.is_some() {
+                origin + offset
+            } else if matches!(self, Self::SketchPalette { .. }) {
+                origin
+            } else if matches!(
+                self,
+                Self::FitInspector {
+                    beside_orientation: true
+                } | Self::SceneInspector
+            ) && beside.x - Self::Browser.bounds(ctx, canvas).right()
+                >= self.minimum_drawing_width() + 2. * PANEL_GAP
+            {
+                beside
+            } else {
+                egui::pos2(origin.x, orientation.bottom() + PANEL_GAP)
+            };
+            let left = position.x.clamp(area.left(), area.right() - size.x);
+            let area = self.fitted_area(ctx, canvas, egui::Rangef::new(left, left + size.x));
+            let top = position
+                .y
+                .clamp(area.top(), (area.bottom() - minimum.y).max(area.top()));
+            let min = egui::pos2(left, top);
+            return egui::Rect::from_min_size(min, egui::vec2(size.x, area.bottom() - min.y));
+        }
         let position = (origin + offset).clamp(area.min, area.max - size);
         egui::Rect::from_min_size(position, size)
     }
@@ -243,12 +450,66 @@ impl WorkspacePanel {
         enabled: bool,
         body: impl FnOnce(&mut egui::Ui) -> R,
     ) -> (egui::Rect, R) {
-        let bounds = self.bounds(ctx, canvas);
         let preference = self.preference();
-        let (_, result) = surface(ctx, egui::Id::new(preference), bounds, enabled, |ui| {
+        let panel_id = egui::Id::new(preference);
+        let height_id = panel_id.with((content_id, "natural-height"));
+        let footer_id = panel_id.with((content_id, "footer-height"));
+        let frame_number = ctx.cumulative_frame_nr();
+        let mut bounds = self.bounds(ctx, canvas);
+        let fits_content = self.fits_content();
+        let cad_task = matches!(self, Self::CadTask(_));
+        let natural_height = ctx
+            .data(|data| data.get_temp::<(u64, f32)>(height_id))
+            .filter(|(frame, _)| frame_number <= frame + 1)
+            .map(|(_, height)| height);
+        let measuring = cad_task && natural_height.is_none();
+        if fits_content && let Some(height) = natural_height {
+            if cad_task {
+                let area = canvas.shrink(10.);
+                bounds.max.y = bounds
+                    .bottom()
+                    .max((area.top() + height).min(area.bottom()));
+                bounds.min.y = bounds.top().max(bounds.bottom() - height);
+            } else if layout(ctx, preference).position.is_some() {
+                let top = canvas.shrink(10.).top();
+                bounds.min.y = bounds.top().min((bounds.bottom() - height).max(top));
+            }
+        }
+        let mut overflow = 0.;
+        let (actual, result) = surface(ctx, panel_id, bounds, enabled, measuring, |ui| {
             let frame = ui.max_rect();
-            ui.set_min_height(frame.height());
+            let body_id = fitted_body_id(ui);
+            if fits_content {
+                let footer = ctx.data(|d| d.get_temp::<f32>(footer_id));
+                ctx.data_mut(|d| {
+                    d.insert_temp(
+                        body_id,
+                        FittedBody {
+                            footer,
+                            ..Default::default()
+                        },
+                    );
+                });
+            } else {
+                ui.set_min_height(frame.height());
+            }
             let result = ui.push_id(content_id, body).inner;
+            if let Some(body) = ctx.data_mut(|d| d.remove_temp::<FittedBody>(body_id)) {
+                overflow = body.overflow;
+                if let Some(end) = body.end {
+                    // Measure the spacing and every action row below the scroll area.
+                    let footer = (ui.min_rect().bottom() - end).max(0.).ceil();
+                    ctx.data_mut(|d| d.insert_temp(footer_id, footer));
+                    if body.footer != Some(footer) {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+            let actual = if fits_content {
+                ui.min_rect().expand(9.).intersect(bounds)
+            } else {
+                bounds
+            };
             let header = egui::Rect::from_min_max(
                 frame.min,
                 egui::pos2(frame.right() - 70., (frame.top() + 26.).min(frame.bottom())),
@@ -263,21 +524,29 @@ impl WorkspacePanel {
             }
             header.context_menu(|ui| {
                 if ui.button("Reset panel position and size").clicked() {
-                    update(ctx, preference, |layout| *layout = Layout::default());
+                    if cad_task {
+                        reset_cad_task(ctx);
+                    } else {
+                        update(ctx, preference, |layout| *layout = Layout::default());
+                    }
                     ui.close();
                 }
             });
-            let (corner, direction, cursor) = match self {
-                Self::Browser => (
-                    bounds.right_bottom(),
-                    egui::vec2(1., 1.),
-                    egui::CursorIcon::ResizeNwSe,
-                ),
-                Self::Inspector | Self::SceneInspector => (
-                    bounds.left_top(),
-                    egui::vec2(-1., -1.),
-                    egui::CursorIcon::ResizeNwSe,
-                ),
+            if matches!(
+                self,
+                Self::CadTask(_) | Self::SketchPalette { command: true }
+            ) {
+                self.drag(ui, canvas, actual, header.rect, egui::Rect::NOTHING);
+                return result;
+            }
+            let direction = self.resize_direction();
+            let corner = actual.center() + direction * actual.size() * 0.5;
+            let cursor = if self.fits_content() {
+                egui::CursorIcon::ResizeHorizontal
+            } else if direction.x == direction.y {
+                egui::CursorIcon::ResizeNwSe
+            } else {
+                egui::CursorIcon::ResizeNeSw
             };
             let grip = ui
                 .interact(
@@ -286,7 +555,7 @@ impl WorkspacePanel {
                     egui::Sense::drag(),
                 )
                 .on_hover_cursor(cursor);
-            self.drag(ui, canvas, bounds, header.rect, grip.rect);
+            self.drag(ui, canvas, actual, header.rect, grip.rect);
             for inset in [5., 8.] {
                 let tip = corner - direction * inset;
                 ui.painter().line_segment(
@@ -299,7 +568,18 @@ impl WorkspacePanel {
             }
             result
         });
-        (bounds, result)
+        if fits_content {
+            let height = (actual.height() + overflow).ceil();
+            let previous = ctx.data_mut(|d| {
+                let previous = d.get_temp::<(u64, f32)>(height_id);
+                d.insert_temp(height_id, (frame_number, height));
+                previous
+            });
+            if previous.is_none_or(|(_, previous)| (previous - height).abs() >= 1.) {
+                ctx.request_repaint();
+            }
+        }
+        (actual, result)
     }
     fn drag(
         self,
@@ -334,44 +614,74 @@ impl WorkspacePanel {
         let Some((drag, position)) = drag.zip(release.or(pointer)) else {
             return;
         };
-        let area = self.area(canvas);
+        let area = canvas.shrink(10.);
         let delta = position - drag.origin;
         let mut size = drag.bounds.size();
         let mut min = drag.bounds.min;
-        if drag.resize {
-            let (direction, limits) = match self {
-                Self::Browser => (1., area.max - min),
-                Self::Inspector | Self::SceneInspector => (-1., drag.bounds.max - area.min),
-            };
+        if drag.resize && self.fits_content() {
+            let available = (drag.bounds.right() - area.left()).clamp(1., 500.);
+            size.x = (size.x - delta.x).clamp(224_f32.min(available), available);
+            min.x = drag.bounds.right() - size.x;
+        } else if drag.resize {
+            let direction = self.resize_direction();
+            let fixed = drag.bounds.center() - direction * size * 0.5;
+            let limits = egui::vec2(
+                if direction.x > 0. {
+                    area.right() - fixed.x
+                } else {
+                    fixed.x - area.left()
+                },
+                if direction.y > 0. {
+                    area.bottom() - fixed.y
+                } else {
+                    fixed.y - area.top()
+                },
+            );
             let maximum = limits
                 .min(egui::vec2(500., area.height()))
                 .max(egui::Vec2::splat(1.));
             size = (size + delta * direction).clamp(egui::vec2(224., 176.).min(maximum), maximum);
-            if !matches!(self, Self::Browser) {
-                min = drag.bounds.max - size;
-            }
+            min = fixed - size * (egui::Vec2::splat(1.) - direction) * 0.5;
         } else {
             min += delta;
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         }
-        min = min.clamp(area.min, area.max - size);
-        let anchor = match self {
-            Self::Browser => area.min,
-            Self::Inspector | Self::SceneInspector => area.max - size,
-        };
+        min.x = min.x.clamp(area.left(), area.right() - size.x);
+        let area = self.fitted_area(ctx, canvas, egui::Rangef::new(min.x, min.x + size.x));
+        min.y = min
+            .y
+            .clamp(area.top(), (area.bottom() - size.y).max(area.top()));
+        let anchor = self.anchor(area, size);
         if min.distance(bounds.min) >= 0.5 || (size - bounds.size()).length() >= 0.5 {
-            update(ctx, preference, |layout| {
-                layout.position = Some((min - anchor).into());
-                if drag.resize {
-                    layout.size = Some(size.into());
-                }
-            });
+            if matches!(self, Self::CadTask(_)) {
+                ctx.data_mut(|data| {
+                    data.insert_temp(egui::Id::new((CAD_TASK, "offset")), min - anchor);
+                });
+            } else {
+                update(ctx, preference, |layout| {
+                    layout.position = Some((min - anchor).into());
+                    if drag.resize {
+                        layout.size = Some(size.into());
+                    }
+                });
+            }
             ctx.request_repaint();
         }
         if held && focused && release.is_none() {
             ui.data_mut(|data| data.insert_temp(id, drag));
         }
     }
+}
+
+fn leaves_navigation_clear(ctx: &egui::Context, canvas: egui::Rect, x: egui::Rangef) -> bool {
+    if !viewport_navigation_fits(canvas) {
+        return true;
+    }
+    let width = ctx
+        .memory(|memory| memory.area_rect(egui::Id::new(VIEWPORT_NAVIGATION_ID)))
+        .map_or(COMPACT_VIEWPORT_NAVIGATION_WIDTH, |rect| rect.width());
+    let center = canvas.center().x;
+    x.max <= center - width / 2. || x.min >= center + width / 2.
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -454,27 +764,37 @@ pub(super) fn begin(ctx: &egui::Context) {
 struct PropertiesSlot {
     route: &'static str,
     rect: Option<egui::Rect>,
-    floating_canvas: Option<egui::Rect>,
+    floating: Option<(WorkspacePanel, egui::Rect)>,
 }
 
 pub(crate) fn anchor_workspace_properties(
     ctx: &egui::Context,
     route: &'static str,
+    panel: WorkspacePanel,
     canvas: egui::Rect,
     visible: bool,
 ) -> Option<egui::Rect> {
-    let rect = visible.then(|| WorkspacePanel::for_properties(route).bounds(ctx, canvas));
+    let rect = visible.then(|| panel.bounds(ctx, canvas));
     ctx.data_mut(|data| {
         data.insert_temp(
             egui::Id::new("properties-slot"),
             PropertiesSlot {
                 route,
                 rect,
-                floating_canvas: Some(canvas),
+                floating: Some((panel, canvas)),
             },
         );
     });
-    rect
+    rect.map(|bounds| {
+        if panel.fits_content()
+            && let Some(previous) = egui::AreaState::load(ctx, egui::Id::new(panel.preference()))
+            && previous.rect().min.distance(bounds.min) < 1.
+        {
+            bounds.intersect(previous.rect())
+        } else {
+            bounds
+        }
+    })
 }
 
 #[cfg(test)]
@@ -568,7 +888,7 @@ pub(crate) fn reserve_properties(
             PropertiesSlot {
                 route,
                 rect,
-                floating_canvas: None,
+                floating: None,
             },
         )
     });
@@ -654,8 +974,8 @@ pub(super) fn object_window(
     let slot = ctx
         .data(|data| data.get_temp::<PropertiesSlot>(egui::Id::new("properties-slot")))
         .filter(|slot| slot.route == route);
-    let floating_canvas = slot.and_then(|slot| slot.floating_canvas);
-    let detached = floating_canvas.is_none() && native(ctx, route);
+    let floating = slot.and_then(|slot| slot.floating);
+    let detached = floating.is_none() && native(ctx, route);
     let key = egui::Id::new(("viewport-panel-session", ctx.viewport_id(), route));
     let frame = ctx.cumulative_frame_nr();
     let (fresh, changed_identity) = ctx.data_mut(|d| {
@@ -666,10 +986,10 @@ pub(super) fn object_window(
         (fresh, changed_identity)
     });
     let suppressed = !detached && docked_properties_suppressed(ctx);
-    if fresh && !detached && !suppressed && floating_canvas.is_none() {
+    if fresh && !detached && !suppressed && floating.is_none() {
         update(ctx, route, |layout| layout.position = None);
     }
-    if !detached && floating_canvas.is_none() && request(ctx, route, title) {
+    if !detached && floating.is_none() && request(ctx, route, title) {
         ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::new("object-editor-rect")));
         return None;
     }
@@ -708,7 +1028,7 @@ pub(super) fn object_window(
         }
         safe
     };
-    let anchored_slot = floating_canvas.is_some();
+    let anchored_slot = floating.is_some();
     let can_detach = !anchored_slot || route == "scene-editor";
     let compact = !detached && (anchored_slot || bounds.height() < 380.);
     let placement = layout(ctx, route);
@@ -744,8 +1064,8 @@ pub(super) fn object_window(
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::new("object-editor-body-height"),
-                if floating_canvas.is_some() {
-                    bounds.bottom() - 8.
+                if anchored_slot {
+                    ui.max_rect().bottom()
                 } else {
                     ui.cursor().top() + height - 32.
                 },
@@ -756,7 +1076,7 @@ pub(super) fn object_window(
             );
             d.insert_temp(
                 egui::Id::new("object-editor-layout-settled"),
-                floating_canvas.is_some() || detached || (slot.is_some() && !anchored_slot),
+                slot.is_some() || detached,
             );
         });
         let header = ui
@@ -911,14 +1231,8 @@ pub(super) fn object_window(
                 },
             );
         None
-    } else if let Some(canvas) = floating_canvas {
-        let (rect, ()) = WorkspacePanel::for_properties(route).show(
-            ctx,
-            canvas,
-            egui::Id::new((route, identity)),
-            true,
-            draw,
-        );
+    } else if let Some((panel, canvas)) = floating {
+        let (rect, ()) = panel.show(ctx, canvas, egui::Id::new((route, identity)), true, draw);
         super::annotations::protect(ctx, rect);
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("object-editor-rect"), rect));
         None

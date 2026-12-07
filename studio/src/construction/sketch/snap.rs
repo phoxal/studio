@@ -1,6 +1,7 @@
 //! Sketch drawing targets and their viewport cues.
 
 use super::{Profile, cutouts, egui, profile_fields::Outline, theme};
+use phoxal::model::identity::ObjectId;
 use phoxal_geometry::sketch::Arc;
 
 type Point = [f64; 2];
@@ -10,16 +11,22 @@ pub(super) const PICK_RADIUS: f32 = 8.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Kind {
     Origin,
+    Point,
     Endpoint,
     Midpoint,
+    LinkedMidpoint,
+    Grid,
 }
 
 impl Kind {
     fn label(self) -> &'static str {
         match self {
             Self::Origin => "Origin",
+            Self::Point => "Sketch Point",
             Self::Endpoint => "Endpoint",
             Self::Midpoint => "Midpoint",
+            Self::LinkedMidpoint => "Link to midpoint",
+            Self::Grid => "Grid",
         }
     }
 
@@ -42,6 +49,7 @@ impl Kind {
                     stroke,
                 );
             }
+            Self::Point => super::paint_reference_point(painter, center, stroke),
             Self::Endpoint => {
                 painter.rect_stroke(
                     egui::Rect::from_center_size(center, egui::Vec2::splat(9.)),
@@ -50,7 +58,12 @@ impl Kind {
                     egui::StrokeKind::Middle,
                 );
             }
-            Self::Midpoint => {
+            Self::Grid => {
+                for axis in [egui::Vec2::X, egui::Vec2::Y] {
+                    painter.line_segment([center - 4. * axis, center + 4. * axis], stroke);
+                }
+            }
+            Self::Midpoint | Self::LinkedMidpoint => {
                 painter.add(egui::Shape::closed_line(
                     vec![
                         center + egui::vec2(0., -5.),
@@ -93,16 +106,18 @@ impl Kind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Target {
+pub(super) struct Target<'a> {
     pub(super) point: Point,
     pub(super) kind: Kind,
+    pub(super) midpoint: Option<(&'a ObjectId, usize)>,
 }
 
-pub(super) fn segment(
+pub(super) fn segment<'a>(
     start: Point,
     through: Option<Point>,
     end: Point,
-) -> impl Iterator<Item = Target> {
+    source: Option<(&'a ObjectId, usize)>,
+) -> impl Iterator<Item = Target<'a>> {
     let midpoint = match through {
         Some(through) => Arc::from_points(start, through, end)
             .ok()
@@ -115,33 +130,43 @@ pub(super) fn segment(
         .map(|point| Target {
             point,
             kind: Kind::Endpoint,
+            midpoint: None,
         })
         .chain(midpoint.map(|point| Target {
             point,
             kind: Kind::Midpoint,
+            midpoint: source,
         }))
 }
 
-pub(super) fn profile(profile: &Profile, center: Point) -> Vec<Target> {
+pub(super) fn profile<'a>(
+    profile: &Profile,
+    center: Point,
+    owner: Option<&'a ObjectId>,
+) -> Vec<Target<'a>> {
     match profile {
         Profile::Circle(_) => Vec::new(),
-        Profile::Contour(contour) => contour.snap_targets().collect(),
+        Profile::Contour(contour) => contour.snap_targets(owner).collect(),
         Profile::Rectangle(_) | Profile::Polygon(_) => cutouts::outline(profile, center)
             .windows(2)
-            .flat_map(|edge| segment(edge[0], None, edge[1]))
+            .enumerate()
+            .flat_map(|(index, edge)| {
+                segment(edge[0], None, edge[1], owner.map(|owner| (owner, index)))
+            })
             .collect(),
     }
 }
 
-pub(super) fn closest(
+pub(super) fn closest<'a>(
     pointer: egui::Pos2,
-    targets: impl Iterator<Item = Target>,
+    targets: impl Iterator<Item = Target<'a>>,
     bounds: egui::Rect,
     project: impl Fn(Point) -> egui::Pos2,
-) -> Option<Target> {
+) -> Option<Target<'a>> {
     std::iter::once(Target {
         point: [0.; 2],
         kind: Kind::Origin,
+        midpoint: None,
     })
     .chain(targets)
     .filter_map(|target| {
@@ -165,18 +190,22 @@ mod tests {
             Target {
                 point: [0., 0.],
                 kind: Kind::Endpoint,
+                midpoint: None,
             },
             Target {
                 point: [18., 0.],
                 kind: Kind::Midpoint,
+                midpoint: None,
             },
             Target {
                 point: [18., 0.],
                 kind: Kind::Endpoint,
+                midpoint: None,
             },
             Target {
                 point: [32., 0.],
                 kind: Kind::Endpoint,
+                midpoint: None,
             },
         ];
         let pick = |x, y| closest(egui::pos2(x, y), targets.into_iter(), bounds, project);
@@ -188,18 +217,21 @@ mod tests {
 
     #[test]
     fn extracts_the_true_midpoint_of_a_line_and_of_an_off_center_three_point_arc() {
-        let line = segment([0.01, 0.02], None, [0.03, 0.04]).last().unwrap();
+        let line = segment([0.01, 0.02], None, [0.03, 0.04], None)
+            .last()
+            .unwrap();
         assert_eq!(
             line,
             Target {
                 point: [0.02, 0.03],
-                kind: Kind::Midpoint
+                kind: Kind::Midpoint,
+                midpoint: None
             }
         );
         let start = [0.04, 0.];
         let through = [0.02, (0.04_f64.powi(2) - 0.02_f64.powi(2)).sqrt()];
         let end = [-0.04, 0.];
-        let arc = segment(start, Some(through), end).last().unwrap();
+        let arc = segment(start, Some(through), end, None).last().unwrap();
         assert_eq!(arc.kind, Kind::Midpoint);
         assert!(arc.point[0].abs() < 1e-12);
         assert!((arc.point[1] - 0.04).abs() < 1e-12);

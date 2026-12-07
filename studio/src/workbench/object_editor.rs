@@ -64,6 +64,28 @@ fn cancel_clean(editor: &mut Editor) {
     crate::scene_ui::cancel(editor);
     spatial::cancel(editor);
 }
+
+fn physical_selection(editor: &Editor) -> bool {
+    editor.selected().is_some_and(|id| {
+        editor.document().is_some_and(|doc| {
+            doc.definition()
+                .children()
+                .iter()
+                .any(|child| child.id.as_str() == id.as_str())
+                || matches!(doc.definition(), crate::source::Definition::Assembly(component)
+                    if component.solids.iter().any(|solid| &solid.id == id))
+        })
+    })
+}
+
+pub(super) fn prepare_transform_selection(editor: &mut Editor) {
+    if super::activity::design_active(editor) && physical_selection(editor) {
+        cancel_clean(editor);
+        editor.object_editor.last = target(editor);
+        editor.object_editor.pending = None;
+        editor.object_editor.rename_at = None;
+    }
+}
 pub fn begin_rename(editor: &mut Editor, id: &ObjectId) {
     if !editor.editable()
         || spatial_draft(editor)
@@ -277,6 +299,26 @@ pub fn follow_selection(ctx: &egui::Context, editor: &mut Editor) {
         editor.object_editor.pending = None;
         return;
     }
+    if !editor.construction.additional.is_empty() && !spatial_draft(editor) {
+        if editor.object_editor.last != next {
+            cancel_clean(editor);
+        }
+        editor.object_editor.last = next;
+        editor.object_editor.pending = None;
+        editor.object_editor.rename_at = None;
+        return;
+    }
+    if super::activity::design_active(editor)
+        && editor.spatial.transform_enabled
+        && next.is_some()
+        && editor.object_editor.last != next
+        && editor.object_editor.relationship != next
+        && !spatial_draft(editor)
+        && physical_selection(editor)
+    {
+        prepare_transform_selection(editor);
+        return;
+    }
     if editor.object_editor.last != next {
         if editor
             .object_editor
@@ -384,7 +426,7 @@ pub fn removed(editor: &mut Editor, id: &ObjectId) {
     if renaming(editor) == Some(id) {
         editor.object_editor.rename = None;
     }
-    editor.construction.additional.remove(id);
+    editor.construction.forget_selection(id);
     if editor.selected() == Some(id)
         && let Some(session) = &mut editor.session
     {

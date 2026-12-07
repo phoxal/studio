@@ -11,6 +11,7 @@ pub(super) enum Selection {
     Profile(usize),
     ConstructionLine(usize),
     OpenPath(usize),
+    Point(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +46,21 @@ enum Geometry {
 }
 
 impl Draft {
+    pub(super) fn mirror_lines(&self) -> Vec<(crate::source::SketchSegmentRef, [[f64; 2]; 2])> {
+        self.geometry()
+            .into_iter()
+            .filter_map(|(pick, geometry)| {
+                if matches!(geometry, Geometry::Point(_)) {
+                    return None;
+                }
+                let key = self.line_from_pick(pick)?;
+                let [start, end] = self.line_points(&key)?;
+                crate::source::SketchConstructionLine::has_valid_length(start, end)
+                    .then_some((key, [start, end]))
+            })
+            .collect()
+    }
+
     pub(super) fn focus(&mut self, item: Option<Selection>) {
         self.point_drag = None;
         self.drag_notice = None;
@@ -123,6 +139,7 @@ impl Draft {
         ui: &mut egui::Ui,
         view: &mut Outline,
         selecting: bool,
+        show_points: bool,
     ) -> Option<Pick> {
         if !selecting {
             self.point_drag = None;
@@ -132,7 +149,38 @@ impl Draft {
         let modifiers = crate::ui::click_modifiers(ui.ctx(), &view.response);
         let extend = modifiers.shift || modifiers.command || modifiers.ctrl;
         let point = view.response.interact_pointer_pos();
-        let geometry = self.geometry();
+        let mut geometry = self.geometry();
+        if self.selecting_dimension {
+            geometry.retain(|(pick, _)| self.accepts_dimension(*pick));
+            let hit = |pointer| {
+                self.hit(view, &geometry, pointer)
+                    .filter(|pick| self.accepts_dimension(*pick))
+            };
+            let hover = view
+                .response
+                .hover_pos()
+                .filter(|_| ui.is_enabled())
+                .and_then(hit);
+            if ui.is_enabled()
+                && !modifiers.alt
+                && view.response.clicked_by(egui::PointerButton::Primary)
+                && let Some(pick) = point.and_then(hit)
+            {
+                self.set_pick(Some(pick), false);
+                if !self.request_viewport_dimension() {
+                    super::super::PaletteTarget::Dimensions.request(ui.ctx());
+                }
+                ui.ctx().request_repaint();
+            }
+            return hover;
+        }
+        // Paint the diamond over coincident handles and give it the same priority when picking or dragging.
+        geometry.rotate_right(self.reference_points.len());
+        if !show_points {
+            geometry.retain(|(pick, _)| {
+                !matches!(pick.item, Selection::Point(_)) || self.selection.contains(pick)
+            });
+        }
         let hover = view
             .response
             .hover_pos()
@@ -167,7 +215,11 @@ impl Draft {
             };
             ui.ctx().request_repaint();
         }
-        hover
+        if self.point_drag.is_some() || movement.is_some() {
+            None
+        } else {
+            hover
+        }
     }
 
     fn hit(
@@ -227,27 +279,15 @@ impl Draft {
         drawing: bool,
         hover: Option<Pick>,
         join: Option<&super::profile_join::Session>,
+        show_points: bool,
     ) {
         if !drawing {
             for (index, profile) in self.profiles.iter().enumerate() {
                 let region = Pick::new(Selection::Profile(index), Picked::Whole);
                 let selected = self.selection.contains(&region);
-                if (selected || hover == Some(region))
-                    && profile.cutouts.is_empty()
-                    && matches!(profile.shape, Profile::Circle(_) | Profile::Rectangle(_))
-                {
-                    let outline = profile.outline();
-                    let points = outline[..outline.len().saturating_sub(1)]
-                        .iter()
-                        .map(|&point| view.project(point))
-                        .collect();
-                    view.painter.add(egui::Shape::convex_polygon(
-                        points,
-                        theme::ACCENT
-                            .color()
-                            .gamma_multiply(if selected { 0.18 } else { 0.10 }),
-                        egui::Stroke::NONE,
-                    ));
+                if (selected || hover == Some(region)) && !profile.source_paths.is_empty() {
+                    let color = theme::ACCENT.color();
+                    draw_outline(view, &profile.outline(), egui::Stroke::new(2.5, color));
                 }
             }
         }
@@ -269,6 +309,7 @@ impl Draft {
                             && match selected.part {
                                 None | Some(Picked::Whole) => {
                                     !matches!(geometry, Geometry::Point(_))
+                                        || matches!(pick.item, Selection::Point(_))
                                 }
                                 Some(Picked::CutoutPoint { index, .. }) => {
                                     pick.part == Some(Picked::Cutout(index))
@@ -282,7 +323,13 @@ impl Draft {
                         if item == pick.item
                             && matches!(item, Selection::Profile(_))
                             && matches!(pick.part, Some(Picked::Whole | Picked::Segment(_)))));
-            let stroke = if active || joining {
+            let section = match pick.item {
+                Selection::Profile(index) => self.profiles[index].section_color(),
+                _ => None,
+            };
+            let stroke = if let Some(color) = section {
+                egui::Stroke::new(if active || hovered { 2.8 } else { 1.8 }, color)
+            } else if active || joining {
                 egui::Stroke::new(2.5, theme::ACCENT.color())
             } else if hovered {
                 egui::Stroke::new(2., theme::ACCENT.color().gamma_multiply(0.74))
@@ -297,10 +344,15 @@ impl Draft {
                     stroke,
                 ),
                 Geometry::Point(point)
-                    if !drawing || (joining && join.is_some_and(|s| !s.ready())) =>
+                    if (show_points && (!drawing || matches!(pick.item, Selection::Point(_))))
+                        || active
+                        || hovered
+                        || (joining && join.is_some_and(|s| !s.ready())) =>
                 {
                     let center = view.project(*point);
-                    if active || hovered {
+                    if matches!(pick.item, Selection::Point(_)) {
+                        super::super::paint_reference_point(&view.painter, center, stroke);
+                    } else if active || hovered {
                         view.painter
                             .circle_filled(center, 4.5, theme::CANVAS.color());
                         view.painter.circle_stroke(center, 4.5, stroke);
@@ -329,6 +381,14 @@ impl Draft {
         let mut geometry = Vec::new();
         for (index, profile) in self.profiles.iter().enumerate() {
             let item = Selection::Profile(index);
+            if profile.section.is_some() {
+                geometry.extend(
+                    std::iter::once(profile.outline())
+                        .chain(profile.cutouts.outlines())
+                        .map(|outline| (Pick::new(item, Picked::Whole), Geometry::Edge(outline))),
+                );
+                continue;
+            }
             // A shared center picks the inner boundary, just as a region pick prefers the innermost outline.
             for (index, (shape, center)) in profile.cutouts.shapes().enumerate() {
                 if matches!(shape, Profile::Circle(_) | Profile::Rectangle(_)) {
@@ -343,50 +403,52 @@ impl Draft {
                     });
                 }
             }
-            let exterior = profile.outline();
-            match &profile.shape {
-                Profile::Contour(contour) => {
-                    geometry.extend(contour.curves().enumerate().map(|(segment, edge)| {
-                        (
-                            Pick::new(item, Picked::Segment(segment)),
-                            Geometry::Edge(edge),
-                        )
-                    }));
-                }
-                Profile::Circle(_) => {
-                    geometry.push((Pick::new(item, Picked::Whole), Geometry::Edge(exterior)));
-                    geometry.push((
-                        Pick::new(item, Picked::Point(Point::Center)),
-                        Geometry::Point(profile.center),
-                    ));
-                }
-                Profile::Rectangle(_) | Profile::Polygon(_) => {
-                    for (i, edge) in exterior.windows(2).enumerate() {
-                        geometry.push((
-                            Pick::new(item, Picked::Segment(i)),
-                            Geometry::Edge(edge.to_vec()),
-                        ));
-                        if matches!(profile.shape, Profile::Rectangle(_)) {
-                            geometry.push((
-                                Pick::new(item, Picked::Point(Point::Vertex(i))),
-                                Geometry::Point(edge[0]),
-                            ));
-                        }
+            if profile.source_paths.is_empty() {
+                let exterior = profile.outline();
+                match &profile.shape {
+                    Profile::Contour(contour) => {
+                        geometry.extend(contour.curves().enumerate().map(|(segment, edge)| {
+                            (
+                                Pick::new(item, Picked::Segment(segment)),
+                                Geometry::Edge(edge),
+                            )
+                        }));
                     }
-                    if matches!(profile.shape, Profile::Rectangle(_)) {
+                    Profile::Circle(_) => {
+                        geometry.push((Pick::new(item, Picked::Whole), Geometry::Edge(exterior)));
                         geometry.push((
                             Pick::new(item, Picked::Point(Point::Center)),
                             Geometry::Point(profile.center),
                         ));
                     }
+                    Profile::Rectangle(_) | Profile::Polygon(_) => {
+                        for (i, edge) in exterior.windows(2).enumerate() {
+                            geometry.push((
+                                Pick::new(item, Picked::Segment(i)),
+                                Geometry::Edge(edge.to_vec()),
+                            ));
+                            if matches!(profile.shape, Profile::Rectangle(_)) {
+                                geometry.push((
+                                    Pick::new(item, Picked::Point(Point::Vertex(i))),
+                                    Geometry::Point(edge[0]),
+                                ));
+                            }
+                        }
+                        if matches!(profile.shape, Profile::Rectangle(_)) {
+                            geometry.push((
+                                Pick::new(item, Picked::Point(Point::Center)),
+                                Geometry::Point(profile.center),
+                            ));
+                        }
+                    }
                 }
+                for_outline_point(&profile.shape, |point, position| {
+                    geometry.push((
+                        Pick::new(item, Picked::Point(point)),
+                        Geometry::Point(position),
+                    ));
+                });
             }
-            for_outline_point(&profile.shape, |point, position| {
-                geometry.push((
-                    Pick::new(item, Picked::Point(point)),
-                    Geometry::Point(position),
-                ));
-            });
             geometry.extend(profile.cutouts.outlines().enumerate().map(|(index, edge)| {
                 (Pick::new(item, Picked::Cutout(index)), Geometry::Edge(edge))
             }));
@@ -431,6 +493,17 @@ impl Draft {
                 )
             }));
         }
+        geometry.extend(
+            self.reference_points
+                .iter()
+                .enumerate()
+                .map(|(index, point)| {
+                    (
+                        Pick::new(Selection::Point(index), Picked::Whole),
+                        Geometry::Point(point.coordinates.position),
+                    )
+                }),
+        );
         geometry
     }
 }

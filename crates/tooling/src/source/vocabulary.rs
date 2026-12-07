@@ -5,7 +5,10 @@ pub(super) fn component_composition_record(name: &str) -> bool {
 
 pub(super) fn id_is_owner_scoped(name: &str, parent: &str) -> bool {
     parent == "cad"
-        || (matches!(name, "profile" | "construction_line" | "open_path") && parent == "sketch")
+        || (matches!(
+            name,
+            "profile" | "construction_line" | "open_path" | "sketch_point"
+        ) && parent == "sketch")
 }
 
 pub(super) fn rule(
@@ -72,6 +75,7 @@ pub(super) fn rule(
                 "restitution",
                 "provenance",
                 "preset",
+                "appearance_color",
             ],
         ),
         "solid" => (
@@ -112,6 +116,10 @@ pub(super) fn rule(
                 "id",
                 "label",
                 "center",
+                "sketch",
+                "point",
+                "binding_position",
+                "binding_rotation",
                 "diameter",
                 "depth",
                 "side",
@@ -133,7 +141,15 @@ pub(super) fn rule(
         ),
         "mirror" => (
             &["cad"],
-            &["id", "label", "feature", "plane", "offset", "suppressed"],
+            &[
+                "id",
+                "label",
+                "feature",
+                "plane",
+                "plane_distance",
+                "offset",
+                "suppressed",
+            ],
         ),
         "linear_pattern" => (
             &["cad"],
@@ -178,12 +194,29 @@ pub(super) fn rule(
                 "reference_normal",
             ],
         ),
-        "profile" => (&["sketch"], &["id"]),
+        "profile" => (
+            &["sketch"],
+            &["id", "paths", "section_solid", "section_face"],
+        ),
         "construction_line" => (&["sketch"], &["id", "x", "y", "end_x", "end_y"]),
         "open_path" => (&["sketch"], &["id", "x", "y"]),
+        "tangent_arc" => (&["sketch"], &["id", "source", "at_start", "end_x", "end_y"]),
+        "sketch_point" => (&["sketch"], &["id", "x", "y", "midpoint", "edge"]),
+        "point_symmetry" => (&["sketch"], &["first", "second", "axis", "line", "edge"]),
         "equal_diameters" => (
             &["sketch"],
             &["first", "first_cutout", "second", "second_cutout"],
+        ),
+        "offset" => (
+            &["sketch"],
+            &[
+                "source",
+                "source_cutout",
+                "source_edge",
+                "target",
+                "target_cutout",
+                "distance",
+            ],
         ),
         "line_constraint" => (
             &["sketch"],
@@ -233,6 +266,9 @@ pub(super) fn rule(
                 "binding_rotation",
                 "axis",
                 "axis_offset",
+                "project_axis",
+                "axis_point",
+                "axis_direction",
                 "angle",
                 "mode",
                 "suppressed",

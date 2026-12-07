@@ -3,14 +3,17 @@
 mod precision;
 
 use super::{
-    CadLength, Contour, Editor, Pose, Profile, construction_line,
+    CadLength, Contour, Editor, Polygon, Pose, Profile, construction_line,
     contour::{MAX_SEGMENTS, MIN_SEGMENTS, arc_outline},
     egui,
+    independent::{self, TangentStart},
     profile_fields::{Outline, fits},
     snap, theme, valid_dimension, viewport_plane, widgets,
 };
 use crate::source::{CadContour, CadContourSegment, SketchConstructionLine, SketchPathSegment};
 use bevy::math::DVec2;
+use phoxal::model::identity::ObjectId;
+use phoxal_geometry::sketch::Curve;
 use precision::{Input, Placement};
 
 type Point = [f64; 2];
@@ -18,19 +21,28 @@ type Point = [f64; 2];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tool {
     Rectangle,
+    CenterRectangle,
+    ThreePointRectangle,
     Circle,
+    DiameterCircle,
+    ThreePointCircle,
     Line,
+    MidpointLine,
     Arc,
+    CenterArc,
+    TangentArc,
     ConstructionLine,
+    Point,
 }
 
 impl Tool {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Rectangle => "Rectangle",
-            Self::Circle => "Circle",
-            Self::Line | Self::ConstructionLine => "Line",
-            Self::Arc => "Arc",
+            Self::Rectangle | Self::CenterRectangle | Self::ThreePointRectangle => "Rectangle",
+            Self::Circle | Self::DiameterCircle | Self::ThreePointCircle => "Circle",
+            Self::Line | Self::MidpointLine | Self::ConstructionLine => "Line",
+            Self::Arc | Self::CenterArc | Self::TangentArc => "Arc",
+            Self::Point => "Point",
         }
     }
 
@@ -42,7 +54,8 @@ impl Tool {
     ) {
         let stroke = egui::Stroke::new(1.6, color);
         match self {
-            Self::Rectangle => {
+            Self::Point => super::paint_reference_point(painter, center, stroke),
+            Self::Rectangle | Self::CenterRectangle | Self::ThreePointRectangle => {
                 painter.rect_stroke(
                     egui::Rect::from_center_size(center, egui::vec2(15., 12.)),
                     1.,
@@ -50,17 +63,17 @@ impl Tool {
                     egui::StrokeKind::Inside,
                 );
             }
-            Self::Circle => {
+            Self::Circle | Self::DiameterCircle | Self::ThreePointCircle => {
                 painter.circle_stroke(center, 6.8, stroke);
             }
-            Self::Line | Self::ConstructionLine => {
+            Self::Line | Self::MidpointLine | Self::ConstructionLine => {
                 let points = [center + egui::vec2(-6., 6.), center + egui::vec2(6., -6.)];
                 painter.line_segment(points, stroke);
                 for point in points {
                     painter.circle_filled(point, 1.2, color);
                 }
             }
-            Self::Arc => {
+            Self::Arc | Self::CenterArc | Self::TangentArc => {
                 let points = (0..=10)
                     .map(|step| {
                         let angle = std::f32::consts::PI * step as f32 / 10.;
@@ -74,12 +87,51 @@ impl Tool {
         }
     }
 
+    pub(super) fn variants(self) -> &'static [(Self, &'static str)] {
+        match self {
+            Self::Line | Self::MidpointLine => {
+                &[(Self::Line, "Endpoints"), (Self::MidpointLine, "Midpoint")]
+            }
+            Self::Arc | Self::CenterArc | Self::TangentArc => &[
+                (Self::Arc, "Three-point"),
+                (Self::CenterArc, "Center point"),
+                (Self::TangentArc, "Tangent"),
+            ],
+            Self::Rectangle | Self::CenterRectangle | Self::ThreePointRectangle => &[
+                (Self::Rectangle, "Two-point"),
+                (Self::CenterRectangle, "Center"),
+                (Self::ThreePointRectangle, "Three-point"),
+            ],
+            Self::Circle | Self::DiameterCircle | Self::ThreePointCircle => &[
+                (Self::Circle, "Center and diameter"),
+                (Self::DiameterCircle, "Two-point"),
+                (Self::ThreePointCircle, "Three-point"),
+            ],
+            _ => &[],
+        }
+    }
+
+    pub(super) fn same_group(self, other: Self) -> bool {
+        self.label() == other.label()
+    }
+
     fn contour(self) -> bool {
         matches!(self, Self::Line | Self::Arc)
+    }
+
+    pub(super) fn available(self, draft: &super::independent::Draft) -> bool {
+        match self {
+            Self::ConstructionLine => draft.can_add_line(),
+            Self::Point => draft.can_add_point(),
+            Self::Line | Self::Arc => draft.can_add() || draft.can_add_path(),
+            Self::MidpointLine | Self::CenterArc | Self::TangentArc => draft.can_add_path(),
+            _ => draft.can_add(),
+        }
     }
 }
 
 pub(super) enum Output {
+    Point(Point, Option<crate::source::SketchSegmentRef>),
     Profile {
         shape: Profile,
         center: Point,
@@ -91,6 +143,12 @@ pub(super) enum Output {
     OpenPath {
         start: [CadLength; 2],
         segments: Vec<SketchPathSegment>,
+    },
+    TangentArc {
+        source: ObjectId,
+        at_start: bool,
+        start: [CadLength; 2],
+        segment: SketchPathSegment,
     },
 }
 
@@ -110,6 +168,7 @@ struct Draft {
     segments: Vec<Segment>,
     cursor: Option<Point>,
     input: Input,
+    tangent: Option<TangentStart>,
 }
 
 struct Segment {
@@ -119,14 +178,15 @@ struct Segment {
 }
 
 #[derive(Clone, Copy)]
-struct Candidate {
+struct Candidate<'a> {
     point: Point,
     closes: bool,
     snap: Option<snap::Kind>,
+    midpoint: Option<(&'a ObjectId, usize)>,
     exact: [Option<f64>; 2],
 }
 
-impl Candidate {
+impl Candidate<'_> {
     fn precise(self) -> bool {
         self.exact.into_iter().any(|value| value.is_some())
     }
@@ -185,14 +245,39 @@ impl Drawing {
             .as_ref()
             .filter(|draft| draft.tool == tool || draft.tool.contour() && tool.contour());
         match (tool, draft) {
+            (Tool::Point, _) => "Click to place points. Press Return to finish.",
             (Tool::Rectangle, None) => "Click the first rectangle corner.",
-            (Tool::Rectangle, Some(_)) => "Pick the opposite corner or enter the size.",
+            (Tool::CenterRectangle, None) => "Click the rectangle center.",
+            (Tool::Rectangle | Tool::CenterRectangle, Some(_)) => {
+                "Pick a corner or enter the size."
+            }
             (Tool::Circle, None) => "Click the circle center.",
             (Tool::Circle, Some(_)) => "Pick the rim or enter the diameter.",
+            (Tool::DiameterCircle, None) => "Click the first point on the diameter.",
+            (Tool::DiameterCircle, Some(_)) => "Pick the opposite point or enter the diameter.",
+            (Tool::ThreePointRectangle, None) => "Click the first rectangle corner.",
+            (Tool::ThreePointRectangle, Some(draft)) if draft.through.is_none() => {
+                "Pick the other end of the first side."
+            }
+            (Tool::ThreePointRectangle, Some(_)) => "Pick the side and height of the rectangle.",
+            (Tool::ThreePointCircle, None) => "Click the first point on the circumference.",
+            (Tool::ThreePointCircle, Some(draft)) if draft.through.is_none() => {
+                "Pick a second point on the circumference."
+            }
+            (Tool::ThreePointCircle, Some(_)) => "Pick the third point on the circumference.",
             (Tool::ConstructionLine, None) => "Click the first endpoint.",
             (Tool::ConstructionLine, Some(_)) => {
                 "Pick the second endpoint or enter length and angle."
             }
+            (Tool::MidpointLine, None) => "Click the midpoint of the line.",
+            (Tool::MidpointLine, Some(_)) => "Pick an end or enter the full length and angle.",
+            (Tool::CenterArc, None) => "Click the arc center.",
+            (Tool::CenterArc, Some(draft)) if draft.through.is_none() => {
+                "Pick the start of the arc to set the radius."
+            }
+            (Tool::CenterArc, Some(_)) => "Pick the end direction of the arc.",
+            (Tool::TangentArc, None) => "Pick an endpoint of a path or construction line.",
+            (Tool::TangentArc, Some(_)) => "Pick the arc end or enter its radius and sweep.",
             (Tool::Line | Tool::Arc, None) => "Click the start of the outline.",
             (Tool::Line | Tool::Arc, Some(draft)) if draft.segments.len() == MAX_SEGMENTS => {
                 "Choose Finish Open Path to keep this path."
@@ -215,6 +300,11 @@ impl Drawing {
         self.focus_precision = true;
     }
 
+    pub(super) fn point_precision(&mut self, ctx: &egui::Context) {
+        self.draft = Some(Draft::new(Tool::Point, ctx, [0.; 2]));
+        self.request_precision();
+    }
+
     pub(super) fn precision_open(&self) -> bool {
         self.precision_anchor.is_some()
     }
@@ -222,7 +312,15 @@ impl Drawing {
     pub(super) fn clear_precision(&mut self) -> bool {
         let open = self.precision_anchor.take().is_some();
         self.focus_precision = false;
-        let cleared = self.draft.as_mut().is_some_and(|draft| draft.input.clear());
+        let cleared = if self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.tool == Tool::Point)
+        {
+            self.draft.take().is_some()
+        } else {
+            self.draft.as_mut().is_some_and(|draft| draft.input.clear())
+        };
         if open || cleared {
             self.problem = None;
         }
@@ -235,7 +333,7 @@ impl Drawing {
         view: &Outline,
         clear: egui::Rect,
         allow_close: bool,
-    ) -> (Option<egui::Rect>, Option<Candidate>) {
+    ) -> (Option<egui::Rect>, Option<Candidate<'static>>) {
         if !self.can_enter_precision() {
             return (None, None);
         }
@@ -339,19 +437,35 @@ impl Drawing {
         }
     }
 
-    pub(super) fn canvas<Targets: Iterator<Item = snap::Target>>(
+    pub(super) fn canvas<'a>(
         &mut self,
         ui: &mut egui::Ui,
         view: &Outline,
         (editor, frame, clear): (&Editor, Pose, egui::Rect),
         tool: Tool,
-        snap_targets: impl Fn() -> Targets,
-        (allow_close, completes_region): (
-            bool,
-            impl Fn([CadLength; 2], Vec<SketchPathSegment>) -> bool,
-        ),
+        sketch: &'a independent::Draft,
     ) -> Option<Output> {
         self.use_tool(tool);
+        if tool == Tool::TangentArc && self.draft.is_none() {
+            self.pick_tangent_start(ui, view, sketch);
+            return None;
+        }
+        let allow_close = sketch.can_add();
+        let completes_region = |start, segments| sketch.completes_region(start, segments);
+        if tool == Tool::Point
+            && self.draft.is_none()
+            && let Some(pointer) = view.response.hover_pos().filter(|_| ui.is_enabled())
+        {
+            if crate::construction::cad_canvas::take_dimension_tab(ui, false).is_some() {
+                self.point_precision(ui.ctx());
+                if let Some(draft) = &mut self.draft {
+                    draft.last = view.unproject(pointer);
+                    draft.cursor = Some(draft.last);
+                }
+            } else {
+                precision::paint_shortcut(&view.painter, clear, pointer);
+            }
+        }
 
         let (input_rect, exact) = self.show_precision(ui, view, clear, allow_close);
         if let Some(candidate) = exact {
@@ -361,7 +475,7 @@ impl Drawing {
         }
         let input_allowed = ui.is_enabled();
         let response = &view.response;
-        let candidate = |pointer| {
+        let candidate = |pointer, bypass_snap: bool| {
             if !editor.canvas.contains(pointer) || input_rect.is_some_and(|r| r.contains(pointer)) {
                 return None;
             }
@@ -377,39 +491,77 @@ impl Drawing {
                         point: draft.first,
                         closes: true,
                         snap: None,
+                        midpoint: None,
                         exact: [None; 2],
                     }
                 }
                 _ => {
-                    let target = view
-                        .snapping
+                    let snapping = view.snapping && (tool != Tool::Point || !bypass_snap);
+                    let target = snapping
                         .then(|| {
-                            snap::closest(pointer, snap_targets(), editor.canvas, |point| {
+                            snap::closest(pointer, sketch.snap_targets(), editor.canvas, |point| {
                                 view.project(point)
                             })
                         })
-                        .flatten();
+                        .flatten()
+                        .or_else(|| {
+                            if tool != Tool::Point
+                                || !snapping
+                                || !editor.preferences.sketch_display.grid
+                            {
+                                return None;
+                            }
+                            let spacing = view.grid_spacing()?;
+                            let grid =
+                                point.map(|coordinate| (coordinate / spacing).round() * spacing);
+                            let at = view.project(grid);
+                            (editor.canvas.contains(at)
+                                && at.distance(pointer) <= snap::PICK_RADIUS)
+                                .then_some(snap::Target {
+                                    point: grid,
+                                    kind: snap::Kind::Grid,
+                                    midpoint: None,
+                                })
+                        });
+                    let midpoint = target
+                        .and_then(|target| target.midpoint)
+                        .filter(|_| tool == Tool::Point);
                     Candidate {
                         point: target.map_or(point, |target| target.point),
                         closes: false,
-                        snap: target.map(|target| target.kind),
+                        snap: target.map(|target| {
+                            if midpoint.is_some() {
+                                snap::Kind::LinkedMidpoint
+                            } else {
+                                target.kind
+                            }
+                        }),
+                        midpoint,
                         exact: [None; 2],
                     }
                 }
             })
         };
         let pointer = (input_allowed && response.enabled())
-            .then(|| response.hover_pos().and_then(candidate))
+            .then(|| {
+                let alt = ui.input(|input| input.modifiers.alt);
+                response.hover_pos().and_then(|pos| candidate(pos, alt))
+            })
             .flatten();
         let clicked = (input_allowed && response.clicked_by(egui::PointerButton::Primary))
-            .then(|| response.interact_pointer_pos().and_then(candidate))
+            .then(|| {
+                let alt = crate::ui::click_modifiers(ui.ctx(), response).alt;
+                response
+                    .interact_pointer_pos()
+                    .and_then(|pos| candidate(pos, alt))
+            })
             .flatten();
         if let Some(draft) = &mut self.draft
             && let Some(candidate) = pointer.or(clicked)
         {
             draft.cursor = Some(candidate.point);
         }
-        let resolve = |candidate: Option<Candidate>| {
+        let resolve = |candidate: Option<Candidate<'a>>| {
             if let Some(draft) = &self.draft {
                 return draft
                     .exact_candidate(
@@ -445,11 +597,43 @@ impl Drawing {
         }
         if !response.clicked()
             && let Some(candidate) = hover
-            && let Some(kind) = candidate.snap
         {
-            kind.paint(view, candidate.point);
+            if let Some(kind) = candidate.snap {
+                kind.paint(view, candidate.point);
+            } else if tool == Tool::Point {
+                super::paint_reference_point(
+                    &view.painter,
+                    view.project(candidate.point),
+                    egui::Stroke::new(1.6, theme::ACCENT.color()),
+                );
+            }
         }
         None
+    }
+
+    fn pick_tangent_start(&mut self, ui: &egui::Ui, view: &Outline, sketch: &independent::Draft) {
+        if !ui.is_enabled() || view.response.dragged() {
+            return;
+        }
+        let click = view.response.clicked_by(egui::PointerButton::Primary);
+        let pointer = if click {
+            view.response.interact_pointer_pos()
+        } else {
+            view.response.hover_pos()
+        };
+        let target = pointer.and_then(|pointer| sketch.tangent_start(view, pointer));
+        if let Some(target) = target {
+            snap::Kind::Endpoint.paint(view, target.point);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if click {
+                let mut draft = Draft::new(Tool::TangentArc, ui.ctx(), target.point);
+                draft.tangent = Some(target);
+                self.draft = Some(draft);
+                self.problem = None;
+            }
+        } else if click {
+            self.problem = Some("Pick an endpoint of a path or construction line.");
+        }
     }
 
     fn place(
@@ -503,37 +687,77 @@ impl Drawing {
         if !fits(point) {
             return Err("Keep sketch coordinates within ±1,000 m.");
         }
+        if tool == Tool::Point {
+            let midpoint =
+                candidate
+                    .midpoint
+                    .map(|(owner, edge)| crate::source::SketchSegmentRef {
+                        owner: owner.clone(),
+                        edge,
+                    });
+            return Ok(Some(Output::Point(point, midpoint)));
+        }
         let Some(draft) = &mut self.draft else {
-            self.draft = Some(Draft {
-                tool,
-                first: point,
-                last: point,
-                through: None,
-                segments: Vec::new(),
-                cursor: None,
-                input: Input::new(ctx),
-            });
+            self.draft = Some(Draft::new(tool, ctx, point));
             return Ok(None);
         };
         draft.check(candidate)?;
 
         match tool {
-            Tool::Rectangle => {
-                let [x, y] = draft.first;
-                let [u, v] = point;
-                Ok(Some(Output::Profile {
-                    center: [x.midpoint(u), y.midpoint(v)],
-                    shape: Profile::Rectangle(draft.rectangle_size(candidate)),
-                }))
-            }
-            Tool::Circle => Ok(Some(Output::Profile {
-                center: draft.first,
-                shape: Profile::Circle(draft.diameter(candidate)),
+            Tool::Point => unreachable!("point placement completes in one step"),
+            Tool::Rectangle | Tool::CenterRectangle => Ok(Some(Output::Profile {
+                center: draft.profile_center(candidate),
+                shape: Profile::Rectangle(draft.measures(candidate)),
+            })),
+            Tool::Circle | Tool::DiameterCircle => Ok(Some(Output::Profile {
+                center: draft.profile_center(candidate),
+                shape: Profile::Circle(draft.measures(candidate)[0]),
             })),
             Tool::ConstructionLine => Ok(Some(Output::ConstructionLine {
                 start: draft.first,
                 end: point,
             })),
+            Tool::MidpointLine => {
+                let start = draft.opposite_endpoint(point);
+                Ok(Some(open_segment(start, None, point)?))
+            }
+            Tool::ThreePointRectangle | Tool::ThreePointCircle | Tool::CenterArc
+                if draft.through.is_none() =>
+            {
+                draft.through = Some(point);
+                draft.cursor = None;
+                draft.input.clear();
+                Ok(None)
+            }
+            Tool::ThreePointRectangle => Ok(Some(Output::Profile {
+                center: [0.; 2],
+                shape: Profile::Polygon(Polygon::from_coords(draft.rotated_rectangle(point)?)),
+            })),
+            Tool::ThreePointCircle => {
+                let (center, diameter) = draft.circumcircle(point)?;
+                Ok(Some(Output::Profile {
+                    center,
+                    shape: Profile::Circle(diameter),
+                }))
+            }
+            Tool::CenterArc => {
+                let [start, through, end] = draft.center_arc(point)?;
+                Ok(Some(open_segment(start, Some(through), end)?))
+            }
+            Tool::TangentArc => {
+                let target = draft.tangent.as_ref().expect("Selected tangent endpoint");
+                let through =
+                    draft.tangent_through(point, view.filter(|_| !candidate.precise()))?;
+                Ok(Some(Output::TangentArc {
+                    source: target.source.clone(),
+                    at_start: target.at_start,
+                    start: cad_point(target.point)?,
+                    segment: SketchPathSegment {
+                        through: Some(cad_point(through)?),
+                        end: cad_point(point)?,
+                    },
+                }))
+            }
             Tool::Arc if draft.through.is_none() => {
                 draft.through = Some(point);
                 draft.cursor = None;
@@ -588,13 +812,43 @@ impl Drawing {
 }
 
 impl Draft {
+    fn new(tool: Tool, ctx: &egui::Context, point: Point) -> Self {
+        Self {
+            tool,
+            first: point,
+            last: point,
+            through: None,
+            segments: Vec::new(),
+            cursor: None,
+            input: Input::new(ctx),
+            tangent: None,
+        }
+    }
+
     fn placement(&self) -> Placement {
         match self.tool {
             Tool::Rectangle => Placement::Rectangle,
+            Tool::CenterRectangle => Placement::CenterRectangle,
             Tool::Circle => Placement::Circle,
+            Tool::DiameterCircle => Placement::DiameterCircle,
+            Tool::ThreePointRectangle | Tool::ThreePointCircle if self.through.is_none() => {
+                Placement::SecondPoint
+            }
+            Tool::ThreePointRectangle => Placement::ThirdPoint("Place Rectangle"),
+            Tool::ThreePointCircle => Placement::ThirdPoint("Place Circle"),
             Tool::Line | Tool::ConstructionLine => Placement::Line,
+            Tool::MidpointLine => Placement::MidpointLine,
+            Tool::CenterArc if self.through.is_none() => Placement::SecondPoint,
+            Tool::CenterArc => Placement::ArcEnd,
+            Tool::TangentArc => Placement::TangentArc(
+                self.tangent
+                    .as_ref()
+                    .expect("Selected tangent endpoint")
+                    .direction,
+            ),
             Tool::Arc if self.through.is_none() => Placement::ArcThrough,
             Tool::Arc => Placement::ArcEnd,
+            Tool::Point => Placement::Point,
         }
     }
 
@@ -602,11 +856,16 @@ impl Draft {
         &self,
         cursor: Option<Point>,
         allow_close: bool,
-    ) -> Result<Option<Candidate>, &'static str> {
+    ) -> Result<Option<Candidate<'static>>, &'static str> {
         let placement = self.placement();
         let exact = self.input.values(placement)?;
         if exact == [None; 2] {
             return Ok(None);
+        }
+        if self.tool == Tool::TangentArc
+            && exact[1].is_some_and(|sweep| sweep == 0. || sweep.abs() >= std::f64::consts::TAU)
+        {
+            return Err("Use a nonzero sweep under 360°.");
         }
         let point = placement.point(self.last, cursor, exact);
         let closes = allow_close
@@ -616,19 +875,74 @@ impl Draft {
             point: if closes { self.first } else { point },
             closes,
             snap: None,
+            midpoint: None,
             exact,
         }))
     }
 
-    fn rectangle_size(&self, candidate: Candidate) -> [f64; 2] {
-        std::array::from_fn(|axis| {
-            candidate.exact[axis]
-                .unwrap_or_else(|| (candidate.point[axis] - self.first[axis]).abs())
-        })
+    fn profile_center(&self, candidate: Candidate) -> Point {
+        match self.tool {
+            Tool::CenterRectangle | Tool::Circle => self.first,
+            _ => std::array::from_fn(|axis| self.first[axis].midpoint(candidate.point[axis])),
+        }
     }
 
-    fn diameter(&self, candidate: Candidate) -> f64 {
-        candidate.exact[0].unwrap_or_else(|| 2. * distance(self.first, candidate.point))
+    fn measures(&self, candidate: Candidate) -> [f64; 2] {
+        let pointer_values = self.placement().measured(self.first, candidate.point);
+        std::array::from_fn(|axis| candidate.exact[axis].unwrap_or(pointer_values[axis]))
+    }
+
+    fn rotated_rectangle(&self, point: Point) -> Result<[Point; 4], &'static str> {
+        let start = DVec2::from(self.first);
+        let end = DVec2::from(self.through.ok_or("Choose the end of the first side.")?);
+        let side = end - start;
+        if !valid_dimension(side.length()) {
+            return Err("Set a side length from 1 µm to 1,000 m.");
+        }
+        let normal = side.normalize().perp();
+        let height = (DVec2::from(point) - start).dot(normal);
+        if !valid_dimension(height.abs()) {
+            return Err("Set a height from 1 µm to 1,000 m.");
+        }
+        let rise = height * normal;
+        let points = [start, end, end + rise, start + rise].map(|point| point.to_array());
+        points
+            .iter()
+            .copied()
+            .all(fits)
+            .then_some(points)
+            .ok_or("Keep sketch coordinates within ±1,000 m.")
+    }
+
+    fn circumcircle(&self, point: Point) -> Result<(Point, f64), &'static str> {
+        let through = self.through.ok_or("Choose a second point on the circle.")?;
+        let circle = phoxal_geometry::sketch::Arc::from_points(self.first, through, point)
+            .map_err(|_| "Choose three distinct points that are not on a straight line.")?;
+        let center = circle.center.to_array();
+        let diameter = 2. * circle.radius;
+        (fits(center) && valid_dimension(diameter))
+            .then_some((center, diameter))
+            .ok_or("Set a circle within the supported Sketch range.")
+    }
+
+    fn opposite_endpoint(&self, end: Point) -> Point {
+        std::array::from_fn(|axis| self.first[axis] + (self.first[axis] - end[axis]))
+    }
+
+    fn center_arc(&self, point: Point) -> Result<[Point; 3], &'static str> {
+        let center = DVec2::from(self.first);
+        let start = self.through.ok_or("Set the radius of the arc.")?;
+        let radial = DVec2::from(start) - center;
+        let direction = (DVec2::from(point) - center)
+            .try_normalize()
+            .ok_or("Pick an end direction away from the center.")?;
+        let initial = radial.normalize();
+        let sweep = initial.perp_dot(direction).atan2(initial.dot(direction));
+        let through = (center + DVec2::from_angle(sweep / 2.).rotate(radial)).to_array();
+        let end = (center + radial.length() * direction).to_array();
+        (fits(through) && fits(end) && SketchPathSegment::valid_points(start, Some(through), end))
+            .then_some([start, through, end])
+            .ok_or("Choose an end direction distinct from the arc start.")
     }
 
     fn check(&self, candidate: Candidate) -> Result<(), &'static str> {
@@ -640,16 +954,34 @@ impl Draft {
             return Err("Finish the 64-segment path before drawing another.");
         }
         match self.tool {
-            Tool::Rectangle
-                if !self
-                    .rectangle_size(candidate)
-                    .into_iter()
-                    .all(valid_dimension) =>
+            Tool::Rectangle | Tool::CenterRectangle
+                if !self.measures(candidate).into_iter().all(valid_dimension) =>
             {
                 Err("Set a width and height from 1 µm to 1,000 m.")
             }
-            Tool::Circle if !valid_dimension(self.diameter(candidate)) => {
+            Tool::Circle | Tool::DiameterCircle
+                if !valid_dimension(self.measures(candidate)[0]) =>
+            {
                 Err("Set a diameter from 1 µm to 1,000 m.")
+            }
+            Tool::ThreePointRectangle | Tool::ThreePointCircle | Tool::CenterArc
+                if self.through.is_none() =>
+            {
+                if valid_dimension(distance(self.first, point)) {
+                    Ok(())
+                } else {
+                    Err("Keep the first two points at least 1 µm apart.")
+                }
+            }
+            Tool::ThreePointRectangle => self.rotated_rectangle(point).map(|_| ()),
+            Tool::ThreePointCircle => self.circumcircle(point).map(|_| ()),
+            Tool::CenterArc => self.center_arc(point).map(|_| ()),
+            Tool::TangentArc => self.tangent_through(point, None).map(|_| ()),
+            Tool::MidpointLine
+                if !fits(self.opposite_endpoint(point))
+                    || !valid_dimension(2. * distance(self.first, point)) =>
+            {
+                Err("Choose an end that keeps the full line within the Sketch limits.")
             }
             Tool::ConstructionLine
                 if !SketchConstructionLine::has_valid_length(self.first, point) =>
@@ -671,6 +1003,28 @@ impl Draft {
             }
             _ => Ok(()),
         }
+    }
+
+    fn tangent_through(&self, end: Point, view: Option<&Outline>) -> Result<Point, &'static str> {
+        let start = self.tangent.as_ref().ok_or("Pick an endpoint first.")?;
+        if let Some(view) = view {
+            let origin = view.project(start.point);
+            let along = (phoxal_geometry::sketch::Point2::from(start.point)
+                + distance(start.point, end) * start.direction)
+                .to_array();
+            let tangent = (view.project(along) - origin).normalized();
+            let chord = view.project(end) - origin;
+            if (tangent.x * chord.y - tangent.y * chord.x).abs() <= 0.5 {
+                return Err("Move the arc end away from the tangent line.");
+            }
+        }
+        let through = Curve::tangent_arc(start.point.into(), start.direction, end.into())
+            .ok_or("Move the arc end away from the tangent line.")?
+            .point(0.5)
+            .to_array();
+        (fits(through) && SketchPathSegment::valid_points(start.point, Some(through), end))
+            .then_some(through)
+            .ok_or("Keep the entire arc within the Sketch limits.")
     }
 
     fn ending_segment(&self) -> bool {
@@ -717,6 +1071,9 @@ impl Draft {
     }
 
     fn paint(&self, view: &Outline, hover: Option<Candidate>) {
+        if self.tool == Tool::Point {
+            return;
+        }
         let accent = theme::ACCENT.color();
         for segment in &self.segments {
             paint_line(view, &segment.outline, accent);
@@ -748,17 +1105,72 @@ impl Draft {
         let stroke = egui::Stroke::new(if precise { 2. } else { 1.5 }, preview);
         let pointer = view.project(candidate.point);
         match self.tool {
-            Tool::Rectangle => {
-                let rect = egui::Rect::from_two_pos(first, pointer);
+            Tool::Point => unreachable!("point previews use the reference marker"),
+            Tool::Rectangle | Tool::CenterRectangle => {
+                let opposite = if self.tool == Tool::CenterRectangle {
+                    first + (first - pointer)
+                } else {
+                    first
+                };
+                let rect = egui::Rect::from_two_pos(opposite, pointer);
                 view.painter
                     .rect_stroke(rect, 0., stroke, egui::StrokeKind::Middle);
                 if precise {
-                    paint_rectangle_dimensions(view, rect, self.rectangle_size(candidate));
+                    paint_rectangle_dimensions(view, rect, self.measures(candidate));
                 }
             }
-            Tool::Circle => {
+            Tool::Circle | Tool::DiameterCircle => {
+                let center = view.project(self.profile_center(candidate));
                 view.painter
-                    .circle_stroke(first, first.distance(pointer), stroke);
+                    .circle_stroke(center, center.distance(pointer), stroke);
+            }
+            Tool::ThreePointRectangle | Tool::ThreePointCircle | Tool::CenterArc
+                if self.through.is_none() =>
+            {
+                view.painter.line_segment([first, pointer], stroke);
+            }
+            Tool::ThreePointRectangle => {
+                if let Ok(points) = self.rotated_rectangle(candidate.point) {
+                    let points = points.map(|point| view.project(point));
+                    view.painter
+                        .add(egui::Shape::closed_line(points.to_vec(), stroke));
+                }
+            }
+            Tool::ThreePointCircle => {
+                if let Ok((center, _)) = self.circumcircle(candidate.point) {
+                    let center = view.project(center);
+                    view.painter
+                        .circle_stroke(center, center.distance(pointer), stroke);
+                }
+            }
+            Tool::CenterArc => {
+                if let Ok([start, through, end]) = self.center_arc(candidate.point)
+                    && let Ok(outline) = arc_outline(start, through, end)
+                {
+                    paint_line(view, &outline, preview);
+                }
+            }
+            Tool::TangentArc => {
+                if let Ok(through) =
+                    self.tangent_through(candidate.point, (!candidate.precise()).then_some(view))
+                    && let Ok(outline) = arc_outline(self.first, through, candidate.point)
+                {
+                    paint_line(view, &outline, preview);
+                } else {
+                    view.painter.line_segment(
+                        [first, pointer],
+                        egui::Stroke::new(stroke.width, theme::ERROR.color()),
+                    );
+                }
+            }
+            Tool::MidpointLine => {
+                view.painter.line_segment(
+                    [
+                        view.project(self.opposite_endpoint(candidate.point)),
+                        pointer,
+                    ],
+                    stroke,
+                );
             }
             Tool::ConstructionLine => {
                 construction_line::paint(&view.painter, [first, pointer], stroke)
@@ -782,6 +1194,16 @@ impl Draft {
             }
         }
     }
+}
+
+fn open_segment(start: Point, through: Option<Point>, end: Point) -> Result<Output, &'static str> {
+    Ok(Output::OpenPath {
+        start: cad_point(start)?,
+        segments: vec![SketchPathSegment {
+            through: through.map(cad_point).transpose()?,
+            end: cad_point(end)?,
+        }],
+    })
 }
 
 fn paint_rectangle_dimensions(view: &Outline, rect: egui::Rect, [width, height]: [f64; 2]) {

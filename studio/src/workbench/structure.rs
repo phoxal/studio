@@ -112,6 +112,9 @@ pub(crate) fn heading(ui: &mut egui::Ui, editor: &mut Editor, retained: bool) {
             editor.preferences.structure_collapsed = true;
             ui.ctx().request_repaint();
         }
+        if !retained && super::activity::design_active(editor) {
+            super::component_properties::button(ui, editor);
+        }
         if retained {
             ui.weak("Last run");
         }
@@ -201,19 +204,15 @@ pub(super) fn collection(
     };
     let sketch_editing = crate::construction::sketch::drawing_active(editor);
     let browser = title_for_document(editor);
-    let mode =
-        (browser == "Component Browser" && !sketch_editing).then(|| super::cad_commands::group(ui));
-    let id = ui.make_persistent_id((
-        "structure-group",
-        &editor.active,
-        title,
-        sketch_editing,
-        mode,
-    ));
-    let default_open = match (title, mode, doc.definition()) {
-        ("Connections", _, _) | (_, Some(super::cad_commands::Group::Mechanics), _) => false,
-        ("Sketches", Some(super::cad_commands::Group::Solid), Definition::Assembly(component))
-            if !component.solids.is_empty() =>
+    let id = ui.make_persistent_id(("structure-group", &editor.active, title, sketch_editing));
+    let default_open = match (title, browser, sketch_editing, doc.definition()) {
+        ("Connections", _, _, _) => false,
+        ("Sketches", "Component Browser", false, Definition::Assembly(component))
+            if !component.solids.is_empty()
+                && component
+                    .sketches
+                    .iter()
+                    .all(|sketch| sketch.unavailable_section().is_none()) =>
         {
             false
         }
@@ -221,13 +220,9 @@ pub(super) fn collection(
     };
     let empty_heading = count == Some(0)
         && matches!(
-            (browser, title, mode),
+            (browser, title, sketch_editing),
             ("Assembly Browser", "Components", _)
-                | (
-                    "Component Browser",
-                    "Sketches" | "Solids",
-                    Some(super::cad_commands::Group::Solid)
-                )
+                | ("Component Browser", "Sketches" | "Solids", false)
         );
     let mut state = (!empty_heading).then(|| {
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -737,7 +732,32 @@ mod qualification {
     }
 
     #[test]
-    fn component_browser_opens_groups_for_the_active_design_tab() {
+    fn component_browser_reveals_a_sketch_with_an_unavailable_link() {
+        let folder = tempfile::tempdir().unwrap();
+        let entry = folder.path().join("component.xml");
+        std::fs::write(
+            &entry,
+            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Fixture">
+  <sketch id="projection" label="Mounting outline" plane="xy" offset="30 mm">
+    <profile id="outline" section_solid="retired-pin" section_face="+Z">
+      <circle x="0 m" y="0 m" diameter="24 mm"/>
+    </profile>
+  </sketch>
+  <solid id="pin" geometry="cylinder" radius="0.012" length="0.02"/>
+  <primary body="pin"/>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(entry).unwrap());
+        let ctx = context();
+        let size = egui::vec2(1280., 720.);
+        let rows = frame_size(&ctx, &mut editor, vec![], size);
+        assert!(browser_rect(&ctx).contains(rows["Mounting outline"]));
+        assert!(editor.selected().is_none());
+    }
+
+    #[test]
+    fn component_browser_retains_groups_when_opening_design_tools() {
         let folder = tempfile::tempdir().unwrap();
         let entry = folder.path().join("component.xml");
         let mut source = String::from(
@@ -770,19 +790,11 @@ mod qualification {
         click(&ctx, &mut editor, "Sketches");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
 
-        click(&ctx, &mut editor, "Mechanics");
-        let mechanics = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 640.));
-        assert!(!mechanics.contains_key("Output shaft"));
-        assert!(!mechanics.contains_key("Section 1"));
-        assert!(browser_rect(&ctx).contains(mechanics["Joints"]));
-        assert!(browser_rect(&ctx).contains(mechanics["Mounts"]));
-        click(&ctx, &mut editor, "Joints");
-        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Shaft joint"));
-
-        click(&ctx, &mut editor, "Geometry");
+        click(&ctx, &mut editor, "Assemble");
+        let assembly = frame(&ctx, &mut editor, vec![]);
+        assert!(assembly.contains_key("Joint"));
+        click(&ctx, &mut editor, "Assemble");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
-        click(&ctx, &mut editor, "Mechanics");
-        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Shaft joint"));
         editor.select(ObjectId::new("section-27").unwrap());
         for _ in 0..5 {
             frame(&ctx, &mut editor, vec![]);
@@ -847,7 +859,7 @@ mod qualification {
         frame(&ctx, &mut editor, vec![key(true), key(false)]);
         assert!(crate::construction::sketch::active(&editor));
         click(&ctx, &mut editor, "Cancel Sketch");
-        click(&ctx, &mut editor, "Edit Sketch");
+        click(&ctx, &mut editor, "Sketch");
         assert!(crate::construction::sketch::active(&editor));
         assert!(editor.document().unwrap().digest() == doc.digest());
     }

@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Consume the specified paths to make a closed Sketch profile or cutout.
+/// Turn the specified paths into a closed Sketch profile or cutout.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(in crate::studio_session) struct Create {
@@ -73,6 +73,14 @@ impl Create {
             .filter(|path| selected.contains(&path.id))
             .cloned()
             .collect::<Vec<_>>();
+        let keep_paths = sketch
+            .tangent_arcs
+            .iter()
+            .any(|arc| selected.contains(&arc.source) || selected.contains(&arc.target))
+            || sketch
+                .profiles
+                .iter()
+                .any(|profile| profile.source_paths.iter().any(|id| selected.contains(id)));
         let outline = CadProfile::Contour(join_paths(&paths).map_err(|error| error.message())?);
         match self.destination {
             Destination::Profile { id } => {
@@ -82,7 +90,8 @@ impl Create {
                     || sketch
                         .open_paths
                         .iter()
-                        .any(|path| path.id == id && !selected.contains(&id))
+                        .any(|path| path.id == id && (keep_paths || !selected.contains(&id)))
+                    || sketch.points.iter().any(|point| point.id == id)
                 {
                     return Err(format!("The Sketch already uses the local ID {id}."));
                 }
@@ -90,9 +99,20 @@ impl Create {
                     id,
                     exterior: outline,
                     cutouts: Vec::new(),
+                    section: None,
+                    source_paths: if keep_paths {
+                        paths.iter().map(|path| path.id.clone()).collect()
+                    } else {
+                        Vec::new()
+                    },
                 });
             }
             Destination::Cutout { profile } => {
+                if keep_paths {
+                    return Err(
+                        "Use a separate profile to keep the selected path relationships.".into(),
+                    );
+                }
                 let enclosing = sketch
                     .profiles
                     .iter_mut()
@@ -121,9 +141,11 @@ impl Create {
                 }
             }
         }
-        sketch
-            .open_paths
-            .retain(|path| !selected.contains(&path.id));
+        if !keep_paths {
+            sketch
+                .open_paths
+                .retain(|path| !selected.contains(&path.id));
+        }
         Ok(Edit::UpsertSketch(sketch))
     }
 }

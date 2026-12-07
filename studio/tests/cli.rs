@@ -2614,7 +2614,7 @@ fn cad_revolve_exports_full_and_partial_solids_and_ordered_boolean_features() {
         (
             profiles.to_owned(),
             base.replace("axis=\"z\"", "axis=\"y\""),
-            "Choose an axis in the sketch plane",
+            "Choose an origin axis or a straight line from a Component Sketch",
         ),
         (
             profiles.to_owned(),

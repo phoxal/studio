@@ -470,7 +470,7 @@ mod tests {
             pose: Pose::default(),
             geometry: g,
             visual: VisualMaterial {
-                color: [1.; 4],
+                color: Some([1.; 4]),
                 import_color: None,
             },
             physical: MaterialRef::Default,

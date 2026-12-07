@@ -67,8 +67,10 @@ impl Draft {
         };
         sketch.line_constraints.push(constraint.clone());
         let updates = sketch.evaluate_line_constraints()?;
+        let freedoms = sketch.evaluate_derived_geometry()?;
         self.lines.constraints.push(constraint);
         self.apply_line_updates(updates);
+        self.adopt_derived_geometry(&sketch, freedoms);
         Ok(())
     }
 
@@ -76,11 +78,14 @@ impl Draft {
         let [first, second] = self.selection.as_slice() else {
             return None;
         };
+        if self.offset_driven(*first) || self.offset_driven(*second) {
+            return None;
+        }
         let pair = [self.line_from_pick(*first)?, self.line_from_pick(*second)?];
         (pair[0] != pair[1]).then_some(pair)
     }
 
-    fn line_from_pick(&self, pick: Pick) -> Option<SketchSegmentRef> {
+    pub(super) fn line_from_pick(&self, pick: Pick) -> Option<SketchSegmentRef> {
         let (owner, edge) = match (pick.item, pick.part) {
             (Selection::ConstructionLine(index), None | Some(Picked::Whole)) => {
                 (&self.construction_lines[index].id, 0)
@@ -100,7 +105,7 @@ impl Draft {
         self.line_points(&key).map(|_| key)
     }
 
-    fn line_points(&self, key: &SketchSegmentRef) -> Option<[[f64; 2]; 2]> {
+    pub(super) fn line_points(&self, key: &SketchSegmentRef) -> Option<[[f64; 2]; 2]> {
         if let Some(line) = self
             .construction_lines
             .iter()
@@ -132,13 +137,40 @@ impl Draft {
             .any(|constraint| constraint.references(owner))
     }
 
+    pub(super) fn protect_referenced_segments(
+        &self,
+        session: &mut super::trim::Session,
+        target: super::trim::Target,
+        owner: &ObjectId,
+    ) {
+        session.protect_segments(
+            target,
+            self.lines
+                .constraints
+                .iter()
+                .flat_map(|constraint| [&constraint.reference, &constraint.driven])
+                .chain(
+                    self.point_symmetries
+                        .iter()
+                        .filter_map(|relation| relation.axis.segment()),
+                )
+                .chain(
+                    self.reference_points
+                        .iter()
+                        .filter_map(|point| point.midpoint.as_ref()),
+                )
+                .filter(|reference| &reference.owner == owner)
+                .map(|reference| reference.edge),
+        );
+    }
+
     pub(in crate::construction::sketch) fn solve_line_constraints(&mut self) {
         if self.lines.constraints.is_empty() {
             self.lines.problem = None;
             return;
         }
         let plane = crate::source::CadSketchPlane::Principal(crate::source::CadPlane::Xy);
-        let Ok(mut sketch) = self.authored(plane) else {
+        let Ok(mut sketch) = self.authored_geometry(plane) else {
             self.lines.problem = None;
             return;
         };

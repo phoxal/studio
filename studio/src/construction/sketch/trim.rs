@@ -1,14 +1,39 @@
-//! Pick and remove one span of an authored sketch boundary.
+//! Pick a Sketch curve and preview a change at an exact intersection.
+mod extend;
+
 use super::profile_fields::Outline;
 use super::{egui, theme};
 use crate::source::{CadLength, CadProfile, SketchPath, SketchPathSegment, SketchProfile};
-use bevy::math::DVec2;
-use phoxal::model::identity::ObjectId;
-use phoxal_geometry::sketch::{Curve, TOLERANCE, profile_curves};
+use phoxal_geometry::sketch::{Curve, Point2, TOLERANCE, profile_curves};
 use std::ops::RangeInclusive;
 
 const PICK_RADIUS: f32 = 8.;
 const MIN_SPAN: f64 = 1e-6;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tool {
+    #[default]
+    Trim,
+    Extend,
+}
+
+impl Tool {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Trim => "Trim",
+            Self::Extend => "Extend",
+        }
+    }
+
+    pub(super) fn prompt(self) -> &'static str {
+        match self {
+            Self::Trim => "Hover over a curve, then click to trim.",
+            Self::Extend => {
+                "Hover near an open path’s end, then click to extend it to the next intersection."
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
@@ -16,10 +41,28 @@ pub(super) enum Target {
     Profile(usize),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Protection {
+    LinkedFeature,
+    Relationship,
+    Section,
+}
+
+impl Protection {
+    fn message(self) -> &'static str {
+        match self {
+            Self::LinkedFeature => "A CAD feature uses this profile.",
+            Self::Relationship => "Remove the Sketch relationship before trimming this geometry.",
+            Self::Section => "Detach the linked outline before trimming it.",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Session {
     boundaries: Vec<Boundary>,
     open_count: usize,
+    pub(super) tool: Tool,
     pub(super) message: Option<&'static str>,
 }
 
@@ -27,6 +70,7 @@ struct Boundary {
     edges: Vec<Edge>,
     target: Option<Target>,
     protected: Option<&'static str>,
+    related_segments: Vec<usize>,
 }
 
 struct Edge {
@@ -37,6 +81,7 @@ struct Edge {
 pub(super) struct Path {
     pub(super) start: [CadLength; 2],
     pub(super) segments: Vec<SketchPathSegment>,
+    pub(super) original_segments: Vec<Option<usize>>,
 }
 
 pub(super) struct Edit {
@@ -66,6 +111,12 @@ impl Session {
         if let Some(reason) = boundary.protected {
             return Err(reason);
         }
+        if segments
+            .iter()
+            .any(|segment| boundary.related_segments.contains(segment))
+        {
+            return Err("Remove the Sketch relationship before deleting this segment.");
+        }
         let first = *segments
             .first()
             .ok_or("Select a line or an arc to remove.")?;
@@ -91,7 +142,7 @@ impl Session {
                     remaining.push(make_path(std::mem::take(&mut pieces))?);
                 }
             } else {
-                pieces.push(boundary.edges[segment].span(0.0..=1.0)?);
+                pieces.push(boundary.edges[segment].whole(segment)?);
             }
         }
         if !pieces.is_empty() {
@@ -106,7 +157,12 @@ impl Session {
         Ok(Edit { target, remaining })
     }
 
-    pub(super) fn open_path(&mut self, index: usize, path: SketchPath) {
+    pub(super) fn open_path(
+        &mut self,
+        index: usize,
+        path: SketchPath,
+        protection: Option<Protection>,
+    ) {
         let mut start = path.start;
         let mut edges = Vec::with_capacity(path.segments.len());
         for segment in path.segments {
@@ -122,7 +178,8 @@ impl Session {
         self.boundaries.push(Boundary {
             edges,
             target: Some(Target::OpenPath(index)),
-            protected: None,
+            protected: protection.map(Protection::message),
+            related_segments: Vec::new(),
         });
     }
 
@@ -130,10 +187,10 @@ impl Session {
         &mut self,
         index: usize,
         profile: SketchProfile,
-        linked: impl FnOnce(&ObjectId) -> bool,
+        protection: Option<Protection>,
     ) {
-        let protected = if linked(&profile.id) {
-            Some("A CAD feature uses this profile.")
+        let protected = if let Some(protection) = protection {
+            Some(protection.message())
         } else if !profile.cutouts.is_empty() {
             Some("This profile has cutouts and must stay closed.")
         } else if constrained(&profile.exterior) {
@@ -141,11 +198,14 @@ impl Session {
         } else {
             None
         };
-        if let Some(edges) = profile_edges(profile.exterior) {
+        if profile.source_paths.is_empty()
+            && let Some(edges) = profile_edges(profile.exterior)
+        {
             self.boundaries.push(Boundary {
                 edges,
                 target: Some(Target::Profile(index)),
                 protected,
+                related_segments: Vec::new(),
             });
         }
         for cutout in profile.cutouts {
@@ -154,18 +214,34 @@ impl Session {
                     edges,
                     target: None,
                     protected: None,
+                    related_segments: Vec::new(),
                 });
             }
         }
     }
 
     pub(super) fn guide(&mut self, [start, end]: [[f64; 2]; 2]) {
-        if let Some(curve) = Curve::segment(DVec2::from(start), None, DVec2::from(end)) {
+        if let Some(curve) = Curve::segment(Point2::from(start), None, Point2::from(end)) {
             self.boundaries.push(Boundary {
                 edges: vec![Edge::new(curve)],
                 target: None,
                 protected: None,
+                related_segments: Vec::new(),
             });
+        }
+    }
+
+    pub(super) fn protect_segments(
+        &mut self,
+        target: Target,
+        segments: impl Iterator<Item = usize>,
+    ) {
+        if let Some(boundary) = self
+            .boundaries
+            .iter_mut()
+            .find(|item| item.target == Some(target))
+        {
+            boundary.related_segments.extend(segments);
         }
     }
 
@@ -176,7 +252,7 @@ impl Session {
         sketch_point: [f64; 2],
         clicked: bool,
     ) -> Option<Edit> {
-        let result = self.pick(DVec2::from(sketch_point), pointer, |p| view.project(p));
+        let result = self.pick(Point2::from(sketch_point), pointer, |p| view.project(p));
         match result {
             Ok(Some((pick, edit))) => {
                 let points = pick
@@ -184,7 +260,10 @@ impl Session {
                     .outline(pick.span.clone())
                     .map(|point| view.project(point.to_array()))
                     .collect::<Vec<_>>();
-                let color = theme::ERROR.color();
+                let color = match self.tool {
+                    Tool::Trim => theme::ERROR.color(),
+                    Tool::Extend => theme::ACCENT.color(),
+                };
                 for endpoint in [points[0], points[points.len() - 1]] {
                     view.painter.circle_filled(endpoint, 3.25, color);
                 }
@@ -196,7 +275,12 @@ impl Session {
                 }
             }
             Err(error) => self.message = Some(error),
-            Ok(None) if clicked => self.message = Some("Click a sketch segment to trim it."),
+            Ok(None) if clicked => {
+                self.message = Some(match self.tool {
+                    Tool::Trim => "Click a sketch segment to trim it.",
+                    Tool::Extend => "Click a line or an arc at an open end to extend it.",
+                });
+            }
             Ok(None) => self.message = None,
         }
         None
@@ -204,7 +288,7 @@ impl Session {
 
     fn pick(
         &self,
-        point: DVec2,
+        point: Point2,
         pointer: egui::Pos2,
         project: impl Fn([f64; 2]) -> egui::Pos2,
     ) -> Result<Option<(Pick, Edit)>, &'static str> {
@@ -227,9 +311,15 @@ impl Session {
         let Some((index, segment, parameter)) = nearest else {
             return Ok(None);
         };
+        if self.tool == Tool::Extend {
+            return self.extend(index, segment, parameter).map(Some);
+        }
         let boundary = &self.boundaries[index];
         if let Some(error) = boundary.protected {
             return Err(error);
+        }
+        if boundary.related_segments.contains(&segment) {
+            return Err(Protection::Relationship.message());
         }
         let curve = boundary.edges[segment].curve;
         let Some(span) = self.span(index, segment, parameter)? else {
@@ -294,25 +384,26 @@ impl Session {
         let after = &boundary.edges[pick.segment + 1..];
         let mut remaining = Vec::new();
         if edge.curve.periodic() {
-            remaining.push(make_path([edge.span(hi..=(lo + 1.))?])?);
+            remaining.push(make_path([(edge.span(hi..=(lo + 1.))?, None)])?);
         } else {
-            let prefix = edge.partial(0.0..=lo)?;
-            let suffix = edge.partial(hi..=1.)?;
-            let author = |edge: &Edge| edge.span(0.0..=1.);
+            let prefix = edge.partial(0.0..=lo)?.map(|piece| (piece, None));
+            let suffix = edge.partial(hi..=1.)?.map(|piece| (piece, None));
+            let before = before.iter().enumerate();
+            let after = (pick.segment + 1..boundary.edges.len()).zip(after);
+            let author = |(index, edge): (usize, &Edge)| edge.whole(index);
             match target {
                 Target::OpenPath(_) => {
-                    if !before.is_empty() || prefix.is_some() {
-                        let pieces = before.iter().map(author).collect::<Result<Vec<_>, _>>()?;
+                    if before.len() != 0 || prefix.is_some() {
+                        let pieces = before.map(author).collect::<Result<Vec<_>, _>>()?;
                         remaining.push(make_path(pieces.into_iter().chain(prefix))?);
                     }
-                    if !after.is_empty() || suffix.is_some() {
-                        let pieces = after.iter().map(author).collect::<Result<Vec<_>, _>>()?;
+                    if after.len() != 0 || suffix.is_some() {
+                        let pieces = after.map(author).collect::<Result<Vec<_>, _>>()?;
                         remaining.push(make_path(suffix.into_iter().chain(pieces))?);
                     }
                 }
                 Target::Profile(_) => {
                     let pieces = after
-                        .iter()
                         .chain(before)
                         .map(author)
                         .collect::<Result<Vec<_>, _>>()?;
@@ -338,8 +429,13 @@ struct Pick {
 }
 
 type Piece = ([CadLength; 2], SketchPathSegment);
+type PathPiece = (Piece, Option<usize>);
 
 impl Edge {
+    fn whole(&self, index: usize) -> Result<PathPiece, &'static str> {
+        Ok((self.span(0.0..=1.0)?, Some(index)))
+    }
+
     fn new(curve: Curve) -> Self {
         Self {
             curve,
@@ -426,23 +522,27 @@ impl Edge {
     }
 }
 
-fn make_path(pieces: impl IntoIterator<Item = Piece>) -> Result<Path, &'static str> {
+fn make_path(pieces: impl IntoIterator<Item = PathPiece>) -> Result<Path, &'static str> {
     let mut pieces = pieces.into_iter();
-    let (start, first) = pieces.next().ok_or("Trim needs a remaining boundary.")?;
-    let segments = std::iter::once(first)
-        .chain(pieces.map(|(_, segment)| segment))
-        .collect::<Vec<_>>();
+    let ((start, first), origin) = pieces.next().ok_or("Trim needs a remaining boundary.")?;
+    let (segments, original_segments): (Vec<_>, Vec<_>) = std::iter::once((first, origin))
+        .chain(pieces.map(|((_, segment), origin)| (segment, origin)))
+        .unzip();
     if segments.len() > SketchPath::MAX_SEGMENTS {
         return Err("Trim would leave more than 64 segments in one path.");
     }
-    Ok(Path { start, segments })
+    Ok(Path {
+        start,
+        segments,
+        original_segments,
+    })
 }
 
-fn metres(point: &[CadLength; 2]) -> DVec2 {
-    DVec2::from(point.each_ref().map(CadLength::metres))
+fn metres(point: &[CadLength; 2]) -> Point2 {
+    Point2::from(point.each_ref().map(CadLength::metres))
 }
 
-fn literal_point(point: DVec2) -> Result<[CadLength; 2], &'static str> {
+fn literal_point(point: Point2) -> Result<[CadLength; 2], &'static str> {
     let [x, y] = point.to_array().map(CadLength::literal_metres);
     x.zip(y)
         .map(|(x, y)| [x, y])
@@ -512,6 +612,7 @@ fn profile_edges(profile: CadProfile) -> Option<Vec<Edge>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use phoxal::model::identity::ObjectId;
 
     fn dimensions([x, y]: [f64; 2]) -> [CadLength; 2] {
         [x, y].map(|value| CadLength::literal_metres(value).unwrap())
@@ -536,6 +637,8 @@ mod tests {
                 diameter: CadLength::literal_metres(0.06).unwrap(),
             },
             cutouts: Vec::new(),
+            section: None,
+            source_paths: Vec::new(),
         }
     }
 
@@ -544,7 +647,7 @@ mod tests {
     }
 
     fn pick(session: &Session, point: [f64; 2]) -> Result<Option<(Pick, Edit)>, &'static str> {
-        session.pick(DVec2::from(point), project(point), project)
+        session.pick(Point2::from(point), project(point), project)
     }
 
     #[test]
@@ -561,7 +664,7 @@ mod tests {
         };
         path.segments.extend([middle.clone(), arc.clone()]);
         let mut session = Session::with_paths(1);
-        session.open_path(0, path.clone());
+        session.open_path(0, path.clone(), None);
         session.guide([[0., -0.02], [0., 0.02]]);
         let edit = session.remove_segments(Target::OpenPath(0), &[1]).unwrap();
         let [first, second] = edit.remaining.as_slice() else {
@@ -573,7 +676,7 @@ mod tests {
         assert_eq!(second.segments, [arc]);
 
         let mut full = Session::with_paths(crate::source::ComponentSketch::MAX_OPEN_PATHS);
-        full.open_path(0, path);
+        full.open_path(0, path, None);
         assert!(
             matches!(full.remove_segments(Target::OpenPath(0), &[1]), Err(message) if message.contains("make room"))
         );
@@ -590,15 +693,17 @@ mod tests {
                     .collect(),
             ),
             cutouts: Vec::new(),
+            section: None,
+            source_paths: Vec::new(),
         };
         let mut session = Session::default();
-        session.profile(0, profile.clone(), |_| true);
+        session.profile(0, profile.clone(), Some(Protection::LinkedFeature));
         assert!(matches!(
             session.remove_segments(Target::Profile(0), &[1]),
             Err("A CAD feature uses this profile.")
         ));
         let mut session = Session::default();
-        session.profile(0, profile, |_| false);
+        session.profile(0, profile, None);
         let edit = session.remove_segments(Target::Profile(0), &[1]).unwrap();
         let [path] = edit.remaining.as_slice() else {
             panic!("expected a single open outline");
@@ -616,7 +721,7 @@ mod tests {
     #[test]
     fn trimming_between_guides_preserves_two_ordered_paths() {
         let mut session = Session::with_paths(1);
-        session.open_path(0, line([-0.06, 0.], [0.06, 0.]));
+        session.open_path(0, line([-0.06, 0.], [0.06, 0.]), None);
         for x in [-0.02, 0.02] {
             session.guide([[x, -0.02], [x, 0.02]]);
         }
@@ -625,16 +730,190 @@ mod tests {
             panic!("expected two paths")
         };
         assert!(edit.target == Target::OpenPath(0));
-        assert_eq!(metres(&left.start), DVec2::new(-0.06, 0.));
-        assert_eq!(metres(&right.segments[0].end), DVec2::new(0.06, 0.));
+        assert_eq!(metres(&left.start), Point2::new(-0.06, 0.));
+        assert_eq!(metres(&right.segments[0].end), Point2::new(0.06, 0.));
         assert!((metres(&left.segments[0].end).x + 0.02).abs() < 1e-12);
         assert!((metres(&right.start).x - 0.02).abs() < 1e-12);
     }
 
     #[test]
+    fn trimming_a_path_remaps_every_relationship_to_the_same_surviving_segment() {
+        use super::super::{drawing, independent::Draft};
+        use crate::source::{
+            CadPlane, CadSketchPlane, SketchLineConstraint, SketchLineRelation, SketchSegmentRef,
+        };
+
+        let plane = CadSketchPlane::Principal(CadPlane::Xy);
+        let mut draft = Draft::new(ObjectId::new("layout").unwrap(), "Layout".into(), &[]);
+        let mut outline = line([-0.04, -0.01], [-0.02, -0.01]);
+        outline.segments.extend([
+            SketchPathSegment {
+                end: dimensions([0.02, 0.01]),
+                through: None,
+            },
+            SketchPathSegment {
+                end: dimensions([0.04, 0.01]),
+                through: None,
+            },
+        ]);
+        draft
+            .accept(drawing::Output::OpenPath {
+                start: outline.start,
+                segments: outline.segments,
+            })
+            .unwrap();
+        for y in [0.02, 0.03, 0.04] {
+            draft
+                .accept(drawing::Output::ConstructionLine {
+                    start: [-0.03, y],
+                    end: [-0.01, y],
+                })
+                .unwrap();
+        }
+        draft
+            .accept(drawing::Output::ConstructionLine {
+                start: [0., -0.02],
+                end: [0., 0.02],
+            })
+            .unwrap();
+        draft
+            .accept(drawing::Output::ConstructionLine {
+                start: [-0.05, -0.02],
+                end: [-0.05, 0.02],
+            })
+            .unwrap();
+        let mut source = draft.authored(plane).unwrap();
+        let datum = |index: usize| SketchSegmentRef {
+            owner: source.construction_lines[index].id.clone(),
+            edge: 0,
+        };
+        let original = SketchSegmentRef {
+            owner: source.open_paths[0].id.clone(),
+            edge: 2,
+        };
+        let parallel = |reference, driven| SketchLineConstraint {
+            relation: SketchLineRelation::Parallel,
+            reference,
+            driven,
+            reversed: false,
+        };
+        source.line_constraints = vec![
+            parallel(datum(0), original.clone()),
+            parallel(original.clone(), datum(1)),
+            parallel(original.clone(), datum(2)),
+        ];
+        let draft = Draft::from_source(&source, &[]);
+        let mut extend = draft.start_trim(|_| false);
+        extend.tool = Tool::Extend;
+        assert!(matches!(
+            pick(&extend, [0.038, 0.01]),
+            Err("Remove the Sketch relationship before extending this path.")
+        ));
+        let (_, edit) = pick(&extend, [-0.038, -0.01]).unwrap().unwrap();
+        let mut extended = Draft::from_source(&source, &[]);
+        extended.apply_trim(edit);
+        let extended = extended.authored(plane).unwrap();
+        assert_eq!(
+            metres(&extended.open_paths[0].start),
+            Point2::new(-0.05, -0.01)
+        );
+        assert_eq!(extended.line_constraints, source.line_constraints);
+
+        let mut draft = Draft::from_source(&source, &[]);
+        let trim = draft.start_trim(|_| false);
+        assert!(matches!(
+            pick(&trim, [0.03, 0.01]),
+            Err("Remove the Sketch relationship before trimming this geometry.")
+        ));
+        let (_, edit) = pick(&trim, [-0.01, -0.005]).unwrap().unwrap();
+        draft.apply_trim(edit);
+        let mut changed = draft.authored(plane).unwrap();
+        let [left, right] = changed.open_paths.as_slice() else {
+            panic!("expected a split path")
+        };
+        assert_eq!(left.id, original.owner);
+        let retained = SketchSegmentRef {
+            owner: right.id.clone(),
+            edge: 1,
+        };
+        assert_eq!(
+            changed.straight_segment(&retained),
+            source.straight_segment(&original)
+        );
+        assert_eq!(changed.line_constraints[0].driven, retained);
+        assert!(
+            changed.line_constraints[1..]
+                .iter()
+                .all(|relation| relation.reference == retained)
+        );
+        changed.construction_lines[0].end = dimensions([-0.01, 0.025]);
+        changed.evaluate_line_constraints().unwrap();
+        for segment in [retained, datum(1), datum(2)] {
+            let [[ax, ay], [bx, by]] = changed.straight_segment(&segment).unwrap();
+            assert!(((by - ay) / (bx - ax) - 0.25).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn extending_an_open_line_uses_the_nearest_crossing_of_the_chosen_end() {
+        let mut session = Session::with_paths(1);
+        session.tool = Tool::Extend;
+        session.open_path(0, line([-0.02, 0.], [0.02, 0.]), None);
+        assert!(matches!(
+            pick(&session, [0.015, 0.]),
+            Err("This end does not reach another Sketch curve.")
+        ));
+        for x in [-0.06, -0.03, 0.03, 0.06] {
+            session.guide([[x, -0.01], [x, 0.01]]);
+        }
+        for (cursor, from, to) in [(-0.018, -0.03, 0.02), (0.018, -0.02, 0.03)] {
+            let (preview, edit) = pick(&session, [cursor, 0.]).unwrap().unwrap();
+            assert!((preview.curve.span_length(&preview.span) - 0.01).abs() < 1e-12);
+            assert!(edit.target == Target::OpenPath(0));
+            let [path] = edit.remaining.as_slice() else {
+                panic!("expected the original path with one endpoint moved");
+            };
+            assert!((metres(&path.start).x - from).abs() < 1e-12);
+            assert!((metres(&path.segments[0].end).x - to).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn extending_an_arc_keeps_its_radius_and_authored_through_point() {
+        let mut session = Session::with_paths(1);
+        session.tool = Tool::Extend;
+        let radius = 0.03;
+        let diagonal = radius / std::f64::consts::SQRT_2;
+        let mut arc = line([radius, 0.], [0., radius]);
+        let through = dimensions([diagonal, diagonal]);
+        arc.segments[0].through = Some(through.clone());
+        session.open_path(0, arc, None);
+        session.guide([[-0.015, 0.021], [-0.015, 0.04]]);
+        session.guide([[0.021, -0.015], [0.04, -0.015]]);
+        let crossing = 3.0_f64.sqrt() * 0.015;
+        for (cursor, from, to) in [
+            ([0.029, 0.006], [crossing, -0.015], [0., radius]),
+            ([0.006, 0.029], [radius, 0.], [-0.015, crossing]),
+        ] {
+            let (_, edit) = pick(&session, cursor).unwrap().unwrap();
+            let [path] = edit.remaining.as_slice() else {
+                panic!("expected one extended arc");
+            };
+            let end = &path.segments[0].end;
+            assert!(metres(&path.start).distance(Point2::from(from)) < 1e-12);
+            assert!(metres(end).distance(Point2::from(to)) < 1e-12);
+            assert_eq!(path.segments[0].through.as_ref(), Some(&through));
+            let curve = Curve::segment(metres(&path.start), Some(metres(&through)), metres(end));
+            assert!(
+                matches!(curve, Some(Curve::Circular { radius: r, .. }) if (r - radius).abs() < 1e-12)
+            );
+        }
+    }
+
+    #[test]
     fn trimming_a_circle_across_its_seam_retains_one_exact_arc() {
         let mut session = Session::default();
-        session.profile(0, circle(), |_| false);
+        session.profile(0, circle(), None);
         session.guide([[0., -0.06], [0., 0.06]]);
         for side in [-1., 1.] {
             let (_, edit) = pick(&session, [side * 0.03, 0.]).unwrap().unwrap();
@@ -658,28 +937,28 @@ mod tests {
         let mut session = Session::with_paths(1);
         let mut arc = line([-0.03, 0.], [0.03, 0.]);
         arc.segments[0].through = Some(dimensions([0., 0.03]));
-        session.open_path(0, arc);
+        session.open_path(0, arc, None);
         session.guide([[0., -0.05], [0., -0.01]]);
         session.guide([[0., 0.02], [0., 0.05]]);
         let (_, edit) = pick(&session, [-0.024, 0.018]).unwrap().unwrap();
         let [path] = edit.remaining.as_slice() else {
             panic!("expected one retained arc")
         };
-        assert!(metres(&path.start).distance(DVec2::new(0., 0.03)) < 1e-12);
-        assert_eq!(metres(&path.segments[0].end), DVec2::new(0.03, 0.));
+        assert!(metres(&path.start).distance(Point2::new(0., 0.03)) < 1e-12);
+        assert_eq!(metres(&path.segments[0].end), Point2::new(0.03, 0.));
         assert!((metres(path.segments[0].through.as_ref().unwrap()).length() - 0.03).abs() < 1e-12);
     }
 
     #[test]
     fn two_circles_make_exact_crossings_and_keep_the_clicked_side_out() {
         let mut session = Session::default();
-        session.profile(0, circle(), |_| false);
+        session.profile(0, circle(), None);
         let mut cutter = circle();
         let CadProfile::Circle { center, .. } = &mut cutter.exterior else {
             unreachable!()
         };
         *center = dimensions([0.03, 0.]);
-        session.profile(1, cutter, |_| true);
+        session.profile(1, cutter, Some(Protection::LinkedFeature));
         let (_, edit) = pick(&session, [-0.03, 0.]).unwrap().unwrap();
         let [path] = edit.remaining.as_slice() else {
             panic!("expected an exact open arc")
@@ -689,7 +968,7 @@ mod tests {
         let through = metres(path.segments[0].through.as_ref().unwrap());
         assert!((start.x - 0.015).abs() < 1e-12 && (end.x - 0.015).abs() < 1e-12);
         assert!((start.y + end.y).abs() < 1e-12);
-        assert!(through.distance(DVec2::new(0.03, 0.)) < 1e-12);
+        assert!(through.distance(Point2::new(0.03, 0.)) < 1e-12);
     }
 
     #[test]
@@ -699,7 +978,7 @@ mod tests {
         let through_y =
             CadLength::parse_expression("rise", &[("rise".into(), 0.018)].into()).unwrap();
         arc.segments[0].through = Some([dimensions([0.024, 0.])[0].clone(), through_y]);
-        session.open_path(0, arc);
+        session.open_path(0, arc, None);
         session.guide([[0., 0.02], [0., 0.05]]);
         let (_, edit) = pick(&session, [-0.024, 0.018]).unwrap().unwrap();
         let [path] = edit.remaining.as_slice() else {
@@ -714,13 +993,13 @@ mod tests {
     #[test]
     fn trim_rejects_protected_and_ambiguous_spans() {
         let mut session = Session::default();
-        session.profile(0, circle(), |_| true);
+        session.profile(0, circle(), Some(Protection::LinkedFeature));
         assert!(matches!(
             pick(&session, [0.03, 0.]),
             Err("A CAD feature uses this profile.")
         ));
         let mut session = Session::with_paths(1);
-        session.open_path(0, line([-0.06, 0.], [0.06, 0.]));
+        session.open_path(0, line([-0.06, 0.], [0.06, 0.]), None);
         session.guide([[-0.03, 0.], [0.01, 0.]]);
         assert!(
             matches!(pick(&session, [0.03, 0.]), Err(message) if message.contains("ambiguous"))

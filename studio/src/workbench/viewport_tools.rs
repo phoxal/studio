@@ -5,16 +5,15 @@ use crate::viewport::modeling_context;
 pub(super) fn canvas_controls(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     let over_navigation = floating_navigation(ui, editor);
     let before = editor.view.clone();
-    let orientation = if compact_cad_projection(ui)
-        && crate::construction::cad_selection_label(editor).is_some()
-    {
-        widgets::orientation::show_axes(ui, &mut editor.view, editor.canvas)
-    } else {
-        widgets::orientation::show(ui, &mut editor.view, editor.canvas)
-    };
+    let panel = super::design_overlay::task_rect(editor);
+    let orientation =
+        widgets::orientation::show_avoiding(ui, &mut editor.view, editor.canvas, panel);
+    if orientation.preset_changed {
+        crate::viewport::keep_pending_frame_after_view_preset(editor, &before);
+    }
     super::remember_view(editor, before);
     if crate::viewport::measurement::active(editor) || crate::viewport::section::active(editor) {
-        return orientation || over_navigation;
+        return orientation.blocks_pointer || over_navigation;
     }
     let welcome = if scene::active(editor) {
         scene::empty_definition(ui, editor)
@@ -23,11 +22,7 @@ pub(super) fn canvas_controls(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     };
     let guidance =
         !super::activity::design_active(editor) && system::construction_guidance(ui, editor);
-    orientation || over_navigation || welcome || guidance
-}
-
-fn compact_cad_projection(ui: &egui::Ui) -> bool {
-    ui.ctx().viewport_rect().width() < 1160.
+    orientation.blocks_pointer || over_navigation || welcome || guidance
 }
 
 pub(super) fn getting_started(
@@ -108,10 +103,56 @@ pub(super) fn task_active(editor: &Editor) -> bool {
         || crate::construction::feature_task_active(editor)
         || crate::construction::pending_import_label(editor).is_some()
         || editor.construction.placing.is_some()
-        || spatial::alignment_picking(editor)
         || spatial::placing(editor)
         || editor.construction.connect_pick.is_some()
         || crate::assembly_ui::surface_pick_guidance(editor).is_some()
+}
+
+pub(super) fn feature_tools(ui: &mut egui::Ui, editor: &mut Editor, compact: bool) {
+    use crate::construction::{self, sketch};
+
+    if sketch::operation_active(editor) {
+        let ready = sketch::solid_preview(editor).is_some();
+        let picking = sketch::picking_operation_profile(editor);
+        let picking_axis = sketch::picking_operation_axis(editor);
+        let crossing = sketch::operation_axis_crosses_profile(editor);
+        let (label, help) = if picking {
+            ("Frame Profiles", "Fit the available profiles in view (F).")
+        } else if picking_axis {
+            (
+                "Frame Axes",
+                "Fit the straight Sketch lines and profile in view (F).",
+            )
+        } else if crossing {
+            (
+                "Frame Profile",
+                "Show the profile and revolution axis face-on (F).",
+            )
+        } else {
+            ("Frame Preview", "Fit the current preview in view (F).")
+        };
+        let enabled = picking || picking_axis || crossing || ready;
+        let button = if compact {
+            widgets::button::toolbar_icon(ui, Icon::Focus, label, help, None, enabled)
+        } else {
+            widgets::button::icon_action(ui, Icon::Focus, label, widgets::Action::Ordinary, enabled)
+                .on_hover_text(help)
+        };
+        if button.clicked() {
+            sketch::frame_operation(editor);
+        }
+        if ready && !compact {
+            ui.separator();
+            ui.colored_label(theme::ACCENT.color(), "3D Preview");
+        }
+    } else if !compact && let Some(label) = construction::cad_selection_label(editor) {
+        let response = ui.colored_label(theme::ACCENT.color(), label);
+        if construction::adjusting_cad_edges(editor) {
+            response.on_hover_text(
+                "Drag the handle or press Tab for an exact size. Return applies the draft.",
+            );
+        }
+    }
 }
 
 pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -126,6 +167,8 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         crate::viewport::section::toolbar_height(editor, width)
     } else if stack_references {
         61.
+    } else if super::activity::design_active(editor) && super::system::active(editor) {
+        super::cad_commands::TOOLBAR_HEIGHT + 4.
     } else {
         40.
     };
@@ -152,55 +195,8 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                 crate::viewport::section::toolbar(ui, editor, width);
                 return;
             }
-            if crate::construction::sketch::operation_active(editor) {
-                let ready = crate::construction::sketch::solid_preview(editor).is_some();
-                let picking = crate::construction::sketch::picking_operation_profile(editor);
-                let crossing = crate::construction::sketch::operation_axis_crosses_profile(editor);
-                let (label, help) = if picking {
-                    ("Frame Profiles", "Fit the available profiles in view (F).")
-                } else if crossing {
-                    (
-                        "Frame Profile",
-                        "Show the profile and revolution axis face-on (F).",
-                    )
-                } else {
-                    ("Frame Preview", "Fit the current preview in view (F).")
-                };
-                if widgets::button::icon_action(
-                    ui,
-                    Icon::Focus,
-                    label,
-                    widgets::Action::Ordinary,
-                    picking || crossing || ready,
-                )
-                .on_hover_text(help)
-                .clicked()
-                {
-                    crate::construction::sketch::frame_operation(editor);
-                }
-                if ready {
-                    ui.separator();
-                    ui.colored_label(theme::ACCENT.color(), "3D Preview");
-                }
-                return;
-            }
-            if let Some(label) = crate::construction::cad_selection_label(editor) {
-                ui.colored_label(theme::ACCENT.color(), label);
-                ui.separator();
-                if compact_cad_projection(ui) {
-                    widgets::orientation::projection_button(ui, &mut editor.view);
-                }
-                return;
-            }
             if crate::construction::feature_task_active(editor) {
-                ui.weak(if crate::construction::adjusting_cad_edges(editor) {
-                    "Select edges, then drag or press Tab for the size. Return applies."
-                } else {
-                    "Pick geometry in the viewport or use the feature controls"
-                });
-                return;
-            }
-            if spatial::alignment_toolbar(ui, editor) {
+                feature_tools(ui, editor, false);
                 return;
             }
             if spatial::placing(editor) {
@@ -282,10 +278,12 @@ pub(super) fn world_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 scene::assembly_command(ui, editor);
                 super::free_simulation::placement_action(ui, editor);
             }
-            if compact {
-                transform_control(ui, editor);
-            } else {
-                authoring_tools(ui, editor);
+            if !super::activity::design_active(editor) {
+                if compact {
+                    transform_control(ui, editor, egui::RectAlign::BOTTOM_START);
+                } else {
+                    authoring_tools(ui, editor, egui::RectAlign::BOTTOM_START);
+                }
             }
         } else if !authoring
             && crate::run_ui::scene_visible(editor)
@@ -365,6 +363,9 @@ fn placement_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 fn surface_picking_toolbar(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
+    if crate::construction::local_joint_picker(editor) {
+        return false;
+    }
     let repick = crate::assembly_ui::surface_pick_guidance(editor);
     let revising = repick.is_some();
     let guidance = repick.or_else(|| {
@@ -431,15 +432,22 @@ pub(super) fn view_menu_open(ctx: &egui::Context) -> bool {
 }
 
 pub(super) fn floating_navigation(ui: &egui::Ui, editor: &mut Editor) -> bool {
-    let bounds = super::design_overlay::frame_rect(editor);
-    if bounds.width() < 250. || bounds.height() < 100. {
+    use ui::panels::{
+        FULL_VIEWPORT_NAVIGATION_WIDTH, VIEWPORT_NAVIGATION_BOTTOM_MARGIN, VIEWPORT_NAVIGATION_ID,
+        viewport_navigation_fits,
+    };
+    let bounds = editor.canvas;
+    if !viewport_navigation_fits(bounds) {
         return false;
     }
     let pointer = ui.input(|input| input.pointer.interact_pos());
     let visible = crate::run_ui::dock_visible(ui.ctx(), editor);
-    let response = egui::Area::new(egui::Id::new("viewport-navigation"))
+    let response = egui::Area::new(egui::Id::new(VIEWPORT_NAVIGATION_ID))
         .order(egui::Order::Foreground)
-        .fixed_pos(egui::pos2(bounds.center().x, bounds.bottom() - 12.))
+        .fixed_pos(egui::pos2(
+            bounds.center().x,
+            bounds.bottom() - VIEWPORT_NAVIGATION_BOTTOM_MARGIN,
+        ))
         .pivot(egui::Align2::CENTER_BOTTOM)
         .movable(false)
         .enabled(ui.is_enabled())
@@ -450,6 +458,19 @@ pub(super) fn floating_navigation(ui: &egui::Ui, editor: &mut Editor) -> bool {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
                     ui.horizontal(|ui| {
+                        if super::activity::design_active(editor) && authoring(editor) {
+                            let enabled = !task_active(editor)
+                                && !crate::construction::sketch::active(editor)
+                                && !editor.has_active_editor_draft();
+                            ui.add_enabled_ui(enabled, |ui| {
+                                if bounds.width() < FULL_VIEWPORT_NAVIGATION_WIDTH {
+                                    transform_control(ui, editor, egui::RectAlign::TOP_START);
+                                } else {
+                                    authoring_tools(ui, editor, egui::RectAlign::TOP_START);
+                                }
+                            });
+                            ui.separator();
+                        }
                         if !visible
                             || if crate::viewport::runtime(editor) {
                                 crate::run_ui::inspector(editor).selection.is_some()
@@ -509,8 +530,9 @@ fn camera_menus(ui: &mut egui::Ui, editor: &mut Editor) {
         let above = view.rect.top() - ui.ctx().viewport_rect().top();
         let height = (above - ui.spacing().menu_margin.sum().y - theme::GAP).max(40.);
         ui.set_max_height(height);
+        camera_settings(ui, editor);
         egui::ScrollArea::vertical()
-            .max_height(height)
+            .max_height(ui.available_height())
             .auto_shrink([false, true])
             .show(ui, |ui| view_menu(ui, editor));
     });
@@ -543,7 +565,7 @@ fn frame_selection(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
-pub(super) fn transform_control(ui: &mut egui::Ui, editor: &mut Editor) {
+fn transform_control(ui: &mut egui::Ui, editor: &mut Editor, align: egui::RectAlign) {
     let button = widgets::button::toolbar_icon(
         ui,
         Icon::Transform,
@@ -552,7 +574,7 @@ pub(super) fn transform_control(ui: &mut egui::Ui, editor: &mut Editor) {
         Some(editor.spatial.transform_enabled),
         true,
     );
-    widgets::submenu::popup(&button, |ui| {
+    widgets::submenu::popup_invoked(&button, None, align, |ui| {
         use widgets::submenu::command;
         if command(
             ui,
@@ -585,9 +607,10 @@ fn enable_transform(editor: &mut Editor) {
         crate::construction::cancel(editor);
     }
     editor.spatial.transform_enabled = true;
+    object_editor::prepare_transform_selection(editor);
 }
 
-pub(super) fn authoring_tools(ui: &mut egui::Ui, editor: &mut Editor) {
+fn authoring_tools(ui: &mut egui::Ui, editor: &mut Editor, align: egui::RectAlign) {
     if widgets::button::toolbar_icon(
         ui,
         Icon::Select,
@@ -612,13 +635,48 @@ pub(super) fn authoring_tools(ui: &mut egui::Ui, editor: &mut Editor) {
     {
         enable_transform(editor);
     }
-    let menu = widgets::button::chrome_menu(
+    let menu = widgets::button::toolbar_icon(
         ui,
         Icon::Transform,
         "Transform",
         "Edit position and rotation, align objects, and set coordinate space and snapping.",
+        None,
+        true,
     );
-    widgets::submenu::popup(&menu, |ui| spatial::transform_menu(ui, editor));
+    widgets::submenu::popup_invoked(&menu, None, align, |ui| spatial::transform_menu(ui, editor));
+}
+
+fn camera_settings(ui: &mut egui::Ui, editor: &mut Editor) {
+    use widgets::submenu as menu;
+    menu::section(ui, "Camera");
+    if menu::choice(
+        ui,
+        Icon::View,
+        "Perspective",
+        !editor.view.orthographic,
+        "Show perspective depth. Camera position and source stay unchanged.",
+    ) {
+        crate::viewport::set_camera_projection(editor, false);
+    }
+    if menu::choice(
+        ui,
+        Icon::Grid,
+        "Orthographic",
+        editor.view.orthographic,
+        "Use a parallel projection for alignment and measurement.",
+    ) {
+        crate::viewport::set_camera_projection(editor, true);
+    }
+    if menu::action(
+        ui,
+        Icon::Focus,
+        "Frame all",
+        "Shift+F",
+        "Fit all physical objects in the current viewport.",
+    ) {
+        crate::viewport::fit_all(editor);
+    }
+    menu::separator(ui);
 }
 
 fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -794,11 +852,12 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             "Show the captured center of mass of each selected Solid.",
         );
     }
-    menu::separator(ui);
+    restore_solid_visibility(ui, editor);
     if editor
         .document()
         .is_some_and(|doc| doc.definition().world().is_some())
     {
+        menu::separator(ui);
         menu::section(ui, "Lighting");
         if menu::command(
             ui,
@@ -810,49 +869,6 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         ) {
             crate::scene_ui::open_lighting(editor);
         }
-        menu::separator(ui);
-    }
-    menu::section(ui, "Camera");
-    menu::branch(
-        ui,
-        Icon::View,
-        "Camera projection",
-        if editor.view.orthographic {
-            "Orthographic"
-        } else {
-            "Perspective"
-        },
-        "Choose perspective depth or a parallel orthographic view.",
-        |ui| {
-            if menu::choice(
-                ui,
-                Icon::View,
-                "Perspective",
-                !editor.view.orthographic,
-                "Show perspective depth. Camera position and source stay unchanged.",
-            ) {
-                editor.view.orthographic = false;
-            }
-            if menu::choice(
-                ui,
-                Icon::Grid,
-                "Orthographic",
-                editor.view.orthographic,
-                "Use a parallel projection for alignment and measurement.",
-            ) {
-                editor.view.orthographic = true;
-            }
-        },
-    );
-    restore_solid_visibility(ui, editor);
-    if menu::action(
-        ui,
-        Icon::Focus,
-        "Frame all",
-        "Shift+F",
-        "Fit all physical objects in the current viewport.",
-    ) {
-        crate::viewport::fit_all(editor);
     }
 }
 
@@ -1061,7 +1077,7 @@ mod tests {
         frame(ctx, editor, vec![button_event(end, false)]);
     }
     #[test]
-    fn surface_toolbar_can_cancel_or_open_the_named_point_picker() {
+    fn surface_task_can_cancel_or_switch_to_attachment_at_current_positions() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("component.xml"), r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Part"><solid id="body" geometry="box" size="0.1 0.1 0.1"/><primary body="body"/></component>"#).unwrap();
         let path = dir.path().join("system.xml");
@@ -1072,17 +1088,18 @@ mod tests {
         ctx.enable_accesskit();
         crate::construction::begin_connect(&mut editor);
         let controls = frame(&ctx, &mut editor, vec![]);
-        assert!(controls.contains_key("1 of 2 · Pick the first surface"));
+        assert!(controls.contains_key("Select fixed surface"));
+        assert!(controls.contains_key("Select moving surface"));
         assert!(controls.contains_key("Navigate"));
         click(&ctx, &mut editor, "Cancel");
-        assert!(!spatial::connecting(&editor));
+        assert!(!crate::assembly_ui::surface_attachment::active(&editor));
 
         crate::construction::begin_connect(&mut editor);
-        click(&ctx, &mut editor, "Choose from list…");
+        click(&ctx, &mut editor, "Attach in place…");
         let controls = frame(&ctx, &mut editor, vec![]);
-        assert!(controls.contains_key("Connect bodies"));
-        assert!(controls.contains_key("Review attachment"));
-        assert!(!spatial::connecting(&editor));
+        assert!(controls.contains_key("Attach in place"));
+        assert!(controls.contains_key("Parent body"));
+        assert!(!crate::assembly_ui::surface_attachment::active(&editor));
         assert!(!editor.dirty());
     }
 
@@ -1142,12 +1159,27 @@ mod tests {
         click(&ctx, &mut editor, "View");
         click(&ctx, &mut editor, "Frame all");
         assert!(view_menu_open(&ctx), "framing should keep the menu open");
-        let compact = egui::vec2(1024., 672.);
+        let compact = egui::vec2(1280., 720.);
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
         ctx.enable_accesskit();
+        click_at_size(&ctx, &mut editor, compact, "Console");
         click_at_size(&ctx, &mut editor, compact, "View");
-        frame_at_size(&ctx, &mut editor, compact, vec![]);
+        let nodes = frame_at_size(&ctx, &mut editor, compact, vec![]);
+        assert!(view_menu_open(&ctx));
+        let toolbar = nodes.get("View").unwrap();
+        for label in ["Perspective", "Orthographic", "Frame all"] {
+            let item = nodes.get(label).unwrap();
+            assert!(item.y0 >= 0. && item.y1 <= toolbar.y0, "{label}: {item:?}");
+        }
+        let before = editor.view.clone();
+        click_at_size(&ctx, &mut editor, compact, "Orthographic");
+        assert!(editor.view.orthographic);
+        assert_eq!(editor.view.pivot, before.pivot);
+        assert_eq!(editor.view.distance, before.distance);
+        assert!(view_menu_open(&ctx));
+        click_at_size(&ctx, &mut editor, compact, "Perspective");
+        assert!(!editor.view.orthographic);
         assert!(view_menu_open(&ctx));
         frame_at_size(
             &ctx,
@@ -1160,14 +1192,91 @@ mod tests {
             nodes = frame_at_size(&ctx, &mut editor, compact, vec![]);
         }
         let toolbar = nodes.get("View").unwrap();
-        let last = nodes.get("Frame all").unwrap();
+        let last = nodes.get("Collision shapes").unwrap();
+        let camera = nodes.get("Perspective").unwrap();
         assert!(
-            last.y0 >= 0. && last.y1 <= toolbar.y0,
+            last.y0 > camera.y1 && last.y1 <= toolbar.y0,
             "keyboard focus should reveal the last item above View: {last:?}"
         );
         assert_eq!(editor.document().unwrap().digest(), source);
         assert!(!editor.dirty());
     }
+    #[test]
+    fn design_framing_shortcuts_keep_tall_geometry_above_the_focused_toolbar() {
+        use crate::viewport;
+
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("component.xml");
+        std::fs::write(
+            &source,
+            r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um">
+  <solid id="lower" geometry="box" size="0.01 0.01 0.01"/>
+  <solid id="upper" geometry="box" size="0.01 0.01 0.01" position="0 0 0.16"/>
+  <primary body="lower"/>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(source).unwrap());
+        let selected = ObjectId::new("lower").unwrap();
+        editor.select(selected.clone());
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        ctx.enable_accesskit();
+        let size = egui::vec2(1280., 720.);
+        click_at_size(&ctx, &mut editor, size, "Console");
+
+        for orthographic in [false, true] {
+            viewport::set_camera_projection(&mut editor, orthographic);
+            click_at_size(&ctx, &mut editor, size, "Frame selection");
+            let selection_view = editor.view.clone();
+            click_at_size(&ctx, &mut editor, size, "View");
+            frame_at_size(
+                &ctx,
+                &mut editor,
+                size,
+                vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+            );
+            assert!(!view_menu_open(&ctx));
+            assert!(ctx.egui_wants_keyboard_input());
+
+            let nodes = frame_at_size(
+                &ctx,
+                &mut editor,
+                size,
+                vec![key(egui::Key::F, egui::Modifiers::SHIFT)],
+            );
+            assert!(editor.view.distance > selection_view.distance);
+            let toolbar_top = nodes["View"].y0 as f32;
+            for body in viewport::bodies(&editor) {
+                let (low, high) = viewport::body_bounds(&editor, &body).unwrap();
+                for corner in viewport::body_corners(body.pose, low, high) {
+                    let point = spatial::project(&editor, corner.as_dvec3()).unwrap();
+                    assert!(editor.canvas.contains(point) && point.y < toolbar_top - 4.);
+                }
+            }
+            frame_at_size(
+                &ctx,
+                &mut editor,
+                size,
+                vec![key(egui::Key::F, egui::Modifiers::NONE)],
+            );
+            assert!(editor.view == selection_view);
+        }
+
+        click_at_size(&ctx, &mut editor, size, "Search Component Browser");
+        assert!(ctx.text_edit_focused());
+        let frame_request = editor.frame_request;
+        frame_at_size(
+            &ctx,
+            &mut editor,
+            size,
+            vec![key(egui::Key::F, egui::Modifiers::SHIFT)],
+        );
+        assert_eq!(editor.frame_request, frame_request);
+        assert_eq!(editor.selected(), Some(&selected));
+        assert!(!editor.dirty());
+    }
+
     #[test]
     fn snap_submenu_retains_field_focus_and_owns_enter_and_escape_without_source_edits() {
         let dir = tempfile::tempdir().unwrap();

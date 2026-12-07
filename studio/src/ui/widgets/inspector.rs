@@ -77,6 +77,16 @@ pub(crate) fn styled_readout(
 /// Reported vectors measure formatted text before choosing compact or stacked rows.
 /// They stay noneditable at every precision and never touch the domain value.
 pub fn vector(ui: &mut egui::Ui, label: &str, unit: &str, values: [f64; 3]) {
+    vector_with_format(ui, label, unit, values, property_row::measurement);
+}
+
+pub(crate) fn vector_with_format(
+    ui: &mut egui::Ui,
+    label: &str,
+    unit: &str,
+    values: [f64; 3],
+    format: impl FnMut(f64) -> String,
+) {
     let canonical = values;
     let (unit, factor) = crate::ui::quantity::preferred(ui.ctx(), unit, 1.);
     let values = values.map(|v| v / factor);
@@ -89,7 +99,7 @@ pub fn vector(ui: &mut egui::Ui, label: &str, unit: &str, values: [f64; 3]) {
             format!("{label} ({unit})")
         },
     );
-    let text = values.map(property_row::measurement);
+    let text = values.map(format);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let width = |text: &str| {
         ui.painter()

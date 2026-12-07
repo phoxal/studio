@@ -9,4 +9,5 @@ pub mod project;
 pub mod quantity;
 pub mod resolution;
 pub mod resources;
+pub mod sketch;
 pub mod source;

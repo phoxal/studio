@@ -102,6 +102,8 @@ impl Extrusion {
             id: ObjectId::new("profile_1").expect("Valid profile ID"),
             exterior: self.profile.authored(&values)?,
             cutouts: Vec::new(),
+            section: None,
+            source_paths: Vec::new(),
         };
         let depth = positive_length("Extrusion depth", &self.depth, &values)?;
         let binding = CadSketchBinding {
@@ -118,10 +120,18 @@ impl Extrusion {
             profiles: vec![profile],
             construction_lines: Vec::new(),
             open_paths: Vec::new(),
+            points: Vec::new(),
+            point_symmetries: Vec::new(),
             equal_diameters: Vec::new(),
             line_constraints: Vec::new(),
+            offsets: Vec::new(),
+            tangent_arcs: Vec::new(),
         };
-        let sweep = CadSweep::linked(binding, &sketch, CadSweepOperation::Extrude { depth })?;
+        let sweep = CadSweep::linked(
+            binding,
+            std::slice::from_ref(&sketch),
+            CadSweepOperation::Extrude { depth },
+        )?;
         edits.push(Edit::UpsertSketch(sketch));
         edits.extend(crate::construction::new_cad_sweep_edits(
             component,

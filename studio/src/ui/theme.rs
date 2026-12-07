@@ -1,3 +1,4 @@
+use crate::{app::Editor, state::Appearance};
 use bevy::{
     prelude::*,
     window::{PrimaryWindow, WindowTheme, WindowThemeChanged},
@@ -5,14 +6,15 @@ use bevy::{
 use bevy_egui::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// The Studio chrome and native task windows share the primary window's OS appearance.
+// Studio chrome, viewport and native task windows share the resolved appearance.
 static DARK: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn is_dark() -> bool {
     DARK.load(Ordering::Relaxed)
 }
 
-pub(crate) fn follow_system_appearance(
+pub(crate) fn apply_appearance(
+    editor: Res<Editor>,
     primary: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut changes: MessageReader<WindowThemeChanged>,
     mut current: Local<Option<WindowTheme>>,
@@ -29,17 +31,18 @@ pub(crate) fn follow_system_appearance(
     for change in changes.read().filter(|change| change.window == owner) {
         *current = Some(change.theme);
     }
-    let system_theme = current.map(|appearance| match appearance {
-        WindowTheme::Dark => egui::Theme::Dark,
-        WindowTheme::Light => egui::Theme::Light,
-    });
-    DARK.store(
-        system_theme.unwrap_or(egui::Theme::Dark) == egui::Theme::Dark,
-        Ordering::Relaxed,
-    );
+    let theme = match editor.preferences.appearance {
+        Appearance::Dark => egui::Theme::Dark,
+        Appearance::Light => egui::Theme::Light,
+        Appearance::System => match *current {
+            Some(WindowTheme::Light) => egui::Theme::Light,
+            Some(WindowTheme::Dark) | None => egui::Theme::Dark,
+        },
+    };
+    DARK.store(theme == egui::Theme::Dark, Ordering::Relaxed);
     // bevy_egui consumes RawInput for each pass and does not supply a system theme.
     for mut input in &mut inputs {
-        input.0.system_theme = system_theme;
+        input.0.system_theme = Some(theme);
     }
 }
 
@@ -89,6 +92,7 @@ pub const SELECTED: ThemeColor = ThemeColor::rgb(0xdce8fb, 0x263a58);
 pub const TEXT: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
 pub const SECONDARY: ThemeColor = ThemeColor::rgb(0x535e6d, 0xadb6c2);
 pub const ACCENT: ThemeColor = ThemeColor::rgb(0x2459b4, 0x80acff);
+pub(crate) const SKETCH_LINK: ThemeColor = ThemeColor::rgb(0x693c92, 0xc6a0fa);
 pub const DIVIDER: ThemeColor = ThemeColor::rgb(0xd5dae2, 0x373f4b);
 pub const BORDER: ThemeColor = ThemeColor::rgb(0x8993a2, 0x7c8999);
 pub const DISABLED: ThemeColor = ThemeColor::rgb(0x727a86, 0xa2a8b1);

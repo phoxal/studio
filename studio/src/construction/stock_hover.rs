@@ -24,6 +24,16 @@ pub(super) enum Tool {
     Shell,
 }
 
+impl Tool {
+    pub(super) fn reference_hint(self) -> &'static str {
+        match self {
+            Self::Edge => "Select a straight base edge on the selected Solid.",
+            Self::Hole => "Select a planar entry face on the selected Solid.",
+            Self::Shell => "Select a planar opening face on the selected Solid.",
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) struct Target {
     pub(super) body: Address,
@@ -54,6 +64,7 @@ enum Check {
 enum Feedback {
     Available(Vec<Segment>),
     Unavailable(String),
+    WrongSolid,
     Empty,
 }
 
@@ -147,6 +158,10 @@ impl Hover {
                 theme::WARNING.color(),
                 egui::CursorIcon::NotAllowed,
             ),
+            Feedback::WrongSolid => {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+                return;
+            }
             Feedback::Empty => return,
         };
         ui.ctx().set_cursor_icon(cursor);
@@ -205,9 +220,7 @@ fn start(editor: &Editor, target: &Target, pointer: egui::Pos2) -> Check {
         return Check::Resolved(Feedback::Empty);
     };
     if hit.body != target.body {
-        return Check::Resolved(Feedback::Unavailable(
-            "Choose the highlighted CAD Solid.".into(),
-        ));
+        return Check::Resolved(Feedback::WrongSolid);
     }
     let check = match target.tool {
         Tool::Edge => viewport::prepare_stock_edge(editor, &target.body, pointer)
@@ -248,9 +261,7 @@ mod tests {
     use phoxal::model::identity::ObjectId;
     use std::{sync::atomic::AtomicBool, time::Instant};
 
-    #[test]
-    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
-    fn cad_reference_hover_outlines_eligible_edges_and_faces_without_selecting() {
+    fn stock_editor() -> (tempfile::TempDir, Editor) {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("component.xml");
         std::fs::write(
@@ -267,8 +278,15 @@ mod tests {
             assets::prepare(assets::requests(root), &AtomicBool::new(false)).unwrap();
         assert!(errors.is_empty(), "{errors:?}");
         editor.assets.ready = ready;
-        editor.select(ObjectId::new("blank").unwrap());
         editor.view.axis(2, 1.);
+        (directory, editor)
+    }
+
+    #[test]
+    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
+    fn cad_reference_hover_outlines_eligible_edges_and_faces_without_selecting() {
+        let (_directory, mut editor) = stock_editor();
+        editor.select(ObjectId::new("blank").unwrap());
         let ctx = ui::context();
         ui::frame(&ctx, &mut editor, Vec::new());
         let digest = editor.document().unwrap().digest();
@@ -340,6 +358,105 @@ mod tests {
             assert!(construction::hovered_cad_segments(&editor).is_empty());
             ui::click(&ctx, &mut editor, "Cancel");
             assert_eq!(editor.document().unwrap().digest(), digest);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
+    fn typed_right_panel_keeps_incompatible_picks_out_and_accepts_both_selection_orders() {
+        let (_directory, mut editor) = stock_editor();
+        let ctx = ui::context();
+        let digest = editor.document().unwrap().digest();
+        let id = ObjectId::new("blank").unwrap();
+        let frame = |editor: &mut Editor| ui::frame(&ctx, editor, Vec::new());
+        let click_canvas = |editor: &mut Editor, point: [f64; 3]| {
+            let pos = crate::workbench::spatial::project(editor, DVec3::from_array(point)).unwrap();
+            for pressed in [true, false] {
+                ui::frame(
+                    &ctx,
+                    editor,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let wait = |editor: &mut Editor, ready: &dyn Fn(&Editor) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ready(editor) {
+                let labels = frame(editor);
+                assert!(Instant::now() < deadline, "{labels:?}");
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+        for (command, point) in [
+            (construction::CadCommand::Fillet, [0., -0.0299, 0.02]),
+            (construction::CadCommand::Chamfer, [0., -0.0299, 0.02]),
+            (construction::CadCommand::Hole, [0., 0., 0.02]),
+            (construction::CadCommand::Shell, [0., 0., 0.02]),
+        ] {
+            for selection_first in [false, true] {
+                if let Some(session) = &mut editor.session {
+                    session.selection = None;
+                }
+                editor.view.axis(2, 1.);
+                editor.view.pivot = [0.; 3];
+                editor.view.distance = 0.19;
+                frame(&mut editor);
+                frame(&mut editor);
+                if selection_first {
+                    click_canvas(&mut editor, point);
+                    assert_eq!(editor.selected(), Some(&id));
+                    editor.view.yaw += 0.15;
+                }
+                ui::click(&ctx, &mut editor, command.label());
+                if !selection_first {
+                    let labels = frame(&mut editor);
+                    let (_, action) = command.selection_label();
+                    assert!(labels[action].x > editor.canvas.center().x);
+                    assert!(editor.selected().is_none());
+                    if matches!(
+                        command,
+                        construction::CadCommand::Fillet | construction::CadCommand::Chamfer
+                    ) {
+                        click_canvas(&mut editor, [0., 0., 0.02]);
+                        wait(&mut editor, &|editor| {
+                            editor
+                                .construction
+                                .cad_target
+                                .as_ref()
+                                .is_some_and(|target| target.feedback.is_some())
+                        });
+                        assert!(editor.selected().is_none());
+                    }
+                    click_canvas(&mut editor, point);
+                }
+                wait(&mut editor, &|editor| {
+                    !construction::picking_cad_target(editor)
+                        && (construction::selected_cad_segments(editor).next().is_some()
+                            || construction::cad_hole_outline(editor).is_some())
+                });
+                assert_eq!(editor.selected(), Some(&id));
+                let selected_segments = construction::selected_cad_segments(&editor).count();
+                let hole_outline = construction::cad_hole_outline(&editor);
+                click_canvas(&mut editor, [0., 0.042, 0.02]);
+                let labels = frame(&mut editor);
+                let hint = command.stock_tool().unwrap().reference_hint();
+                assert!(labels.contains_key(hint), "{}: {labels:?}", command.label());
+                assert_eq!(
+                    construction::selected_cad_segments(&editor).count(),
+                    selected_segments
+                );
+                assert_eq!(construction::cad_hole_outline(&editor), hole_outline);
+                assert_eq!(editor.document().unwrap().digest(), digest);
+                ui::click(&ctx, &mut editor, "Cancel");
+            }
         }
     }
 }

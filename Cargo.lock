@@ -4732,6 +4732,7 @@ name = "phoxal-tooling"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "nalgebra",
  "phoxal",
  "semver",
  "serde_json",

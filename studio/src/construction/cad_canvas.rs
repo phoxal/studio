@@ -29,6 +29,7 @@ pub(in crate::construction) struct Handle {
     pub direction: egui::Vec2,
     pub units_per_point: f64,
     pub angle: bool,
+    pub arrow_follows_sign: bool,
 }
 
 pub(in crate::construction) struct Control<'a> {
@@ -48,8 +49,14 @@ impl Handle {
         drag: &mut Drag,
         control: Control<'_>,
     ) -> (egui::Pos2, Option<f64>, bool) {
-        let anchor = self.anchor.clamp(bounds.min, bounds.max);
         let size = egui::vec2(34., 34.);
+        let obstacles = control_obstacles(ui.ctx(), editor.canvas);
+        let preferred = egui::Rect::from_center_size(self.anchor, size);
+        let Some(rect) = clear_placement(bounds.expand2(size * 0.5), preferred, &obstacles) else {
+            drag.active = None;
+            return (self.anchor, None, false);
+        };
+        let anchor = rect.center();
         let Control {
             id,
             label,
@@ -139,7 +146,12 @@ impl Handle {
         }
         painter.circle_filled(anchor, 13., theme::VIEWPORT_SURFACE.color());
         painter.circle_stroke(anchor, 13., stroke);
-        let dir = self.direction;
+        // The arrow shows the current direction while dragging still uses the positive axis.
+        let dir = if self.arrow_follows_sign && value < 0. {
+            -self.direction
+        } else {
+            self.direction
+        };
         let wing = dir.rot90() * 4.;
         let tip = anchor + dir * 6.;
         let shoulder = anchor + dir;
@@ -147,6 +159,7 @@ impl Handle {
         painter.line_segment([shoulder + wing, tip], stroke);
         painter.line_segment([shoulder - wing, tip], stroke);
         let blocks = response.contains_pointer() || drag.active();
+        crate::ui::annotations::protect(ui.ctx(), rect);
         response
             .on_hover_cursor(if self.angle {
                 egui::CursorIcon::Grab
@@ -188,6 +201,7 @@ pub(super) fn length_handle(
         direction,
         units_per_point: scale / f64::from(points.max(8.)),
         angle: false,
+        arrow_follows_sign: true,
     };
     let (anchor, value, blocking) =
         handle.show(ui, editor, editor.canvas.shrink(18.), drag, control);
@@ -281,11 +295,24 @@ pub(crate) fn anchored(
     size: egui::Vec2,
     contents: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
-    let clear = editor.canvas.shrink(12.);
-    if !clear.is_positive() {
+    anchored_avoiding(ui, editor, id, anchor, size, &[], contents)
+}
+
+pub(crate) fn anchored_avoiding(
+    ui: &mut egui::Ui,
+    editor: &Editor,
+    id: &'static str,
+    anchor: Option<egui::Pos2>,
+    size: egui::Vec2,
+    clearance: &[egui::Rect],
+    contents: impl FnOnce(&mut egui::Ui),
+) -> egui::Rect {
+    let bounds = editor.canvas.shrink(12.);
+    if !bounds.is_positive() {
         return egui::Rect::NOTHING;
     }
-    let size = size.min(clear.size());
+    let clear = crate::workbench::design_overlay::frame_rect(editor).shrink(12.);
+    let size = size.min(bounds.size());
     let at = anchor
         .map_or(
             clear.right_top() - egui::vec2(size.x + 100., -8.),
@@ -298,12 +325,141 @@ pub(crate) fn anchored(
                 egui::pos2(x, point.y - 24.)
             },
         )
-        .clamp(clear.min, clear.max - size);
-    crate::ui::panels::anchored(
-        ui.ctx(),
-        egui::Id::new(id),
-        egui::Rect::from_min_size(at, size),
-        ui.is_enabled(),
-        contents,
-    )
+        .clamp(clear.min, (clear.max - size).max(clear.min));
+    let obstacles = control_obstacles(ui.ctx(), editor.canvas);
+    let preferred = egui::Rect::from_min_size(at, size);
+    let Some(rect) = place_card(bounds, preferred, obstacles, clearance) else {
+        return egui::Rect::NOTHING;
+    };
+    let actual =
+        crate::ui::panels::anchored(ui.ctx(), egui::Id::new(id), rect, ui.is_enabled(), contents);
+    crate::ui::annotations::protect(ui.ctx(), actual);
+    actual
+}
+
+fn place_card(
+    bounds: egui::Rect,
+    preferred: egui::Rect,
+    mut obstacles: Vec<egui::Rect>,
+    clearance: &[egui::Rect],
+) -> Option<egui::Rect> {
+    let required = obstacles.len();
+    obstacles.extend(
+        clearance
+            .iter()
+            .copied()
+            .filter(|rect| rect.is_positive() && rect.intersects(bounds)),
+    );
+    // Drop the lowest-priority rectangle first when there is too little space.
+    for count in (required..=obstacles.len()).rev() {
+        if let Some(rect) = clear_placement(bounds, preferred, &obstacles[..count]) {
+            return Some(rect);
+        }
+    }
+    None
+}
+
+pub(super) fn control_obstacles(ctx: &egui::Context, canvas: egui::Rect) -> Vec<egui::Rect> {
+    let mut bounds = crate::ui::annotations::overlay_bounds(ctx);
+    bounds.push(crate::ui::widgets::orientation::bounds(canvas));
+    bounds
+}
+
+pub(super) fn clear_placement(
+    bounds: egui::Rect,
+    preferred: egui::Rect,
+    obstacles: &[egui::Rect],
+) -> Option<egui::Rect> {
+    if !bounds.is_positive()
+        || preferred.width() > bounds.width()
+        || preferred.height() > bounds.height()
+    {
+        return None;
+    }
+    let size = preferred.size();
+    let goal = preferred.min.clamp(bounds.min, bounds.max - size);
+    let obstacles: Vec<_> = obstacles
+        .iter()
+        .filter(|rect| rect.is_positive() && rect.intersects(bounds))
+        .map(|rect| rect.expand(5.))
+        .collect();
+    let free = |rect: &egui::Rect| !obstacles.iter().any(|other| other.intersects(*rect));
+    let preferred = egui::Rect::from_min_size(goal, size);
+    if free(&preferred) {
+        return Some(preferred);
+    }
+    // A nearest free origin lies at the preferred coordinate or along a blocking edge.
+    let xs = std::iter::once(goal.x).chain(
+        obstacles
+            .iter()
+            .flat_map(|rect| [rect.left() - size.x - 1., rect.right() + 1.]),
+    );
+    let ys = std::iter::once(goal.y).chain(
+        obstacles
+            .iter()
+            .flat_map(|rect| [rect.top() - size.y - 1., rect.bottom() + 1.]),
+    );
+    xs.flat_map(|x| {
+        ys.clone()
+            .map(move |y| egui::Rect::from_min_size(egui::pos2(x, y), size))
+    })
+    .filter(|rect| bounds.contains_rect(*rect) && free(rect))
+    .min_by(|a, b| a.min.distance_sq(goal).total_cmp(&b.min.distance_sq(goal)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_controls_stay_clickable_around_a_moved_dialog() {
+        let bounds = egui::Rect::from_min_max(egui::pos2(12., 158.), egui::pos2(1268., 646.));
+        let dialog = egui::Rect::from_min_size(egui::pos2(525., 355.), egui::vec2(332., 245.));
+        let browser = egui::Rect::from_min_size(egui::pos2(10., 156.), egui::vec2(248., 388.));
+        let navigation = egui::Rect::from_min_size(egui::pos2(466., 606.), egui::vec2(348., 40.));
+        let mut obstacles = vec![dialog, browser, navigation];
+        let handle = egui::Rect::from_center_size(egui::pos2(628., 430.), egui::Vec2::splat(34.));
+        let placed_handle = clear_placement(bounds, handle, &obstacles).unwrap();
+        assert!(bounds.contains_rect(placed_handle));
+        assert!(
+            obstacles
+                .iter()
+                .all(|other| !other.intersects(placed_handle))
+        );
+        obstacles.push(placed_handle);
+        let field = egui::Rect::from_min_size(egui::pos2(656., 407.), egui::vec2(164., 75.));
+        let placed_field = clear_placement(bounds, field, &obstacles).unwrap();
+        assert!(bounds.contains_rect(placed_field));
+        assert!(
+            obstacles
+                .iter()
+                .all(|other| !other.intersects(placed_field))
+        );
+        assert_eq!(placed_field.size(), field.size());
+    }
+
+    #[test]
+    fn pattern_card_clears_the_source_when_there_is_room() {
+        let bounds = egui::Rect::from_min_max(egui::pos2(12., 158.), egui::pos2(1268., 646.));
+        let panel = egui::Rect::from_min_max(egui::pos2(828., 159.), egui::pos2(1183., 570.));
+        let handle = egui::Rect::from_center_size(egui::pos2(654., 405.), egui::Vec2::splat(34.));
+        let card = egui::Rect::from_min_size(egui::pos2(409., 381.), egui::vec2(217., 82.));
+        let source = egui::Rect::from_center_size(egui::pos2(585., 382.), egui::vec2(17., 9.));
+        let solid = egui::Rect::from_min_max(egui::pos2(366., 319.), egui::pos2(617., 481.));
+        let placed = place_card(bounds, card, vec![panel, handle], &[source, solid]).unwrap();
+        assert!(bounds.contains_rect(placed));
+        assert!(!placed.intersects(panel));
+        assert!(!placed.intersects(handle));
+        assert!(!placed.intersects(source));
+        assert!(!placed.intersects(solid));
+        assert!(
+            !place_card(bounds, card, vec![panel, handle], &[source, bounds])
+                .unwrap()
+                .intersects(source)
+        );
+        assert_eq!(
+            place_card(bounds, card, vec![panel, handle], &[bounds]),
+            Some(card)
+        );
+    }
 }

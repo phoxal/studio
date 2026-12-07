@@ -69,6 +69,7 @@ impl OrderedPointer {
                 WindowEvent::KeyboardInput { event, .. } => {
                     use winit::keyboard::{KeyCode, PhysicalKey};
                     let key = match event.physical_key {
+                        PhysicalKey::Code(KeyCode::KeyF) => Some(egui::Key::F),
                         PhysicalKey::Code(KeyCode::KeyN) => Some(egui::Key::N),
                         PhysicalKey::Code(KeyCode::KeyO) => Some(egui::Key::O),
                         PhysicalKey::Code(KeyCode::KeyP) => Some(egui::Key::P),

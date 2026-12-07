@@ -386,6 +386,13 @@ fn render_axes(point: DVec3) -> DVec3 {
 pub(super) struct Projection(Plane);
 
 pub(super) fn projection(editor: &Editor) -> Option<Projection> {
+    if let Some(frame) = crate::construction::sketch::slice_plane(editor) {
+        let plane = Datum::from_face(frame).plane();
+        return Some(Projection(Plane {
+            origin: render_axes(plane.origin),
+            normal: render_axes(plane.normal),
+        }));
+    }
     let section = editor.section.as_ref()?;
     if section.picking || !active(editor) {
         return None;

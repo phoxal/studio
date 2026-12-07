@@ -89,12 +89,7 @@ impl Scalar {
             if let Some(error) = &self.error {
                 ui.colored_label(theme::ERROR.color(), error);
             } else {
-                let (unit, factor) = quantity::preferred(ui.ctx(), "m", 1.);
-                ui.weak(format!(
-                    "{} {}",
-                    quantity::compact(self.draft.metres() / factor, 8),
-                    quantity::symbol(unit)
-                ));
+                ui.weak(quantity::display_length(ui.ctx(), self.draft.metres()));
             }
         } else {
             self.fields.valid = true;
@@ -161,9 +156,11 @@ impl Dimensions {
         operation: &CadSweepOperation,
         parameters: BTreeMap<String, f64>,
     ) -> Self {
+        let zero = CadLength::literal_metres(0.).unwrap();
         let (kind, length) = match operation {
             CadSweepOperation::Extrude { depth } => (SweepKind::Extrusion, depth),
             CadSweepOperation::Revolve { offset, .. } => (SweepKind::Revolution, offset),
+            CadSweepOperation::RevolveAboutLine { .. } => (SweepKind::Revolution, &zero),
         };
         let (key, label, minimum) = kind.length_field();
         let mut scalar = Scalar::new(key, label, minimum, length);
@@ -218,15 +215,10 @@ impl Dimensions {
                 egui::Id::new("sketch-dimension-parameters"),
                 false,
                 |ui| {
-                    let (unit, factor) = quantity::preferred(ui.ctx(), "m", 1.);
                     for (name, metres) in &self.parameters {
                         ui.horizontal(|ui| {
                             ui.monospace(name);
-                            ui.weak(format!(
-                                "{} {}",
-                                quantity::compact(metres / factor, 8),
-                                quantity::symbol(unit)
-                            ));
+                            ui.weak(quantity::display_length(ui.ctx(), *metres));
                         });
                     }
                 },

@@ -1,6 +1,6 @@
 //! Cached viewport shading for closed sketch regions and their cutouts.
 
-use super::{Outline, egui, theme};
+use super::{Outline, egui};
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 
 type Point = [f64; 2];
@@ -17,6 +17,7 @@ impl Cache {
         view: &Outline,
         exterior: Vec<Point>,
         cutouts: impl Iterator<Item = Vec<Point>>,
+        color: egui::Color32,
     ) {
         let outlines: Vec<_> = std::iter::once(exterior).chain(cutouts).collect();
         if self.outlines != outlines {
@@ -26,10 +27,6 @@ impl Cache {
         if self.triangles.is_empty() {
             return;
         }
-        let color =
-            theme::ACCENT
-                .color()
-                .gamma_multiply(if theme::is_dark() { 0.13 } else { 0.08 });
         let mut mesh = egui::Mesh::default();
         for triangle in &self.triangles {
             let first = mesh.vertices.len() as u32;

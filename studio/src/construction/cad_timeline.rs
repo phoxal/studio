@@ -9,10 +9,10 @@ use super::cad_features::HistoryChange;
 use crate::{
     app::Editor,
     source::{
-        CadBase, CadBooleanMode, CadEdgeTreatment, CadGeometry, CadOperation, CadRepetition,
-        CadSweepOperation, Definition, Geometry, Kind, Solid,
+        CadAngle, CadBase, CadBooleanMode, CadEdgeTreatment, CadGeometry, CadLength, CadOperation,
+        CadRepetition, CadSweepOperation, Definition, Geometry, Kind, Solid,
     },
-    ui::{icons::Icon, theme, widgets},
+    ui::{icons::Icon, quantity, theme, widgets},
     workbench::cad_commands::Mark,
 };
 
@@ -207,7 +207,7 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                                     Some("Edit sweep")
                                                 } else {
                                                     cad.features.iter().find(|entry| entry.id() == id)
-                                                        .and_then(super::cad_edge_treatment::edit_label)
+                                                        .and_then(super::cad_features::edit_label)
                                                 };
                                                 if can_change && let Some(label) = edit_label && ui.button(label).clicked() {
                                                     action = Some(Action::Feature(solid, id.clone(), true));
@@ -228,18 +228,18 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                         };
                                         let (kind, mark, details) = match &cad.base {
                                             CadBase::Box { size, .. } => ("Base box", Mark::Icon(Icon::Box),
-                                                size.map(|length| crate::ui::quantity::display_length(ui.ctx(), length)).join(" × ")),
+                                                size.map(|length| quantity::display_length(ui.ctx(), length)).join(" × ")),
                                             CadBase::Step { asset, .. } => ("STEP base", Mark::Icon(Icon::Folder), asset.clone()),
                                             CadBase::Sweep { sweep, .. } => match &sweep.operation {
-                                                CadSweepOperation::Extrude { .. } => ("Base extrusion", Mark::Extrude, sweep_parameters(&sweep.operation)),
-                                                CadSweepOperation::Revolve { .. } => ("Base revolution", Mark::Icon(Icon::Rotate), sweep_parameters(&sweep.operation)),
+                                                CadSweepOperation::Extrude { .. } => ("Base extrusion", Mark::Extrude, sweep_parameters(ui.ctx(), &sweep.operation)),
+                                                CadSweepOperation::Revolve { .. } | CadSweepOperation::RevolveAboutLine { .. } => ("Base revolution", Mark::Revolve, sweep_parameters(ui.ctx(), &sweep.operation)),
                                             },
                                         };
                                         show_entry(ui, cad.base.id(), kind, mark, false, Some(&details));
                                         for feature in &cad.features {
                                             let kind = feature_kind(&feature.operation);
                                             let (_, mark) = operation_mark(&feature.operation, &kind);
-                                            let values = feature_parameters(&feature.operation);
+                                            let values = feature_parameters(ui.ctx(), &feature.operation);
                                             show_entry(ui, feature.id(), &kind, mark, feature.suppressed,
                                                 (!values.is_empty()).then_some(values.as_str()));
                                         }
@@ -266,7 +266,7 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
             super::open_sketch(editor, &sketch);
         }
         Some(Action::Feature(solid, feature, edit)) => {
-            if edit && super::begin_cad_edge_edit(editor, solid, &feature) {
+            if edit && super::begin_cad_feature_edit(editor, solid, &feature) {
                 return;
             }
             if edit
@@ -315,9 +315,48 @@ fn changed_id(ui: &egui::Ui, key: egui::Id, current: Option<&ObjectId>) -> bool 
     })
 }
 
-fn sweep_parameters(operation: &CadSweepOperation) -> String {
+fn length_detail(ctx: &egui::Context, length: &CadLength) -> String {
+    let value = quantity::display_length(ctx, length.metres());
+    if length.is_literal() {
+        value
+    } else {
+        format!("{value} ({})", length.expression())
+    }
+}
+
+fn angle_detail(ctx: &egui::Context, angle: &CadAngle) -> String {
+    let (unit, factor) = quantity::preferred(ctx, "rad", 1.);
+    let decimals = quantity::geometry_decimals(ctx, unit).unwrap_or(3);
+    let number = angle.radians() / factor;
+    let value = quantity::compact_trimmed(number, decimals);
+    let value = if value == "0" && number != 0. {
+        format!("{number:e}")
+    } else {
+        value
+    };
+    let display = if unit == "deg" {
+        format!("{value}°")
+    } else {
+        format!("{value} {unit}")
+    };
+    let expression = angle.expression().trim();
+    let literal = ["deg", "rad", "°"]
+        .into_iter()
+        .find_map(|unit| expression.strip_suffix(unit))
+        .unwrap_or(expression)
+        .trim()
+        .parse::<f64>()
+        .is_ok();
+    if literal {
+        display
+    } else {
+        format!("{display} ({expression})")
+    }
+}
+
+fn sweep_parameters(ctx: &egui::Context, operation: &CadSweepOperation) -> String {
     match operation {
-        CadSweepOperation::Extrude { depth } => format!("Depth {}", depth.expression()),
+        CadSweepOperation::Extrude { depth } => format!("Depth {}", length_detail(ctx, depth)),
         CadSweepOperation::Revolve {
             axis,
             offset,
@@ -325,20 +364,52 @@ fn sweep_parameters(operation: &CadSweepOperation) -> String {
         } => format!(
             "Axis {} · Offset {} · Angle {}",
             axis.name(),
-            offset.expression(),
-            angle.expression(),
+            length_detail(ctx, offset),
+            angle_detail(ctx, angle),
         ),
+        CadSweepOperation::RevolveAboutLine {
+            line,
+            project_axis,
+            angle,
+        } => {
+            let placement = if *project_axis {
+                ""
+            } else {
+                " · Original axis"
+            };
+            let name = match line {
+                crate::source::CadRevolutionReference::Sketch(line) => {
+                    let segment = &line.segment;
+                    let name = line.sketch.as_ref().map_or_else(
+                        || segment.owner.to_string(),
+                        |sketch| format!("{sketch} / {}", segment.owner),
+                    );
+                    format!("{name} · Segment {}", segment.edge + 1)
+                }
+                crate::source::CadRevolutionReference::Solid(axis) => {
+                    format!("{} · {}", axis.solid, axis.kind.label())
+                }
+            };
+            format!(
+                "Axis {name}{placement} · Angle {}",
+                angle_detail(ctx, angle)
+            )
+        }
     }
 }
 
-fn feature_parameters(operation: &CadOperation) -> String {
+fn feature_parameters(ctx: &egui::Context, operation: &CadOperation) -> String {
     match operation {
-        CadOperation::Sweep { sweep, .. } => sweep_parameters(&sweep.operation),
+        CadOperation::Sweep { sweep, .. } => sweep_parameters(ctx, &sweep.operation),
         CadOperation::Repeat {
             placement: CadRepetition::Mirror { plane, offset },
             ..
         } => {
-            format!("Plane {} · Offset {}", plane.name(), offset.expression())
+            let plane = match plane {
+                crate::source::CadMirrorPlane::Principal(plane) => plane.name(),
+                crate::source::CadMirrorPlane::Face { .. } => "Picked face",
+            };
+            format!("Plane {plane} · Offset {}", length_detail(ctx, offset))
         }
         CadOperation::Repeat {
             placement:
@@ -347,16 +418,19 @@ fn feature_parameters(operation: &CadOperation) -> String {
                 },
             ..
         } => {
+            let axis = match axis {
+                crate::source::CadPatternAxis::Principal(axis) => axis.name(),
+                crate::source::CadPatternAxis::Custom(_) => "picked geometry",
+            };
             format!(
-                "{count} instances · Axis {} · Angle {}",
-                axis.name(),
-                angle.expression()
+                "{count} instances · Axis {axis} · Angle {}",
+                angle_detail(ctx, angle)
             )
         }
         _ => operation
             .lengths()
             .into_iter()
-            .map(|(field, length)| format!("{} {}", field.label(), length.expression()))
+            .map(|(field, length)| format!("{} {}", field.label(), length_detail(ctx, length)))
             .collect::<Vec<_>>()
             .join(" · "),
     }
@@ -453,7 +527,9 @@ pub(super) fn feature_kind(operation: &CadOperation) -> String {
     if let CadOperation::Sweep { sweep, mode } = operation {
         let kind = match sweep.operation {
             CadSweepOperation::Extrude { .. } => "Extrusion",
-            CadSweepOperation::Revolve { .. } => "Revolution",
+            CadSweepOperation::Revolve { .. } | CadSweepOperation::RevolveAboutLine { .. } => {
+                "Revolution"
+            }
         };
         return format!("{kind} · {}", mode.name());
     }
@@ -468,7 +544,9 @@ pub(super) fn feature_kind(operation: &CadOperation) -> String {
 fn sweep_mark(operation: &CadSweepOperation) -> (&'static str, Mark) {
     match operation {
         CadSweepOperation::Extrude { .. } => ("Extrude", Mark::Extrude),
-        CadSweepOperation::Revolve { .. } => ("Revolve", Mark::Icon(Icon::Rotate)),
+        CadSweepOperation::Revolve { .. } | CadSweepOperation::RevolveAboutLine { .. } => {
+            ("Revolve", Mark::Revolve)
+        }
     }
 }
 
@@ -530,10 +608,10 @@ fn step(
     } = step;
     let color = if failed {
         theme::ERROR.color()
-    } else if disabled.is_some() {
-        theme::DISABLED.color()
     } else if selected {
         theme::ACCENT.color()
+    } else if disabled.is_some() {
+        theme::DISABLED.color()
     } else if suppressed {
         theme::SECONDARY.color()
     } else {
@@ -600,12 +678,101 @@ mod tests {
     };
 
     #[test]
+    fn timeline_dimensions_follow_display_units_and_keep_expressions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        let source = r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Plate">
+  <cad_parameter name="thickness" value="6 mm"/>
+  <sketch id="layout" plane="xy">
+    <profile id="rectangle"><rectangle width="60 mm" height="40 mm"/></profile>
+    <profile id="round"><circle x="80 mm" diameter="10 mm"/></profile>
+  </sketch>
+  <solid id="plate" geometry="cad"><cad>
+    <extrude id="stock" sketch="layout" profile="rectangle" depth="thickness"/>
+    <hole id="pilot" center="0 0.01" diameter="4 mm" side="+Z" depth="through"/>
+    <linear_pattern id="row" feature="pilot" axis="x" count="2" spacing="10 mm"/>
+    <circular_pattern id="arc" feature="pilot" axis="z" count="2" angle="-90 deg"/>
+    <mirror id="copy" feature="pilot" plane="yz" offset="-12 mm"/>
+  </cad></solid>
+  <solid id="sweep" geometry="cad"><cad>
+    <revolve id="turn" sketch="layout" profile="round" axis="y" angle="180 deg / 2" axis_offset="10 mm"/>
+  </cad></solid>
+  <primary body="plate"/>
+</component>"#;
+        std::fs::write(&path, source).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(path.clone()).unwrap());
+        let document = editor.document().unwrap();
+        assert!(document.is_valid(), "{:?}", document.issues());
+        let ctx = context();
+        let readouts = |editor: &mut Editor, length: &str, angle: &str| {
+            editor.preferences.length_unit = length.into();
+            editor.preferences.angle_unit = angle.into();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280., 720.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::workbench::show(
+                        ui.ctx(),
+                        editor,
+                        &mut bevy_egui::EguiClipboard::default(),
+                    )
+                },
+            );
+            let descriptions = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.description())
+                .collect::<Vec<_>>()
+                .join("\n");
+            output.drop_without_applying_deltas();
+            descriptions
+        };
+        for (length, angle, expected) in [
+            (
+                "mm",
+                "deg",
+                [
+                    "Depth 6 mm (thickness)",
+                    "Diameter 4 mm",
+                    "Offset -12 mm",
+                    "Angle -90°",
+                    "Offset 10 mm · Angle 90° (180 deg / 2)",
+                ],
+            ),
+            (
+                "m",
+                "rad",
+                [
+                    "Depth 0.006 m (thickness)",
+                    "Diameter 0.004 m",
+                    "Offset -0.012 m",
+                    "Angle -1.5708 rad",
+                    "Offset 0.01 m · Angle 1.5708 rad (180 deg / 2)",
+                ],
+            ),
+        ] {
+            let details = readouts(&mut editor, length, angle);
+            for value in expected {
+                assert!(details.contains(value), "Missing {value} in {details}");
+            }
+        }
+        assert_eq!(editor.document().unwrap().digest(), document.digest());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+
+    #[test]
     #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
     fn existing_edge_treatment_uses_its_viewport_tool_and_applies_on_return() {
-        use std::{
-            sync::atomic::AtomicBool,
-            time::{Duration, Instant},
-        };
+        use std::time::{Duration, Instant};
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
@@ -619,12 +786,21 @@ mod tests {
 </component>"#).unwrap();
         let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
         editor.preferences.length_unit = "mm".into();
-        let root = editor.resolved.as_ref().unwrap();
-        let (ready, errors) =
-            crate::assets::prepare(crate::assets::requests(root), &AtomicBool::new(false)).unwrap();
-        assert!(errors.is_empty(), "{errors:?}");
-        editor.assets.ready = ready;
         let ctx = context();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while editor.assets.is_loading() {
+            editor.assets.poll();
+            assert!(
+                Instant::now() < deadline,
+                "CAD Solid did not finish loading"
+            );
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        assert!(
+            editor.assets.errors.is_empty(),
+            "{:?}",
+            editor.assets.errors
+        );
         let original = editor.document().unwrap().digest();
         let press = |key, modifiers| egui::Event::Key {
             key,
@@ -637,6 +813,7 @@ mod tests {
         click(&ctx, &mut editor, "Edit Fillet…");
         let deadline = Instant::now() + Duration::from_secs(8);
         while super::super::cad_edge_guide(&editor).is_none() {
+            editor.assets.poll();
             let labels = frame(&ctx, &mut editor, vec![]);
             assert!(Instant::now() < deadline, "{labels:?}");
             std::thread::sleep(Duration::from_millis(12));
@@ -856,6 +1033,51 @@ mod tests {
     }
 
     #[test]
+    fn long_history_keeps_the_selected_feature_fields_above_the_actions() {
+        use std::fmt::Write as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        let mut source = String::from(
+            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Plate">
+  <solid id="plate" geometry="cad"><cad>
+    <box id="stock" size="0.16 0.06 0.008"/>"#,
+        );
+        for index in 0..16 {
+            let x = -0.07 + (index % 8) as f64 * 0.02;
+            let y = if index < 8 { -0.015 } else { 0.015 };
+            writeln!(
+                source,
+                r#"    <hole id="bore_{index}" label="Bore {index}" center="{x} {y}" diameter="4 mm" side="+Z" depth="through"/>"#,
+            )
+            .unwrap();
+        }
+        source.push_str(r#"</cad></solid><primary body="plate"/></component>"#);
+        std::fs::write(&path, source).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
+        editor.preferences.length_unit = "mm".into();
+        let context = context();
+        let solid = ObjectId::new("plate").unwrap();
+        for index in [0, 15, 2] {
+            let feature = ObjectId::new(format!("bore_{index}")).unwrap();
+            crate::construction::reveal_cad_feature(&mut editor, &solid, &feature).unwrap();
+            let points = (0..5)
+                .map(|_| frame_size(&context, &mut editor, vec![], egui::vec2(1280., 720.)))
+                .last()
+                .unwrap();
+            assert_eq!(
+                super::super::selected_history_feature(&editor, &solid),
+                Some(&feature)
+            );
+            let title = points["CAD Features"];
+            let diameter = points["Diameter (mm)"];
+            let back = points["Back"];
+            assert!(title.y < diameter.y && diameter.y < back.y, "{points:?}");
+            assert!(back.y - title.y < 140., "{points:?}");
+        }
+    }
+
+    #[test]
     fn compact_sweep_history_keeps_the_four_steps_and_actions_reachable() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
@@ -1005,6 +1227,14 @@ mod tests {
         let bounds = crate::viewport::projected_bounds(&editor, &bodies[0]).unwrap();
         assert!(clear.contains_rect(bounds), "{bounds:?} outside {clear:?}");
         assert!(editor.frame_request > request_before);
+        let fitted = editor.view.clone();
+        let request_after = editor.frame_request;
+        frame_size(&ctx, &mut editor, vec![], desktop);
+        let clear = crate::workbench::design_overlay::frame_rect(&editor);
+        let bounds = crate::viewport::projected_bounds(&editor, &bodies[0]).unwrap();
+        assert!(clear.contains_rect(bounds), "{bounds:?} outside {clear:?}");
+        assert!(editor.view != fitted);
+        assert_eq!(editor.frame_request, request_after);
         assert!(!editor.source_dirty());
     }
 
@@ -1055,7 +1285,6 @@ mod tests {
                 egui::Event::Paste("8".into()),
             ],
         );
-        click(&ctx, &mut editor, "Apply Dimensions");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
         let labels = loop {
             let labels = frame(&ctx, &mut editor, vec![]);
@@ -1128,7 +1357,6 @@ mod tests {
                 egui::Event::Paste("55".into()),
             ],
         );
-        click(&ctx, &mut editor, "Apply Dimensions");
         let size = egui::vec2(1024., 640.);
         let reason = "Position 4: keep the bore inside the solid";
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -1191,7 +1419,7 @@ mod tests {
                 solid: ObjectId::new("deck").unwrap(),
                 feature: ObjectId::new("bore-35").unwrap(),
                 side: Axis::PositiveZ,
-                center: [0.35, 0.],
+                center: crate::source::CadHoleCenter::Coordinates([0.35, 0.]),
                 diameter: CadLength::literal_metres(0.002).unwrap(),
                 depth: CadHoleDepth::Through,
             }])

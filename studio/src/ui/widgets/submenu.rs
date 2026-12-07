@@ -39,10 +39,6 @@ pub fn popup(response: &egui::Response, contents: impl FnOnce(&mut egui::Ui)) {
     );
 }
 
-pub(crate) fn popup_centered(response: &egui::Response, contents: impl FnOnce(&mut egui::Ui)) {
-    popup_owned(response, None, None, egui::RectAlign::BOTTOM, contents);
-}
-
 /// Keep bottom-panel choices clear of the status bar and the window edge.
 pub(crate) fn popup_above(response: &egui::Response, contents: impl FnOnce(&mut egui::Ui)) {
     popup_owned(response, None, None, egui::RectAlign::TOP_START, contents);
@@ -156,73 +152,9 @@ fn popup_owned(
     };
     let shown = popup.show(|ui| {
         prepare(ui);
-        let items_key = egui::Id::new(("menu-focus-items", ui.layer_id()));
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(items_key, Vec::<egui::Id>::new()));
+        begin_focus_items(ui);
         contents(ui);
-        if !ui.is_sizing_pass() {
-            let items = ui
-                .ctx()
-                .data(|d| d.get_temp::<Vec<egui::Id>>(items_key))
-                .unwrap_or_default();
-            if !items.is_empty() && !ui.ctx().text_edit_focused() {
-                let pending = ui.ctx().data_mut(|d| d.remove_temp::<bool>(focus_key));
-                let focused = ui.ctx().memory(|m| m.focused());
-                let current = items.iter().position(|id| Some(*id) == focused);
-                if let Some(current) = current {
-                    ui.memory_mut(|m| {
-                        m.set_focus_lock_filter(
-                            items[current],
-                            egui::EventFilter {
-                                vertical_arrows: true,
-                                tab: true,
-                                ..Default::default()
-                            },
-                        )
-                    });
-                }
-                let next = if let Some(last) = pending {
-                    Some(if last { items.len() - 1 } else { 0 })
-                } else if current.is_some() {
-                    ui.input_mut(|i| {
-                        if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-                            || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
-                        {
-                            Some((current.unwrap() + 1) % items.len())
-                        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
-                            || i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
-                        {
-                            Some((current.unwrap() + items.len() - 1) % items.len())
-                        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
-                            Some(0)
-                        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::End) {
-                            Some(items.len() - 1)
-                        } else {
-                            None
-                        }
-                    })
-                } else {
-                    None
-                };
-                if let Some(next) = next {
-                    ui.ctx().data_mut(|data| {
-                        data.insert_temp(items_key.with("reveal"), items[next]);
-                    });
-                    ui.ctx().request_repaint();
-                    ui.memory_mut(|m| {
-                        m.request_focus(items[next]);
-                        m.set_focus_lock_filter(
-                            items[next],
-                            egui::EventFilter {
-                                vertical_arrows: true,
-                                tab: true,
-                                ..Default::default()
-                            },
-                        );
-                    });
-                }
-            }
-        }
+        focus_items(ui, focus_key);
     });
     let expanded = shown
         .as_ref()
@@ -258,11 +190,85 @@ fn popup_owned(
         }
     }
 }
+
+fn focus_items_key(ui: &egui::Ui) -> egui::Id {
+    egui::Id::new(("menu-focus-items", ui.layer_id()))
+}
+
+pub(super) fn begin_focus_items(ui: &egui::Ui) {
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(focus_items_key(ui), Vec::<egui::Id>::new()));
+}
+
+pub(super) fn focus_items(ui: &egui::Ui, pending_focus: egui::Id) {
+    if ui.is_sizing_pass() || ui.ctx().text_edit_focused() {
+        return;
+    }
+    let items_key = focus_items_key(ui);
+    let items = ui
+        .ctx()
+        .data(|data| data.get_temp::<Vec<egui::Id>>(items_key))
+        .unwrap_or_default();
+    if items.is_empty() {
+        return;
+    }
+    let pending = ui
+        .ctx()
+        .data_mut(|data| data.remove_temp::<bool>(pending_focus));
+    let focused = ui.memory(|memory| memory.focused());
+    let filter = egui::EventFilter {
+        vertical_arrows: true,
+        tab: true,
+        ..Default::default()
+    };
+    let current = items.iter().position(|id| Some(*id) == focused);
+    if let Some(current) = current {
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(items[current], filter));
+    }
+    let next = if let Some(last) = pending {
+        Some(if last { items.len() - 1 } else { 0 })
+    } else if let Some(current) = current {
+        ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+            {
+                Some((current + 1) % items.len())
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+                || input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
+            {
+                Some((current + items.len() - 1) % items.len())
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
+                Some(0)
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::End) {
+                Some(items.len() - 1)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    if let Some(next) = next {
+        let id = items[next];
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(items_key.with("reveal"), id));
+        ui.ctx().request_repaint();
+        ui.memory_mut(|memory| {
+            memory.request_focus(id);
+            memory.set_focus_lock_filter(id, filter);
+        });
+    }
+}
+
 pub fn register_item(ui: &egui::Ui, response: &egui::Response, role: egui::accesskit::Role) {
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_role(role));
+    track_focus_item(ui, response);
+}
+
+pub(super) fn track_focus_item(ui: &egui::Ui, response: &egui::Response) {
     if response.enabled() {
-        let key = egui::Id::new(("menu-focus-items", ui.layer_id()));
+        let key = focus_items_key(ui);
         let reveal = ui.ctx().data_mut(|data| {
             if data.get_temp::<egui::Id>(key.with("reveal")) != Some(response.id) {
                 return false;
@@ -339,6 +345,9 @@ fn row_with_glyph(
             .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT))
             .frame(false),
     );
+    if response.clicked_by(egui::PointerButton::Primary) {
+        response.request_focus();
+    }
     let rect = response.rect;
     let enabled = ui.is_enabled() && enabled;
     let color = if enabled {
@@ -572,7 +581,28 @@ pub fn branch(
     description: &str,
     contents: impl FnOnce(&mut egui::Ui),
 ) {
-    let response = help(row(ui, icon, label, Mark::Branch(value), true), description);
+    branch_with_glyph(
+        ui,
+        label,
+        value,
+        description,
+        |painter, center, color| icons::paint(painter, center, icon, color),
+        contents,
+    );
+}
+
+pub(crate) fn branch_with_glyph(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    description: &str,
+    glyph: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let response = help(
+        row_with_glyph(ui, label, Mark::Branch(value), true, glyph),
+        description,
+    );
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_has_popup(egui::accesskit::HasPopup::Menu)
     });

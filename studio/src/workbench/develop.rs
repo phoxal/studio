@@ -74,7 +74,7 @@ impl State {
             }
         } else if let Some(session) = &mut editor.session {
             session.selection = None;
-            editor.construction.additional.clear();
+            editor.construction.clear_selection();
         }
         self.reveal(editor, ctx, selection);
     }

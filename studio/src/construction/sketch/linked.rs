@@ -2,9 +2,11 @@
 use super::{
     Dimensions, Editor, SweepDraft, SweepKind, cad_edit, egui, literal_length, theme, widgets,
 };
+use crate::assets::step::{PickHit, PickKind};
 use crate::source::{
-    Assembly, CadAxis, CadBooleanMode, CadLength, CadSketchBinding, CadSweep, CadSweepOperation,
-    ComponentSketch, Edit, Pose, SketchProfile, Solid, SourceDocument,
+    Assembly, CadBooleanMode, CadDirection, CadLength, CadRevolutionLine, CadRevolutionReference,
+    CadRevolutionSolidAxis, CadRevolutionSolidGeometry, CadSketchBinding, CadSweep,
+    CadSweepOperation, ComponentSketch, Edit, Pose, SketchProfile, Solid, SourceDocument,
 };
 use phoxal::model::identity::ObjectId;
 use std::{
@@ -47,6 +49,7 @@ pub(super) enum Target {
     Edit {
         solid: ObjectId,
         feature: ObjectId,
+        binding: Box<CadSketchBinding>,
         operation: CadSweepOperation,
         pose: Pose,
         return_to_history: bool,
@@ -67,6 +70,10 @@ pub(super) struct Task {
     sweep: SweepDraft,
     dimensions: Dimensions,
     sketch_filter: Option<ObjectId>,
+    replacing_profile: bool,
+    picking_axis: bool,
+    solid_axis_pick: Option<SolidAxisPick>,
+    axis_pick_feedback: Option<String>,
     pub(super) manipulator: crate::construction::cad_canvas::Drag,
     preview: Option<Preview>,
 }
@@ -83,16 +90,37 @@ struct PreviewInput {
 struct Preview {
     input: PreviewInput,
     state: PreviewState,
+    previous: Option<Box<cad_edit::Prepared>>,
 }
 
 enum PreviewState {
     Waiting(Instant),
     Preparing(cad_edit::Build),
-    Ready(cad_edit::Prepared),
+    Ready(Box<cad_edit::Prepared>),
     Failed(String),
 }
 
+impl Preview {
+    fn displayed(&self) -> Option<&cad_edit::Prepared> {
+        match &self.state {
+            PreviewState::Ready(prepared) => Some(prepared),
+            PreviewState::Waiting(_) | PreviewState::Preparing(_) => self.previous.as_deref(),
+            PreviewState::Failed(_) => None,
+        }
+    }
+}
+
+struct SolidAxisPick {
+    solid: ObjectId,
+    display_from_component: Pose,
+    job: crate::preparation::Job<Option<PickHit>>,
+}
+
 impl Task {
+    pub(super) fn kind(&self) -> SweepKind {
+        self.sweep.kind()
+    }
+
     pub(super) fn new(kind: SweepKind, target: Target, parameters: BTreeMap<String, f64>) -> Self {
         let sweep = SweepDraft::new(kind);
         let length = literal_length(sweep.length).expect("Default sweep length is supported");
@@ -106,6 +134,10 @@ impl Task {
             sweep,
             dimensions: Dimensions::for_sweep(&operation, parameters),
             sketch_filter: None,
+            replacing_profile: false,
+            picking_axis: false,
+            solid_axis_pick: None,
+            axis_pick_feedback: None,
             preview: None,
             manipulator: Default::default(),
         }
@@ -127,6 +159,7 @@ impl Task {
             target: Target::Edit {
                 solid: solid.id.clone(),
                 feature: feature.clone(),
+                binding: Box::new(sweep.binding.clone()),
                 operation: sweep.operation.clone(),
                 pose: solid.pose,
                 return_to_history,
@@ -134,6 +167,10 @@ impl Task {
             sweep: SweepDraft::from_cad(&sweep.operation),
             dimensions: Dimensions::for_sweep(&sweep.operation, parameters),
             sketch_filter: None,
+            replacing_profile: false,
+            picking_axis: false,
+            solid_axis_pick: None,
+            axis_pick_feedback: None,
             preview: None,
             manipulator: Default::default(),
         }
@@ -160,7 +197,127 @@ impl Task {
     }
 
     pub(super) fn picking_profile(&self) -> bool {
-        matches!(self.target, Target::Create { .. }) && self.key.is_none()
+        self.key.is_none() || self.replacing_profile
+    }
+
+    pub(super) fn picking_replacement(&self) -> bool {
+        self.replacing_profile
+    }
+
+    pub(super) fn keep_profile(&mut self) -> bool {
+        std::mem::take(&mut self.replacing_profile)
+    }
+
+    pub(super) fn picking_axis(&self) -> bool {
+        self.picking_axis && !self.picking_profile()
+    }
+
+    pub(super) fn keep_axis(&mut self) -> bool {
+        self.clear_axis_pick();
+        std::mem::take(&mut self.picking_axis)
+    }
+
+    pub(super) fn choose_axis_line(&mut self, line: CadRevolutionReference) {
+        self.sweep.choose_line(Some(line));
+        self.keep_axis();
+    }
+
+    pub(super) fn axis_sketch_line(&self) -> Option<&CadRevolutionLine> {
+        match self.sweep.axis_line()? {
+            CadRevolutionReference::Sketch(line) => Some(line),
+            CadRevolutionReference::Solid(_) => None,
+        }
+    }
+
+    pub(super) fn pick_solid_axis(&mut self, editor: &Editor, cursor: egui::Pos2) {
+        if self.solid_axis_pick.is_some() {
+            return;
+        }
+        let Some(hit) = crate::viewport::surface(editor, cursor) else {
+            return;
+        };
+        match crate::viewport::pick_exact_reference(
+            editor,
+            &hit,
+            cursor,
+            PickKind::Edge,
+            Some(PickKind::FaceAxis),
+        ) {
+            Ok(job) => {
+                self.axis_pick_feedback = None;
+                self.solid_axis_pick = Some(SolidAxisPick {
+                    solid: hit.body.object,
+                    display_from_component: self.display_from_component(),
+                    job,
+                });
+            }
+            Err(error) => self.axis_pick_feedback = Some(error),
+        }
+    }
+
+    fn advance_axis_pick(&mut self, component: &Assembly) {
+        let Some(result) = self
+            .solid_axis_pick
+            .as_mut()
+            .and_then(|pick| pick.job.poll())
+        else {
+            return;
+        };
+        let pick = self.solid_axis_pick.take().unwrap();
+        let result = result.and_then(|hit| {
+            let (kind, point, direction) = match hit {
+                Some(PickHit::Edge {
+                    curve,
+                    point_m,
+                    axis: Some(axis),
+                    ..
+                }) if curve == "line" => (
+                    CadRevolutionSolidGeometry::StraightEdge,
+                    point_m,
+                    axis.direction,
+                ),
+                Some(PickHit::Face {
+                    surface,
+                    axis: Some(axis),
+                    ..
+                }) if surface == "cylinder" => (
+                    CadRevolutionSolidGeometry::CylindricalFace,
+                    axis.origin_m,
+                    axis.direction,
+                ),
+                _ => return Err("Choose a straight edge or the side of a cylinder.".into()),
+            };
+            let frame = pick.display_from_component;
+            let inverse = bevy::math::DQuat::from_array(frame.rotation).conjugate();
+            let vector = bevy::math::DVec3::from_array;
+            let point = (inverse * (vector(point) - vector(frame.position))).to_array();
+            let direction = CadDirection::new((inverse * vector(direction)).to_array())
+                .ok_or("The selected geometry supplied no axis direction.")?;
+            let reference = CadRevolutionReference::Solid(Box::new(CadRevolutionSolidAxis {
+                solid: pick.solid,
+                kind,
+                point,
+                direction,
+            }));
+            let (profile, _) = self
+                .bound_profile(component)
+                .ok_or("Select a profile first.")?;
+            reference.resolve(profile, &component.sketches, self.project_axis())?;
+            Ok(reference)
+        });
+        match result {
+            Ok(reference) => self.choose_axis_line(reference),
+            Err(error) => self.axis_pick_feedback = Some(error),
+        }
+    }
+
+    fn clear_axis_pick(&mut self) {
+        self.solid_axis_pick = None;
+        self.axis_pick_feedback = None;
+    }
+
+    pub(super) fn project_axis(&self) -> bool {
+        self.sweep.project_axis()
     }
 
     pub(super) fn can_add_profiles(&self) -> bool {
@@ -194,11 +351,29 @@ impl Task {
         sketch: &ComponentSketch,
         component: &Assembly,
     ) {
+        self.replacing_profile = false;
+        if self.key.as_ref() == Some(&key) {
+            return;
+        }
         let before = self.bound_profile(component).map_or(
             crate::source::CadSketchPlane::Principal(crate::source::CadPlane::Xy),
             |(sketch, _)| sketch.plane,
         );
         self.sweep.change_plane(before, sketch.plane);
+        if let Some(mut reference) = self.sweep.axis_line().cloned()
+            && let Some(previous) = &self.key
+            && previous.sketch != key.sketch
+        {
+            if let CadRevolutionReference::Sketch(line) = &mut reference {
+                let source = line.sketch_id(&previous.sketch).clone();
+                line.sketch = (source != key.sketch).then_some(source);
+            }
+            self.picking_axis = reference
+                .resolve(sketch, &component.sketches, self.project_axis())
+                .is_err();
+            self.clear_axis_pick();
+            self.sweep.choose_line(Some(reference));
+        }
         self.key = Some(key);
         self.additional.clear();
         self.preview = None;
@@ -284,10 +459,14 @@ impl Task {
 
     pub(super) fn profile_frame(&self, sketch: &ComponentSketch) -> Pose {
         let local = super::offset_plane(sketch.plane, sketch.offset.metres());
-        if let Target::Edit { pose, .. } = self.target {
-            crate::mechanics::compose(pose, local)
+        crate::mechanics::compose(self.display_from_component(), local)
+    }
+
+    fn display_from_component(&self) -> Pose {
+        if let Target::Edit { pose, binding, .. } = &self.target {
+            crate::mechanics::compose(*pose, binding.solid_from_component)
         } else {
-            local
+            Pose::default()
         }
     }
 
@@ -306,7 +485,7 @@ impl Task {
     }
 
     pub(super) fn can_drag(&self) -> bool {
-        !self.picking_profile()
+        !self.picking_profile() && !self.picking_axis()
     }
 
     pub(super) fn axis_crossing(&self) -> bool {
@@ -338,18 +517,24 @@ impl Task {
     }
 
     fn valid_fields(&self) -> bool {
-        self.sweep.valid() && self.dimensions.valid()
+        self.sweep.valid() && (self.sweep.axis_line().is_some() || self.dimensions.valid())
     }
 
     pub(super) fn has_changes(&self) -> bool {
-        if let Target::Edit { operation, .. } = &self.target {
+        if let Target::Edit { .. } = &self.target {
             !self.valid_fields()
                 || !self
                     .authored_operation()
-                    .is_ok_and(|draft| &draft == operation)
+                    .is_ok_and(|draft| self.unchanged_edit(&draft))
         } else {
             self.key.is_some()
         }
+    }
+
+    fn unchanged_edit(&self, draft: &CadSweepOperation) -> bool {
+        matches!(&self.target, Target::Edit { binding, operation, .. }
+            if draft == operation && self.key.as_ref().is_some_and(|key|
+                key.sketch == binding.sketch && key.profile == binding.profile))
     }
 
     fn preview_input(&self, component: &Assembly) -> Option<PreviewInput> {
@@ -358,11 +543,10 @@ impl Task {
             return None;
         }
         let operation = self.authored_operation().ok()?;
+        if self.unchanged_edit(&operation) {
+            return None;
+        }
         let boolean_mode = match &self.target {
-            Target::Edit {
-                operation: original,
-                ..
-            } if &operation == original => return None,
             Target::Create { mode, .. } => *mode,
             _ => None,
         };
@@ -384,6 +568,9 @@ impl Task {
         component: &Assembly,
         now: Instant,
     ) {
+        if self.picking_replacement() || self.picking_axis() {
+            return;
+        }
         let Some(input) = self.preview_input(component) else {
             self.preview = None;
             return;
@@ -393,9 +580,14 @@ impl Task {
             .as_ref()
             .is_none_or(|preview| preview.input != input)
         {
+            let previous = self.preview.take().and_then(|preview| match preview.state {
+                PreviewState::Ready(prepared) => Some(prepared),
+                _ => preview.previous,
+            });
             self.preview = Some(Preview {
                 input,
                 state: PreviewState::Waiting(now + PREVIEW_DELAY),
+                previous,
             });
         }
         let preview = self
@@ -408,19 +600,24 @@ impl Task {
             }
             PreviewState::Waiting(_) => {
                 let edits = self.edits(document, component);
-                self.preview.as_mut().unwrap().state = match edits
+                let preview = self.preview.as_mut().unwrap();
+                preview.state = match edits
                     .and_then(|edits| cad_edit::prepare_for_definition(editor, owner, edits))
                 {
                     Ok(job) => PreviewState::Preparing(job),
-                    Err(error) => PreviewState::Failed(error),
+                    Err(error) => {
+                        preview.previous = None;
+                        PreviewState::Failed(error)
+                    }
                 };
                 ctx.request_repaint();
             }
             PreviewState::Preparing(job) => {
                 if let Some(result) = job.poll() {
+                    preview.previous = None;
                     preview.state = match result {
                         Ok(prepared) if prepared.solid(&preview.input.solid).is_some() => {
-                            PreviewState::Ready(prepared)
+                            PreviewState::Ready(Box::new(prepared))
                         }
                         Ok(_) => PreviewState::Failed(
                             "The preview contains no geometry for this Solid.".into(),
@@ -437,6 +634,9 @@ impl Task {
     }
 
     pub(super) fn prepared(&self, component: &Assembly) -> Option<&cad_edit::Prepared> {
+        if self.picking_profile() || self.picking_axis() {
+            return None;
+        }
         let preview = self.preview.as_ref()?;
         match &preview.state {
             PreviewState::Ready(prepared)
@@ -455,106 +655,156 @@ impl Task {
         let PreviewState::Ready(prepared) = self.preview.take()?.state else {
             return None;
         };
-        Some(prepared)
+        Some(*prepared)
+    }
+
+    pub(super) fn displayed(&self, component: &Assembly) -> Option<&cad_edit::Prepared> {
+        if self.picking_profile() || self.picking_axis() {
+            return None;
+        }
+        self.preview_input(component)?;
+        self.preview.as_ref()?.displayed()
+    }
+
+    pub(super) fn progress(&self, component: &Assembly) -> Option<&'static str> {
+        if self.picking_profile() || self.picking_axis() {
+            return None;
+        }
+        let input = self.preview_input(component)?;
+        let preview = self.preview.as_ref();
+        let pending = preview.is_none_or(|preview| {
+            preview.input != input
+                || matches!(
+                    preview.state,
+                    PreviewState::Waiting(_) | PreviewState::Preparing(_)
+                )
+        });
+        pending.then_some(if preview.and_then(Preview::displayed).is_some() {
+            "Updating exact preview"
+        } else {
+            "Preparing exact preview"
+        })
     }
 
     pub(super) fn failed_to_apply(&mut self, component: &Assembly, error: String) {
         self.preview = self.preview_input(component).map(|input| Preview {
             input,
             state: PreviewState::Failed(error),
+            previous: None,
         });
     }
 
-    pub(super) fn crossing_axis(&self, component: &Assembly) -> Option<(CadAxis, f64)> {
-        let preview = self.preview.as_ref()?;
-        if self.preview_input(component).as_ref() != Some(&preview.input) {
-            return None;
-        }
-        match (&preview.state, &preview.input.operation) {
-            (PreviewState::Failed(error), CadSweepOperation::Revolve { axis, offset, .. })
-                if axis_crossing_error(error) =>
-            {
-                Some((*axis, offset.metres()))
-            }
-            _ => None,
-        }
+    pub(super) fn crossing_axis(&self, component: &Assembly) -> bool {
+        self.axis_crossing()
+            && self.preview.as_ref().is_some_and(|preview| {
+                self.preview_input(component).as_ref() == Some(&preview.input)
+            })
     }
 
     pub(super) fn show_preview(&mut self, ui: &mut egui::Ui, component: &Assembly) {
+        if self.picking_profile() || self.picking_axis() {
+            return;
+        }
         let Some(input) = self.preview_input(component) else {
             return;
         };
-        let Some(preview) = self
+        let failure = self
             .preview
             .as_ref()
             .filter(|preview| preview.input == input)
-        else {
-            super::task_progress(ui, "Updating preview…");
-            ui.ctx().request_repaint();
-            return;
-        };
-        match &preview.state {
-            PreviewState::Waiting(_) => {
-                super::task_progress(ui, "Updating preview…");
+            .and_then(|preview| match &preview.state {
+                PreviewState::Failed(error) => Some(error),
+                _ => None,
+            });
+        if let Some(error) = failure {
+            if self.show_preview_error(ui, error) {
+                self.preview = None;
             }
-            PreviewState::Preparing(build) => build.show(ui, "Preparing exact preview"),
-            PreviewState::Ready(prepared) => {
-                ui.colored_label(theme::SUCCESS.color(), "Exact preview");
-                if let Some(solid) = prepared.solid(&preview.input.solid)
-                    && let Some(feature) = &solid.geometry.feature
-                {
-                    use crate::assets::FeaturePreview;
-                    let (label, color) = match feature {
-                        FeaturePreview::Added(_) => ("Added material", crate::viewport::CAD_ADDED),
-                        FeaturePreview::Removed(_) => {
-                            ("Removed material", crate::viewport::CAD_REMOVED)
-                        }
-                        FeaturePreview::Edges(_) => {
-                            unreachable!("sweeps do not prepare edge treatments")
-                        }
-                    };
-                    super::cad_task::preview_swatch(ui, label, color);
+        } else if let Some(feature) = self
+            .preview
+            .as_ref()
+            .and_then(Preview::displayed)
+            .and_then(|prepared| prepared.solid(&input.solid))
+            .and_then(|solid| solid.geometry.feature.as_ref())
+        {
+            use crate::assets::FeaturePreview;
+            let (label, color) = match feature {
+                FeaturePreview::Added(_) => ("Added material", crate::viewport::CAD_ADDED),
+                FeaturePreview::Removed(_) => ("Removed material", crate::viewport::CAD_REMOVED),
+                FeaturePreview::Edges(_) => {
+                    unreachable!("sweeps do not prepare edge treatments")
                 }
-            }
-            PreviewState::Failed(error) => {
-                let crosses_axis = axis_crossing_error(error);
-                let missed_cut = self.sweep.kind() == SweepKind::Extrusion
-                    && error.contains("The cut must remove material");
-                let message = if crosses_axis {
-                    "The dashed axis crosses the profile. Adjust Axis offset until the profile lies on one side."
-                } else if missed_cut {
-                    "The extrusion misses the target material. Flip direction or check the depth and profile."
-                } else {
-                    "Could not build this preview. Check the profile and settings."
-                };
-                ui.colored_label(theme::ERROR.color(), message);
-                widgets::dialog::disclosure(
-                    ui,
-                    "Details",
-                    egui::Id::new("cad-preview-error"),
-                    false,
-                    |ui| {
-                        ui.label(egui::RichText::new(error).small());
-                    },
-                );
-                if !crosses_axis
-                    && !missed_cut
-                    && widgets::button::action(ui, "Retry Preview", widgets::Action::Ordinary, true)
-                        .clicked()
-                {
-                    self.preview = None;
-                }
-            }
+            };
+            super::cad_task::preview_swatch(ui, label, color);
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, component: &Assembly) {
+    fn show_preview_error(&self, ui: &mut egui::Ui, error: &str) -> bool {
+        let crosses_axis = axis_crossing_error(error);
+        let missed_cut = self.sweep.kind() == SweepKind::Extrusion
+            && error.contains("The cut must remove material");
+        let message = if error
+            .trim_end()
+            .ends_with("Sketch profile crosses the projection of the revolution axis")
+        {
+            "The axis projection crosses the profile. Choose a line with the profile on one side."
+        } else if crosses_axis && self.sweep.axis_line().is_some() {
+            "The axis crosses the profile. Choose a line with the profile on one side."
+        } else if crosses_axis {
+            "The dashed axis crosses the profile. Adjust Axis offset until the profile lies on one side."
+        } else if missed_cut {
+            "The extrusion misses the target material. Flip direction or check the depth and profile."
+        } else {
+            "Could not build this preview. Check the profile and settings."
+        };
+        ui.colored_label(theme::ERROR.color(), message);
+        widgets::dialog::disclosure(
+            ui,
+            "Details",
+            egui::Id::new("cad-preview-error"),
+            false,
+            |ui| {
+                ui.label(egui::RichText::new(error).small());
+            },
+        );
+        !crosses_axis
+            && !missed_cut
+            && widgets::button::action(ui, "Retry Preview", widgets::Action::Ordinary, true)
+                .clicked()
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        component: &Assembly,
+        document: &SourceDocument,
+    ) {
+        self.advance_axis_pick(component);
+        let create = matches!(self.target, Target::Create { .. });
+        let current = self
+            .bound_profile(component)
+            .map(|(sketch, profile)| profile_label(sketch, profile));
+        let available = super::has_compatible_profile(component, self.sweep.kind());
+        let value = current.as_deref().unwrap_or("Select closed profile");
+        if super::cad_task::selection(ui, "Profile", value, available, self.picking_profile())
+            && self.key.is_some()
+        {
+            self.keep_axis();
+            self.replacing_profile = !self.replacing_profile;
+            if self.replacing_profile {
+                self.sketch_filter = None;
+            }
+        }
         if self.picking_profile() {
+            if !available {
+                ui.label("Finish a Sketch containing a closed profile to use this tool.");
+                return;
+            }
             ui.label("Click a closed profile in the viewport or choose it below.");
             ui.add_space(6.);
         }
-        let choose_profile = matches!(self.target, Target::Create { .. })
-            && (self.key.is_none() || self.profiles(component).nth(1).is_some());
+        let choose_profile =
+            self.picking_profile() || (create && self.profiles(component).nth(1).is_some());
         if choose_profile {
             let mut selected = self.key.clone();
             let bound = self.bound_profile(component);
@@ -594,8 +844,50 @@ impl Task {
             {
                 self.choose(key, sketch, component);
             }
-        } else if let Some((sketch, profile)) = self.bound_profile(component) {
-            ui.label(profile_label(sketch, profile));
+        }
+        if self.picking_replacement() {
+            return;
+        }
+        if let Some((sketch, _)) = self.bound_profile(component)
+            && let Some(axis) = self.sweep.axis_name(sketch, &component.sketches, document)
+        {
+            if super::cad_task::selection(ui, "Axis", &axis, true, self.picking_axis())
+                && !self.keep_axis()
+            {
+                self.picking_axis = true;
+            }
+            if self.picking_axis() {
+                ui.label(if component.solids.is_empty() {
+                    "Pick a straight Sketch line or choose an axis below."
+                } else {
+                    "Pick a straight Sketch line, straight Solid edge, or cylindrical face. You can also choose an axis below."
+                });
+                if self.solid_axis_pick.is_some() {
+                    super::task_progress(ui, "Checking the axis…");
+                } else if let Some(error) = &self.axis_pick_feedback {
+                    ui.colored_label(theme::ERROR.color(), error);
+                }
+                if self.sweep.axis_line().is_some_and(|line| {
+                    line.resolve(sketch, &component.sketches, self.project_axis())
+                        .is_err()
+                }) {
+                    ui.colored_label(
+                        theme::ERROR.color(),
+                        "Choose an axis that projects to a line in this plane.",
+                    );
+                }
+                if self.sweep.show_axes(ui, sketch, &component.sketches, &axis) {
+                    self.keep_axis();
+                }
+                return;
+            }
+            self.sweep.show_axis_projection(ui, sketch);
+            if matches!(
+                self.sweep.axis_line(),
+                Some(CadRevolutionReference::Solid(_))
+            ) {
+                ui.weak("Captured at selection. Pick again to update the axis.");
+            }
         }
         self.show_operation(ui, component);
         if self.can_add_profiles()
@@ -632,7 +924,9 @@ impl Task {
         let Some((sketch, _)) = self.bound_profile(component) else {
             return;
         };
-        self.dimensions.choose_view(ui);
+        if self.sweep.axis_line().is_none() {
+            self.dimensions.choose_view(ui);
+        }
         self.sweep.show(ui, sketch.plane, &mut self.dimensions);
     }
 
@@ -715,12 +1009,20 @@ impl Task {
         if let Target::Edit {
             solid,
             feature,
-            operation: original,
+            binding,
             ..
         } = &self.target
         {
-            return Ok(if &operation == original {
+            return Ok(if self.unchanged_edit(&operation) {
                 Vec::new()
+            } else if sketch.id != binding.sketch || profile.id != binding.profile {
+                vec![Edit::SetCadSweepProfile {
+                    solid: solid.clone(),
+                    feature: feature.clone(),
+                    sketch: sketch.id.clone(),
+                    profile: profile.id.clone(),
+                    operation,
+                }]
             } else {
                 vec![Edit::SetCadSweepOperation {
                     solid: solid.clone(),
@@ -742,7 +1044,7 @@ impl Task {
             profile: profile.id.clone(),
             solid_from_component: stock.map_or(Pose::default(), |stock| stock.solid_from_component),
         };
-        let sweep = CadSweep::linked(binding, sketch, operation.clone())?;
+        let sweep = CadSweep::linked(binding, &component.sketches, operation.clone())?;
         if let Some((mode, stock)) = mode.zip(stock) {
             let mut edits = vec![Edit::AddCadBooleanSweep {
                 solid: stock.solid.clone(),
@@ -771,14 +1073,13 @@ impl Task {
                             _ => None,
                         })
                         .ok_or("Choose a CAD Solid.")?;
-                    let (sketch, _) =
-                        self::profile(updated, extra).ok_or("A selected profile was removed.")?;
                     let binding = CadSketchBinding {
                         sketch: extra.sketch.clone(),
                         profile: extra.profile.clone(),
                         solid_from_component: stock.solid_from_component,
                     };
-                    let sweep = CadSweep::linked(binding, sketch, sweep.operation.clone())?;
+                    let sweep =
+                        CadSweep::linked(binding, &updated.sketches, sweep.operation.clone())?;
                     let stem = match self.sweep.kind() {
                         SweepKind::Extrusion => "extrusion",
                         SweepKind::Revolution => "revolution",
@@ -821,14 +1122,12 @@ impl Task {
             let crate::source::Definition::Assembly(updated) = candidate.definition() else {
                 return Err("The owning Component is unavailable.".into());
             };
-            let (sketch, profile) =
-                self::profile(updated, extra).ok_or("A selected profile was removed.")?;
             let binding = CadSketchBinding {
                 sketch: sketch.id.clone(),
-                profile: profile.id.clone(),
+                profile: extra.profile.clone(),
                 solid_from_component: Pose::default(),
             };
-            let sweep = CadSweep::linked(binding, sketch, operation.clone())?;
+            let sweep = CadSweep::linked(binding, &updated.sketches, operation.clone())?;
             let base = ObjectId::new(sweep.operation.name()).expect("valid Solid operation ID");
             let id = (1..)
                 .map(|index| ObjectId::new(format!("solid_{index}")).unwrap())
@@ -861,9 +1160,9 @@ fn operation_label(mode: Option<CadBooleanMode>) -> &'static str {
 }
 
 fn axis_crossing_error(error: &str) -> bool {
-    error
-        .trim_end()
-        .ends_with("Sketch profile crosses the revolution axis")
+    let error = error.trim_end();
+    error.ends_with("Sketch profile crosses the revolution axis")
+        || error.ends_with("Sketch profile crosses the projection of the revolution axis")
 }
 
 pub(super) fn profile<'a>(
@@ -882,9 +1181,14 @@ pub(super) fn profile<'a>(
 }
 
 fn profile_label(sketch: &ComponentSketch, profile: &SketchProfile) -> String {
+    let sketch_name = if sketch.label.trim().is_empty() {
+        sketch.id.as_str()
+    } else {
+        &sketch.label
+    };
     format!(
         "{} · {}",
-        sketch.label,
+        sketch_name,
         profile_description(profile, sketch.profiles.len() > 1)
     )
 }
@@ -945,7 +1249,7 @@ pub(super) fn supported(
             profile: profile.id.clone(),
             solid_from_component: Pose::default(),
         },
-        sketch,
+        std::slice::from_ref(sketch),
         operation,
     )
     .is_ok()
@@ -987,12 +1291,18 @@ mod tests {
                         center: center.map(length),
                     },
                     cutouts: Vec::new(),
+                    section: None,
+                    source_paths: Vec::new(),
                 })
                 .into(),
             construction_lines: Vec::new(),
             open_paths: Vec::new(),
+            points: Vec::new(),
+            point_symmetries: Vec::new(),
             equal_diameters: Vec::new(),
             line_constraints: Vec::new(),
+            offsets: Vec::new(),
+            tangent_arcs: Vec::new(),
         };
         let document = document.apply(&Edit::UpsertSketch(sketch.clone())).unwrap();
         let solid_id = id("swept");

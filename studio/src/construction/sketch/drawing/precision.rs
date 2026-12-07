@@ -2,14 +2,22 @@
 use super::{Point, egui, fits, theme, valid_dimension};
 use crate::ui::{quantity, widgets};
 use bevy::math::DVec2;
+use phoxal_geometry::sketch::{Curve, Point2};
 
 #[derive(Clone, Copy)]
 pub(super) enum Placement {
     Rectangle,
+    CenterRectangle,
     Circle,
+    DiameterCircle,
     Line,
+    MidpointLine,
     ArcThrough,
     ArcEnd,
+    TangentArc(Point2),
+    Point,
+    SecondPoint,
+    ThirdPoint(&'static str),
 }
 
 #[derive(Clone, Copy)]
@@ -212,21 +220,38 @@ impl Placement {
     fn fields(self) -> &'static [(&'static str, Measure)] {
         use Measure::{Angle, Coordinate, Length};
         match self {
-            Self::Rectangle => &[("Width", Length), ("Height", Length)],
-            Self::Circle => &[("Diameter", Length)],
-            Self::Line => &[("Length", Length), ("Angle", Angle)],
+            Self::Rectangle | Self::CenterRectangle => &[("Width", Length), ("Height", Length)],
+            Self::Circle | Self::DiameterCircle => &[("Diameter", Length)],
+            Self::Line | Self::MidpointLine => &[("Length", Length), ("Angle", Angle)],
             Self::ArcThrough => &[("Through X", Coordinate), ("Through Y", Coordinate)],
             Self::ArcEnd => &[("End X", Coordinate), ("End Y", Coordinate)],
+            Self::TangentArc(_) => &[("Radius", Length), ("Sweep", Angle)],
+            Self::Point | Self::SecondPoint | Self::ThirdPoint(_) => {
+                &[("X", Coordinate), ("Y", Coordinate)]
+            }
         }
     }
 
-    fn measured(self, anchor: Point, point: Point) -> [f64; 2] {
+    pub(super) fn measured(self, anchor: Point, point: Point) -> [f64; 2] {
         let [dx, dy] = (DVec2::from(point) - DVec2::from(anchor)).to_array();
         match self {
             Self::Rectangle => [dx.abs(), dy.abs()],
+            Self::CenterRectangle => [2. * dx.abs(), 2. * dy.abs()],
             Self::Circle => [2. * dx.hypot(dy), 0.],
+            Self::DiameterCircle => [dx.hypot(dy), 0.],
             Self::Line => [dx.hypot(dy), dy.atan2(dx)],
-            Self::ArcThrough | Self::ArcEnd => point,
+            Self::MidpointLine => [2. * dx.hypot(dy), dy.atan2(dx)],
+            Self::TangentArc(direction) => {
+                match Curve::tangent_arc(anchor.into(), direction, point.into()) {
+                    Some(Curve::Circular { radius, sweep, .. }) => [radius, sweep],
+                    _ => [0., std::f64::consts::FRAC_PI_2],
+                }
+            }
+            Self::ArcThrough
+            | Self::ArcEnd
+            | Self::Point
+            | Self::SecondPoint
+            | Self::ThirdPoint(_) => point,
         }
     }
 
@@ -240,18 +265,35 @@ impl Placement {
         let measured = self.measured(anchor, pointer);
         let [a, b] = std::array::from_fn(|i| exact[i].unwrap_or(measured[i]));
         match self {
-            Self::Rectangle => [
-                anchor[0] + a.copysign(pointer[0] - anchor[0]),
-                anchor[1] + b.copysign(pointer[1] - anchor[1]),
-            ],
-            Self::Circle => {
+            Self::Rectangle | Self::CenterRectangle => {
+                let multiplier = if matches!(self, Self::CenterRectangle) {
+                    0.5
+                } else {
+                    1.
+                };
+                [
+                    anchor[0] + multiplier * a.copysign(pointer[0] - anchor[0]),
+                    anchor[1] + multiplier * b.copysign(pointer[1] - anchor[1]),
+                ]
+            }
+            Self::Circle | Self::DiameterCircle => {
                 let direction = (DVec2::from(pointer) - DVec2::from(anchor))
                     .try_normalize()
                     .unwrap_or(DVec2::X);
-                (DVec2::from(anchor) + a * 0.5 * direction).to_array()
+                let radius = if matches!(self, Self::Circle) {
+                    a * 0.5
+                } else {
+                    a
+                };
+                (DVec2::from(anchor) + radius * direction).to_array()
             }
-            Self::Line => {
+            Self::Line | Self::MidpointLine => {
                 let (sine, cosine) = b.sin_cos();
+                let offset = if matches!(self, Self::MidpointLine) {
+                    a / 2.
+                } else {
+                    a
+                };
                 let clean_axis = |value: f64| {
                     if value.abs() <= 4. * f64::EPSILON {
                         0.
@@ -260,22 +302,35 @@ impl Placement {
                     }
                 };
                 [
-                    anchor[0] + a * clean_axis(cosine),
-                    anchor[1] + a * clean_axis(sine),
+                    anchor[0] + offset * clean_axis(cosine),
+                    anchor[1] + offset * clean_axis(sine),
                 ]
             }
-            Self::ArcThrough | Self::ArcEnd => [a, b],
+            Self::TangentArc(direction) => {
+                let (sine, cosine) = b.abs().sin_cos();
+                (Point2::from(anchor)
+                    + a * (sine * direction + (1. - cosine) * b.signum() * direction.perp()))
+                .to_array()
+            }
+            Self::ArcThrough
+            | Self::ArcEnd
+            | Self::Point
+            | Self::SecondPoint
+            | Self::ThirdPoint(_) => [a, b],
         }
     }
 
     pub(super) fn action(self, construction: bool) -> &'static str {
         match self {
-            Self::Rectangle => "Place Rectangle",
-            Self::Circle => "Place Circle",
+            Self::Rectangle | Self::CenterRectangle => "Place Rectangle",
+            Self::Circle | Self::DiameterCircle => "Place Circle",
             Self::Line if construction => "Place Construction Line",
-            Self::Line => "Place Segment",
+            Self::Line | Self::MidpointLine => "Place Segment",
             Self::ArcThrough => "Set Through Point",
-            Self::ArcEnd => "Place Arc",
+            Self::ArcEnd | Self::TangentArc(_) => "Place Arc",
+            Self::Point => "Place Point",
+            Self::SecondPoint => "Set Second Point",
+            Self::ThirdPoint(action) => action,
         }
     }
 }
@@ -314,6 +369,10 @@ mod tests {
         assert_eq!(Placement::Circle.point([0., 0.], None, values), [0.016, 0.]);
         let values = input(["25", "90 deg"]).values(Placement::Line).unwrap();
         assert_eq!(Placement::Line.point([0., 0.], None, values), [0., 0.025]);
+        assert_eq!(
+            Placement::MidpointLine.point([0., 0.], None, values),
+            [0., 0.0125],
+        );
         let through = input(["-15", "20"]);
         for stage in [Placement::ArcThrough, Placement::ArcEnd] {
             let values = through.values(stage).unwrap();

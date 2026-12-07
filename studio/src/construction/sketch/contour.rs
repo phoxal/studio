@@ -7,6 +7,7 @@ use super::{
 use crate::source::{CadContour, CadContourAxis, CadContourSegment, CadLength};
 use bevy::math::DVec2;
 use core::f64::consts::PI;
+use phoxal::model::identity::ObjectId;
 use phoxal_geometry::sketch::{Arc, ArcError};
 use std::collections::BTreeMap;
 
@@ -498,10 +499,18 @@ impl Contour {
         }
     }
 
-    pub(super) fn snap_targets(&self) -> impl Iterator<Item = snap::Target> + '_ {
-        (0..self.segments.len()).flat_map(|index| {
+    pub(super) fn snap_targets<'a, 'b>(
+        &'b self,
+        owner: Option<&'a ObjectId>,
+    ) -> impl Iterator<Item = snap::Target<'a>> + use<'a, 'b> {
+        (0..self.segments.len()).flat_map(move |index| {
             let points = self.points(index);
-            snap::segment(points.start, points.through, points.end)
+            snap::segment(
+                points.start,
+                points.through,
+                points.end,
+                owner.map(|owner| (owner, index)),
+            )
         })
     }
 

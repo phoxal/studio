@@ -20,11 +20,13 @@ use super::{
 };
 use super::{
     CadAngle, CadAxis, CadBooleanMode, CadContour, CadContourAxis, CadContourError,
-    CadContourSegment, CadEdgeTreatment, CadFeatureLength, CadHoleDepth, CadLength, CadOperation,
-    CadParameter, CadPatternDirection, CadPlane, CadProfile, CadRepetition, CadSketchBinding,
-    CadSketchPlane, CadSweep, CadSweepOperation, ComponentSketch, SketchCircle,
+    CadContourSegment, CadDirection, CadEdgeTreatment, CadFeatureLength, CadHoleCenter,
+    CadHoleDepth, CadHolePoint, CadLength, CadMirrorPlane, CadOperation, CadParameter,
+    CadPatternAxis, CadPatternDirection, CadPlane, CadProfile, CadRepetition, CadSketchBinding,
+    CadSketchPlane, CadSweep, CadSweepOperation, ComponentSketch, SketchBoundaryRef, SketchCircle,
     SketchConstructionLine, SketchEqualDiameters, SketchLineConstraint, SketchLineRelation,
-    SketchPath, SketchPathSegment, SketchProfile, SketchSegmentRef,
+    SketchOffset, SketchPath, SketchPathSegment, SketchPoint, SketchPointSymmetry, SketchProfile,
+    SketchSegmentRef, SketchSymmetryAxis, SketchTangentArc,
 };
 use super::{DefinitionOrigin, DefinitionVersion, INITIAL_VERSION};
 use crate::format::Diagnostic;
@@ -506,10 +508,24 @@ impl<'a> Reader<'a> {
                 Ok(value.trim().to_string())
             }
         };
+        let appearance_color = self
+            .attr(i, "appearance_color")
+            .map(|_| self.array(i, "appearance_color", None))
+            .transpose()?;
+        if appearance_color
+            .is_some_and(|color: [f64; 3]| color.iter().any(|value| !(0.0..=1.0).contains(value)))
+        {
+            return Err(self.error(
+                i,
+                Some("appearance_color"),
+                "RGB values must be within 0..1",
+            ));
+        }
         Ok(MaterialDefinition {
             id,
             name: bounded_text("name", self.req(i, "name")?)?,
             properties: self.physical_properties(i)?,
+            appearance_color,
             preset: self
                 .attr(i, "preset")
                 .map(|_| self.id(i, "preset"))
@@ -539,13 +555,12 @@ impl<'a> Reader<'a> {
             ))
         }
     }
-    fn solid(
+    fn solid_geometry(
         &self,
         i: usize,
-        materials: &BTreeMap<ObjectId, MaterialDefinition>,
         sketches: &[ComponentSketch],
         component_values: &BTreeMap<String, f64>,
-    ) -> Result<Solid> {
+    ) -> Result<Geometry> {
         let authored_cad = self
             .children(i)
             .into_iter()
@@ -630,8 +645,23 @@ impl<'a> Reader<'a> {
                 "capsule total length must cover its two hemispheres",
             ));
         }
-        let color = self.array(i, "color", Some([0.6, 0.6, 0.6, 1.]))?;
-        if color.iter().any(|v| !(0.0..=1.0).contains(v)) {
+        Ok(geometry)
+    }
+    fn solid(
+        &self,
+        i: usize,
+        materials: &BTreeMap<ObjectId, MaterialDefinition>,
+        sketches: &[ComponentSketch],
+        component_values: &BTreeMap<String, f64>,
+    ) -> Result<Solid> {
+        let geometry = self.solid_geometry(i, sketches, component_values)?;
+        let color = self
+            .attr(i, "color")
+            .map(|_| self.array(i, "color", None))
+            .transpose()?;
+        if color
+            .is_some_and(|color: [f64; 4]| color.iter().any(|value| !(0.0..=1.0).contains(value)))
+        {
             return Err(self.error(i, Some("color"), "RGBA values must be within 0..1"));
         }
         let import_color = if self.attr(i, "color_override").is_some() {
@@ -808,31 +838,26 @@ impl<'a> Reader<'a> {
         component_values: &BTreeMap<String, f64>,
     ) -> Result<CadGeometry> {
         let children = self.children(i);
-        let mut parameters = Vec::new();
-        let mut values = component_values.clone();
-        let mut ids = BTreeSet::new();
-        let mut children = children.iter().copied().peekable();
-        while let Some(&index) = children.peek()
-            && self.0.elements()[index].name() == "parameter"
-        {
-            let name = self.req(index, "name")?;
-            if component_values.contains_key(name) {
-                return Err(self.error(
-                    index,
-                    Some("name"),
-                    "A Solid parameter cannot shadow a Component CAD parameter",
-                ));
-            }
-            let parameter = self.cad_parameter(
-                index,
-                &values,
-                parameters.len(),
-                CadGeometry::MAX_PARAMETERS,
-            )?;
-            values.insert(parameter.name.clone(), parameter.value.metres());
-            parameters.push(parameter);
-            children.next();
+        let parameter_count = children
+            .iter()
+            .take_while(|&&index| self.0.elements()[index].name() == "parameter")
+            .count();
+        let (parameters, issues) = self.cad_parameters(
+            children[..parameter_count].iter().copied(),
+            component_values,
+            CadGeometry::MAX_PARAMETERS,
+        );
+        if let Some(issue) = issues.into_iter().next() {
+            return Err(issue);
         }
+        let mut values = component_values.clone();
+        values.extend(
+            parameters
+                .iter()
+                .map(|p| (p.name.clone(), p.value.metres())),
+        );
+        let mut ids = BTreeSet::new();
+        let mut children = children[parameter_count..].iter().copied();
         let Some(base) = children.next() else {
             return Err(self.error(
                 i,
@@ -921,21 +946,24 @@ impl<'a> Reader<'a> {
                 )
             })?;
             let operation = match self.0.elements()[child].name() {
-                "hole" => CadOperation::Hole {
-                    center: self.array(child, "center", None)?,
-                    diameter: self.cad_dimension(child, "diameter", None, true, &values)?,
-                    side: crate::model::Axis::parse(self.attr(child, "side").unwrap_or("+Z"))
+                "hole" => {
+                    let side = crate::model::Axis::parse(self.attr(child, "side").unwrap_or("+Z"))
                         .ok_or_else(|| {
                             self.error(child, Some("side"), "Select a signed local side such as +Z")
-                        })?,
-                    depth: if self.req(child, "depth")? == "through" {
-                        CadHoleDepth::Through
-                    } else {
-                        CadHoleDepth::Blind(
-                            self.cad_dimension(child, "depth", None, true, &values)?,
-                        )
-                    },
-                },
+                        })?;
+                    CadOperation::Hole {
+                        center: self.cad_hole_center(child, sketches, side)?,
+                        diameter: self.cad_dimension(child, "diameter", None, true, &values)?,
+                        side,
+                        depth: if self.req(child, "depth")? == "through" {
+                            CadHoleDepth::Through
+                        } else {
+                            CadHoleDepth::Blind(
+                                self.cad_dimension(child, "depth", None, true, &values)?,
+                            )
+                        },
+                    }
+                }
                 treatment @ ("chamfer" | "fillet") => CadOperation::EdgeTreatment {
                     base: self.cad_base_reference(child, &base)?,
                     edges: self.cad_edges(child)?,
@@ -1017,44 +1045,237 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn cad_plane(&self, i: usize) -> Result<CadPlane> {
-        CadPlane::parse(self.req(i, "plane")?)
-            .ok_or_else(|| self.error(i, Some("plane"), "Use an xy, xz or yz plane"))
+    fn cad_parameters(
+        &self,
+        indices: impl IntoIterator<Item = usize>,
+        inherited: &BTreeMap<String, f64>,
+        max: usize,
+    ) -> (Vec<CadParameter>, Vec<Issue>) {
+        let mut names = BTreeSet::new();
+        let mut records = Vec::new();
+        let mut issues = Vec::new();
+        for index in indices {
+            let record = (|| {
+                let name = self.req(index, "name")?;
+                if inherited.contains_key(name) {
+                    return Err(self.error(
+                        index,
+                        Some("name"),
+                        "A Solid parameter cannot shadow a Component CAD parameter",
+                    ));
+                }
+                if names.len() >= max || !cad_parameter_name(name) || !names.insert(name) {
+                    return Err(self.error(index, Some("name"), &format!("Use up to {max} unique local parameter names with letters, digits and underscores")));
+                }
+                Ok((index, name, self.req(index, "value")?))
+            })();
+            collect(record, &mut records, &mut issues);
+        }
+        let mut resolver = super::cad_parameters::Resolver::new(
+            records
+                .iter()
+                .map(|&(_, name, expression)| (name, expression)),
+            inherited,
+        );
+        let mut parameters = Vec::new();
+        for (index, name, _) in records {
+            let parameter = resolver
+                .resolve(name)
+                .map(|value| CadParameter {
+                    name: name.to_owned(),
+                    value,
+                })
+                .map_err(|error| self.error(index, Some("value"), &error));
+            collect(parameter, &mut parameters, &mut issues);
+        }
+        (parameters, issues)
     }
 
-    fn cad_parameter(
+    fn component_sketches(
         &self,
-        i: usize,
+        records: &[usize],
         values: &BTreeMap<String, f64>,
-        count: usize,
-        max: usize,
-    ) -> Result<CadParameter> {
-        let name = self.req(i, "name")?;
-        if count >= max || values.contains_key(name) || !cad_parameter_name(name) {
-            return Err(self.error(i, Some("name"), &format!("Use up to {max} unique local parameter names with letters, digits and underscores")));
+        issues: &mut Vec<Issue>,
+    ) -> Vec<ComponentSketch> {
+        let mut sketch_indices = Vec::new();
+        let mut solid_inputs = BTreeMap::new();
+        for &index in records {
+            match self.0.elements()[index].name() {
+                "sketch" => sketch_indices.push(index),
+                "solid" if let Some(id) = self.attr(index, "id") => {
+                    solid_inputs.entry(id).or_insert_with(|| {
+                        self.named(index, "cad")
+                            .into_iter()
+                            .flat_map(|cad| self.children(cad))
+                            .flat_map(|feature| {
+                                let axis_sketch = self
+                                    .attr(feature, "axis")
+                                    .and_then(super::CadRevolutionLine::source_parts)
+                                    .and_then(|(sketch, _)| sketch);
+                                [self.attr(feature, "sketch"), axis_sketch]
+                                    .into_iter()
+                                    .flatten()
+                            })
+                            .collect::<BTreeSet<_>>()
+                    });
+                }
+                _ => {}
+            }
         }
-        Ok(CadParameter {
-            name: name.to_string(),
-            value: self.cad_dimension(i, "value", None, false, values)?,
-        })
+        let max = ComponentSketch::MAX_PER_COMPONENT;
+        if let Some(&first_extra) = sketch_indices.get(max) {
+            issues.push(self.error(
+                first_extra,
+                None,
+                &format!("A Component can have up to {max} Sketches"),
+            ));
+            sketch_indices.truncate(max);
+        }
+        let mut index_by_id = BTreeMap::new();
+        for &index in &sketch_indices {
+            if let Some(id) = self.attr(index, "id") {
+                index_by_id.entry(id).or_insert(index);
+            }
+        }
+        let mut pending = sketch_indices
+            .into_iter()
+            .map(|index| {
+                let inputs = self
+                    .children(index)
+                    .into_iter()
+                    .filter(|&profile| self.0.elements()[profile].name() == "profile")
+                    .filter_map(|profile| self.attr(profile, "section_solid"))
+                    .filter_map(|solid| solid_inputs.get(solid))
+                    .flatten()
+                    .filter_map(|sketch| index_by_id.get(sketch).copied())
+                    .collect::<BTreeSet<_>>();
+                (index, inputs)
+            })
+            .collect::<BTreeMap<_, _>>();
+        // Resolve inputs before their consumers while retaining the authored order in the Browser.
+        let mut resolved = Vec::new();
+        let mut order = Vec::new();
+        while !pending.is_empty() {
+            let ready = pending
+                .iter()
+                .filter(|(_, inputs)| inputs.iter().all(|index| !pending.contains_key(index)))
+                .map(|(&index, _)| index)
+                .collect::<Vec<_>>();
+            if ready.is_empty() {
+                break;
+            }
+            for index in ready {
+                pending.remove(&index);
+                match self.component_sketch(index, values, &resolved) {
+                    Ok(sketch) => {
+                        order.push(index);
+                        resolved.push(sketch);
+                    }
+                    Err(issue) => issues.push(issue),
+                }
+            }
+        }
+        // Sketches in a cycle can open with their saved outlines for repair.
+        let mut sketches = pending
+            .into_keys()
+            .filter_map(
+                |index| match self.component_sketch(index, values, &resolved) {
+                    Ok(sketch) => Some((index, sketch)),
+                    Err(issue) => {
+                        issues.push(issue);
+                        None
+                    }
+                },
+            )
+            .collect::<Vec<_>>();
+        sketches.extend(order.into_iter().zip(resolved));
+        sketches.sort_by_key(|(index, _)| *index);
+        sketches.into_iter().map(|(_, sketch)| sketch).collect()
     }
 
     fn component_sketch(
         &self,
         i: usize,
         values: &BTreeMap<String, f64>,
+        inputs: &[ComponentSketch],
     ) -> Result<ComponentSketch> {
+        let plane = self.cad_sketch_plane(i)?;
+        let offset = self.cad_dimension(i, "offset", Some("0"), false, values)?;
+        let section_plane = super::sketch_section::offset_frame(plane.frame(), offset.metres());
         let mut ids = BTreeSet::new();
         let mut profiles = Vec::new();
         let mut construction_lines = Vec::new();
         let mut open_paths = Vec::new();
+        let mut points = Vec::new();
+        let mut point_symmetries = Vec::new();
         let mut relations = Vec::new();
         let mut line_constraints = Vec::new();
+        let mut offsets = Vec::new();
+        let mut tangent_arcs = Vec::new();
         for child in self.children(i) {
             let name = self.0.elements()[child].name();
             let (count, maximum, entity, duplicate) = match name {
+                "point_symmetry" => {
+                    if point_symmetries.len() == ComponentSketch::MAX_POINT_SYMMETRIES {
+                        return Err(self.error(child, None, "Too many point symmetries"));
+                    }
+                    let axis = match (
+                        self.attr(child, "axis"),
+                        self.attr(child, "line"),
+                        self.attr(child, "edge"),
+                    ) {
+                        (Some(axis), None, None) => {
+                            SketchSymmetryAxis::parse(axis).ok_or_else(|| {
+                                self.error(child, Some("axis"), "Use the x or y axis")
+                            })?
+                        }
+                        (None, Some(_), _) => SketchSymmetryAxis::Segment(SketchSegmentRef {
+                            owner: self.id(child, "line")?,
+                            edge: (self.integer(child, "edge", Some(1), true)? - 1) as usize,
+                        }),
+                        _ => {
+                            return Err(self.error(
+                                child,
+                                None,
+                                "Choose one origin axis or mirror line",
+                            ));
+                        }
+                    };
+                    point_symmetries.push(SketchPointSymmetry {
+                        first: self.id(child, "first")?,
+                        second: self.id(child, "second")?,
+                        axis,
+                    });
+                    continue;
+                }
                 "equal_diameters" => {
                     relations.push(child);
+                    continue;
+                }
+                "offset" => {
+                    if offsets.len() == ComponentSketch::MAX_OFFSETS {
+                        return Err(self.error(child, None, "Too many Sketch offsets"));
+                    }
+                    let ordinal = |field| {
+                        self.attr(child, field)
+                            .map(|_| {
+                                self.integer(child, field, None, true)
+                                    .map(|i| (i - 1) as usize)
+                            })
+                            .transpose()
+                    };
+                    let reference = |owner, cutout| -> Result<SketchBoundaryRef> {
+                        Ok(SketchBoundaryRef {
+                            owner: self.id(child, owner)?,
+                            cutout: ordinal(cutout)?,
+                        })
+                    };
+                    offsets.push(SketchOffset {
+                        source: reference("source", "source_cutout")?,
+                        target: reference("target", "target_cutout")?,
+                        edge: ordinal("source_edge")?,
+                        distance: self.cad_dimension(child, "distance", None, false, values)?,
+                    });
                     continue;
                 }
                 "line_constraint" => {
@@ -1103,7 +1324,13 @@ impl<'a> Reader<'a> {
                     "construction lines",
                     "Construction line IDs must be unique within a Sketch",
                 ),
-                "open_path" => (
+                "sketch_point" => (
+                    points.len(),
+                    ComponentSketch::MAX_POINTS,
+                    "points",
+                    "Point IDs must be unique within a Sketch",
+                ),
+                "open_path" | "tangent_arc" => (
                     open_paths.len(),
                     ComponentSketch::MAX_OPEN_PATHS,
                     "open paths",
@@ -1113,7 +1340,7 @@ impl<'a> Reader<'a> {
                     return Err(self.error(
                         child,
                         None,
-                        "Use a named profile, open path or construction line in a Component Sketch",
+                        "Use a named profile, open path, point or construction line in a Component Sketch",
                     ));
                 }
             };
@@ -1129,14 +1356,111 @@ impl<'a> Reader<'a> {
                 return Err(self.error(child, Some("id"), duplicate));
             }
             if name == "profile" {
-                let (exterior, cutouts) = self.cad_region(child, values)?;
+                let (mut exterior, mut cutouts, source_paths) = self.cad_region(child, values)?;
+                let section = if self.attr(child, "section_solid").is_some()
+                    || self.attr(child, "section_face").is_some()
+                {
+                    if !source_paths.is_empty() {
+                        return Err(self.error(
+                            child,
+                            Some("section_solid"),
+                            "A linked outline defines its entire profile.",
+                        ));
+                    }
+                    let face = self
+                        .attr(child, "section_face")
+                        .map(|name| {
+                            super::SketchProjectedFace::parse(name).ok_or_else(|| {
+                                self.error(
+                                    child,
+                                    Some("section_face"),
+                                    "Choose a stock side or an extrusion end.",
+                                )
+                            })
+                        })
+                        .transpose()?;
+                    let mut link = super::SketchSectionLink {
+                        solid: self.id(child, "section_solid")?,
+                        face,
+                        problem: None,
+                    };
+                    match self.linked_section(&link, section_plane, values, inputs) {
+                        Ok(section) => {
+                            exterior = section.exterior;
+                            cutouts = section.cutouts;
+                        }
+                        Err(error) => link.problem = Some(error),
+                    }
+                    Some(link)
+                } else {
+                    None
+                };
                 profiles.push(SketchProfile {
                     id,
                     exterior,
                     cutouts,
+                    source_paths,
+                    section,
                 });
             } else if name == "open_path" {
                 open_paths.push(self.sketch_path(child, id, values)?);
+            } else if name == "tangent_arc" {
+                let end = [
+                    self.cad_dimension(child, "end_x", None, false, values)?,
+                    self.cad_dimension(child, "end_y", None, false, values)?,
+                ];
+                tangent_arcs.push(SketchTangentArc {
+                    source: self.id(child, "source")?,
+                    target: id.clone(),
+                    at_start: self.boolean(child, "at_start", false)?,
+                });
+                // The shared geometry pass resolves the arc's start and through point.
+                open_paths.push(SketchPath {
+                    id,
+                    start: end.clone(),
+                    segments: vec![SketchPathSegment {
+                        through: Some(end.clone()),
+                        end,
+                    }],
+                });
+            } else if name == "sketch_point" {
+                let midpoint = if self.attr(child, "midpoint").is_some() {
+                    if self.attr(child, "x").is_some() || self.attr(child, "y").is_some() {
+                        return Err(self.error(
+                            child,
+                            None,
+                            "Choose coordinates or a midpoint for the point",
+                        ));
+                    }
+                    Some(SketchSegmentRef {
+                        owner: self.id(child, "midpoint")?,
+                        edge: (self.integer(child, "edge", Some(1), true)? - 1) as usize,
+                    })
+                } else {
+                    if self.attr(child, "edge").is_some() {
+                        return Err(self.error(
+                            child,
+                            Some("edge"),
+                            "An edge requires midpoint geometry",
+                        ));
+                    }
+                    None
+                };
+                let position = if midpoint.is_some() {
+                    std::array::from_fn(|_| {
+                        CadLength::literal_metres(0.).expect("valid zero length")
+                    })
+                } else {
+                    [
+                        self.cad_dimension(child, "x", None, false, values)?,
+                        self.cad_dimension(child, "y", None, false, values)?,
+                    ]
+                };
+                points.push(SketchPoint {
+                    id,
+                    position,
+                    midpoint,
+                });
             } else {
                 let line = SketchConstructionLine {
                     id,
@@ -1160,18 +1484,21 @@ impl<'a> Reader<'a> {
                 construction_lines.push(line);
             }
         }
-        let plane = self.cad_sketch_plane(i)?;
         let mut sketch = ComponentSketch {
             id: self.id(i, "id")?,
             label: self.attr(i, "label").unwrap_or_default().into(),
             plane,
             face_reference: self.sketch_face_reference(i, plane)?,
-            offset: self.cad_dimension(i, "offset", Some("0"), false, values)?,
+            offset,
             profiles,
             construction_lines,
             open_paths,
+            points,
+            point_symmetries,
             equal_diameters: Vec::new(),
             line_constraints,
+            offsets,
+            tangent_arcs,
         };
         if !sketch.line_constraints.is_empty() {
             sketch.evaluate_line_constraints().map_err(|message| {
@@ -1226,7 +1553,34 @@ impl<'a> Reader<'a> {
                 .equal_diameters
                 .push(SketchEqualDiameters([first, second]));
         }
+        sketch
+            .evaluate_derived_geometry()
+            .map_err(|message| self.error(i, None, &message))?;
         Ok(sketch)
+    }
+
+    fn linked_section(
+        &self,
+        link: &super::SketchSectionLink,
+        plane: Pose,
+        values: &BTreeMap<String, f64>,
+        inputs: &[ComponentSketch],
+    ) -> std::result::Result<super::SolidSection, String> {
+        let source = self
+            .children(0)
+            .into_iter()
+            .find(|&index| {
+                self.0.elements()[index].name() == "solid"
+                    && self.attr(index, "id") == Some(link.solid.as_str())
+            })
+            .ok_or("The source Solid is missing.")?;
+        let geometry = self
+            .solid_geometry(source, inputs, values)
+            .map_err(|error| error.diagnostic.message)?;
+        let pose = self
+            .pose(source, "position", "rotation")
+            .map_err(|_| "The source Solid pose is invalid.")?;
+        link.resolve(&geometry, pose, plane).map_err(str::to_owned)
     }
 
     fn sketch_path(
@@ -1275,19 +1629,35 @@ impl<'a> Reader<'a> {
         &self,
         i: usize,
         values: &BTreeMap<String, f64>,
-    ) -> Result<(CadProfile, Vec<CadProfile>)> {
+    ) -> Result<(CadProfile, Vec<CadProfile>, Vec<ObjectId>)> {
         let children = self.children(i);
-        let Some((&exterior, cutouts)) = children.split_first() else {
-            return Err(self.error(i, None, "A sketch requires one exterior profile"));
+        let (profile, cutouts, source_paths) = if let Some(paths) = self.attr(i, "paths") {
+            let mut ids = paths.split_whitespace().map(|value| {
+                ObjectId::new(value.to_owned())
+                    .map_err(|error| self.error(i, Some("paths"), &error.to_string()))
+            });
+            let paths = ids
+                .by_ref()
+                .take(ComponentSketch::MAX_OPEN_PATHS + 1)
+                .collect::<Result<Vec<_>>>()?;
+            if !(1..=ComponentSketch::MAX_OPEN_PATHS).contains(&paths.len()) {
+                return Err(self.error(i, Some("paths"), "Select between one and 64 paths."));
+            }
+            // The exterior is resolved once its path and offset dependencies are available.
+            (CadProfile::Polygon(Vec::new()), children.as_slice(), paths)
+        } else {
+            let Some((&exterior, cutouts)) = children.split_first() else {
+                return Err(self.error(i, None, "A sketch requires one exterior profile"));
+            };
+            if self.0.elements()[exterior].name() == "cutout" {
+                return Err(self.error(
+                    exterior,
+                    None,
+                    "Place the exterior profile before its cutouts",
+                ));
+            }
+            (self.cad_profile(exterior, values)?, cutouts, Vec::new())
         };
-        if self.0.elements()[exterior].name() == "cutout" {
-            return Err(self.error(
-                exterior,
-                None,
-                "Place the exterior profile before its cutouts",
-            ));
-        }
-        let profile = self.cad_profile(exterior, values)?;
         if cutouts.len() > SketchProfile::MAX_CUTOUTS {
             return Err(self.error(
                 i,
@@ -1319,7 +1689,7 @@ impl<'a> Reader<'a> {
                 self.cad_profile(*profile, values)
             })
             .collect::<Result<_>>()?;
-        Ok((profile, cutouts))
+        Ok((profile, cutouts, source_paths))
     }
 
     fn cad_profile(&self, p: usize, values: &BTreeMap<String, f64>) -> Result<CadProfile> {
@@ -1472,6 +1842,48 @@ impl<'a> Reader<'a> {
         })
     }
 
+    fn cad_hole_center(
+        &self,
+        i: usize,
+        sketches: &[ComponentSketch],
+        side: crate::model::Axis,
+    ) -> Result<CadHoleCenter> {
+        let linked = ["sketch", "point", "binding_position", "binding_rotation"]
+            .into_iter()
+            .any(|attribute| self.attr(i, attribute).is_some());
+        if !linked {
+            return self
+                .array(i, "center", None)
+                .map(CadHoleCenter::Coordinates);
+        }
+        if self.attr(i, "center").is_some() {
+            return Err(self.error(i, Some("center"), "Choose one hole center"));
+        }
+        let sketch_id = self.id(i, "sketch")?;
+        let sketch = sketches
+            .iter()
+            .find(|sketch| sketch.id == sketch_id)
+            .ok_or_else(|| self.error(i, Some("sketch"), "Choose a Sketch from this Component"))?;
+        CadHolePoint {
+            sketch: sketch_id,
+            point: self.id(i, "point")?,
+            solid_from_component: self.cad_binding_pose(i)?,
+        }
+        .resolve(sketch, side)
+        .map_err(|message| self.error(i, Some("point"), &message))
+    }
+
+    fn cad_binding_pose(&self, i: usize) -> Result<Pose> {
+        if self.attr(i, "binding_position").is_some() || self.attr(i, "binding_rotation").is_some()
+        {
+            self.req(i, "binding_position")?;
+            self.req(i, "binding_rotation")?;
+            self.pose(i, "binding_position", "binding_rotation")
+        } else {
+            Ok(Pose::default())
+        }
+    }
+
     fn cad_sweep(
         &self,
         i: usize,
@@ -1483,15 +1895,7 @@ impl<'a> Reader<'a> {
         let Some(sketch) = sketches.iter().find(|sketch| sketch.id == sketch_id) else {
             return Err(self.error(i, Some("sketch"), "Choose a Sketch from this Component"));
         };
-        let pose = if self.attr(i, "binding_position").is_some()
-            || self.attr(i, "binding_rotation").is_some()
-        {
-            self.req(i, "binding_position")?;
-            self.req(i, "binding_rotation")?;
-            self.pose(i, "binding_position", "binding_rotation")?
-        } else {
-            Pose::default()
-        };
+        let pose = self.cad_binding_pose(i)?;
         let operation = if self.0.elements()[i].name() == "extrude" {
             let depth = self.cad_dimension(i, "depth", None, false, values)?;
             if !CadFeatureLength::ExtrusionDepth.valid_metres(depth.metres()) {
@@ -1504,16 +1908,101 @@ impl<'a> Reader<'a> {
             CadSweepOperation::Extrude { depth }
         } else {
             let direction = self.req(i, "axis")?;
-            let axis = sketch
-                .plane
-                .axes()
-                .into_iter()
-                .find(|axis| axis.name() == direction)
-                .ok_or_else(|| self.error(i, Some("axis"), "Choose an axis in the sketch plane"))?;
-            CadSweepOperation::Revolve {
-                axis,
-                offset: self.cad_dimension(i, "axis_offset", Some("0"), false, values)?,
-                angle: self.cad_angle(i, false)?,
+            let offset = self.cad_dimension(i, "axis_offset", Some("0"), false, values)?;
+            let angle = self.cad_angle(i, false)?;
+            let project_axis = self.boolean(i, "project_axis", true)?;
+            let captured = direction.split_once(':').and_then(|(kind, id)| {
+                super::CadRevolutionSolidGeometry::parse(kind).map(|kind| (kind, id))
+            });
+            if captured.is_none()
+                && (self.attr(i, "axis_point").is_some()
+                    || self.attr(i, "axis_direction").is_some())
+            {
+                return Err(self.error(
+                    i,
+                    Some("axis"),
+                    "An axis point and direction require captured Solid geometry",
+                ));
+            }
+            let sketch_line = super::CadRevolutionLine::source_parts(direction);
+            if (captured.is_some() || sketch_line.is_some())
+                && (offset.metres() != 0. || !offset.is_literal())
+            {
+                return Err(self.error(
+                    i,
+                    Some("axis_offset"),
+                    "The selected reference supplies the axis position",
+                ));
+            }
+            if let Some((kind, id)) = captured {
+                let solid = ObjectId::new(id)
+                    .map_err(|error| self.error(i, Some("axis"), &error.to_string()))?;
+                let point = self.array(i, "axis_point", None)?;
+                let direction = CadDirection::new(self.array(i, "axis_direction", None)?)
+                    .ok_or_else(|| {
+                        self.error(i, Some("axis_direction"), "Choose a nonzero axis direction")
+                    })?;
+                CadSweepOperation::RevolveAboutLine {
+                    line: super::CadRevolutionReference::Solid(Box::new(
+                        super::CadRevolutionSolidAxis {
+                            solid,
+                            kind,
+                            point,
+                            direction,
+                        },
+                    )),
+                    project_axis,
+                    angle,
+                }
+            } else if let Some((axis_sketch, line)) = sketch_line {
+                let axis_sketch = axis_sketch
+                    .map(ObjectId::new)
+                    .transpose()
+                    .map_err(|error| self.error(i, Some("axis"), &error.to_string()))?;
+                let (owner, edge) = line.split_once(':').unwrap_or((line, "1"));
+                let owner = ObjectId::new(owner)
+                    .map_err(|error| self.error(i, Some("axis"), &error.to_string()))?;
+                let edge = edge
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|edge| edge.checked_sub(1))
+                    .filter(|edge| *edge < SketchPath::MAX_SEGMENTS)
+                    .ok_or_else(|| {
+                        self.error(i, Some("axis"), "Choose a valid one-based Sketch segment")
+                    })?;
+                CadSweepOperation::RevolveAboutLine {
+                    line: super::CadRevolutionReference::Sketch(super::CadRevolutionLine {
+                        sketch: axis_sketch,
+                        segment: SketchSegmentRef { owner, edge },
+                    }),
+                    project_axis,
+                    angle,
+                }
+            } else {
+                if !project_axis {
+                    return Err(self.error(
+                        i,
+                        Some("project_axis"),
+                        "An origin axis is already in the Sketch plane",
+                    ));
+                }
+                let axis = sketch
+                    .plane
+                    .axes()
+                    .into_iter()
+                    .find(|axis| axis.name() == direction)
+                    .ok_or_else(|| {
+                        self.error(
+                            i,
+                            Some("axis"),
+                            "Choose an origin axis or a straight line from a Component Sketch",
+                        )
+                    })?;
+                CadSweepOperation::Revolve {
+                    axis,
+                    offset,
+                    angle,
+                }
             }
         };
         CadSweep::linked(
@@ -1522,7 +2011,7 @@ impl<'a> Reader<'a> {
                 profile,
                 solid_from_component: pose,
             },
-            sketch,
+            sketches,
             operation,
         )
         .map_err(|message| self.error(i, Some("profile"), &message))
@@ -1559,13 +2048,36 @@ impl<'a> Reader<'a> {
         }
         let kind = self.0.elements()[i].name();
         let placement = if kind == "mirror" {
-            CadRepetition::Mirror {
-                plane: self.cad_plane(i)?,
-                offset: self.cad_dimension(i, "offset", Some("0"), false, values)?,
+            let plane = if let Some(plane) = CadPlane::parse(self.req(i, "plane")?) {
+                if self.attr(i, "plane_distance").is_some() {
+                    return Err(self.error(
+                        i,
+                        Some("plane_distance"),
+                        "Use offset with an origin plane",
+                    ));
+                }
+                CadMirrorPlane::Principal(plane)
+            } else {
+                CadMirrorPlane::Face {
+                    normal: self.cad_direction(i, "plane")?,
+                    distance_m: self
+                        .cad_dimension(i, "plane_distance", Some("0"), false, &BTreeMap::new())?
+                        .metres(),
+                }
+            };
+            let offset = self.cad_dimension(i, "offset", Some("0"), false, values)?;
+            if let CadMirrorPlane::Face { distance_m, .. } = plane
+                && (distance_m + offset.metres()).abs() > 1e3
+            {
+                return Err(self.error(
+                    i,
+                    Some("offset"),
+                    "The offset mirror plane is outside the supported range",
+                ));
             }
+            CadRepetition::Mirror { plane, offset }
         } else {
-            let axis = CadAxis::parse(self.req(i, "axis")?)
-                .ok_or_else(|| self.error(i, Some("axis"), "Use x, y or z as the pattern axis"))?;
+            let axis = self.pattern_axis(i, "axis")?;
             let count = self.pattern_count(i, "count")?;
             if kind == "linear_pattern" {
                 let spacing = self.pattern_spacing(i, "spacing", values)?;
@@ -1573,15 +2085,14 @@ impl<'a> Reader<'a> {
                     .into_iter()
                     .any(|attribute| self.attr(i, attribute).is_some())
                 {
-                    let second_axis = CadAxis::parse(self.req(i, "second_axis")?)
-                        .filter(|second| *second != axis)
-                        .ok_or_else(|| {
-                            self.error(
-                                i,
-                                Some("second_axis"),
-                                "Choose an X, Y or Z axis different from the first direction",
-                            )
-                        })?;
+                    let second_axis = self.pattern_axis(i, "second_axis")?;
+                    if second_axis.parallel_to(axis) {
+                        return Err(self.error(
+                            i,
+                            Some("second_axis"),
+                            "Choose a direction different from the first direction. Parallel directions overlap.",
+                        ));
+                    }
                     let second_count = self.pattern_count(i, "second_count")?;
                     if u16::from(count) * u16::from(second_count)
                         > u16::from(CadRepetition::MAX_COUNT)
@@ -1624,6 +2135,19 @@ impl<'a> Reader<'a> {
             }
         };
         Ok(CadOperation::Repeat { source, placement })
+    }
+
+    fn cad_direction(&self, i: usize, attribute: &str) -> Result<CadDirection> {
+        CadDirection::new(self.array(i, attribute, None)?)
+            .ok_or_else(|| self.error(i, Some(attribute), "Use a finite nonzero direction"))
+    }
+
+    fn pattern_axis(&self, i: usize, attribute: &str) -> Result<CadPatternAxis> {
+        if let Some(axis) = CadAxis::parse(self.req(i, attribute)?) {
+            Ok(CadPatternAxis::Principal(axis))
+        } else {
+            self.cad_direction(i, attribute).map(CadPatternAxis::Custom)
+        }
     }
 
     fn pattern_count(&self, i: usize, attribute: &str) -> Result<u8> {
@@ -2627,44 +3151,22 @@ pub(super) fn document(syntax: Syntax) -> core::result::Result<SourceDocument, D
     let mut component_values = BTreeMap::new();
     if kind == Kind::Component && !component_has_includes {
         let records = r.children(0);
-        for &index in &records {
-            if syntax.elements()[index].name() != "cad_parameter" {
-                continue;
-            }
-            match r.cad_parameter(
-                index,
-                &component_values,
-                system.cad_parameters.len(),
-                Assembly::MAX_CAD_PARAMETERS,
-            ) {
-                Ok(parameter) => {
-                    component_values.insert(parameter.name.clone(), parameter.value.metres());
-                    system.cad_parameters.push(parameter);
-                }
-                Err(issue) => issues.push(issue),
-            }
-        }
-        for index in records {
-            if syntax.elements()[index].name() != "sketch" {
-                continue;
-            }
-            if system.sketches.len() >= ComponentSketch::MAX_PER_COMPONENT {
-                issues.push(r.error(
-                    index,
-                    None,
-                    &format!(
-                        "A Component can have up to {} Sketches",
-                        ComponentSketch::MAX_PER_COMPONENT
-                    ),
-                ));
-                break;
-            }
-            collect(
-                r.component_sketch(index, &component_values),
-                &mut system.sketches,
-                &mut issues,
-            );
-        }
+        let (parameters, parameter_issues) = r.cad_parameters(
+            records
+                .iter()
+                .copied()
+                .filter(|&index| syntax.elements()[index].name() == "cad_parameter"),
+            &component_values,
+            Assembly::MAX_CAD_PARAMETERS,
+        );
+        component_values.extend(
+            parameters
+                .iter()
+                .map(|p| (p.name.clone(), p.value.metres())),
+        );
+        system.cad_parameters = parameters;
+        issues.extend(parameter_issues);
+        system.sketches = r.component_sketches(&records, &component_values, &mut issues);
     }
     for i in r.children(0) {
         match syntax.elements()[i].name() {
@@ -3811,6 +4313,7 @@ pub fn material_presets(source: &str) -> core::result::Result<Vec<MaterialDefini
                     "friction",
                     "restitution",
                     "provenance",
+                    "appearance_color",
                 ]
                 .contains(&a.name())
             })

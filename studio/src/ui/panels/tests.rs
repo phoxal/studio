@@ -108,6 +108,87 @@ fn tall_console_keeps_the_property_panel_clear_of_orientation_without_moving_the
     assert!(panel.left() >= clear.right() + 7.);
     assert!(editor.view == camera);
 }
+
+#[test]
+fn fitted_inspector_uses_the_height_beside_orientation_with_the_project_open() {
+    let ctx = egui::Context::default();
+    let canvas = egui::Rect::from_min_max(egui::pos2(240., 144.), egui::pos2(1280., 660.));
+    let browser = WorkspacePanel::Browser.bounds(&ctx, canvas);
+    let inspector = WorkspacePanel::FitInspector {
+        beside_orientation: true,
+    };
+    let panel = inspector.bounds(&ctx, canvas);
+    let orientation = widgets::orientation::bounds(canvas);
+    assert_eq!(panel.top(), browser.top());
+    assert!(panel.right() <= orientation.left() - PANEL_GAP);
+    assert!(panel.left() - browser.right() >= inspector.minimum_drawing_width() + 2. * PANEL_GAP);
+}
+
+#[test]
+fn floating_forms_fit_the_fields_and_actual_action_height() {
+    let ctx = egui::Context::default();
+    crate::ui::install(&ctx);
+    ctx.enable_accesskit();
+    let id = egui::Id::new("compact-form");
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 270.));
+
+    for (width, offset, field_height, footer_height, expect_scroll) in [
+        (232., 0., 140., 24., false),
+        (232., 0., 140., 52., false),
+        (232., -464., 140., 52., false),
+        (300., -270., 140., 52., false),
+        (232., 0., 220., 52., true),
+        (232., 0., 96., 52., false),
+    ] {
+        let panel = WorkspacePanel::CadTask(width);
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::new((CAD_TASK, "offset")), egui::vec2(offset, 0.));
+        });
+        let mut footer_bottom = 0.;
+        let mut card = egui::Rect::NOTHING;
+        let mut scrollbar = false;
+        for _ in 0..5 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(canvas),
+                    ..Default::default()
+                },
+                |ui| {
+                    card = panel
+                        .show(ui.ctx(), canvas, id, true, |ui| {
+                            fitted_body(ui, "fields", 72., |ui| {
+                                ui.allocate_space(egui::vec2(1., field_height));
+                            });
+                            let (_, footer) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), footer_height),
+                                egui::Sense::click(),
+                            );
+                            footer_bottom = footer.rect.bottom();
+                        })
+                        .0;
+                },
+            );
+            scrollbar = out
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == egui::accesskit::Role::ScrollBar);
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            scrollbar, expect_scroll,
+            "panel offset {offset}, form {field_height}, actions {footer_height}"
+        );
+        assert!(
+            (8. ..=10.).contains(&(card.bottom() - footer_bottom)),
+            "{card:?} / {footer_bottom}"
+        );
+    }
+}
+
 #[test]
 fn dragging_properties_moves_the_panel_without_panning_the_model() {
     let (_dir, mut editor, ctx) = fixture();
@@ -120,7 +201,7 @@ fn dragging_properties_moves_the_panel_without_panning_the_model() {
         .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("object-editor-rect")))
         .unwrap();
     let at = before.left_top() + egui::vec2(90., 20.);
-    let end = at - egui::vec2(220., 80.);
+    let end = at + egui::vec2(-220., 80.);
     frame(
         &ctx,
         &mut editor,
@@ -137,7 +218,7 @@ fn dragging_properties_moves_the_panel_without_panning_the_model() {
     let after = ctx
         .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("object-editor-rect")))
         .unwrap();
-    assert!(after.left() < before.left() && after.top() < before.top());
+    assert!(after.left() < before.left() && after.top() > before.top());
     assert_eq!(before.size(), after.size());
     assert!(editor.view == camera);
     assert_eq!(editor.document().unwrap().digest(), source);
@@ -151,7 +232,12 @@ fn design_panel_headers_reset_saved_position_and_size_without_moving_the_model()
     let camera = editor.view.clone();
     for (panel, offset) in [
         (WorkspacePanel::Browser, [100., 60.]),
-        (WorkspacePanel::Inspector, [-120., -70.]),
+        (
+            WorkspacePanel::FitInspector {
+                beside_orientation: true,
+            },
+            [-120., 60.],
+        ),
     ] {
         let preference = panel.preference();
         editor

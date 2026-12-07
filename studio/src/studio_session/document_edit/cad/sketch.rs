@@ -3,9 +3,10 @@
 use super::{Plane, component};
 use crate::source::{
     CadContour, CadContourAxis, CadContourSegment, CadLength, CadPlane, CadProfile, CadSketchPlane,
-    ComponentSketch, Edit, Pose, SketchCircle, SketchConstructionLine, SketchEqualDiameters,
-    SketchLineConstraint, SketchLineRelation, SketchPath, SketchPathSegment, SketchProfile,
-    SketchSegmentRef, SourceDocument,
+    ComponentSketch, Edit, Pose, SketchBoundaryRef, SketchCircle, SketchConstructionLine,
+    SketchEqualDiameters, SketchLineConstraint, SketchLineRelation, SketchOffset, SketchPath,
+    SketchPathSegment, SketchPoint, SketchPointSymmetry, SketchProfile, SketchSegmentRef,
+    SketchSymmetryAxis, SketchTangentArc, SourceDocument,
 };
 use phoxal::model::identity::ObjectId;
 use schemars::JsonSchema;
@@ -32,6 +33,14 @@ pub(in crate::studio_session) struct Sketch {
     /// Omit to keep existing open paths, or send an empty array to clear them.
     #[schemars(length(max = ComponentSketch::MAX_OPEN_PATHS))]
     open_paths: Option<Vec<OpenPath>>,
+    /// Omit to keep existing points, or send an empty array to clear them.
+    #[schemars(length(max = ComponentSketch::MAX_POINTS))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    points: Option<Vec<Point>>,
+    /// Omit to keep the existing point symmetries.
+    #[schemars(length(max = ComponentSketch::MAX_POINT_SYMMETRIES))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    point_symmetries: Option<Vec<PointSymmetry>>,
     /// Omit to keep Equal relationships on the same boundaries.
     /// If a referenced cutout changes, supply the replacement relationships or an empty array.
     equal_diameters: Option<Vec<[Circle; 2]>>,
@@ -39,6 +48,88 @@ pub(in crate::studio_session) struct Sketch {
     /// If a referenced polygon, contour or open path changes, supply the replacement relationships or an empty array.
     #[schemars(length(max = ComponentSketch::MAX_LINE_CONSTRAINTS))]
     line_constraints: Option<Vec<LineConstraint>>,
+    /// Omit to keep existing offset relationships, or send an empty array to detach them.
+    #[schemars(length(max = ComponentSketch::MAX_OFFSETS))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offsets: Option<Vec<Offset>>,
+    /// Omit to keep existing tangent arcs, or send an empty array to detach them.
+    #[schemars(length(max = ComponentSketch::MAX_OPEN_PATHS))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tangent_arcs: Option<Vec<TangentArc>>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TangentArc {
+    source: String,
+    #[serde(default)]
+    at_start: bool,
+    target: String,
+}
+
+impl TangentArc {
+    fn authored(self) -> Result<SketchTangentArc, String> {
+        Ok(SketchTangentArc {
+            source: ObjectId::new(self.source).map_err(|error| error.to_string())?,
+            at_start: self.at_start,
+            target: ObjectId::new(self.target).map_err(|error| error.to_string())?,
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Offset {
+    source: BoundaryAddress,
+    /// Optional one-based source segment position for a single-curve offset.
+    source_edge: Option<usize>,
+    target: BoundaryAddress,
+    /// Signed length toward the left of the source's ordered geometry.
+    distance: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BoundaryAddress {
+    owner: String,
+    /// Optional one-based cutout position within the named profile.
+    cutout: Option<usize>,
+}
+
+impl Offset {
+    fn authored(self, values: &BTreeMap<String, f64>) -> Result<SketchOffset, String> {
+        let boundary = |address: BoundaryAddress| {
+            Ok::<_, String>(SketchBoundaryRef {
+                owner: ObjectId::new(address.owner).map_err(|error| error.to_string())?,
+                cutout: address
+                    .cutout
+                    .map(|i| i.checked_sub(1).ok_or("Cutouts start at 1"))
+                    .transpose()?,
+            })
+        };
+        Ok(SketchOffset {
+            source: boundary(self.source)?,
+            edge: self
+                .source_edge
+                .map(|i| i.checked_sub(1).ok_or("Segments start at 1"))
+                .transpose()?,
+            target: boundary(self.target)?,
+            distance: CadLength::parse_expression(&self.distance, values)?,
+        })
+    }
+
+    fn from_source(relation: &SketchOffset) -> Self {
+        let address = |reference: &SketchBoundaryRef| BoundaryAddress {
+            owner: reference.owner.to_string(),
+            cutout: reference.cutout.map(|i| i + 1),
+        };
+        Self {
+            source: address(&relation.source),
+            source_edge: relation.edge.map(|i| i + 1),
+            target: address(&relation.target),
+            distance: relation.distance.expression().into(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -67,39 +158,45 @@ struct SegmentAddress {
     edge: usize,
 }
 
+impl SegmentAddress {
+    fn authored(self) -> Result<SketchSegmentRef, String> {
+        Ok(SketchSegmentRef {
+            owner: ObjectId::new(self.owner).map_err(|error| error.to_string())?,
+            edge: self.edge.checked_sub(1).ok_or("Segments start at 1")?,
+        })
+    }
+
+    fn from_source(member: &SketchSegmentRef) -> Self {
+        Self {
+            owner: member.owner.to_string(),
+            edge: member.edge + 1,
+        }
+    }
+}
+
 impl LineConstraint {
     fn authored(self) -> Result<SketchLineConstraint, String> {
-        let segment = |member: SegmentAddress| {
-            Ok::<_, String>(SketchSegmentRef {
-                owner: ObjectId::new(member.owner).map_err(|error| error.to_string())?,
-                edge: member.edge.checked_sub(1).ok_or("Segments start at 1")?,
-            })
-        };
         Ok(SketchLineConstraint {
             relation: match self.kind {
                 LineRelation::Parallel => SketchLineRelation::Parallel,
                 LineRelation::Perpendicular => SketchLineRelation::Perpendicular,
                 LineRelation::Equal => SketchLineRelation::Equal,
             },
-            reference: segment(self.reference)?,
-            driven: segment(self.driven)?,
+            reference: self.reference.authored()?,
+            driven: self.driven.authored()?,
             reversed: self.reversed,
         })
     }
 
     fn from_source(constraint: &SketchLineConstraint) -> Self {
-        let segment = |member: &SketchSegmentRef| SegmentAddress {
-            owner: member.owner.to_string(),
-            edge: member.edge + 1,
-        };
         Self {
             kind: match constraint.relation {
                 SketchLineRelation::Parallel => LineRelation::Parallel,
                 SketchLineRelation::Perpendicular => LineRelation::Perpendicular,
                 SketchLineRelation::Equal => LineRelation::Equal,
             },
-            reference: segment(&constraint.reference),
-            driven: segment(&constraint.driven),
+            reference: SegmentAddress::from_source(&constraint.reference),
+            driven: SegmentAddress::from_source(&constraint.driven),
             reversed: constraint.reversed,
         }
     }
@@ -131,7 +228,16 @@ enum SketchPlane {
 #[serde(deny_unknown_fields)]
 struct Region {
     id: String,
-    exterior: Profile,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exterior: Option<Profile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section_solid: Option<String>,
+    /// With a source Solid, a signed stock side or an extrusion start or end denotes a projection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section_face: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = ComponentSketch::MAX_OPEN_PATHS))]
+    source_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = SketchProfile::MAX_CUTOUTS))]
     cutouts: Vec<Profile>,
@@ -189,6 +295,45 @@ struct ConstructionLine {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Point {
+    id: String,
+    /// Exact coordinates for a free point, or the evaluated coordinates returned by inspection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<[String; 2]>,
+    /// Choose a Sketch segment to determine both coordinates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    midpoint: Option<SegmentAddress>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PointSymmetry {
+    first: String,
+    second: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    axis: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<SegmentAddress>,
+}
+
+impl PointSymmetry {
+    fn authored(self) -> Result<SketchPointSymmetry, String> {
+        Ok(SketchPointSymmetry {
+            first: ObjectId::new(self.first).map_err(|error| error.to_string())?,
+            second: ObjectId::new(self.second).map_err(|error| error.to_string())?,
+            axis: match (self.axis.as_deref(), self.line) {
+                (Some(axis), None) => {
+                    SketchSymmetryAxis::parse(axis).ok_or("Use the x or y axis")?
+                }
+                (None, Some(line)) => SketchSymmetryAxis::Segment(line.authored()?),
+                _ => return Err("Choose one origin axis or mirror line".into()),
+            },
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct OpenPath {
     id: String,
     start: [String; 2],
@@ -240,6 +385,43 @@ impl Sketch {
                 .collect::<Result<_, _>>()?,
             None => previous.map_or_else(Vec::new, |sketch| sketch.open_paths.clone()),
         };
+        let keep_points = self.points.is_none();
+        let points = match self.points {
+            Some(points) => points
+                .into_iter()
+                .map(|point| {
+                    let midpoint = point.midpoint.map(SegmentAddress::authored).transpose()?;
+                    let position = match point.position {
+                        Some(position) => coordinates(&position, &values)?,
+                        None if midpoint.is_some() => std::array::from_fn(|_| {
+                            CadLength::literal_metres(0.).expect("valid zero length")
+                        }),
+                        None => {
+                            return Err(
+                                "Supply coordinates or midpoint geometry for the point.".into()
+                            );
+                        }
+                    };
+                    if midpoint.is_some() && position.iter().any(|length| !length.is_literal()) {
+                        return Err("A midpoint point cannot have coordinate expressions.".into());
+                    }
+                    Ok(SketchPoint {
+                        id: ObjectId::new(point.id).map_err(|error| error.to_string())?,
+                        position,
+                        midpoint,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            None => previous.map_or_else(Vec::new, |sketch| sketch.points.clone()),
+        };
+        let keep_point_symmetries = self.point_symmetries.is_none();
+        let point_symmetries = match self.point_symmetries {
+            Some(relations) => relations
+                .into_iter()
+                .map(PointSymmetry::authored)
+                .collect::<Result<_, _>>()?,
+            None => previous.map_or_else(Vec::new, |sketch| sketch.point_symmetries.clone()),
+        };
         let keep_equal_diameters = self.equal_diameters.is_none();
         let equal_diameters = match self.equal_diameters {
             Some(relations) => relations
@@ -279,6 +461,21 @@ impl Sketch {
                 .collect::<Result<_, _>>()?,
             None => previous.map_or_else(Vec::new, |sketch| sketch.line_constraints.clone()),
         };
+        let inherit_offsets = self.offsets.is_none();
+        let offsets = match self.offsets {
+            Some(relations) => relations
+                .into_iter()
+                .map(|relation| relation.authored(&values))
+                .collect::<Result<_, _>>()?,
+            None => previous.map_or_else(Vec::new, |sketch| sketch.offsets.clone()),
+        };
+        let tangent_arcs = match self.tangent_arcs {
+            Some(relations) => relations
+                .into_iter()
+                .map(TangentArc::authored)
+                .collect::<Result<_, _>>()?,
+            None => previous.map_or_else(Vec::new, |sketch| sketch.tangent_arcs.clone()),
+        };
         let replacement = ComponentSketch {
             id,
             label: super::super::name_for_edit(self.label)?,
@@ -290,16 +487,53 @@ impl Sketch {
             profiles,
             construction_lines,
             open_paths,
+            points,
+            point_symmetries,
             equal_diameters,
             line_constraints,
+            offsets,
+            tangent_arcs,
         };
         if let Some(previous) = previous {
+            if keep_points {
+                for segment in previous
+                    .points
+                    .iter()
+                    .filter_map(|point| point.midpoint.as_ref())
+                {
+                    if !previous.preserves_midpoint_identity(&replacement, segment) {
+                        return Err(format!(
+                            "Cannot keep a midpoint on {} segment {} after replacing its geometry. Supply points for the intended segment or coordinates.",
+                            segment.owner,
+                            segment.edge + 1
+                        ));
+                    }
+                }
+            }
+            if inherit_offsets {
+                check_inherited_offsets(previous, &replacement)?;
+            }
             check_inherited_relationships(
                 previous,
                 &replacement,
                 keep_line_constraints,
                 keep_equal_diameters,
             )?;
+            if keep_point_symmetries {
+                for line in previous
+                    .point_symmetries
+                    .iter()
+                    .filter_map(|relation| relation.axis.segment())
+                {
+                    if !previous.preserves_segment_identity(&replacement, line) {
+                        return Err(format!(
+                            "Cannot keep the mirror line on {} segment {} after replacing its geometry. Supply point_symmetries for the intended line, or [] to detach it.",
+                            line.owner,
+                            line.edge + 1
+                        ));
+                    }
+                }
+            }
         }
         Ok(Edit::UpsertSketch(replacement))
     }
@@ -340,6 +574,73 @@ fn check_inherited_relationships(
     Ok(())
 }
 
+fn check_inherited_offsets(
+    previous: &ComponentSketch,
+    replacement: &ComponentSketch,
+) -> Result<(), String> {
+    for relation in &previous.offsets {
+        for reference in [&relation.source, &relation.target] {
+            let Some(index) = reference.cutout else {
+                continue;
+            };
+            let old = previous.profiles.iter().find(|p| p.id == reference.owner);
+            let new = replacement
+                .profiles
+                .iter()
+                .find(|p| p.id == reference.owner);
+            if !old.zip(new).is_some_and(|(old, new)| {
+                new.cutouts.len() == old.cutouts.len()
+                    && (new.cutouts[index] == old.cutouts[index]
+                        || !new
+                            .cutouts
+                            .iter()
+                            .any(|cutout| cutout == &old.cutouts[index]))
+            }) {
+                return Err(format!(
+                    "Cannot keep the offset on {} cutout {} after replacing its geometry. Supply offsets for the intended boundaries, or [] to detach them.",
+                    reference.owner,
+                    index + 1,
+                ));
+            }
+        }
+        if let Some(edge) = relation.edge
+            && relation.source.cutout.is_none()
+        {
+            let owner = &relation.source.owner;
+            let path_unchanged = previous
+                .open_paths
+                .iter()
+                .find(|p| &p.id == owner)
+                .is_some_and(|path| replacement.open_paths.contains(path));
+            let exterior = |sketch: &ComponentSketch| {
+                sketch
+                    .profiles
+                    .iter()
+                    .position(|profile| &profile.id == owner)
+            };
+            let profile_unchanged =
+                exterior(previous)
+                    .zip(exterior(replacement))
+                    .is_some_and(|(old, new)| {
+                        let old = &previous.profiles[old].exterior;
+                        let new = &replacement.profiles[new].exterior;
+                        old == new
+                            || matches!(
+                                (old, new),
+                                (CadProfile::Rectangle { .. }, CadProfile::Rectangle { .. })
+                            )
+                    });
+            if !path_unchanged && !profile_unchanged {
+                return Err(format!(
+                    "Cannot keep the offset on {owner} segment {} after replacing its geometry. Supply offsets for the intended boundaries, or [] to detach them.",
+                    edge + 1,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl From<&ComponentSketch> for Sketch {
     fn from(sketch: &ComponentSketch) -> Self {
         let plane = match sketch.plane {
@@ -365,7 +666,21 @@ impl From<&ComponentSketch> for Sketch {
                 .iter()
                 .map(|profile| Region {
                     id: profile.id.to_string(),
-                    exterior: (&profile.exterior).into(),
+                    section_solid: profile.section.as_ref().map(|link| link.solid.to_string()),
+                    section_face: profile
+                        .section
+                        .as_ref()
+                        .and_then(|link| link.face)
+                        .map(|face| face.name().into()),
+                    exterior: profile
+                        .source_paths
+                        .is_empty()
+                        .then(|| (&profile.exterior).into()),
+                    source_paths: profile
+                        .source_paths
+                        .iter()
+                        .map(ObjectId::to_string)
+                        .collect(),
                     cutouts: profile.cutouts.iter().map(Profile::from).collect(),
                 })
                 .collect(),
@@ -398,6 +713,29 @@ impl From<&ComponentSketch> for Sketch {
                     })
                     .collect(),
             ),
+            points: (!sketch.points.is_empty()).then(|| {
+                sketch
+                    .points
+                    .iter()
+                    .map(|point| Point {
+                        id: point.id.to_string(),
+                        position: Some(expressions(&point.position)),
+                        midpoint: point.midpoint.as_ref().map(SegmentAddress::from_source),
+                    })
+                    .collect()
+            }),
+            point_symmetries: (!sketch.point_symmetries.is_empty()).then(|| {
+                sketch
+                    .point_symmetries
+                    .iter()
+                    .map(|relation| PointSymmetry {
+                        first: relation.first.to_string(),
+                        second: relation.second.to_string(),
+                        axis: relation.axis.name().map(str::to_owned),
+                        line: relation.axis.segment().map(SegmentAddress::from_source),
+                    })
+                    .collect()
+            }),
             equal_diameters: Some(
                 sketch
                     .equal_diameters
@@ -410,6 +748,19 @@ impl From<&ComponentSketch> for Sketch {
                     })
                     .collect(),
             ),
+            offsets: (!sketch.offsets.is_empty())
+                .then(|| sketch.offsets.iter().map(Offset::from_source).collect()),
+            tangent_arcs: (!sketch.tangent_arcs.is_empty()).then(|| {
+                sketch
+                    .tangent_arcs
+                    .iter()
+                    .map(|relation| TangentArc {
+                        source: relation.source.to_string(),
+                        at_start: relation.at_start,
+                        target: relation.target.to_string(),
+                    })
+                    .collect()
+            }),
             line_constraints: Some(
                 sketch
                     .line_constraints
@@ -468,10 +819,13 @@ fn expressions(point: &[CadLength; 2]) -> [String; 2] {
 impl Region {
     fn authored(self, values: &BTreeMap<String, f64>) -> Result<SketchProfile, String> {
         let id = ObjectId::new(self.id).map_err(|error| error.to_string())?;
-        let outline = self
-            .exterior
-            .authored(values)
-            .map_err(|error| format!("Profile {id}. {error}"))?;
+        let outline = match (self.exterior, self.source_paths.is_empty()) {
+            (Some(outline), true) => outline
+                .authored(values)
+                .map_err(|error| format!("Profile {id}. {error}"))?,
+            (None, false) => CadProfile::Polygon(Vec::new()),
+            _ => return Err(format!("Profile {id}. Supply an exterior or source paths.")),
+        };
         let cutouts = self
             .cutouts
             .into_iter()
@@ -482,10 +836,35 @@ impl Region {
                     .map_err(|error| format!("Profile {id}, cutout {}. {error}", index + 1))
             })
             .collect::<Result<_, _>>()?;
+        let section = match (self.section_solid, self.section_face) {
+            (Some(solid), face) => Some(crate::source::SketchSectionLink {
+                solid: ObjectId::new(solid).map_err(|error| error.to_string())?,
+                face: face
+                    .as_deref()
+                    .map(|name| {
+                        crate::source::SketchProjectedFace::parse(name)
+                            .ok_or("Choose a stock side or an extrusion end.")
+                    })
+                    .transpose()?,
+                problem: None,
+            }),
+            (None, Some(_)) => {
+                return Err(format!(
+                    "Profile {id}. A linked face requires a source Solid."
+                ));
+            }
+            (None, None) => None,
+        };
         Ok(SketchProfile {
             id,
             exterior: outline,
             cutouts,
+            section,
+            source_paths: self
+                .source_paths
+                .into_iter()
+                .map(|path| ObjectId::new(path).map_err(|error| error.to_string()))
+                .collect::<Result<_, _>>()?,
         })
     }
 }

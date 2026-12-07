@@ -17,6 +17,7 @@ pub(super) enum Kind {
     Width,
     Height,
     Diameter,
+    Offset,
 }
 
 impl Kind {
@@ -27,6 +28,7 @@ impl Kind {
             Self::Width => "Width",
             Self::Height => "Height",
             Self::Diameter => "Diameter",
+            Self::Offset => "Offset distance",
         }
     }
 
@@ -34,6 +36,7 @@ impl Kind {
         match self {
             Self::Arc(_) => "R ",
             Self::Diameter => "Ø ",
+            Self::Offset => "Offset ",
             _ => "",
         }
     }
@@ -643,6 +646,118 @@ mod tests {
     }
 
     #[test]
+    fn inline_offset_dimension_validates_and_replays_at_minimum_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("component.xml");
+        std::fs::write(&source, r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae">
+          <sketch id="layout" plane="xy">
+            <profile id="bore"><circle diameter="24 mm"/><cutout><circle diameter="6 mm"/></cutout></profile>
+            <offset source="bore" target="bore" target_cutout="1" distance="9 mm"/>
+          </sketch>
+        </component>"#).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
+        let original = editor.document().unwrap().digest();
+        open_sketch(&mut editor, &ObjectId::new("layout").unwrap());
+        let ctx = context();
+        let frame = |editor: &mut Editor, events| {
+            crate::ui_qualification::frame_size(&ctx, editor, events, egui::vec2(1280., 720.))
+        };
+        let pointer = |editor: &mut Editor, pos| {
+            for pressed in [true, false] {
+                frame(
+                    editor,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let key = |editor: &mut Editor, key| {
+            frame(
+                editor,
+                [true, false]
+                    .map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .to_vec(),
+            )
+        };
+        let draft_sketch = |editor: &Editor| {
+            let task = editor.construction.sketch.as_ref().unwrap();
+            let super::super::Mode::Sketch(draft) = &task.mode else {
+                panic!("expected Sketch");
+            };
+            draft.authored(task.plane).unwrap()
+        };
+        let pick_inset = |editor: &mut Editor| {
+            frame(editor, vec![]);
+            let plane = crate::source::CadSketchPlane::Principal(crate::source::CadPlane::Xy);
+            let edge =
+                super::super::viewport_plane::project(editor, plane.frame(), [0.003, 0.]).unwrap();
+            pointer(editor, edge);
+            frame(editor, vec![])
+        };
+        let initial = draft_sketch(&editor);
+        let controls = pick_inset(&mut editor);
+        let label = "Edit offset distance, 9 mm";
+        assert!(controls.contains_key(label), "{controls:?}");
+        key(&mut editor, egui::Key::D);
+        let opened = frame(&mut editor, vec![]);
+        assert!(opened.contains_key("Apply dimension"), "{opened:?}");
+        frame(&mut editor, vec![egui::Event::Text("15 mm".into())]);
+        key(&mut editor, egui::Key::Enter);
+        let controls = frame(&mut editor, vec![]);
+        assert!(
+            controls.keys().any(|label| label.contains("collapses")),
+            "{controls:?}"
+        );
+        assert_eq!(draft_sketch(&editor), initial);
+        assert_eq!(editor.document().unwrap().digest(), original);
+        key(&mut editor, egui::Key::Escape);
+        let controls = frame(&mut editor, vec![]);
+        pointer(&mut editor, controls["Hide Sketch Palette"]);
+        key(&mut editor, egui::Key::D);
+        let opened = frame(&mut editor, vec![]);
+        assert!(opened.contains_key("Apply dimension"), "{opened:?}");
+        assert!(!opened.contains_key("Sketch Palette"), "{opened:?}");
+        frame(&mut editor, vec![egui::Event::Text("0.8 cm".into())]);
+        key(&mut editor, egui::Key::Enter);
+        let resized = draft_sketch(&editor);
+        assert!((resized.offsets[0].distance.metres() - 0.008).abs() < 1e-12);
+        let CadProfile::Circle { diameter, .. } = &resized.profiles[0].cutouts[0] else {
+            panic!("expected a circular cutout");
+        };
+        assert!((diameter.metres() - 0.008).abs() < 1e-12);
+        assert_eq!(resized.profiles[0].exterior, initial.profiles[0].exterior);
+        let controls = frame(&mut editor, vec![]);
+        assert!(
+            controls.contains_key("Edit offset distance, 8 mm"),
+            "{controls:?}"
+        );
+        pointer(&mut editor, controls["Show Sketch Palette"]);
+        let controls = frame(&mut editor, vec![]);
+        assert!(controls.contains_key("8"), "{controls:?}");
+        click(&ctx, &mut editor, "Undo");
+        assert_eq!(draft_sketch(&editor), initial);
+        click(&ctx, &mut editor, "Redo");
+        assert_eq!(draft_sketch(&editor), resized);
+        click(&ctx, &mut editor, "Finish Sketch");
+        assert_ne!(editor.document().unwrap().digest(), original);
+        click(&ctx, &mut editor, "Undo");
+        assert_eq!(editor.document().unwrap().digest(), original);
+    }
+
+    #[test]
     fn viewport_dimension_validates_units_and_finishes_as_one_undo_action() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("component.xml");
@@ -692,14 +807,12 @@ mod tests {
         assert!(!controls.contains_key("Open Simulation"));
         assert!(controls.contains_key("Edit width, 60 mm"));
         assert!(controls.contains_key("Driving dimension · height, 40 mm"));
-        click(&ctx, &mut editor, "Display");
         click(&ctx, &mut editor, "Show Dimensions");
         assert!(!editor.preferences.sketch_display.dimensions);
         let controls = frame(&ctx, &mut editor, Vec::new());
         assert!(!controls.contains_key("Edit width, 60 mm"));
         click(&ctx, &mut editor, "Show Dimensions");
         assert!(editor.preferences.sketch_display.dimensions);
-        key(&mut editor, egui::Key::Escape);
         assert_eq!(editor.document().unwrap().digest(), revision);
         click(&ctx, &mut editor, "Hide Sketch Palette");
         click(&ctx, &mut editor, "Hide Component Browser");
@@ -710,22 +823,42 @@ mod tests {
         click(&ctx, &mut editor, "Show Component Browser");
         assert!(!crate::construction::sketch::browser_hidden(&editor));
         let plane = crate::source::CadSketchPlane::Principal(crate::source::CadPlane::Xy).frame();
-        let pos = super::super::viewport_plane::project(&editor, plane, [0.01, 0.]).unwrap();
-        for pressed in [true, false] {
-            frame(
-                &ctx,
-                &mut editor,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
+        let click_sketch = |editor: &mut Editor, point| {
+            let pos = super::super::viewport_plane::project(editor, plane, point).unwrap();
+            for pressed in [true, false] {
+                frame(
+                    &ctx,
+                    editor,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        click_sketch(&mut editor, [0., 0.028]);
+        key(&mut editor, egui::Key::D);
+        let controls = frame(&ctx, &mut editor, Vec::new());
+        assert!(controls.contains_key("Select sketch geometry"));
+        click_sketch(&mut editor, [0., 0.03]);
+        assert!(
+            !editing(&editor),
+            "blank geometry must leave Dimension waiting"
+        );
+        assert!(frame(&ctx, &mut editor, Vec::new()).contains_key("Select sketch geometry"));
+        click_sketch(&mut editor, [0.01, -0.02]);
+        assert!(
+            editing(&editor),
+            "a rectangle edge must open its width dimension"
+        );
+        key(&mut editor, egui::Key::Escape);
+        assert_eq!(editor.document().unwrap().digest(), revision);
+        click_sketch(&mut editor, [0.01, 0.]);
         open(&mut editor);
         assert!(!editor.has_unapplied_editor_draft());
         frame(&ctx, &mut editor, vec![egui::Event::Text("0".into())]);

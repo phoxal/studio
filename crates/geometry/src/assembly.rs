@@ -4,7 +4,8 @@ use phoxal::model::identity::{InstanceId, MAX_INSTANCE_DEPTH, ObjectId, SourceDi
 use phoxal_tooling::{
     resolution::{Occurrence, ResolvedMount, ResolvedRoot},
     source::{
-        AnchorTarget, Definition, Endpoint, Joint, JointKind, MountPlacement, Pose, Primary, Solid,
+        AnchorTarget, Definition, Endpoint, Geometry, Joint, JointKind, MountPlacement, Pose,
+        Primary, Solid,
     },
 };
 use std::{
@@ -51,6 +52,13 @@ pub struct Body {
     pub solid: Solid,
     pub materials: crate::mechanics::SolidMaterials,
     pub pose: Pose,
+}
+impl Body {
+    pub fn surface_color(&self) -> [f64; 4] {
+        let material = (!matches!(self.solid.geometry, Geometry::Imported { .. }))
+            .then_some(&self.materials.primary);
+        self.solid.visual.surface_color(material)
+    }
 }
 #[derive(Clone)]
 pub struct Constraint {

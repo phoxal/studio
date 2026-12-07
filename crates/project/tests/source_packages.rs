@@ -2184,8 +2184,12 @@ fn component_sketch_edits_save_and_reopen_without_a_solid() {
         profiles: vec![],
         construction_lines: vec![],
         open_paths: vec![],
+        points: Vec::new(),
+        point_symmetries: Vec::new(),
         equal_diameters: Vec::new(),
         line_constraints: Vec::new(),
+        offsets: Vec::new(),
+        tangent_arcs: Vec::new(),
     };
     session
         .apply(&path, &[Edit::UpsertSketch(sketch.clone())])
@@ -2219,6 +2223,8 @@ fn component_sketch_edits_save_and_reopen_without_a_solid() {
             center: [length(0.), length(0.)],
             diameter: length(0.005),
         }],
+        section: None,
+        source_paths: Vec::new(),
     };
     sketch.profiles.push(profile.clone());
     profile.id = ObjectId::new("other").unwrap();

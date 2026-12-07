@@ -120,7 +120,6 @@ fn sync(
                 "console" => [900., 360.],
                 crate::analysis_ui::PANEL_ROUTE => [760., 680.],
                 crate::run_ui::camera_view::ROUTE => [880., 604.],
-                crate::workbench::spatial::ALIGNMENT_ROUTE => [420., 390.],
                 _ => [440., 620.],
             });
         let parent = windows
@@ -208,7 +207,7 @@ fn render(
             "console" => crate::workbench::console::detached(ctx, &mut editor),
             crate::analysis_ui::PANEL_ROUTE => crate::analysis_ui::detached(ctx, &mut editor),
             crate::run_ui::camera_view::ROUTE => crate::run_ui::camera_view::detached(ctx, &editor),
-            "solid-editor" | "connect-editor" => crate::construction::show(ctx, &mut editor),
+            "solid-editor" => crate::construction::show(ctx, &mut editor),
             "mechanism-editor" => crate::mechanism_edit::show(ctx, &mut editor),
             "integration-editor" => crate::integration_ui::show(ctx, &mut editor),
             "assembly-editor" => {
@@ -217,9 +216,7 @@ fn render(
             }
             "scene-editor" => crate::scene_ui::show(ctx, &mut editor),
             "material-editor" => crate::ui::material::show(ctx, &mut editor),
-            "transform-editor" | crate::workbench::spatial::ALIGNMENT_ROUTE => {
-                crate::workbench::spatial::exact_window(ctx, &mut editor)
-            }
+            "transform-editor" => crate::workbench::spatial::exact_window(ctx, &mut editor),
             _ => {}
         }
         crate::workbench::object_editor::continue_removal(ctx, &mut editor);

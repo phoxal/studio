@@ -64,7 +64,7 @@ fn replacing_a_revolved_solid_preserves_its_axis_and_expressions() {
         panic!("Expected assembly data");
     };
     let mut solid = assembly.solids[0].clone();
-    solid.visual.color = [0.1, 0.2, 0.3, 1.];
+    solid.visual.color = Some([0.1, 0.2, 0.3, 1.]);
     let edited = source.apply(&Edit::ReplaceSolid(solid.clone())).unwrap();
     let Definition::Assembly(assembly) = edited.definition() else {
         panic!("Expected edited assembly data");

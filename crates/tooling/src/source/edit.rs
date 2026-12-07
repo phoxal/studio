@@ -11,8 +11,9 @@ use super::{
 };
 use super::{
     CadBooleanMode, CadContourSegment, CadEdge, CadEdgeTreatment, CadFeature, CadFeatureLength,
-    CadGeometry, CadHoleDepth, CadLength, CadProfile, CadRepetition, CadSketch, CadSketchBinding,
-    CadSketchPlane, CadSweep, CadSweepOperation, ComponentSketch, SketchProfile,
+    CadGeometry, CadHoleCenter, CadHoleDepth, CadLength, CadMirrorPlane, CadProfile, CadRepetition,
+    CadSketch, CadSketchBinding, CadSketchPlane, CadSweep, CadSweepOperation, ComponentSketch,
+    SketchProfile,
 };
 use crate::format::Diagnostic;
 use crate::{
@@ -52,6 +53,7 @@ impl RemovalDependency {
 /// Authored sRGB appearance, independent of physical material and imported opacity.
 #[derive(Clone, Debug)]
 pub enum SolidAppearance {
+    PhysicalMaterial,
     SurfaceColor([f64; 4]),
     ImportedColors,
     ImportedColorOverride([f64; 3]),
@@ -84,7 +86,7 @@ pub enum Edit {
         solid: ObjectId,
         feature: ObjectId,
         side: Axis,
-        center: [f64; 2],
+        center: CadHoleCenter,
         diameter: CadLength,
         depth: CadHoleDepth,
     },
@@ -119,6 +121,12 @@ pub enum Edit {
         source: ObjectId,
         placement: CadRepetition,
     },
+    SetCadRepetition {
+        solid: ObjectId,
+        feature: ObjectId,
+        source: ObjectId,
+        placement: CadRepetition,
+    },
     SetCadFeatureSuppressed {
         solid: ObjectId,
         feature: ObjectId,
@@ -141,6 +149,13 @@ pub enum Edit {
     SetCadSweepOperation {
         solid: ObjectId,
         feature: ObjectId,
+        operation: CadSweepOperation,
+    },
+    SetCadSweepProfile {
+        solid: ObjectId,
+        feature: ObjectId,
+        sketch: ObjectId,
+        profile: ObjectId,
         operation: CadSweepOperation,
     },
     ReplaceJoint(Joint),
@@ -550,6 +565,7 @@ fn same_sweep_shape(a: &CadSweep, b: &CadSweep) -> bool {
     same_evaluated_sketch(a.evaluated_sketch(), b.evaluated_sketch())
         && same_evaluated_sweep(&a.operation, &b.operation)
         && a.evaluated_axis() == b.evaluated_axis()
+        && a.evaluated_axis_line() == b.evaluated_axis_line()
 }
 
 fn same_evaluated_profile(before: &CadProfile, after: &CadProfile) -> bool {
@@ -622,6 +638,10 @@ fn same_evaluated_sweep(before: &CadSweepOperation, after: &CadSweepOperation) -
                 && before_offset.metres() == offset.metres()
                 && before_angle.radians() == angle.radians()
         }
+        (
+            CadSweepOperation::RevolveAboutLine { angle: before, .. },
+            CadSweepOperation::RevolveAboutLine { angle: after, .. },
+        ) => before.radians() == after.radians(),
         _ => false,
     }
 }
@@ -782,12 +802,14 @@ fn solid(s: &Solid) -> String {
     let color_override = s.visual.import_color.map_or_else(String::new, |color| {
         format!(" color_override=\"{}\"", vector(&color))
     });
+    let color = s.visual.color.map_or_else(String::new, |color| {
+        format!(" color=\"{}\"", vector(&color))
+    });
     format!(
-        "<solid id=\"{}\" {geometry}{}{} color=\"{}\"{color_override} collider=\"{collider}\"{mass}{review}{dynamics}{ending}",
+        "<solid id=\"{}\" {geometry}{}{}{color}{color_override} collider=\"{collider}\"{mass}{review}{dynamics}{ending}",
         s.id,
         pose(s.pose, "position", "rotation"),
         material_assignment(&s.physical),
-        vector(&s.visual.color)
     )
 }
 
@@ -796,7 +818,7 @@ fn write_cad_hole(
     id: &ObjectId,
     suppression: &str,
     side: Axis,
-    center: &[f64; 2],
+    center: &CadHoleCenter,
     diameter: &CadLength,
     depth: &CadHoleDepth,
 ) -> core::fmt::Result {
@@ -804,10 +826,24 @@ fn write_cad_hole(
         CadHoleDepth::Through => "through",
         CadHoleDepth::Blind(length) => length.expression(),
     };
+    write!(content, "<hole id=\"{id}\"{suppression}")?;
+    match center {
+        CadHoleCenter::Coordinates(center) => write!(content, " center=\"{}\"", vector(center))?,
+        CadHoleCenter::SketchPoint { binding, .. } => write!(
+            content,
+            " sketch=\"{}\" point=\"{}\"{}",
+            binding.sketch,
+            binding.point,
+            pose(
+                binding.solid_from_component,
+                "binding_position",
+                "binding_rotation"
+            ),
+        )?,
+    }
     write!(
         content,
-        "<hole id=\"{id}\"{suppression} center=\"{}\" diameter=\"{}\" side=\"{}\" depth=\"{}\"/>",
-        vector(center),
+        " diameter=\"{}\" side=\"{}\" depth=\"{}\"/>",
         escape(diameter.expression()),
         side.name(),
         escape(depth),
@@ -876,48 +912,55 @@ fn write_cad_repetition(
         "<{} id=\"{id}\"{suppression} feature=\"{source}\"",
         placement.name(),
     )?;
+    for (attribute, value) in repetition_attributes(placement) {
+        write!(content, " {attribute}=\"{}\"", escape(&value))?;
+    }
+    content.write_str("/>")
+}
+
+fn repetition_attributes(placement: &CadRepetition) -> Vec<(&'static str, String)> {
     match placement {
-        CadRepetition::Mirror { plane, offset } => write!(
-            content,
-            " plane=\"{}\" offset=\"{}\"/>",
-            plane.name(),
-            escape(offset.expression()),
-        ),
+        CadRepetition::Mirror { plane, offset } => {
+            let mut attributes = vec![
+                ("plane", plane.to_string()),
+                ("offset", offset.expression().to_owned()),
+            ];
+            if let CadMirrorPlane::Face { distance_m, .. } = plane {
+                attributes.push(("plane_distance", format!("{distance_m} m")));
+            }
+            attributes
+        }
         CadRepetition::Linear {
             axis,
             count,
             spacing,
             second,
         } => {
-            write!(
-                content,
-                " axis=\"{}\" count=\"{count}\" spacing=\"{}\"",
-                axis.name(),
-                escape(spacing.expression()),
-            )?;
+            let mut attributes = vec![
+                ("axis", axis.to_string()),
+                ("count", count.to_string()),
+                ("spacing", spacing.expression().to_owned()),
+            ];
             if let Some(second) = second {
-                write!(
-                    content,
-                    " second_axis=\"{}\" second_count=\"{}\" second_spacing=\"{}\"",
-                    second.axis.name(),
-                    second.count,
-                    escape(second.spacing.expression()),
-                )?;
+                attributes.extend([
+                    ("second_axis", second.axis.to_string()),
+                    ("second_count", second.count.to_string()),
+                    ("second_spacing", second.spacing.expression().to_owned()),
+                ]);
             }
-            content.write_str("/>")
+            attributes
         }
         CadRepetition::Circular {
             axis,
             count,
             center,
             angle,
-        } => write!(
-            content,
-            " axis=\"{}\" count=\"{count}\" center=\"{}\" angle=\"{}\"/>",
-            axis.name(),
-            vector(center),
-            escape(angle.expression()),
-        ),
+        } => vec![
+            ("axis", axis.to_string()),
+            ("count", count.to_string()),
+            ("center", vector(center)),
+            ("angle", angle.expression().to_owned()),
+        ],
     }
 }
 
@@ -946,15 +989,35 @@ fn component_sketch_record(sketch: &ComponentSketch) -> String {
     if sketch.profiles.is_empty()
         && sketch.construction_lines.is_empty()
         && sketch.open_paths.is_empty()
+        && sketch.points.is_empty()
     {
         content.push_str("/>");
         return content;
     }
     content.push('>');
     for profile in &sketch.profiles {
-        write!(content, "<profile id=\"{}\">", profile.id)
-            .expect("Writing to a String cannot fail");
-        write_cad_profile(&mut content, &profile.exterior);
+        write!(content, "<profile id=\"{}\"", profile.id).expect("Writing to a String cannot fail");
+        if let Some(section) = &profile.section {
+            write!(content, " section_solid=\"{}\"", section.solid)
+                .expect("Writing to a String cannot fail");
+            if let Some(face) = section.face {
+                write!(content, " section_face=\"{}\"", face.name())
+                    .expect("Writing to a String cannot fail");
+            }
+        }
+        if profile.source_paths.is_empty() {
+            content.push('>');
+            write_cad_profile(&mut content, &profile.exterior);
+        } else {
+            content.push_str(" paths=\"");
+            for (index, path) in profile.source_paths.iter().enumerate() {
+                if index > 0 {
+                    content.push(' ');
+                }
+                content.push_str(path.as_str());
+            }
+            content.push_str("\">");
+        }
         for cutout in &profile.cutouts {
             write_cad_cutout(&mut content, cutout);
         }
@@ -973,6 +1036,24 @@ fn component_sketch_record(sketch: &ComponentSketch) -> String {
         .expect("Writing to a String cannot fail");
     }
     for path in &sketch.open_paths {
+        if let Some(relation) = sketch
+            .tangent_arcs
+            .iter()
+            .find(|relation| relation.target == path.id)
+        {
+            let end = &path.segments[0].end;
+            write!(
+                content,
+                "<tangent_arc id=\"{}\" source=\"{}\" at_start=\"{}\" end_x=\"{}\" end_y=\"{}\"/>",
+                path.id,
+                relation.source,
+                relation.at_start,
+                escape(end[0].expression()),
+                escape(end[1].expression()),
+            )
+            .expect("Writing to a String cannot fail");
+            continue;
+        }
         write!(
             content,
             "<open_path id=\"{}\" x=\"{}\" y=\"{}\">",
@@ -1002,6 +1083,50 @@ fn component_sketch_record(sketch: &ComponentSketch) -> String {
         }
         content.push_str("</open_path>");
     }
+    for point in &sketch.points {
+        if let Some(midpoint) = &point.midpoint {
+            write!(
+                content,
+                "<sketch_point id=\"{}\" midpoint=\"{}\" edge=\"{}\"/>",
+                point.id,
+                midpoint.owner,
+                midpoint.edge + 1,
+            )
+        } else {
+            write!(
+                content,
+                "<sketch_point id=\"{}\" x=\"{}\" y=\"{}\"/>",
+                point.id,
+                escape(point.position[0].expression()),
+                escape(point.position[1].expression()),
+            )
+        }
+        .expect("Writing to a String cannot fail");
+    }
+    for relation in &sketch.point_symmetries {
+        write!(
+            content,
+            "<point_symmetry first=\"{}\" second=\"{}\"",
+            relation.first, relation.second,
+        )
+        .expect("Writing to a String cannot fail");
+        match &relation.axis {
+            super::SketchSymmetryAxis::Segment(line) => {
+                write!(
+                    content,
+                    " line=\"{}\" edge=\"{}\"/>",
+                    line.owner,
+                    line.edge + 1
+                )
+            }
+            axis => write!(
+                content,
+                " axis=\"{}\"/>",
+                axis.name().expect("an origin axis")
+            ),
+        }
+        .expect("Writing to a String cannot fail");
+    }
     for relation in &sketch.equal_diameters {
         content.push_str("<equal_diameters");
         for (prefix, circle) in ["first", "second"].into_iter().zip(&relation.0) {
@@ -1024,6 +1149,27 @@ fn component_sketch_record(sketch: &ComponentSketch) -> String {
             constraint.driven.owner,
             constraint.driven.edge + 1,
             constraint.reversed,
+        )
+        .expect("Writing to a String cannot fail");
+    }
+    for relation in &sketch.offsets {
+        content.push_str("<offset");
+        for (prefix, reference) in [("source", &relation.source), ("target", &relation.target)] {
+            write!(content, " {prefix}=\"{}\"", reference.owner)
+                .expect("Writing to a String cannot fail");
+            if let Some(index) = reference.cutout {
+                write!(content, " {prefix}_cutout=\"{}\"", index + 1)
+                    .expect("Writing to a String cannot fail");
+            }
+        }
+        if let Some(index) = relation.edge {
+            write!(content, " source_edge=\"{}\"", index + 1)
+                .expect("Writing to a String cannot fail");
+        }
+        write!(
+            content,
+            " distance=\"{}\"/>",
+            escape(relation.distance.expression())
         )
         .expect("Writing to a String cannot fail");
     }
@@ -1069,12 +1215,56 @@ fn write_sweep(
                 escape(angle.expression())
             )?;
         }
+        CadSweepOperation::RevolveAboutLine {
+            line,
+            project_axis,
+            angle,
+        } => {
+            write!(
+                content,
+                " axis=\"{}\" angle=\"{}\"",
+                sweep_axis_reference(line),
+                escape(angle.expression())
+            )?;
+            if let super::CadRevolutionReference::Solid(axis) = line {
+                write!(
+                    content,
+                    " axis_point=\"{}\" axis_direction=\"{}\"",
+                    vector(&axis.point),
+                    axis.direction
+                )?;
+            }
+            if !project_axis {
+                content.push_str(" project_axis=\"false\"");
+            }
+        }
     }
     if let Some(mode) = mode {
         write!(content, " mode=\"{mode}\"")?;
     }
     content.push_str("/>");
     Ok(())
+}
+
+fn sweep_axis_reference(line: &super::CadRevolutionReference) -> String {
+    match line {
+        super::CadRevolutionReference::Sketch(line) => sweep_axis_line(line),
+        super::CadRevolutionReference::Solid(axis) => {
+            format!("{}:{}", axis.kind.name(), axis.solid)
+        }
+    }
+}
+
+fn sweep_axis_line(line: &super::CadRevolutionLine) -> String {
+    let mut axis = String::from("line:");
+    if let Some(sketch) = &line.sketch {
+        write!(&mut axis, "{sketch}/").unwrap();
+    }
+    axis.push_str(line.segment.owner.as_str());
+    if line.segment.edge != 0 {
+        write!(&mut axis, ":{}", line.segment.edge + 1).unwrap();
+    }
+    axis
 }
 fn include(c: &Include) -> String {
     let label = c
@@ -1257,10 +1447,15 @@ impl SourceDocument {
                 .map(|index| elements[index].name());
             if target == Some("sketch") {
                 for feature in elements.iter().filter(|feature| {
+                    let axis_sketch = feature
+                        .attribute("axis")
+                        .and_then(|field| super::CadRevolutionLine::source_parts(field.value()))
+                        .and_then(|(sketch, _)| sketch);
                     matches!(feature.name(), "extrude" | "revolve")
-                        && feature
-                            .attribute("sketch")
-                            .is_some_and(|field| field.value() == id.as_str())
+                        && (axis_sketch == Some(id.as_str())
+                            || feature
+                                .attribute("sketch")
+                                .is_some_and(|field| field.value() == id.as_str()))
                 }) {
                     let solid = feature.parent().and_then(|cad| elements[cad].parent());
                     if let Some(solid) = solid
@@ -1271,6 +1466,21 @@ impl SourceDocument {
                         references.push(RemovalDependency::Object(
                             solid.clone(),
                             format!("CAD feature {} / {feature_id}", self.object_name(&solid)),
+                        ));
+                    }
+                }
+            }
+            if target == Some("solid") {
+                for sketch in &component.sketches {
+                    if sketch.profiles.iter().any(|profile| {
+                        profile
+                            .section
+                            .as_ref()
+                            .is_some_and(|section| &section.solid == id)
+                    }) {
+                        references.push(RemovalDependency::Object(
+                            sketch.id.clone(),
+                            format!("Linked outline in Sketch {}", self.object_name(&sketch.id)),
                         ));
                     }
                 }
@@ -1557,6 +1767,41 @@ impl SourceDocument {
 
     /// A complete authoring action produces another owned immutable revision.
     pub fn apply(&self, edit: &Edit) -> Result<Self, Diagnostic> {
+        let next = self.edit_source(edit)?;
+        if self.linked_section_changed(&next) {
+            return self.finish_component_cad_edit(next);
+        }
+        Ok(next)
+    }
+
+    fn linked_section_changed(&self, next: &Self) -> bool {
+        let (Definition::Assembly(before), Definition::Assembly(after)) =
+            (self.definition(), next.definition())
+        else {
+            return false;
+        };
+        before.sketches.iter().any(|sketch| {
+            sketch
+                .profiles
+                .iter()
+                .filter(|profile| profile.section.is_some())
+                .any(|profile| {
+                    let updated = after
+                        .sketches
+                        .iter()
+                        .find(|candidate| candidate.id == sketch.id)
+                        .and_then(|candidate| {
+                            candidate
+                                .profiles
+                                .iter()
+                                .find(|candidate| candidate.id == profile.id)
+                        });
+                    updated != Some(profile)
+                })
+        })
+    }
+
+    fn edit_source(&self, edit: &Edit) -> Result<Self, Diagnostic> {
         if matches!(
             edit,
             Edit::SetBattery(_)
@@ -2478,8 +2723,11 @@ impl SourceDocument {
                     .as_ref()
                     .map(|id| format!(" preset=\"{id}\""))
                     .unwrap_or_default();
+                let appearance = material.appearance_color.map_or_else(String::new, |color| {
+                    format!(" appearance_color=\"{}\"", vector(&color))
+                });
                 let record = format!(
-                    "<physical_material id=\"{}\" name=\"{}\" density=\"{}\" friction=\"{}\" restitution=\"{}\"{provenance}{preset}/>",
+                    "<physical_material id=\"{}\" name=\"{}\" density=\"{}\" friction=\"{}\" restitution=\"{}\"{provenance}{preset}{appearance}/>",
                     material.id,
                     escape(&material.name),
                     material.properties.density,
@@ -2582,7 +2830,16 @@ impl SourceDocument {
                 feature,
                 operation,
             } => {
-                return self.set_cad_sweep_operation(solid, feature, operation);
+                return self.set_cad_sweep(solid, feature, operation, None);
+            }
+            Edit::SetCadSweepProfile {
+                solid,
+                feature,
+                sketch,
+                profile,
+                operation,
+            } => {
+                return self.set_cad_sweep(solid, feature, operation, Some((sketch, profile)));
             }
             Edit::SetComponentCadParameter { name, expression } => {
                 return self.set_component_cad_parameter(name, expression);
@@ -2644,6 +2901,14 @@ impl SourceDocument {
                 placement,
             } => {
                 return self.add_cad_repetition(solid, feature, source, placement);
+            }
+            Edit::SetCadRepetition {
+                solid,
+                feature,
+                source,
+                placement,
+            } => {
+                return self.set_cad_repetition(solid, feature, source, placement);
             }
             Edit::SetCadFeatureSuppressed {
                 solid,
@@ -2989,6 +3254,15 @@ impl SourceDocument {
                 ),
             ));
         }
+        if sketch.points.len() > ComponentSketch::MAX_POINTS {
+            return Err(source.diagnostic(
+                index,
+                format!(
+                    "A Sketch can have up to {} points",
+                    ComponentSketch::MAX_POINTS
+                ),
+            ));
+        }
         if sketch
             .profiles
             .iter()
@@ -3011,7 +3285,47 @@ impl SourceDocument {
         {
             return Ok(self.clone());
         }
-        let record = component_sketch_record(sketch);
+        let mut resolved = sketch.clone();
+        if resolved
+            .point_symmetries
+            .iter()
+            .any(|relation| relation.axis.segment().is_some())
+            || resolved.points.iter().any(|point| point.midpoint.is_some())
+        {
+            resolved
+                .evaluate_line_constraints()
+                .map_err(|message| source.diagnostic(index, message))?;
+        }
+        resolved
+            .evaluate_derived_geometry()
+            .map_err(|message| source.diagnostic(index, message))?;
+        if let Definition::Assembly(component) = self.definition()
+            && let Some(previous) = component
+                .sketches
+                .iter()
+                .find(|prior| prior.id == sketch.id)
+        {
+            for solid in &component.solids {
+                let Geometry::Cad(cad) = &solid.geometry else {
+                    continue;
+                };
+                for sweep in cad.sweeps() {
+                    if let CadSweepOperation::RevolveAboutLine {
+                        line: super::CadRevolutionReference::Sketch(line),
+                        ..
+                    } = &sweep.operation
+                        && line.sketch_id(&sweep.binding.sketch) == &sketch.id
+                        && !previous.preserves_revolution_axis(&resolved, &line.segment)
+                    {
+                        return Err(source.diagnostic(index, format!(
+                            "Changing '{}' segment {} would change the Revolution axis in {}. Choose a different axis in that feature first.",
+                            line.segment.owner, line.segment.edge + 1, self.object_name(&solid.id),
+                        )));
+                    }
+                }
+            }
+        }
+        let record = component_sketch_record(&resolved);
         let syntax = if let Some(index) = selected {
             source.edit(&[(source.elements()[index].span(), record)])?
         } else {
@@ -3049,10 +3363,12 @@ impl SourceDocument {
             )
         })?;
         let imported = matches!(solid.geometry, Geometry::Imported { .. });
+        let current_color = solid.visual.color.as_ref().map(<[_; 4]>::as_slice);
         let (attribute, current, requested): (&str, Option<&[f64]>, Option<&[f64]>) =
             match (appearance, imported) {
+                (SolidAppearance::PhysicalMaterial, false) => ("color", current_color, None),
                 (SolidAppearance::SurfaceColor(color), false) => {
-                    ("color", Some(&solid.visual.color), Some(color))
+                    ("color", current_color, Some(color))
                 }
                 (SolidAppearance::ImportedColors, true) => (
                     "color_override",
@@ -3064,7 +3380,7 @@ impl SourceDocument {
                     solid.visual.import_color.as_ref().map(<[_; 3]>::as_slice),
                     Some(color),
                 ),
-                (SolidAppearance::SurfaceColor(_), true) => {
+                (SolidAppearance::SurfaceColor(_) | SolidAppearance::PhysicalMaterial, true) => {
                     return Err(syntax.diagnostic(
                         index,
                         "For an imported Solid, use imported colors or an RGB override.",
@@ -3619,7 +3935,7 @@ impl SourceDocument {
         id: &ObjectId,
         feature: &ObjectId,
         side: Axis,
-        center: &[f64; 2],
+        center: &CadHoleCenter,
         diameter: &CadLength,
         depth: &CadHoleDepth,
     ) -> Result<Self, Diagnostic> {
@@ -3774,15 +4090,7 @@ impl SourceDocument {
         let Definition::Assembly(assembly) = self.definition() else {
             unreachable!("A local CAD Solid is owned by an integrated Component");
         };
-        let sketch = assembly
-            .sketches
-            .iter()
-            .find(|sketch| sketch.id == binding.sketch)
-            .ok_or_else(|| {
-                self.syntax()
-                    .diagnostic(owner.cad_index, "Choose a Sketch from this Component")
-            })?;
-        let sweep = CadSweep::linked(binding.clone(), sketch, operation.clone())
+        let sweep = CadSweep::linked(binding.clone(), &assembly.sketches, operation.clone())
             .map_err(|message| self.syntax().diagnostic(owner.cad_index, message))?;
         let mut record = String::new();
         write_sweep(&mut record, feature, &sweep, Some(mode.name()), "")
@@ -3802,6 +4110,67 @@ impl SourceDocument {
         write_cad_repetition(&mut record, feature, "", source, placement)
             .expect("Writing to a String cannot fail");
         self.append_cad_feature(owner, &record)
+    }
+
+    fn set_cad_repetition(
+        &self,
+        id: &ObjectId,
+        feature_id: &ObjectId,
+        source: &ObjectId,
+        placement: &CadRepetition,
+    ) -> Result<Self, Diagnostic> {
+        let CadFeatureTarget {
+            solid_index,
+            feature_index,
+            solid,
+            feature,
+            ..
+        } = self.cad_feature_target(id, feature_id, "is not a repetition")?;
+        let original = self.syntax();
+        let CadOperation::Repeat {
+            source: old_source,
+            placement: old_placement,
+        } = &feature.operation
+        else {
+            return Err(original.diagnostic(feature_index, "Choose a Pattern or Mirror feature"));
+        };
+        if old_placement.name() != placement.name() {
+            return Err(original.diagnostic(feature_index, "Keep the existing repetition type"));
+        }
+        if old_source == source && old_placement == placement {
+            return Ok(self.clone());
+        }
+        let old_attributes = repetition_attributes(old_placement);
+        let attributes = repetition_attributes(placement);
+        let record = &original.elements()[feature_index];
+        let removals = old_attributes
+            .iter()
+            .filter(|(name, _)| !attributes.iter().any(|(new_name, _)| new_name == name))
+            .filter_map(|(name, _)| {
+                record
+                    .attribute(name)
+                    .map(|attribute| (attribute.span(), String::new()))
+            })
+            .collect::<Vec<_>>();
+        let mut syntax = original.edit(&removals)?;
+        for (name, value) in attributes
+            .iter()
+            .filter(|attribute| !old_attributes.contains(attribute))
+        {
+            syntax = syntax.set_attribute(feature_index, name, value)?;
+        }
+        if old_source != source {
+            syntax = syntax.set_attribute(feature_index, "feature", source.as_str())?;
+        }
+        if !feature.suppressed && !solid.manual_mass_review && solid.mass != MassProperties::Derived
+        {
+            syntax = syntax.set_attribute(solid_index, "manual_mass_review", "true")?;
+        }
+        let next = Self::parse(syntax.source())?;
+        if let Some(issue) = solid_issue(&next, solid_index) {
+            return Err(issue);
+        }
+        Ok(next)
     }
 
     fn append_cad_feature(
@@ -3973,11 +4342,12 @@ impl SourceDocument {
         Ok(next)
     }
 
-    fn set_cad_sweep_operation(
+    fn set_cad_sweep(
         &self,
         solid: &ObjectId,
         feature: &ObjectId,
         operation: &CadSweepOperation,
+        profile: Option<(&ObjectId, &ObjectId)>,
     ) -> Result<Self, Diagnostic> {
         let owner = self.cad_feature_owner(solid)?;
         let original = self.syntax();
@@ -3987,7 +4357,11 @@ impl SourceDocument {
                 format!("CAD feature '{feature}' is not a Sketch operation"),
             )
         })?;
-        if sweep.operation == *operation {
+        if sweep.operation == *operation
+            && profile.is_none_or(|(sketch, profile)| {
+                sketch == &sweep.binding.sketch && profile == &sweep.binding.profile
+            })
+        {
             return Ok(self.clone());
         }
         let tag = operation.name();
@@ -4003,6 +4377,14 @@ impl SourceDocument {
                     format!("CAD feature '{feature}' no longer exists"),
                 )
             })?;
+        let line_axis;
+        let project_axis = !matches!(
+            operation,
+            CadSweepOperation::RevolveAboutLine {
+                project_axis: false,
+                ..
+            }
+        );
         let fields: &[(&str, &str)] = match operation {
             CadSweepOperation::Extrude { depth } => &[("depth", depth.expression())],
             CadSweepOperation::Revolve {
@@ -4014,9 +4396,48 @@ impl SourceDocument {
                 ("axis_offset", offset.expression()),
                 ("angle", angle.expression()),
             ],
+            CadSweepOperation::RevolveAboutLine { line, angle, .. } => {
+                line_axis = sweep_axis_reference(line);
+                &[
+                    ("axis", &line_axis),
+                    ("axis_offset", "0 m"),
+                    ("angle", angle.expression()),
+                ]
+            }
         };
         let mut syntax = original.clone();
-        for &(field, value) in fields {
+        if let CadSweepOperation::RevolveAboutLine {
+            line: super::CadRevolutionReference::Solid(axis),
+            ..
+        } = operation
+        {
+            syntax = syntax
+                .set_attribute(index, "axis_point", &vector(&axis.point))?
+                .set_attribute(index, "axis_direction", &axis.direction.to_string())?;
+        } else {
+            let record = &syntax.elements()[index];
+            let removals = ["axis_point", "axis_direction"]
+                .into_iter()
+                .filter_map(|field| {
+                    record
+                        .attribute(field)
+                        .map(|attribute| (attribute.span(), String::new()))
+                })
+                .collect::<Vec<_>>();
+            if !removals.is_empty() {
+                syntax = syntax.edit(&removals)?;
+            }
+        }
+        if !project_axis || syntax.elements()[index].attribute("project_axis").is_some() {
+            syntax = syntax.set_attribute(
+                index,
+                "project_axis",
+                if project_axis { "true" } else { "false" },
+            )?;
+        }
+        let binding = profile
+            .map(|(sketch, profile)| [("sketch", sketch.as_str()), ("profile", profile.as_str())]);
+        for (field, value) in fields.iter().copied().chain(binding.into_iter().flatten()) {
             if syntax.elements()[index]
                 .attribute(field)
                 .is_none_or(|attribute| attribute.value() != value)

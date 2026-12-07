@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -64,6 +65,69 @@ struct StockFace {
 
 enum class AnchorMiss { MissingFace, SplitFace, OutsideTrim, Boundary };
 
+// Transient provenance for faces that survive an original repeatable operation.
+class RepeatSources {
+public:
+    static constexpr int ambiguous = -1;
+
+    explicit RepeatSources(const TopoDS_Shape& base) {
+        TopExp::MapShapes(base, TopAbs_FACE, faces_);
+        owners_.resize(faces_.Extent() + 1);
+    }
+
+    void advance(BRepBuilderAPI_MakeShape& operation, const TopoDS_Shape& result,
+                 const TopoDS_Shape& tool, std::string_view feature) {
+        TopTools_IndexedMapOfShape current;
+        TopExp::MapShapes(result, TopAbs_FACE, current);
+        constexpr int unseen = -2;
+        std::vector<int> next(current.Extent() + 1, unseen);
+        const auto carry = [&](const TopoDS_Shape& input, int owner) {
+            const auto retain = [&](const TopoDS_Shape& face) {
+                const int index = current.FindIndex(face);
+                if (index != 0) {
+                    int& candidate = next[index];
+                    candidate = candidate == unseen || candidate == owner ? owner : ambiguous;
+                }
+            };
+            retain(input);
+            for (const auto& face : operation.Modified(input)) {
+                retain(face);
+            }
+        };
+        for (int i = 1; i <= faces_.Extent(); ++i) {
+            carry(faces_(i), owners_[i]);
+        }
+        if (!tool.IsNull()) {
+            int owner = 0;
+            if (!feature.empty()) {
+                owner = static_cast<int>(names_.size());
+                names_.emplace_back(feature);
+            }
+            TopTools_IndexedMapOfShape tool_faces;
+            TopExp::MapShapes(tool, TopAbs_FACE, tool_faces);
+            for (int i = 1; i <= tool_faces.Extent(); ++i) {
+                carry(tool_faces(i), owner);
+            }
+        }
+        std::replace(next.begin(), next.end(), unseen, 0);
+        faces_ = std::move(current);
+        owners_ = std::move(next);
+    }
+
+    int owner(const TopoDS_Shape& face) const {
+        return owners_[faces_.FindIndex(face)];
+    }
+
+    const std::string& name(int owner) const {
+        return names_.at(owner);
+    }
+
+private:
+    TopTools_IndexedMapOfShape faces_;
+    std::vector<int> owners_;
+    std::vector<std::string> names_{""};
+};
+
 class StockReferences {
 public:
     StockReferences(const TopoDS_Shape& base, Bounds bounds, double tolerance,
@@ -77,13 +141,23 @@ public:
         });
     }
 
-    void advance(BRepBuilderAPI_MakeShape& operation, const TopoDS_Shape& result) {
+    void track_repeat_sources(const TopoDS_Shape& base) {
+        repeat_sources_.emplace(base);
+    }
+
+    const RepeatSources& repeat_sources() const { return repeat_sources_.value(); }
+
+    void advance(BRepBuilderAPI_MakeShape& operation, const TopoDS_Shape& result,
+                 const TopoDS_Shape& tool = {}, std::string_view feature = {}) {
         advance(operation, result, TopAbs_EDGE, edges_, [&](const auto& shape, const Planes& planes) {
             return span(TopoDS::Edge(shape), planes).has_value();
         });
         advance(operation, result, TopAbs_FACE, faces_, [&](const auto& shape, int side) {
             return on_face(TopoDS::Face(shape), side);
         });
+        if (repeat_sources_) {
+            repeat_sources_->advance(operation, result, tool, feature);
+        }
     }
 
     TopoDS_Edge resolve(const Planes& planes, std::optional<double> at) const {
@@ -297,5 +371,6 @@ private:
     double tolerance_;
     std::map<Planes, TopTools_IndexedMapOfShape> edges_;
     std::map<int, TopTools_IndexedMapOfShape> faces_;
+    std::optional<RepeatSources> repeat_sources_;
 };
 } // namespace phoxal::cad

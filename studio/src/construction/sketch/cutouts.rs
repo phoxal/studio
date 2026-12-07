@@ -191,10 +191,10 @@ impl Cutouts {
         super::set_dragged_center(&mut draft.fields, &mut draft.center, center);
     }
 
-    pub(super) fn snap_targets(&self) -> impl Iterator<Item = snap::Target> + '_ {
+    pub(super) fn snap_targets(&self) -> impl Iterator<Item = snap::Target<'_>> + '_ {
         self.drafts
             .iter()
-            .flat_map(|draft| snap::profile(&draft.profile, draft.center))
+            .flat_map(|draft| snap::profile(&draft.profile, draft.center, None))
     }
 
     pub(super) fn authored(&self) -> Result<Vec<CadProfile>, String> {
@@ -321,6 +321,18 @@ impl Cutouts {
         Ok(())
     }
 
+    pub(super) fn replace(&mut self, index: usize, profile: CadProfile) {
+        let id = self.drafts[index].id;
+        let center =
+            shape_center(&profile).map_or([0.; 2], |point| point.each_ref().map(CadLength::metres));
+        self.drafts[index] = Draft::new(
+            id,
+            Some(profile.clone()),
+            Profile::from_cad(&profile),
+            center,
+        );
+    }
+
     pub(super) fn remove(&mut self, index: usize) {
         self.drafts.remove(index);
         self.selected = self.selected.min(self.drafts.len().saturating_sub(1));
@@ -342,7 +354,14 @@ impl Cutouts {
         self.next_id += 1;
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, outer: &Profile, center: [f64; 2]) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        outer: &Profile,
+        center: [f64; 2],
+        lock_cutout_order: bool,
+        driven_cutouts: &[usize],
+    ) {
         // Adding the first cutout also adds its picker, which can wrap the row.
         let reveal_selected = std::mem::take(&mut self.reveal_selected);
         let controls = ui.horizontal_wrapped(|ui| {
@@ -388,14 +407,22 @@ impl Cutouts {
         {
             controls.response.scroll_to_me(None);
         }
-        if let Some(draft) = self.drafts.get_mut(self.selected) {
+        if driven_cutouts.contains(&self.selected) {
+            ui.weak("Select the cutout in the viewport to edit its offset distance.");
+        } else if let Some(draft) = self.drafts.get_mut(self.selected) {
             let fields = draft.show(ui);
             if reveal_selected == Some(Reveal::Fields) && !ui.clip_rect().contains_rect(fields.rect)
             {
                 fields.scroll_to_me(None);
             }
-            if widgets::button::action(ui, "Remove Cutout", widgets::Action::Ordinary, true)
-                .clicked()
+            if widgets::button::action(
+                ui,
+                "Remove Cutout",
+                widgets::Action::Ordinary,
+                !lock_cutout_order,
+            )
+            .on_disabled_hover_text("Detach the offset before removing a cutout.")
+            .clicked()
             {
                 self.remove(self.selected);
             }
@@ -539,7 +566,13 @@ mod tests {
                         .animated(false)
                         .show(ui, |ui| {
                             ui.add_space(220.);
-                            cutouts.show(ui, &Profile::Rectangle([0.06, 0.04]), [0.; 2]);
+                            cutouts.show(
+                                ui,
+                                &Profile::Rectangle([0.06, 0.04]),
+                                [0.; 2],
+                                false,
+                                &[],
+                            );
                         })
                         .inner_rect;
                 },

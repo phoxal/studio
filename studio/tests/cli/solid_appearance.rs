@@ -146,6 +146,29 @@ fn solid_appearance_round_trips_through_revision_checked_edits() {
     );
 
     let imported_colors = json!({"kind":"imported_colors"});
+    let physical_material = json!({"kind":"physical_material"});
+    assert_eq!(plate_before["solid"]["appearance"], physical_material);
+    fs::write(
+        &input,
+        json!({"edits":[edit(physical_material.clone())]}).to_string(),
+    )
+    .unwrap();
+    success(run(&[
+        "project",
+        "apply",
+        "--definition",
+        plate,
+        "--if-revision",
+        &revision_field(&plate_after),
+        "--input",
+        input_arg,
+    ]));
+    assert_eq!(inspect(plate)["solid"]["appearance"], physical_material);
+    assert_eq!(
+        fs::read_to_string(project.join(plate)).unwrap(),
+        original_plate
+    );
+
     fs::write(
         &input,
         json!({"edits":[edit(imported_colors.clone())]}).to_string(),

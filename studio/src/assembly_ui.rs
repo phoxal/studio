@@ -1,10 +1,13 @@
 //! Parent-owned connection and reuse actions. Private bodies never become source edit targets.
+pub(crate) mod current_attachment;
 pub(crate) mod design;
 pub(crate) mod mount;
+pub(crate) mod mount_connection;
 mod placement;
 pub(crate) mod placement_contact;
 mod project_picker;
 mod replacement;
+pub(crate) mod surface_attachment;
 use crate::source::*;
 use crate::{
     app::Editor,
@@ -31,6 +34,8 @@ pub struct State {
     tentative: Option<placement::tentative::Draft>,
     replacement: Option<replacement::Draft>,
     attach: Option<Attach>,
+    current_attachment: Option<current_attachment::Draft>,
+    surface_attachment: Option<surface_attachment::Task>,
     named: Option<Named>,
     occurrence: Option<OccurrenceForm>,
     mount: Option<mount::Draft>,
@@ -288,6 +293,8 @@ struct MountSelection {
     scope: Vec<InstanceId>,
     revision: phoxal::model::identity::SourceDigest,
     choices: Vec<(String, Endpoint)>,
+    picking: Option<mount_connection::Reference>,
+    overlap_details_open: bool,
 }
 struct MountAlignment {
     scope: Vec<InstanceId>,
@@ -325,6 +332,112 @@ impl AttachmentReview {
         Self {
             warnings: vec![format!("Overlap review unavailable: {error}")],
             ..Self::default()
+        }
+    }
+}
+
+impl Attach {
+    fn alignment_fields(&mut self, ui: &mut egui::Ui) -> ((bool, f64), bool) {
+        let mut flip = self.flip;
+        let mut frame = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled(
+                self.fields.all_valid(),
+                egui::Checkbox::new(&mut flip, "Flip facing"),
+            );
+            ui.checkbox(&mut self.collide, "Keep contact")
+                .on_hover_text("Keep contact between attached bodies.");
+            frame = widgets::button::toolbar_icon(
+                ui,
+                Icon::Locate,
+                "Frame parts",
+                "Frame both selected bodies in the viewport.",
+                None,
+                true,
+            )
+            .clicked();
+        });
+        self.fields.valid = true;
+        let twist = self.fields.number(
+            ui,
+            "attachment-twist",
+            "Twist",
+            self.twist,
+            ("rad", 1.),
+            false,
+        );
+        ((flip, twist), frame)
+    }
+
+    fn update_alignment(&mut self, editor: &mut Editor, adjustment: (bool, f64)) -> bool {
+        let previous = (self.flip, self.twist);
+        if adjustment == previous || !self.fields.valid || !self.fields.all_valid() {
+            return false;
+        }
+        (self.flip, self.twist) = adjustment;
+        self.error = adjust_attachment(editor, self).err();
+        if self.error.is_some() {
+            (self.flip, self.twist) = previous;
+        }
+        if let Some(alignment) = &mut self.mount_alignment {
+            alignment.adjustment_failed = self.error.is_some();
+        }
+        editor.revision = editor.revision.wrapping_add(1);
+        true
+    }
+
+    fn ready_to_apply(&self) -> bool {
+        self.review.is_some()
+            && self.fields.valid
+            && self.fields.all_valid()
+            && self.error.is_none()
+    }
+
+    fn poll_review(&mut self, editor: &Editor) {
+        if self.overlap.is_none() && self.review.is_none() {
+            match overlap_job(editor, self) {
+                Ok(job) => self.overlap = Some(job),
+                Err(error) => self.review = Some(AttachmentReview::unavailable(error)),
+            }
+        }
+        if let Some(result) = self.overlap.as_mut().and_then(Job::poll) {
+            self.overlap = None;
+            self.review = Some(result.unwrap_or_else(AttachmentReview::unavailable));
+        }
+    }
+
+    fn commit(&self, editor: &mut Editor) -> Result<(), String> {
+        if !attachment_source_current(editor, self)? {
+            return Err(
+                "Source or geometry changed; cancel and review the attachment again".into(),
+            );
+        }
+        let mut edits = self.preview.clone();
+        let mut attachment = Attachment {
+            id: crate::construction::id("attachment"),
+            a: self.a.clone(),
+            b: self.b.clone(),
+            frame_a: self.frame_a,
+            frame_b: self.frame_b,
+            collide: self.collide,
+            method: AttachmentMethod::Explicit,
+            geometry_a: None,
+            geometry_b: None,
+        };
+        crate::assets::acknowledge_attachment(
+            editor.graph.as_ref().ok_or("Unresolved mechanism")?,
+            &editor.assets.ready,
+            &editor.occurrence,
+            &mut attachment,
+        )?;
+        edits.push(Edit::AddAttachment(attachment));
+        if self.mount_alignment.is_some() {
+            if let Some(warning) = editor.apply_to_checked(&self.source, &edits, |_| Ok(()))? {
+                editor.fail(warning);
+            }
+            Ok(())
+        } else {
+            editor.apply(&edits)
         }
     }
 }
@@ -776,6 +889,20 @@ fn attachment_endpoint_name(editor: &Editor, endpoint: &Endpoint) -> String {
         })
         .unwrap_or_else(|| "Unavailable object".into())
 }
+fn replace_alignment(editor: &mut Editor, mut replacement: Attach) -> Result<(), String> {
+    if let Some(previous) = &editor.assembly.attach {
+        replacement.flip = previous.flip;
+        replacement.twist = previous.twist;
+        replacement.collide = previous.collide;
+        adjust_attachment(editor, &mut replacement)?;
+    }
+    if let Some(previous) = editor.assembly.attach.take() {
+        replacement.fields = previous.fields;
+    }
+    editor.assembly.attach = Some(replacement);
+    Ok(())
+}
+
 fn adjust_attachment(editor: &Editor, attach: &mut Attach) -> Result<(), String> {
     if !attachment_source_current(editor, attach)? {
         return Err("Source or geometry changed; cancel and review the attachment again".into());
@@ -1137,7 +1264,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     if tentative_active(editor) || editor.assembly.replacement.is_some() {
         return;
     }
-    named_window(ctx, editor);
+    if !placement_contact::task_active(editor) && !mount_connection::active(editor) {
+        named_window(ctx, editor);
+    }
     mount::show(ctx, editor);
     refresh_occurrence(editor);
     if let Some(mut form) = editor.assembly.occurrence.take() {
@@ -1244,18 +1373,11 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         }
     }
     if !picking_surfaces(editor)
+        && !surface_attachment::active(editor)
+        && !mount_connection::active(editor)
         && let Some(mut attach) = editor.assembly.attach.take()
     {
-        if attach.overlap.is_none() && attach.review.is_none() {
-            match overlap_job(editor, &attach) {
-                Ok(job) => attach.overlap = Some(job),
-                Err(e) => attach.review = Some(AttachmentReview::unavailable(e)),
-            }
-        }
-        if let Some(result) = attach.overlap.as_mut().and_then(Job::poll) {
-            attach.overlap = None;
-            attach.review = Some(result.unwrap_or_else(AttachmentReview::unavailable));
-        }
+        attach.poll_review(editor);
         let mut cancel = false;
         let mut commit = false;
         let mut open = true;
@@ -1292,38 +1414,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                                 .clicked();
                         }
                     });
-                    if let Some(review) = &attach.review {
-                        if let Some(cad) = &review.cad {
-                            use crate::assets::clearance::Outcome;
-                            use crate::ui::quantity;
-                            match cad {
-                                Ok(Outcome::Separated { minimum_m, .. }) => {
-                                    ui.label(format!("CAD gap {} mm", quantity::compact(*minimum_m * 1000., 3)));
-                                }
-                                Ok(Outcome::Contact { .. }) => { ui.label("CAD surfaces in contact"); }
-                                Ok(Outcome::Interference { overlap_mm3, .. }) => {
-                                    ui.colored_label(theme::WARNING.color(), format!("CAD overlap {} mm³", quantity::compact(*overlap_mm3, 3)));
-                                }
-                                Err(reason) => { ui.weak("CAD fit unavailable").on_hover_text(reason); }
-                            }
-                        }
-                        if review.warnings.is_empty() {
-                            ui.weak("No significant collision-shape overlap.");
-                        } else {
-                            ui.colored_label(theme::WARNING.color(), "Review collision-shape overlap.")
-                                .on_hover_text("Simulation collision shapes can overlap even when there is clearance in the CAD geometry.");
-                            widgets::dialog::disclosure(ui, "Overlap details", egui::Id::new("attachment-overlap-details"), true, |ui| {
-                                for warning in &review.warnings {
-                                    ui.colored_label(theme::WARNING.color(), warning);
-                                }
-                            });
-                        }
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                        ui.weak("Checking attachment fit…");
-                        });
-                    }
+                    attachment_review_details(ui, attach.review.as_ref(), None);
                     if !keeps_positions {
                         ui.add_space(6.);
                         ui.separator();
@@ -1378,43 +1469,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             }
         } else if commit {
             editor.revision += 1;
-            let result = (|| {
-                if !attachment_source_current(editor, &attach)? {
-                    return Err(
-                        "Source or geometry changed; cancel and review the attachment again".into(),
-                    );
-                }
-                let mut edits = attach.preview.clone();
-                let mut attachment = Attachment {
-                    id: crate::construction::id("attachment"),
-                    a: attach.a.clone(),
-                    b: attach.b.clone(),
-                    frame_a: attach.frame_a,
-                    frame_b: attach.frame_b,
-                    collide: attach.collide,
-                    method: AttachmentMethod::Explicit,
-                    geometry_a: None,
-                    geometry_b: None,
-                };
-                crate::assets::acknowledge_attachment(
-                    editor.graph.as_ref().ok_or("Unresolved mechanism")?,
-                    &editor.assets.ready,
-                    &editor.occurrence,
-                    &mut attachment,
-                )?;
-                edits.push(Edit::AddAttachment(attachment));
-                if mount_alignment {
-                    if let Some(warning) =
-                        editor.apply_to_checked(&attach.source, &edits, |_| Ok(()))?
-                    {
-                        editor.fail(warning);
-                    }
-                    Ok(())
-                } else {
-                    editor.apply(&edits)
-                }
-            })();
-            match result {
+            match attach.commit(editor) {
                 Ok(()) => {}
                 Err(e) => {
                     attach.error = Some(e);
@@ -1428,6 +1483,61 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         }
     }
 }
+fn attachment_review_details(
+    ui: &mut egui::Ui,
+    review: Option<&AttachmentReview>,
+    details_open: Option<&mut bool>,
+) {
+    if let Some(review) = review {
+        if let Some(cad) = &review.cad {
+            use crate::assets::clearance::Outcome;
+            use crate::ui::quantity;
+            match cad {
+                Ok(Outcome::Separated { minimum_m, .. }) => {
+                    ui.label(format!(
+                        "CAD gap {} mm",
+                        quantity::compact(*minimum_m * 1000., 3)
+                    ));
+                }
+                Ok(Outcome::Contact { .. }) => {
+                    ui.label("CAD surfaces in contact");
+                }
+                Ok(Outcome::Interference { overlap_mm3, .. }) => {
+                    ui.colored_label(
+                        theme::WARNING.color(),
+                        format!("CAD overlap {} mm³", quantity::compact(*overlap_mm3, 3)),
+                    );
+                }
+                Err(reason) => {
+                    ui.weak("CAD fit unavailable").on_hover_text(reason);
+                }
+            }
+        }
+        if review.warnings.is_empty() {
+            ui.weak("No significant collision-shape overlap.");
+        } else {
+            ui.colored_label(theme::WARNING.color(), "Review collision-shape overlap.")
+                .on_hover_text("Simulation collision shapes can overlap even when there is clearance in the CAD geometry.");
+            let id = egui::Id::new("attachment-overlap-details");
+            let details = |ui: &mut egui::Ui| {
+                for warning in &review.warnings {
+                    ui.colored_label(theme::WARNING.color(), warning);
+                }
+            };
+            if let Some(open) = details_open {
+                widgets::dialog::tracked_disclosure(ui, "Overlap details", id, open, details);
+            } else {
+                widgets::dialog::disclosure(ui, "Overlap details", id, true, details);
+            }
+        }
+    } else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.weak("Checking attachment fit…");
+        });
+    }
+}
+
 pub fn poll(editor: &mut Editor) {
     placement_contact::poll(editor);
     let Some(result) = editor
@@ -1462,6 +1572,8 @@ pub fn cancel(editor: &mut Editor) -> bool {
         | placement::tentative::cancel(editor)
         | replacement::cancel(editor)
         | editor.assembly.attach.take().is_some()
+        | editor.assembly.current_attachment.take().is_some()
+        | editor.assembly.surface_attachment.take().is_some()
         | editor.assembly.named.take().is_some()
         | editor.assembly.occurrence.take().is_some()
         | editor.assembly.mount.take().is_some();
@@ -1502,6 +1614,8 @@ pub(crate) fn occurrence_has_changes(editor: &Editor) -> bool {
 
 pub(crate) fn has_task_outside_occurrence_inspection(editor: &Editor) -> bool {
     editor.assembly.attach.is_some()
+        || current_attachment::active(editor)
+        || surface_attachment::active(editor)
         || editor.assembly.project_picker.is_some()
         || editor.assembly.tentative.is_some()
         || editor.assembly.replacement.is_some()
@@ -1540,7 +1654,10 @@ pub(crate) fn frame_attachment_on_open(editor: &mut Editor) {
 }
 
 pub(crate) fn reviewing_attachment(editor: &Editor) -> bool {
-    editor.assembly.attach.is_some() && !picking_surfaces(editor)
+    editor.assembly.attach.is_some()
+        && !picking_surfaces(editor)
+        && !surface_attachment::active(editor)
+        && !mount_connection::active(editor)
 }
 
 pub(crate) fn reviewing_replacement(editor: &Editor) -> bool {
@@ -1551,6 +1668,15 @@ pub(crate) fn attachment_review_highlight(
     editor: &Editor,
     address: &assembly::Address,
 ) -> Option<bool> {
+    if current_attachment::active(editor) {
+        return current_attachment::highlight(editor, address);
+    }
+    if surface_attachment::active(editor) {
+        return surface_attachment::highlight(editor, address);
+    }
+    if mount_connection::active(editor) {
+        return mount_connection::highlight(editor, address);
+    }
     let attach = editor.assembly.attach.as_ref()?;
     if attach.repick.is_some() {
         return None;
@@ -1580,6 +1706,9 @@ pub(crate) enum MountMarkers<'a> {
 pub(crate) fn connection_mount_markers(editor: &Editor) -> Option<MountMarkers<'_>> {
     if editor.assembly.tentative.is_some() {
         return Some(placement::tentative::markers(editor).unwrap_or(MountMarkers::Unavailable));
+    }
+    if let Some(markers) = mount_connection::picking_markers(editor) {
+        return Some(markers);
     }
     let current = |source: &Path, scope: &[InstanceId]| {
         editor.active.as_deref() == Some(source)
@@ -1621,6 +1750,8 @@ pub(crate) fn has_changes(editor: &Editor) -> bool {
     editor.assembly.tentative.is_some()
         || editor.assembly.replacement.is_some()
         || editor.assembly.attach.is_some()
+        || current_attachment::active(editor)
+        || surface_attachment::active(editor)
         || editor.assembly.named.is_some()
         || mount::has_changes(editor)
         || occurrence_has_changes(editor)
@@ -1645,8 +1776,17 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
         return Some(if checking_fasteners(editor) {
             "Placement preview · checking STEP fasteners"
         } else {
-            "Placement preview · choose an attachment parent"
+            "Placement preview · source unchanged"
         });
+    }
+    if current_attachment::active(editor) {
+        return Some("Attachment draft · source unchanged");
+    }
+    if surface_attachment::active(editor) && editor.assembly.attach.is_none() {
+        return Some("Choosing attachment surfaces");
+    }
+    if mount_connection::active(editor) && editor.assembly.attach.is_none() {
+        return Some("Choosing Mounts");
     }
     let attach = editor.assembly.attach.as_ref()?;
     Some(if attach.repick.is_some() {
@@ -1776,6 +1916,7 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
     let mut open = true;
     let mut preview = false;
     let mut cancel = false;
+    let before = (form.a, form.b);
     widgets::dialog::object_editor(
         ctx,
         if placing {
@@ -1809,7 +1950,7 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
                 if let Some(draft) = &form.placement {
                     ui.weak(draft.reason);
                 } else if mounts {
-                    ui.weak("Review matches the moving Mount frame to the fixed Mount frame.");
+                    ui.weak("The viewport aligns the moving Mount to the fixed Mount.");
                 } else if choices.len() < 2 {
                     ui.colored_label(
                         theme::WARNING.color(),
@@ -1842,6 +1983,9 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
                         }
                     });
                 }
+                if before != (form.a, form.b) {
+                    form.error = None;
+                }
                 if let Some(e) = &form.error {
                     ui.colored_label(theme::ERROR.color(), e);
                 }
@@ -1859,25 +2003,21 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
                 );
             }
             let actions = widgets::dialog::Footer {
-                accept: if checking {
-                    ""
-                } else if placing {
+                accept: if placing && !checking {
                     "Place and attach"
-                } else if mounts {
-                    "Review Mount Alignment"
                 } else {
-                    "Review attachment"
+                    ""
                 },
                 enabled: !checking && pair.is_some() && (placing || different_children),
                 dismiss: "Cancel",
                 remove: None,
             }
             .show(ui);
-            preview = actions.accept;
+            preview = actions.accept || (!placing && different_children && form.error.is_none());
             cancel = actions.dismiss;
         });
     });
-    if preview {
+    if open && !cancel && preview {
         let result = parents
             .get(form.a)
             .zip(children.get(form.b))
@@ -2048,7 +2188,8 @@ pub(crate) fn connections_menu(ui: &mut egui::Ui, editor: &mut Editor) {
 
 pub(crate) fn connect_mounts_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     let enabled = editor.editable()
-        && !editor.edit_in_progress()
+        && !editor.edit_in_progress_except_occurrence_inspection()
+        && !occurrence_has_changes(editor)
         && !crate::workbench::object_editor::has_draft(editor)
         && !crate::workbench::spatial::has_draft(editor)
         && can_connect_mounts(editor);
@@ -2067,7 +2208,10 @@ fn begin_mount_selection(editor: &mut Editor) -> Result<(), String> {
         scope: editor.occurrence.clone(),
         revision: editor.authoring_digest()?,
         choices: mount::connection_choices(editor),
+        picking: Some(mount_connection::Reference::Fixed),
+        overlap_details_open: false,
     };
+    dismiss_clean_occurrence(editor);
     crate::workbench::restore_work_area_for_panel(editor, "assembly-editor");
     editor.assembly.named = Some(Named {
         a: usize::MAX,
@@ -2194,6 +2338,10 @@ pub(crate) fn named_connection(editor: &mut Editor) {
     crate::integration_ui::cancel(editor);
     dismiss_clean_occurrence(editor);
     crate::workbench::restore_work_area_for_panel(editor, "assembly-editor");
+    if crate::workbench::activity::design_active(editor) {
+        current_attachment::begin(editor);
+        return;
+    }
     editor.assembly.named = Some(Named {
         a: usize::MAX,
         b: usize::MAX,
@@ -2540,7 +2688,7 @@ mod qualification {
         );
         assert_eq!(editor.document().unwrap().digest(), before);
         assert!(
-            editor.assembly.named.is_some(),
+            current_attachment::active(&editor),
             "refusals must preserve the pending connection"
         );
         cancel(&mut editor);
@@ -2593,7 +2741,13 @@ mod qualification {
                         )),
                         ..Default::default()
                     },
-                    |ui| show(ui.ctx(), editor),
+                    |ui| {
+                        if preview {
+                            show(ui.ctx(), editor);
+                        } else {
+                            crate::construction::feature_task(ui, editor);
+                        }
+                    },
                 )
             };
             draw(&mut editor).drop_without_applying_deltas();
@@ -2613,19 +2767,12 @@ mod qualification {
                     }
                 })
                 .collect();
-            for label in [
-                if preview {
-                    "Review attachment"
-                } else {
-                    "Connect bodies"
-                },
-                if preview {
-                    "Apply attachment"
-                } else {
-                    "Review attachment"
-                },
-                "Cancel",
-            ] {
+            let visible = if preview {
+                ["Review attachment", "Apply attachment", "Cancel"]
+            } else {
+                ["Attach in place", "Parent body", "Cancel"]
+            };
+            for label in visible {
                 let (_, rect, clip) = labels
                     .iter()
                     .find(|(s, _, _)| s == label)

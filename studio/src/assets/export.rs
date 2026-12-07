@@ -485,7 +485,20 @@ pub(crate) fn pick_planar_face(
 pub(crate) struct PlanarFace {
     pub(crate) plane: Pose,
     pub(crate) boundary: Vec<Vec<[f64; 3]>>,
-    pub(crate) outline: Vec<Vec<step::PlanarCurve>>,
+    pub(crate) outline: step::PlanarOutline,
+}
+
+pub(crate) fn sketch_section(
+    geometry: &Geometry,
+    asset: Option<&Asset>,
+    pose: Pose,
+    plane: Pose,
+    target: step::SectionTarget,
+    ray: PickRay,
+    cancel: &AtomicBool,
+) -> Result<step::SketchSection, String> {
+    let part = exact_part("Reference Solid".into(), geometry, asset, pose)?;
+    step::sketch_section(part, plane, target, ray, cancel)
 }
 
 pub(crate) fn planar_face(

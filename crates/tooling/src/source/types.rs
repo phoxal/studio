@@ -159,6 +159,18 @@ impl CadGeometry {
         ))
     }
 
+    pub fn uses_sketch(&self, sketch: &ObjectId) -> bool {
+        self.sweeps().any(|sweep| {
+            &sweep.binding.sketch == sketch
+                || matches!(&sweep.operation, CadSweepOperation::RevolveAboutLine { line: CadRevolutionReference::Sketch(line), .. }
+                    if line.sketch.as_ref() == Some(sketch))
+        }) || self.features.iter().any(|feature| {
+            matches!(&feature.operation, CadOperation::Hole {
+                    center: CadHoleCenter::SketchPoint { binding, .. }, ..
+                } if &binding.sketch == sketch)
+        })
+    }
+
     /// Read the sweep selected by a base or feature ID, including suppressed features.
     pub fn sweep(&self, feature: &ObjectId) -> Option<&CadSweep> {
         if let CadBase::Sweep { id, sweep } = &self.base
@@ -208,7 +220,7 @@ impl CadFeature {
 #[derive(Clone, Debug, PartialEq)]
 pub enum CadOperation {
     Hole {
-        center: [f64; 2],
+        center: CadHoleCenter,
         diameter: CadLength,
         side: crate::model::Axis,
         depth: CadHoleDepth,
@@ -327,7 +339,9 @@ impl CadOperation {
             },
             Self::Sweep { sweep, .. } => match &sweep.operation {
                 CadSweepOperation::Extrude { depth } => vec![(ExtrusionDepth, depth)],
-                CadSweepOperation::Revolve { .. } => Vec::new(),
+                CadSweepOperation::Revolve { .. } | CadSweepOperation::RevolveAboutLine { .. } => {
+                    Vec::new()
+                }
             },
             Self::Shell { thickness, .. } => vec![(ShellThickness, thickness)],
             Self::Repeat {
@@ -355,19 +369,93 @@ pub enum CadHoleDepth {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum CadHoleCenter {
+    Coordinates([f64; 2]),
+    SketchPoint {
+        binding: CadHolePoint,
+        evaluated: [f64; 2],
+    },
+}
+
+impl CadHoleCenter {
+    pub fn metres(&self) -> [f64; 2] {
+        match self {
+            Self::Coordinates(center) => *center,
+            Self::SketchPoint { evaluated, .. } => *evaluated,
+        }
+    }
+}
+
+/// A point reference evaluated in the Solid's frame at the time the Hole was authored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CadHolePoint {
+    pub sketch: ObjectId,
+    pub point: ObjectId,
+    pub solid_from_component: Pose,
+}
+
+impl CadHolePoint {
+    pub fn resolve(
+        self,
+        sketch: &ComponentSketch,
+        side: crate::model::Axis,
+    ) -> Result<CadHoleCenter, String> {
+        if self.sketch != sketch.id {
+            return Err("Choose a Sketch from this Component".into());
+        }
+        let point = sketch
+            .points
+            .iter()
+            .find(|point| point.id == self.point)
+            .ok_or_else(|| format!("Sketch '{}' has no point '{}'", self.sketch, self.point))?;
+        let frame = compose_sketch_frames(self.solid_from_component, sketch.plane.frame());
+        let axes = side.plane_indices();
+        let normal = compose_sketch_frames(
+            Pose {
+                position: [0.; 3],
+                ..frame
+            },
+            Pose {
+                position: [0., 0., 1.],
+                ..Pose::default()
+            },
+        );
+        if !axes.iter().all(|&axis| normal.position[axis].abs() <= 1e-8) {
+            return Err("Choose a Sketch parallel to the entry face".into());
+        }
+        let [x, y] = point.metres();
+        let position = compose_sketch_frames(
+            frame,
+            Pose {
+                position: [x, y, sketch.offset.metres()],
+                ..Pose::default()
+            },
+        );
+        let evaluated = axes.map(|axis| position.position[axis]);
+        if !evaluated.iter().all(|value| value.abs() <= 1e3) {
+            return Err("The Sketch point is outside the supported Solid range".into());
+        }
+        Ok(CadHoleCenter::SketchPoint {
+            binding: self,
+            evaluated,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum CadRepetition {
     Mirror {
-        plane: CadPlane,
+        plane: CadMirrorPlane,
         offset: CadLength,
     },
     Linear {
-        axis: CadAxis,
+        axis: CadPatternAxis,
         count: u8,
         spacing: CadLength,
         second: Option<CadPatternDirection>,
     },
     Circular {
-        axis: CadAxis,
+        axis: CadPatternAxis,
         count: u8,
         center: [f64; 3],
         angle: CadAngle,
@@ -376,9 +464,93 @@ pub enum CadRepetition {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CadPatternDirection {
-    pub axis: CadAxis,
+    pub axis: CadPatternAxis,
     pub count: u8,
     pub spacing: CadLength,
+}
+
+/// A finite unit direction in the owning Solid's coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CadDirection([f64; 3]);
+
+impl CadDirection {
+    pub fn new(vector: [f64; 3]) -> Option<Self> {
+        let length = vector[0].hypot(vector[1]).hypot(vector[2]);
+        if !length.is_finite() || length < 1e-12 {
+            return None;
+        }
+        let unit = if (length - 1.).abs() <= 1e-12 {
+            vector
+        } else {
+            vector.map(|component| component / length)
+        };
+        Some(Self(unit.map(
+            |component| if component == 0. { 0. } else { component },
+        )))
+    }
+
+    pub fn vector(self) -> [f64; 3] {
+        self.0
+    }
+}
+
+impl core::fmt::Display for CadDirection {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let [x, y, z] = self.0;
+        write!(out, "{x} {y} {z}")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CadPatternAxis {
+    Principal(CadAxis),
+    Custom(CadDirection),
+}
+
+impl CadPatternAxis {
+    pub fn parallel_to(self, other: Self) -> bool {
+        let a = self.direction().vector();
+        let b = other.direction().vector();
+        let dot = a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+        dot.abs() >= 1. - 1e-8
+    }
+
+    pub fn direction(self) -> CadDirection {
+        match self {
+            Self::Principal(CadAxis::X) => CadDirection([1., 0., 0.]),
+            Self::Principal(CadAxis::Y) => CadDirection([0., 1., 0.]),
+            Self::Principal(CadAxis::Z) => CadDirection([0., 0., 1.]),
+            Self::Custom(direction) => direction,
+        }
+    }
+}
+
+impl core::fmt::Display for CadPatternAxis {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Principal(axis) => out.write_str(axis.name()),
+            Self::Custom(direction) => direction.fmt(out),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CadMirrorPlane {
+    Principal(CadPlane),
+    /// Plane equation in Solid coordinates, before applying the feature's offset.
+    Face {
+        normal: CadDirection,
+        distance_m: f64,
+    },
+}
+
+impl core::fmt::Display for CadMirrorPlane {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Principal(plane) => out.write_str(plane.name()),
+            Self::Face { normal, .. } => normal.fmt(out),
+        }
+    }
 }
 
 impl CadRepetition {
@@ -431,6 +603,10 @@ impl CadLength {
         parameters: &BTreeMap<String, f64>,
     ) -> Result<Self, String> {
         let metres = crate::quantity::parse_length(text, parameters)?;
+        Self::evaluated(text, metres)
+    }
+
+    pub(super) fn evaluated(text: &str, metres: f64) -> Result<Self, String> {
         if !Self::METRES_RANGE.contains(&metres) {
             return Err("Dimension is outside the supported range".into());
         }
@@ -524,8 +700,12 @@ pub struct ComponentSketch {
     pub profiles: Vec<SketchProfile>,
     pub construction_lines: Vec<SketchConstructionLine>,
     pub open_paths: Vec<SketchPath>,
+    pub points: Vec<SketchPoint>,
+    pub point_symmetries: Vec<super::SketchPointSymmetry>,
     pub equal_diameters: Vec<SketchEqualDiameters>,
     pub line_constraints: Vec<super::SketchLineConstraint>,
+    pub offsets: Vec<super::SketchOffset>,
+    pub tangent_arcs: Vec<super::SketchTangentArc>,
 }
 
 /// Exact witness in the referenced Solid frame at the time the Sketch plane was picked.
@@ -541,12 +721,46 @@ impl ComponentSketch {
     pub const MAX_PROFILES: usize = 32;
     pub const MAX_CONSTRUCTION_LINES: usize = 64;
     pub const MAX_OPEN_PATHS: usize = 64;
+    pub const MAX_POINTS: usize = 64;
+
+    /// Candidate straight edges whose projection can define an axis in this profile plane.
+    pub fn revolution_lines<'a>(
+        &'a self,
+        source: &'a Self,
+    ) -> impl Iterator<Item = (CadRevolutionLine, [[f64; 2]; 2])> + 'a {
+        source
+            .straight_segments()
+            .filter_map(move |(segment, endpoints)| {
+                if source.axis_outline_problem(&segment.owner).is_some() {
+                    return None;
+                }
+                revolution_line_in_profile(self, source, endpoints, true)?;
+                let line = CadRevolutionLine {
+                    sketch: (source.id != self.id).then(|| source.id.clone()),
+                    segment,
+                };
+                Some((line, endpoints))
+            })
+    }
+
+    fn axis_outline_problem(&self, owner: &ObjectId) -> Option<&str> {
+        self.profiles
+            .iter()
+            .find(|outline| &outline.id == owner)
+            .and_then(|outline| self.section_problem(outline))
+    }
+
+    pub fn path_drives_profile(&self, id: &ObjectId) -> bool {
+        self.profiles
+            .iter()
+            .any(|profile| profile.source_paths.contains(id))
+    }
 
     pub fn circle_diameter(&self, circle: &SketchCircle) -> Option<&CadLength> {
         let profile = self
             .profiles
             .iter()
-            .find(|profile| profile.id == circle.profile)?;
+            .find(|profile| profile.id == circle.profile && profile.section.is_none())?;
         let boundary = match circle.cutout {
             Some(index) => profile.cutouts.get(index)?,
             None => &profile.exterior,
@@ -593,6 +807,21 @@ pub struct SketchCircle {
 /// Two circular boundaries that share an editable diameter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SketchEqualDiameters(pub [SketchCircle; 2]);
+
+/// A named reference position in the Sketch plane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchPoint {
+    pub id: ObjectId,
+    pub position: [CadLength; 2],
+    /// The segment that determines both coordinates when the point follows a midpoint.
+    pub midpoint: Option<super::SketchSegmentRef>,
+}
+
+impl SketchPoint {
+    pub fn metres(&self) -> [f64; 2] {
+        self.position.each_ref().map(CadLength::metres)
+    }
+}
 
 /// An open sequence in the Sketch plane, with one authored point at each joint.
 #[derive(Clone, Debug, PartialEq)]
@@ -660,6 +889,9 @@ pub struct SketchProfile {
     pub id: ObjectId,
     pub exterior: CadProfile,
     pub cutouts: Vec<CadProfile>,
+    /// Path IDs that drive the exterior. The first path anchors contour order.
+    pub source_paths: Vec<ObjectId>,
+    pub section: Option<super::SketchSectionLink>,
 }
 
 impl SketchProfile {
@@ -791,20 +1023,32 @@ pub struct CadSketchBinding {
 pub struct CadSweep {
     pub binding: CadSketchBinding,
     pub operation: CadSweepOperation,
-    evaluated: Arc<CadSketch>,
-    evaluated_axis: Option<CadAxis>,
+    evaluated: Arc<EvaluatedSweep>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct EvaluatedSweep {
+    sketch: CadSketch,
+    axis: Option<EvaluatedSweepAxis>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EvaluatedSweepAxis {
+    Principal(CadAxis),
+    Line([[f64; 3]; 2]),
 }
 
 impl CadSweep {
     /// Resolve one authored feature against its Component-owned Sketch and profile.
     pub fn linked(
         binding: CadSketchBinding,
-        sketch: &ComponentSketch,
+        sketches: &[ComponentSketch],
         operation: CadSweepOperation,
     ) -> Result<Self, String> {
-        if binding.sketch != sketch.id {
-            return Err("Choose a Sketch from this Component".into());
-        }
+        let sketch = sketches
+            .iter()
+            .find(|sketch| sketch.id == binding.sketch)
+            .ok_or("Choose a Sketch from this Component")?;
         let profile = sketch
             .profiles
             .iter()
@@ -816,6 +1060,16 @@ impl CadSweep {
                     binding.profile
                 )
             })?;
+        if let Some(problem) = sketch.section_problem(profile) {
+            let name = if sketch.label.is_empty() {
+                sketch.id.as_str()
+            } else {
+                &sketch.label
+            };
+            return Err(format!(
+                "The linked outline in Sketch {name} could not rebuild. {problem} Replace the source or detach the outline in the Sketch."
+            ));
+        }
         let frame = binding.solid_from_component;
         let valid_frame = |frame: Pose| {
             frame.position.iter().all(|value| value.abs() <= 1e3)
@@ -843,38 +1097,236 @@ impl CadSweep {
             }
             CadSketchPlane::Custom(projected)
         };
-        let evaluated_axis = if let CadSweepOperation::Revolve { axis, .. } = operation {
-            let index = sketch
-                .plane
-                .axes()
-                .iter()
-                .position(|candidate| *candidate == axis)
-                .ok_or("Choose an axis in the authored Sketch plane")?;
-            Some(plane.axes()[index])
-        } else {
-            None
+        let axis = match &operation {
+            CadSweepOperation::Extrude { .. } => None,
+            CadSweepOperation::Revolve { axis, .. } => {
+                let index = sketch
+                    .plane
+                    .axes()
+                    .iter()
+                    .position(|candidate| candidate == axis)
+                    .ok_or("Choose an axis in the authored Sketch plane")?;
+                Some(EvaluatedSweepAxis::Principal(plane.axes()[index]))
+            }
+            CadSweepOperation::RevolveAboutLine {
+                line, project_axis, ..
+            } => Some(EvaluatedSweepAxis::Line(line.resolve(
+                sketch,
+                sketches,
+                *project_axis,
+            )?)),
         };
         Ok(Self {
             binding,
             operation,
-            evaluated: Arc::new(CadSketch {
-                id: sketch.id.clone(),
-                plane,
-                offset: sketch.offset.clone(),
-                profile: profile.exterior.clone(),
-                cutouts: profile.cutouts.clone(),
+            evaluated: Arc::new(EvaluatedSweep {
+                sketch: CadSketch {
+                    id: sketch.id.clone(),
+                    plane,
+                    offset: sketch.offset.clone(),
+                    profile: profile.exterior.clone(),
+                    cutouts: profile.cutouts.clone(),
+                },
+                axis,
             }),
-            evaluated_axis,
         })
     }
 
     pub fn evaluated_sketch(&self) -> &CadSketch {
-        &self.evaluated
+        &self.evaluated.sketch
     }
 
     pub fn evaluated_axis(&self) -> Option<CadAxis> {
-        self.evaluated_axis
+        match self.evaluated.axis {
+            Some(EvaluatedSweepAxis::Principal(axis)) => Some(axis),
+            _ => None,
+        }
     }
+
+    /// Axis endpoints in the resolved profile frame, including its plane offset.
+    pub fn evaluated_axis_line(&self) -> Option<[[f64; 3]; 2]> {
+        match self.evaluated.axis {
+            Some(EvaluatedSweepAxis::Line(line)) => Some(line),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CadRevolutionLine {
+    /// Omit for a segment in the profile's own Sketch.
+    pub sketch: Option<ObjectId>,
+    pub segment: super::SketchSegmentRef,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CadRevolutionReference {
+    Sketch(CadRevolutionLine),
+    Solid(Box<CadRevolutionSolidAxis>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CadRevolutionSolidAxis {
+    /// Provenance of an exact axis captured in Component coordinates.
+    pub solid: ObjectId,
+    pub kind: CadRevolutionSolidGeometry,
+    pub point: [f64; 3],
+    pub direction: CadDirection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CadRevolutionSolidGeometry {
+    StraightEdge,
+    CylindricalFace,
+}
+
+impl CadRevolutionSolidGeometry {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StraightEdge => "Straight edge",
+            Self::CylindricalFace => "Cylindrical face",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::StraightEdge => "edge",
+            Self::CylindricalFace => "cylinder",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "edge" => Some(Self::StraightEdge),
+            "cylinder" => Some(Self::CylindricalFace),
+            _ => None,
+        }
+    }
+}
+
+impl CadRevolutionReference {
+    pub fn resolve(
+        &self,
+        profile: &ComponentSketch,
+        sketches: &[ComponentSketch],
+        project_axis: bool,
+    ) -> Result<[[f64; 3]; 2], String> {
+        match self {
+            Self::Sketch(line) => line.resolve(profile, sketches, project_axis),
+            Self::Solid(axis) => {
+                use super::sketch_section::rotation;
+                use nalgebra::Vector3;
+                let frame = profile.plane.frame();
+                let to_profile = rotation(frame).inverse();
+                let offset = Vector3::new(0., 0., profile.offset.metres());
+                let start = to_profile
+                    * (Vector3::from(axis.point) - Vector3::from(frame.position))
+                    - offset;
+                let direction = to_profile * Vector3::from(axis.direction.vector());
+                let points = [start, start + direction]
+                    .map(|p| [p.x, p.y, if project_axis { 0. } else { p.z }]);
+                if axis.point.iter().all(|coordinate| coordinate.abs() <= 1e3)
+                    && valid_revolution_line(points)
+                {
+                    Ok(points)
+                } else {
+                    Err("The captured axis must have a direction along the profile plane and stay within the supported range".into())
+                }
+            }
+        }
+    }
+
+    pub fn can_project(&self, profile: &ComponentSketch) -> bool {
+        match self {
+            Self::Sketch(line) => line.sketch_id(&profile.id) != &profile.id,
+            Self::Solid(_) => true,
+        }
+    }
+}
+
+impl CadRevolutionLine {
+    pub(super) fn source_parts(value: &str) -> Option<(Option<&str>, &str)> {
+        let line = value.strip_prefix("line:")?;
+        Some(
+            line.split_once('/')
+                .map_or((None, line), |(id, line)| (Some(id), line)),
+        )
+    }
+
+    pub fn sketch_id<'a>(&'a self, profile_sketch: &'a ObjectId) -> &'a ObjectId {
+        self.sketch.as_ref().unwrap_or(profile_sketch)
+    }
+
+    /// Resolve a live Sketch line in the offset profile frame.
+    pub fn resolve(
+        &self,
+        profile: &ComponentSketch,
+        sketches: &[ComponentSketch],
+        project_axis: bool,
+    ) -> Result<[[f64; 3]; 2], String> {
+        let id = self.sketch_id(&profile.id);
+        let source = if id == &profile.id {
+            profile
+        } else {
+            sketches
+                .iter()
+                .find(|sketch| &sketch.id == id)
+                .ok_or_else(|| format!("The Revolution axis Sketch '{id}' is unavailable"))?
+        };
+        if let Some(problem) = source.axis_outline_problem(&self.segment.owner) {
+            return Err(format!(
+                "The Revolution axis outline in Sketch '{id}' could not rebuild. {problem}"
+            ));
+        }
+        let endpoints = source.straight_segment(&self.segment).ok_or_else(|| {
+            format!(
+                "Revolution axis '{}' segment {} must be a straight line in Sketch '{id}'",
+                self.segment.owner,
+                self.segment.edge + 1,
+            )
+        })?;
+        revolution_line_in_profile(profile, source, endpoints, project_axis).ok_or_else(|| {
+            format!("The Revolution axis in Sketch '{id}' must span at least 1 µm along the profile plane and stay within the supported range")
+        })
+    }
+}
+
+fn revolution_line_in_profile(
+    profile: &ComponentSketch,
+    source: &ComponentSketch,
+    endpoints: [[f64; 2]; 2],
+    project_axis: bool,
+) -> Option<[[f64; 3]; 2]> {
+    use super::sketch_section::rotation;
+    use nalgebra::Vector3;
+    let points = if source.id == profile.id {
+        endpoints.map(|[x, y]| [x, y, 0.])
+    } else {
+        let frame = profile.plane.frame();
+        let from = source.plane.frame();
+        let to_profile = rotation(frame).inverse();
+        let relative = to_profile * rotation(from);
+        let offset = to_profile * (Vector3::from(from.position) - Vector3::from(frame.position));
+        endpoints.map(|[x, y]| {
+            let point = offset + relative * Vector3::new(x, y, source.offset.metres());
+            let z = if project_axis {
+                0.
+            } else {
+                point.z - profile.offset.metres()
+            };
+            [point.x, point.y, z]
+        })
+    };
+    valid_revolution_line(points).then_some(points)
+}
+
+fn valid_revolution_line(points: [[f64; 3]; 2]) -> bool {
+    let [[x0, y0, _], [x1, y1, _]] = points;
+    points
+        .iter()
+        .flatten()
+        .all(|coordinate| coordinate.abs() <= 1e3)
+        && (x1 - x0).hypot(y1 - y0) >= 1e-6
 }
 
 fn compose_sketch_frames(a: Pose, b: Pose) -> Pose {
@@ -909,13 +1361,18 @@ pub enum CadSweepOperation {
         offset: CadLength,
         angle: CadAngle,
     },
+    RevolveAboutLine {
+        line: CadRevolutionReference,
+        project_axis: bool,
+        angle: CadAngle,
+    },
 }
 
 impl CadSweepOperation {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Extrude { .. } => "extrude",
-            Self::Revolve { .. } => "revolve",
+            Self::Revolve { .. } | Self::RevolveAboutLine { .. } => "revolve",
         }
     }
 }
@@ -1005,9 +1462,21 @@ pub enum Collider {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisualMaterial {
-    pub color: [f64; 4],
+    /// Optional sRGB override for modeled geometry.
+    pub color: Option<[f64; 4]>,
     /// Optional sRGB replacement for the imported face color. Imported coverage is retained.
     pub import_color: Option<[f64; 3]>,
+}
+impl VisualMaterial {
+    pub fn surface_color(&self, material: Option<&ResolvedMaterial>) -> [f64; 4] {
+        self.color
+            .or_else(|| {
+                material
+                    .and_then(|material| material.appearance_color)
+                    .map(|[r, g, b]| [r, g, b, 1.])
+            })
+            .unwrap_or([0.6, 0.6, 0.6, 1.])
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhysicalMaterial {
@@ -1039,6 +1508,7 @@ pub struct MaterialDefinition {
     pub properties: PhysicalMaterial,
     pub provenance: Option<String>,
     pub preset: Option<ObjectId>,
+    pub appearance_color: Option<[f64; 3]>,
 }
 /// References are local to the System or Scene that owns the assignment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1053,6 +1523,7 @@ pub struct ResolvedMaterial {
     name: String,
     provenance: Option<String>,
     pub properties: PhysicalMaterial,
+    pub appearance_color: Option<[f64; 3]>,
 }
 
 impl Default for ResolvedMaterial {
@@ -1061,6 +1532,7 @@ impl Default for ResolvedMaterial {
             name: "Default".into(),
             provenance: Some("Generic simulation material with assumed values.".into()),
             properties: PhysicalMaterial::default(),
+            appearance_color: None,
         }
     }
 }
@@ -1093,6 +1565,7 @@ impl MaterialRef {
                 name: definition.name.clone(),
                 provenance: definition.provenance.clone(),
                 properties: definition.properties,
+                appearance_color: definition.appearance_color,
             }),
         }
     }

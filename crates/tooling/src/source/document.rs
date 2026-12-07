@@ -827,7 +827,7 @@ mod tests {
             ),
             (
                 source.replace("width - 8 mm", "usable"),
-                "Unknown local parameter",
+                "Circular CAD parameter dependency: usable → usable",
             ),
             (
                 source.replace("profile=\"main\"", "profile=\"missing\""),
@@ -851,6 +851,96 @@ mod tests {
                 "{:?}",
                 parsed.issues()
             );
+        }
+    }
+
+    #[test]
+    fn cad_parameter_dependencies_survive_record_order_and_reject_cycles() {
+        use crate::model::identity::ObjectId;
+        use crate::source::CadSweepOperation;
+
+        let parameters = [
+            r#"<cad_parameter name="plate_width" value="60 mm"/>"#,
+            r#"<cad_parameter name="hole_x" value="plate_width / 2 - inset"/>"#,
+            r#"<cad_parameter name="inset" value="8 mm"/>"#,
+        ];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            for reversed in [false, true] {
+                let shared = order.map(|index| parameters[index]).join("\n");
+                let mut local = [
+                    r#"<parameter name="depth" value="stock + 3 mm"/>"#,
+                    r#"<parameter name="stock" value="hole_x - 20 mm"/>"#,
+                ];
+                if reversed {
+                    local.reverse();
+                }
+                let local = local.join("\n");
+                let source = format!(
+                    r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Plate">
+                  {shared}
+                  <sketch id="layout" plane="xy">
+                    <profile id="profile"><rectangle width="plate_width" height="40 mm"/></profile>
+                  </sketch>
+                  <solid id="plate" geometry="cad"><cad>
+                    {local}
+                    <extrude id="base" sketch="layout" profile="profile" depth="depth"/>
+                  </cad></solid>
+                </component>"#
+                );
+                let document = SourceDocument::parse(&source).unwrap();
+                assert!(document.is_valid(), "{:?}", document.issues());
+                let changed = document
+                    .apply(&Edit::SetComponentCadParameter {
+                        name: "inset".into(),
+                        expression: "7 mm".into(),
+                    })
+                    .unwrap();
+                let Definition::Assembly(component) = changed.definition() else {
+                    panic!("expected Component")
+                };
+                assert_eq!(
+                    component.cad_parameters[0].name,
+                    ["plate_width", "hole_x", "inset"][order[0]]
+                );
+                let Geometry::Cad(cad) = &component.solids[0].geometry else {
+                    panic!("expected CAD Solid")
+                };
+                let CadSweepOperation::Extrude { depth } =
+                    &cad.sweep(cad.base.id()).unwrap().operation
+                else {
+                    panic!("expected extrusion")
+                };
+                assert!((depth.metres() - 0.006).abs() < 1e-12);
+                let cycle = changed
+                    .apply(&Edit::SetComponentCadParameter {
+                        name: "inset".into(),
+                        expression: "hole_x".into(),
+                    })
+                    .unwrap_err();
+                assert!(
+                    cycle.message.contains("Circular CAD parameter dependency"),
+                    "{cycle}"
+                );
+                let cycle = changed
+                    .apply(&Edit::SetCadParameter {
+                        solid: ObjectId::new("plate").unwrap(),
+                        name: "stock".into(),
+                        expression: "depth".into(),
+                    })
+                    .unwrap_err();
+                assert!(
+                    cycle.message.contains("Circular CAD parameter dependency"),
+                    "{cycle}"
+                );
+                assert!(changed.source().contains("name=\"inset\" value=\"7 mm\""));
+            }
         }
     }
 

@@ -4,6 +4,130 @@ use serde_json::{Value, json};
 use std::{fs, process::Output};
 
 #[test]
+#[ignore = "requires the Open Cascade worker"]
+fn linked_hole_follows_named_point_and_rejects_losing_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let project = root.join("points");
+    let run = |arguments: &[&str]| {
+        super::cli()
+            .current_dir(if project.is_dir() { &project } else { root })
+            .env("PHOXAL_STATE_DIR", root.join("state"))
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    success(run(&[
+        "project",
+        "create",
+        "--name",
+        "Point placement",
+        "--destination",
+        project.to_str().unwrap(),
+    ]));
+    let created = success(run(&["component", "create", "--name", "Plate"]));
+    let definition = created["definition"].as_str().unwrap();
+    let file = project.join(definition);
+    fs::write(&file, r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Plate">
+  <cad_parameter name="mount_x" value="18 mm"/>
+  <sketch id="layout" plane="xy"><sketch_point id="mount" x="mount_x" y="-6 mm"/></sketch>
+  <solid id="plate" geometry="cad" position="0.01 0 0"><cad><box id="stock" size="0.08 0.06 0.01"/></cad></solid>
+</component>"#).unwrap();
+    let inspect = || success(run(&["cad", "inspect", definition, "--solid", "plate"]));
+    let input = root.join("edit.json");
+    let apply = |edit: Value| {
+        fs::write(&input, serde_json::to_vec(&json!({"documents":[{
+            "definition": definition, "if_revision": inspect()["owner"]["document_revision"], "edits": [edit]
+        }]})).unwrap()).unwrap();
+        run(&["project", "apply", "--input", input.to_str().unwrap()])
+    };
+    let hole = json!({
+        "op":"add_cad_hole", "solid":"plate", "feature":"bore", "side":"+Z",
+        "sketch_point":{"sketch":"layout", "point":"mount"}, "diameter":"4 mm",
+        "depth":{"kind":"through"}
+    });
+    success(apply(hole));
+    let assert_center = |x: f64| {
+        let report = inspect();
+        let feature = &report["solid"]["geometry"]["features"][0];
+        assert_eq!(feature["sketch"], "layout");
+        assert_eq!(feature["point"], "mount");
+        assert!((feature["center_m"][0].as_f64().unwrap() - x).abs() < 1e-10);
+        let x_argument = x.to_string();
+        let pick = success(run(&[
+            "cad",
+            "pick",
+            definition,
+            "--solid",
+            "plate",
+            "--kind",
+            "bore",
+            "--origin",
+            &x_argument,
+            "-0.006",
+            "0.03",
+            "--direction",
+            "0",
+            "0",
+            "-1",
+        ]));
+        for (coordinate, expected) in pick["hit"]["center_m"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip([x, -0.006, 0.005])
+        {
+            assert!(
+                (coordinate.as_f64().unwrap() - expected).abs() < 1e-9,
+                "{pick}"
+            );
+        }
+    };
+    assert_center(0.008);
+    success(apply(
+        json!({"op":"set_component_cad_parameter", "name":"mount_x", "expression":"24 mm"}),
+    ));
+    assert_center(0.014);
+    let saved = fs::read(&file).unwrap();
+    let result = apply(json!({
+        "op":"upsert_cad_sketch", "sketch":"layout", "label":"Layout", "plane":{"kind":"principal", "plane":"xy"},
+        "profiles":[], "points":[{"id":"other", "position":["24 mm", "-6 mm"]}]
+    }));
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("has no point 'mount'"));
+    assert_eq!(fs::read(&file).unwrap(), saved);
+
+    success(apply(json!({
+        "op":"upsert_cad_sketch", "sketch":"layout", "label":"Layout", "plane":{"kind":"principal", "plane":"xy"},
+        "profiles":[], "points":[{"id":"mount", "midpoint":{"owner":"guide", "edge":1}}],
+        "construction_lines":[{"id":"guide", "start":["8 mm","-6 mm"], "end":["mount_x","-6 mm"]}]
+    })));
+    assert_center(0.006);
+    let catalog = success(run(&["cad", "inspect", definition]));
+    let point = &catalog["sketches"][0]["points"][0];
+    assert_eq!(point["midpoint"], json!({"owner":"guide", "edge":1}));
+    success(apply(
+        json!({"op":"set_component_cad_parameter", "name":"mount_x", "expression":"28 mm"}),
+    ));
+    assert_center(0.008);
+
+    let saved = fs::read(&file).unwrap();
+    let result = apply(json!({
+        "op":"upsert_cad_sketch", "sketch":"layout", "label":"Layout", "plane":{"kind":"principal", "plane":"xy"},
+        "profiles":[], "construction_lines":[]
+    }));
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Cannot keep a midpoint on guide"));
+    assert_eq!(fs::read(&file).unwrap(), saved);
+
+    success(apply(json!({
+        "op":"upsert_cad_sketch", "sketch":"layout", "label":"Layout", "plane":{"kind":"principal", "plane":"xy"},
+        "profiles":[], "construction_lines":[], "points":[{"id":"mount", "position":["18 mm", "-6 mm"]}]
+    })));
+    assert_center(0.008);
+}
+
+#[test]
 fn profile_from_paths_preserves_expressions_and_admits_only_disjoint_cutouts() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();

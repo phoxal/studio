@@ -444,9 +444,8 @@ mod tests {
         action_at(&ctx, &mut editor, "Choose a Mount", Some(0));
         action(&ctx, &mut editor, "base · socket");
         action(&ctx, &mut editor, "Choose a Mount");
-        action(&ctx, &mut editor, "Linked mechanism · plug");
         let before_review = editor.view.clone();
-        action(&ctx, &mut editor, "Review Mount Alignment");
+        action(&ctx, &mut editor, "Linked mechanism · plug");
         assert!(editor.view != before_review);
         assert_eq!(editor.document().unwrap().digest(), before);
         assert!(editor.assembly.attach.is_none());

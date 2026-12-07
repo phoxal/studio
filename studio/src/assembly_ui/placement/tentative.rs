@@ -43,6 +43,7 @@ pub(in crate::assembly_ui) struct Draft {
     fixed: Option<usize>,
     moving: Option<usize>,
     attachment: Option<Attachment>,
+    unaligned_pose: Option<Pose>,
     confirmation: Option<Job<Confirmation>>,
     error: Option<String>,
     camera: Option<EditorFraming>,
@@ -239,6 +240,7 @@ pub(in crate::assembly_ui) fn begin(
         fixed: None,
         moving: None,
         attachment: None,
+        unaligned_pose: None,
         confirmation: None,
         error: None,
         camera: Some(EditorFraming::whole_scope(editor)),
@@ -326,11 +328,7 @@ impl Draft {
         let mut include = self.form.include.clone();
         include.label = include.label.as_deref().map(str::trim).map(str::to_owned);
         let attachment = if self.connect {
-            Some(
-                self.attachment
-                    .clone()
-                    .ok_or("Review the exact Mount alignment first.")?,
-            )
+            Some(self.attachment.clone().ok_or("Choose both Mounts first.")?)
         } else {
             None
         };
@@ -780,25 +778,27 @@ fn fields(
             });
         }
     }
-    if previous != (draft.connect, draft.fixed, draft.moving) {
+    let changed = previous != (draft.connect, draft.fixed, draft.moving);
+    if changed {
         draft.attachment = None;
         draft.error = None;
+        if let Some(pose) = draft.unaligned_pose.take() {
+            draft.error = draft.move_to(pose).err();
+        }
         editor.revision = editor.revision.wrapping_add(1);
     }
     if previous.0 != draft.connect {
         draft.fields = Fields::default();
     }
     if draft.connect {
-        let reviewed = widgets::action(
-            ui,
-            "Review Mount Alignment",
-            widgets::Action::Ordinary,
-            draft.fixed.is_some() && draft.moving.is_some(),
-        )
-        .clicked();
-        if reviewed {
+        let update =
+            changed && draft.fixed.is_some() && draft.moving.is_some() && draft.error.is_none();
+        if update {
+            let before = draft.form.include.pose;
             draft.error = draft.review_mounts().err();
-            editor.revision = editor.revision.wrapping_add(1);
+            if draft.attachment.is_some() {
+                draft.unaligned_pose = Some(before);
+            }
         }
         if draft.attachment.is_some() {
             ui.colored_label(
@@ -806,7 +806,7 @@ fn fields(
                 "The authored Mount frames match in this preview.",
             );
         }
-        let attachment = draft.attachment.as_ref().filter(|_| reviewed)?;
+        let attachment = draft.attachment.as_ref().filter(|_| update)?;
         let graph = &draft.stage.as_ref()?.graph;
         let [a, b] = [&attachment.a, &attachment.b]
             .map(|endpoint| graph.endpoint(&draft.boundary.scope, endpoint).ok());

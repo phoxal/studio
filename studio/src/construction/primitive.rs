@@ -266,17 +266,12 @@ pub(crate) fn canvas(
                     task.fields[index] = (changed / factor).to_string();
                 }
             }
-            let safe = crate::workbench::design_overlay::frame_rect(editor).shrink(10.);
-            let offset = egui::vec2(24., 26.);
-            let min = safe.min;
-            let max = (safe.max - egui::vec2(218., 62. + 28. * labels.len() as f32)).max(min);
-            let at = (tip + offset).clamp(min, max);
+            let safe = crate::workbench::design_overlay::model_frame_rect(editor).shrink(10.);
             let (field_accept, field_cancel) =
                 egui::Area::new(canvas.id.with("primitive-dimensions"))
-                    .fixed_pos(at)
-                    .constrain(false)
+                    .fixed_pos(tip + egui::vec2(24., 26.))
+                    .constrain_to(safe)
                     .default_width(210.)
-                    .order(egui::Order::Foreground)
                     .enabled(enabled || ctx.text_edit_focused())
                     .show(&ctx, |ui| {
                         ui.set_width(210.);
@@ -485,7 +480,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
         editor,
         "duplicate-offsets",
         anchor,
-        egui::vec2(270., 158.),
+        egui::vec2(270., 128.),
         |ui| {
             ui.strong("Duplicate and move");
             let ids = [0, 1, 2].map(|index| egui::Id::new(("duplicate-offset", index)));
@@ -495,26 +490,41 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
                 draft.focused_dimension,
                 draft.preferred_dimension,
             );
-            for (index, (axis, label)) in [("X", "Offset X"), ("Y", "Offset Y"), ("Z", "Offset Z")]
-                .into_iter()
-                .enumerate()
-            {
-                let color = theme::AXES[index];
-                let edit = widgets::numeric::show(
-                    ui,
-                    ids[index],
-                    label,
-                    Some((axis, color)),
-                    &mut draft.offsets[index],
-                    &spec,
-                    112.,
-                );
-                keyboard_submit |= edit.apply && !edit.drag_stopped;
-                keyboard_cancel |= edit.cancel;
-            }
+            let axes = [("X", "Offset X"), ("Y", "Offset Y"), ("Z", "Offset Z")];
+            ui.columns(axes.len(), |columns| {
+                for (index, (column, (axis, label))) in columns.iter_mut().zip(axes).enumerate() {
+                    let width = column.available_width();
+                    let edit = widgets::numeric::show(
+                        column,
+                        ids[index],
+                        label,
+                        Some((axis, theme::AXES[index])),
+                        &mut draft.offsets[index],
+                        &spec,
+                        width,
+                    );
+                    keyboard_submit |= edit.apply && !edit.drag_stopped;
+                    keyboard_cancel |= edit.cancel;
+                    if let Some(response) = edit.response
+                        && response.gained_focus()
+                    {
+                        widgets::tree::select_name(&response, &draft.offsets[index]);
+                    }
+                }
+            });
             draft.focused_dimension = super::cad_canvas::lock_dimension_focus(ui, &ids);
-            let valid = draft.offsets.iter().all(|value| spec.parse(value).is_ok());
-            actions = super::cad_task::actions(ui, "Create copy", valid);
+            let invalid = draft
+                .offsets
+                .iter()
+                .position(|value| spec.parse(value).is_err());
+            if let Some(index) = invalid {
+                let axis = axes[index].0;
+                ui.colored_label(
+                    theme::ERROR.color(),
+                    format!("Enter a valid {axis} offset."),
+                );
+            }
+            actions = super::cad_task::actions(ui, "Create copy", invalid.is_none());
         },
     );
     let cancel = actions.cancel
@@ -564,6 +574,142 @@ mod tests {
                 })
                 .collect(),
         );
+    }
+
+    #[test]
+    fn duplicate_pin_keeps_offsets_and_actions_reachable_at_minimum_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        std::fs::write(
+            &path,
+            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Motor">
+  <solid id="housing" geometry="box" size="0.02 0.015 0.03"/>
+  <solid id="pin" label="Terminal pin A" geometry="box" size="0.00065 0.00065 0.0066" position="-0.00127 -0.006 -0.017"/>
+  <primary body="housing"/>
+</component>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
+        let ctx = ui::context();
+        let frame = |editor: &mut Editor, events| {
+            ui::frame_size(&ctx, editor, events, egui::vec2(1280., 720.))
+        };
+        frame(&mut editor, vec![]);
+        let before = editor.document().unwrap();
+        let Definition::Assembly(component) = before.definition() else {
+            panic!()
+        };
+        let pin = component.solids[1].clone();
+        super::super::duplicate_and_move(&mut editor, pin.clone(), "Terminal pin A copy".into());
+        frame(&mut editor, vec![]);
+        let labels = frame(&mut editor, vec![]);
+        let [x, y, z] = ["Offset X", "Offset Y", "Offset Z"].map(|label| labels[label]);
+        assert!(x.x < y.x && y.x < z.x);
+        assert_eq!(x.y, z.y);
+
+        let tab = |modifiers| egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        frame(&mut editor, vec![tab(egui::Modifiers::NONE)]);
+        frame(&mut editor, vec![egui::Event::Text("bad".into())]);
+        let labels = frame(&mut editor, vec![]);
+        assert!(labels.contains_key("Enter a valid X offset."));
+        frame(&mut editor, vec![tab(egui::Modifiers::NONE)]);
+        frame(&mut editor, vec![tab(egui::Modifiers::SHIFT)]);
+        frame(&mut editor, vec![egui::Event::Text("2.54 mm".into())]);
+        assert_eq!(editor.document().unwrap().digest(), before.digest());
+
+        let labels = frame(&mut editor, vec![]);
+        let create = labels["Create copy"];
+        assert!(create.y > labels["Offset Z"].y);
+        for pressed in [true, false] {
+            frame(
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(create),
+                    egui::Event::PointerButton {
+                        pos: create,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let after = editor.document().unwrap();
+        let Definition::Assembly(component) = after.definition() else {
+            panic!()
+        };
+        assert_eq!(component.solids.len(), 3);
+        let copy = &component.solids[2];
+        assert_eq!(copy.geometry, pin.geometry);
+        assert!((copy.pose.position[0] - pin.pose.position[0] - 0.00254).abs() < 1e-12);
+        assert_eq!(copy.pose.position[1..], pin.pose.position[1..]);
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(editor.document().unwrap().digest(), before.digest());
+    }
+
+    #[test]
+    fn primitive_dimensions_keep_footer_clear_of_navigation_at_minimum_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        std::fs::write(
+            &path,
+            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Stock"/>"#,
+        )
+        .unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Primitive");
+        ui::click(&ctx, &mut editor, "Cylinder");
+        let frame = |editor: &mut Editor, events| {
+            ui::frame_size(&ctx, editor, events, egui::vec2(1280., 720.))
+        };
+        let click = |editor: &mut Editor, position| {
+            for pressed in [true, false] {
+                frame(
+                    editor,
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        frame(&mut editor, vec![]);
+        let position = egui::pos2(editor.canvas.center().x, editor.canvas.bottom() - 70.);
+        click(&mut editor, position);
+        frame(&mut editor, vec![]);
+        let labels = frame(&mut editor, vec![]);
+        assert!(labels["Create Cylinder"].y < labels["View"].y - 24.);
+
+        frame(
+            &mut editor,
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(&mut editor, vec![egui::Event::Text("bad".into())]);
+        let labels = frame(&mut editor, vec![]);
+        assert!(labels.keys().any(|label| label.starts_with("Radius · ")));
+        assert!(labels["Cancel"].y < labels["View"].y - 24.);
+        click(&mut editor, labels["Cancel"]);
+        assert!(editor.construction.primitive.is_none());
+        assert!(!editor.dirty());
     }
 
     #[test]

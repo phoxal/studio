@@ -1,6 +1,6 @@
 //! Show exact Mount frames for Design inspection and connection tasks.
 
-use bevy::prelude::*;
+use bevy::{math::DVec3, prelude::*};
 use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -235,7 +235,8 @@ fn connection_frames(
         .filter(|body| body_ready(editor, body))
         .map(|body| (&body.address, body))
         .collect::<BTreeMap<_, _>>();
-    let preview = matches!(task, MountMarkers::Reviewing { .. });
+    let preview = matches!(task, MountMarkers::Reviewing { .. })
+        || crate::assembly_ui::mount_connection::active(editor);
     let marker = |endpoint: &Endpoint, offset: Pose, emphasis| {
         let interface = graph.endpoint(scope, endpoint).ok()?;
         let displayed = visible.get(&interface.body)?;
@@ -245,7 +246,7 @@ fn connection_frames(
             return None;
         }
         Some(Marker {
-            pose: mechanics::compose(displayed.pose, mechanics::compose(interface.frame, offset)),
+            pose: connection_frame(&interface, displayed, offset),
             emphasis,
         })
     };
@@ -294,6 +295,35 @@ fn connection_frames(
         .flatten()
         .collect(),
     }
+}
+
+fn connection_frame(interface: &Interface, body: &Body, offset: Pose) -> Pose {
+    mechanics::compose(body.pose, mechanics::compose(interface.frame, offset))
+}
+
+pub(crate) fn connection_candidates<'a>(
+    editor: &Editor,
+    choices: impl Iterator<Item = (usize, &'a Endpoint)>,
+) -> Vec<(usize, bevy_egui::egui::Pos2)> {
+    let Some(graph) = &editor.graph else {
+        return Vec::new();
+    };
+    let bodies = super::bodies(editor);
+    let visible: BTreeMap<_, _> = bodies
+        .iter()
+        .filter(|body| body_ready(editor, body))
+        .map(|body| (&body.address, body))
+        .collect();
+    choices
+        .filter_map(|(index, endpoint)| {
+            let interface = graph.endpoint(&editor.occurrence, endpoint).ok()?;
+            let body = visible.get(&interface.body)?;
+            let frame = connection_frame(&interface, body, Pose::default());
+            let screen =
+                crate::workbench::spatial::project(editor, DVec3::from_array(frame.position))?;
+            editor.canvas.contains(screen).then_some((index, screen))
+        })
+        .collect()
 }
 
 fn accessible_mounts(editor: &Editor, graph: &Graph) -> Vec<Interface> {

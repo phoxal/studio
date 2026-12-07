@@ -54,10 +54,13 @@ impl Draft {
     ) -> Result<(), String> {
         self.region_notice = None;
         let new_boundary = matches!(&output, drawing::Output::Profile { .. });
-        let new_path = matches!(&output, drawing::Output::OpenPath { .. });
+        let new_path = matches!(
+            &output,
+            drawing::Output::OpenPath { .. } | drawing::Output::TangentArc { .. }
+        );
         self.accept(output)?;
         if new_boundary {
-            self.nest_boundary(self.profiles.len() - 1, &linked);
+            self.nest_boundary(self.profiles.len() - 1, &linked, None);
         } else if new_path {
             self.recognize_regions(linked);
         }
@@ -75,38 +78,69 @@ impl Draft {
                 index += 1;
                 continue;
             };
-            if self
-                .accept(drawing::Output::Profile {
-                    shape: Profile::Contour(Contour::from_cad(&contour)),
-                    center: [0.; 2],
-                })
-                .is_err()
-            {
+            let Ok(kept_paths) = self.commit_path_profile(&contour, members) else {
                 index += 1;
                 continue;
+            };
+            self.region_notice = Some(Notice::Profile);
+            if !kept_paths {
+                self.nest_boundary(self.profiles.len() - 1, &linked, None);
             }
-            // Only remove paths after their exact replacement has been admitted.
+            index = 0;
+        }
+    }
+
+    pub(super) fn commit_path_profile(
+        &mut self,
+        contour: &crate::source::CadContour,
+        members: Vec<usize>,
+    ) -> Result<bool, String> {
+        let keep_paths = members
+            .iter()
+            .any(|&member| self.retains_topology(self.open_paths[member].id()));
+        self.accept(drawing::Output::Profile {
+            shape: Profile::Contour(Contour::from_cad(contour)),
+            center: [0.; 2],
+        })?;
+        if keep_paths {
+            self.profiles
+                .last_mut()
+                .expect("New closed profile")
+                .source_paths = members
+                .iter()
+                .map(|&member| self.open_paths[member].id().clone())
+                .collect();
+        } else {
             for member in members.into_iter().rev() {
                 self.open_paths.remove(member);
             }
-            self.region_notice = Some(Notice::Profile);
-            self.nest_boundary(self.profiles.len() - 1, &linked);
-            index = 0;
         }
+        Ok(keep_paths)
     }
 
     fn authored_paths(&self) -> Vec<Option<SketchPath>> {
         self.open_paths
             .iter()
             .map(|path| {
-                (!self.uses_line_constraint(path.id()))
+                (!self.path_drives_profile(path.id()))
                     .then(|| path.authored().ok())
                     .flatten()
             })
             .collect()
     }
 
-    fn nest_boundary(&mut self, index: usize, linked: &impl Fn(&ObjectId) -> bool) {
+    pub(super) fn path_drives_profile(&self, id: &ObjectId) -> bool {
+        self.profiles
+            .iter()
+            .any(|profile| profile.source_paths.contains(id))
+    }
+
+    pub(super) fn nest_boundary(
+        &mut self,
+        index: usize,
+        linked: &impl Fn(&ObjectId) -> bool,
+        source: Option<&ObjectId>,
+    ) {
         let Ok(profile) = self.profiles[index].authored() else {
             return;
         };
@@ -127,11 +161,12 @@ impl Draft {
         // Authored profiles keep their identities and any downstream references.
         let mut holes: Vec<(usize, CadProfile, Boundary)> = Vec::new();
         for (child, draft) in self.profiles[..index].iter().enumerate() {
-            if draft.original.is_some()
+            if source == Some(&draft.id)
+                || draft.original.is_some()
                 || !draft.cutouts.is_empty()
                 || linked(&draft.id)
                 || self.uses_diameter_relation(&draft.id)
-                || self.uses_line_constraint(&draft.id)
+                || self.retains_topology(&draft.id)
             {
                 continue;
             }
@@ -172,7 +207,7 @@ impl Draft {
             .enumerate()
             .filter(|(candidate, _)| *candidate != index)
             .filter_map(|(index, candidate)| {
-                let valid = candidate.valid();
+                let valid = candidate.valid() && candidate.section.is_none();
                 let candidate = candidate.authored().ok()?;
                 let outer = Boundary::new(&candidate.exterior)?;
                 let fit = outer.cutout_fit(inner, &candidate.cutouts);
@@ -201,6 +236,8 @@ impl Draft {
             id: self.allocate_profile_id(),
             exterior,
             cutouts: Vec::new(),
+            section: None,
+            source_paths: Vec::new(),
         };
         self.profiles[parent].cutouts.remove(cutout);
         let index = self.profiles.len();
@@ -234,7 +271,9 @@ impl Draft {
             let constrained = self
                 .circle_from_pick(Pick::new(selection, Picked::Cutout(cutout)))
                 .is_some_and(|circle| self.equal_pair_for(&circle).is_some());
-            let unavailable = if constrained {
+            let unavailable = if self.uses_offset_cutout(&draft.id) {
+                Some("Detach the offset before separating a cutout.")
+            } else if constrained {
                 Some("Remove the Equal relationship before separating this cutout.")
             } else if !self.can_add() {
                 Some("Remove an unused profile to make room for a separate profile.")
@@ -279,7 +318,7 @@ impl Draft {
             ui.weak("A CAD feature uses this profile. It stays separate.");
             return false;
         }
-        if self.uses_diameter_relation(&draft.id) || self.uses_line_constraint(&draft.id) {
+        if self.uses_diameter_relation(&draft.id) || self.retains_topology(&draft.id) {
             ui.weak("Remove its Sketch relationships before using this profile as a cutout.");
             return false;
         }
@@ -386,6 +425,61 @@ mod tests {
             panic!("expected an exact contour")
         };
         assert_eq!(contour.segments().len(), 4);
+    }
+
+    #[test]
+    fn tangent_outline_keeps_a_closed_profile_and_moves_both_sides_of_each_joint() {
+        use super::super::Point;
+        use phoxal_geometry::sketch::{Curve, Point2};
+
+        let mut sketch = sketch();
+        let end = [0.010, 0.012];
+        let start = [0., 0.];
+        sketch
+            .accept_geometry(paths(&[end, [-0.020, 0.012], [-0.020, 0.], start]), |_| {
+                false
+            })
+            .unwrap();
+        let source = sketch.open_paths[0].id().clone();
+        let mid = Curve::tangent_arc(start.into(), Point2::new(1., 0.), end.into())
+            .unwrap()
+            .point(0.5)
+            .to_array();
+        let point = |coords: [f64; 2]| coords.map(|m| CadLength::literal_metres(m).unwrap());
+        sketch
+            .accept_geometry(
+                drawing::Output::TangentArc {
+                    source,
+                    at_start: false,
+                    start: point(start),
+                    segment: SketchPathSegment {
+                        end: point(end),
+                        through: Some(point(mid)),
+                    },
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert_eq!(sketch.counts(), [1, 0, 0]);
+        let plane = CadSketchPlane::Principal(CadPlane::Xy);
+        let before = sketch.authored(plane).unwrap();
+        for (vertex, to) in [(0, [0.018, 0.012]), (3, [0.002, 0.001])] {
+            let pick = Pick::new(Selection::OpenPath(0), Picked::Point(Point::Vertex(vertex)));
+            sketch.move_point(pick, to).unwrap();
+            let derived = sketch.authored(plane).unwrap();
+            assert_eq!(derived.profiles[0].id, before.profiles[0].id);
+            assert_eq!(
+                derived.profiles[0].source_paths,
+                before.profiles[0].source_paths
+            );
+            assert_ne!(derived.profiles[0].exterior, before.profiles[0].exterior);
+            let [line, arc] = derived.open_paths.as_slice() else {
+                panic!("expected both source paths")
+            };
+            assert_eq!(line.start, arc.segments[0].end);
+            assert_eq!(line.segments.last().unwrap().end, arc.start);
+            assert_eq!(derived.tangent_arcs.len(), 1);
+        }
     }
 
     #[test]

@@ -9,8 +9,8 @@ pub(in crate::studio_session) mod sketch;
 pub(super) mod sweep;
 
 use crate::source::{
-    Assembly, CadFeatureLength, CadGeometry, CadHoleDepth, CadLength, CadParameter, CadPlane,
-    Definition, Edit, Geometry, Kind, Solid, SourceDocument,
+    Assembly, CadFeatureLength, CadGeometry, CadHoleCenter, CadHoleDepth, CadHolePoint, CadLength,
+    CadParameter, CadPlane, Definition, Edit, Geometry, Kind, Solid, SourceDocument,
 };
 use phoxal::model::identity::ObjectId;
 use phoxal_tooling::model::Axis;
@@ -26,8 +26,8 @@ pub(in crate::studio_session) struct Parameter {
     pub solid: String,
     /// An existing Solid or Component CAD parameter name. An unknown name is created on the Solid.
     pub name: String,
-    /// A length such as `12 mm`. A Component edit can use earlier Component parameters and may
-    /// change multiple Solids. A Solid edit can also use earlier parameters in that Solid.
+    /// A length such as `12 mm` or a reference to another parameter in scope.
+    /// A Component parameter may change multiple Solids.
     pub expression: String,
 }
 
@@ -37,38 +37,21 @@ impl Parameter {
         document: &SourceDocument,
     ) -> Result<Edit, String> {
         let solid = ObjectId::new(self.solid).map_err(|error| error.to_string())?;
-        let (_, cad) = target(document, &solid)?;
-        let shared = component_parameters(document);
-        let shared_index = shared
+        target(document, &solid)?;
+        let shared = component_parameters(document)
             .iter()
-            .position(|parameter| parameter.name == self.name);
-        let solid_parameters = match shared_index {
-            Some(_) => &[][..],
-            None => {
-                &cad.parameters[..cad
-                    .parameters
-                    .iter()
-                    .position(|parameter| parameter.name == self.name)
-                    .unwrap_or(cad.parameters.len())]
-            }
-        };
-        let earlier = shared[..shared_index.unwrap_or(shared.len())]
-            .iter()
-            .chain(solid_parameters)
-            .map(|parameter| (parameter.name.clone(), parameter.value.metres()))
-            .collect();
-        CadLength::parse_expression(&self.expression, &earlier)
-            .map_err(|error| format!("CAD parameter {}. {error}", self.name))?;
-        Ok(match shared_index {
-            Some(_) => Edit::SetComponentCadParameter {
+            .any(|parameter| parameter.name == self.name);
+        Ok(if shared {
+            Edit::SetComponentCadParameter {
                 name: self.name,
                 expression: self.expression,
-            },
-            None => Edit::SetCadParameter {
+            }
+        } else {
+            Edit::SetCadParameter {
                 solid,
                 name: self.name,
                 expression: self.expression,
-            },
+            }
         })
     }
 }
@@ -78,7 +61,7 @@ impl Parameter {
 #[serde(deny_unknown_fields)]
 pub(in crate::studio_session) struct ComponentParameter {
     name: String,
-    /// An expression over earlier Component parameters.
+    /// A length expression over other Component parameters.
     expression: String,
 }
 
@@ -107,11 +90,20 @@ pub(in crate::studio_session) struct Hole {
     pub side: SignedSide,
     /// Center in metres on the two remaining Solid-local axes in XYZ order.
     /// For example, a +Z hole takes X and Y. A +X hole takes Y and Z.
-    pub center_m: [f64; 2],
+    pub center_m: Option<[f64; 2]>,
+    /// Persistent reference to a point from a parallel Sketch in this Component.
+    pub sketch_point: Option<HolePoint>,
     /// A positive length or a Solid/Component expression such as `bolt_diameter + 1 mm`.
     pub diameter: String,
     /// Through the full thickness or a blind depth into the body.
     pub depth: HoleDepth,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(in crate::studio_session) struct HolePoint {
+    sketch: String,
+    point: String,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
@@ -160,14 +152,24 @@ impl Hole {
     ) -> Result<Edit, String> {
         let solid = ObjectId::new(self.solid).map_err(|error| error.to_string())?;
         let feature = ObjectId::new(self.feature).map_err(|error| error.to_string())?;
-        let (_, cad) = target(document, &solid)?;
-        if self
-            .center_m
-            .iter()
-            .any(|coordinate| !coordinate.is_finite())
-        {
-            return Err("Use two finite Solid-local hole center coordinates in metres.".into());
-        }
+        let (component, body, cad) = solid_target(document, &solid)?;
+        let side = self.side.axis();
+        let center = match (self.center_m, self.sketch_point) {
+            (Some(center), None) if center.iter().all(|coordinate| coordinate.is_finite()) => {
+                CadHoleCenter::Coordinates(center)
+            }
+            (None, Some(reference)) => {
+                let sketch_id = ObjectId::new(reference.sketch).map_err(|error| error.to_string())?;
+                let sketch = component.sketches.iter().find(|sketch| sketch.id == sketch_id)
+                    .ok_or("Choose a Sketch from this Component")?;
+                CadHolePoint {
+                    sketch: sketch_id,
+                    point: ObjectId::new(reference.point).map_err(|error| error.to_string())?,
+                    solid_from_component: crate::mechanics::relative(body.pose, crate::source::Pose::default()),
+                }.resolve(sketch, side)?
+            }
+            _ => return Err("Choose one Sketch point or enter two finite Solid-local center coordinates in metres.".into()),
+        };
         let values = parameter_values(document, cad);
         let diameter = feature_length(&self.diameter, &values, CadFeatureLength::HoleDiameter)?;
         let depth = match &self.depth {
@@ -181,8 +183,8 @@ impl Hole {
         Ok(Edit::AddCadHole {
             solid,
             feature,
-            side: self.side.axis(),
-            center: self.center_m,
+            side,
+            center,
             diameter,
             depth,
         })

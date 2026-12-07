@@ -66,7 +66,10 @@ pub(crate) fn measurement_fields<const N: usize>(
     });
 }
 use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 /// Transform a complete owner-visible physical group without editing a private child body.
 pub fn group_edits(
@@ -245,12 +248,64 @@ struct Form {
     original: Operation,
     original_name: String,
     source: PathBuf,
-    revision: SourceDigest,
+    revision: FormRevision,
     fields: Fields,
     operation: Operation,
     error: Option<String>,
     name: String,
     timing_review: Option<timing::Review>,
+}
+enum FormRevision {
+    Joint {
+        source: SourceDigest,
+        seen_assets: BTreeMap<crate::assets::Key, [u8; 32]>,
+    },
+    Attachment(SourceDigest),
+}
+
+impl FormRevision {
+    fn capture(editor: &Editor, operation: &Operation) -> Result<Self, String> {
+        match operation {
+            Operation::Joint { .. } => Ok(Self::Joint {
+                source: editor.authoring_digest_with_assets([])?,
+                seen_assets: editor
+                    .assets
+                    .ready
+                    .iter()
+                    .map(|(key, asset)| (key.clone(), asset.cache_key))
+                    .collect(),
+            }),
+            Operation::Attachment { .. } => Ok(Self::Attachment(editor.authoring_digest()?)),
+        }
+    }
+
+    fn observe_ready_assets(&mut self, editor: &Editor) {
+        if let Self::Joint { seen_assets, .. } = self {
+            // Loading an authored model for the first time does not change the joint draft.
+            for (key, asset) in &editor.assets.ready {
+                if !seen_assets.contains_key(key) {
+                    seen_assets.insert(key.clone(), asset.cache_key);
+                }
+            }
+        }
+    }
+
+    fn matches(&self, editor: &Editor) -> Result<bool, String> {
+        match self {
+            Self::Joint {
+                source,
+                seen_assets,
+            } => Ok(editor.authoring_digest_with_assets([])? == *source
+                && seen_assets.iter().all(|(key, before)| {
+                    editor
+                        .assets
+                        .ready
+                        .get(key)
+                        .is_some_and(|asset| asset.cache_key == *before)
+                })),
+            Self::Attachment(before) => Ok(editor.authoring_digest()? == *before),
+        }
+    }
 }
 impl Form {
     fn has_draft(&self) -> bool {
@@ -324,7 +379,7 @@ fn begin(editor: &mut Editor, operation: Operation) {
     crate::integration_ui::cancel(editor);
     crate::workbench::spatial::cancel(editor);
     crate::assembly_ui::cancel(editor);
-    let revision = match editor.authoring_digest() {
+    let revision = match FormRevision::capture(editor, &operation) {
         Ok(revision) => revision,
         Err(error) => {
             editor.fail(error);
@@ -508,7 +563,7 @@ pub(crate) fn preview_graph(editor: &Editor, edits: &[Edit]) -> Result<Graph, St
     let session = editor.session.as_ref().ok_or("No source session")?;
     let mut document = (*editor.document().ok_or("No active source")?).clone();
     for edit in edits {
-        document = document.apply(edit).map_err(|e| e.to_string())?;
+        document = document.apply(edit).map_err(|error| error.message)?;
     }
     let mut overlay = session
         .files()
@@ -543,6 +598,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         editor.mechanism.form = Some(form);
         return;
     }
+    form.revision.observe_ready_assets(editor);
     let id = form.operation.id();
     let timing_context = form.timing_review.map_or_else(
         || timing::Context::for_editor(editor),
@@ -868,7 +924,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     editor.revision = editor.revision.wrapping_add(1);
     if commit {
         let result = (|| {
-            if editor.authoring_digest()? != form.revision {
+            if !form.revision.matches(editor)? {
                 return Err(
                     "Source or geometry changed. Cancel and reopen the editor before applying."
                         .into(),
@@ -994,6 +1050,84 @@ mod qualification {
         graph.require_valid().unwrap();
         graph
     }
+
+    #[test]
+    fn joint_draft_accepts_first_geometry_load_and_rejects_replaced_geometry() {
+        use crate::ui_qualification::{click, context, frame};
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        for replace_asset in [false, true] {
+            let (temp, session) = fixture("component.xml");
+            let mut editor = Editor::testing(session);
+            let original = editor.document().unwrap().digest();
+            let hinge = ObjectId::new("hinge").unwrap();
+            let angle = 17_f64.to_radians();
+            let settings = crate::model::GltfSettings::default();
+            let path = temp.path().join("cube.glb");
+            let asset = Arc::new(
+                crate::imported::decode(
+                    include_bytes!("../../tests/fixtures/workbench/imported/assets/cube.glb")
+                        .as_slice()
+                        .into(),
+                    settings,
+                    &AtomicBool::new(false),
+                )
+                .unwrap(),
+            );
+            let key = crate::assets::Key::File(
+                path,
+                settings.unit_scale.to_bits(),
+                settings.source_up.name(),
+                settings.source_forward.name(),
+                crate::model::GeometryFormat::Glb,
+            );
+            let ctx = context();
+            edit_joint(&mut editor, &hinge);
+            let form = editor.mechanism.form.as_mut().unwrap();
+            let Operation::Joint { initial, .. } = &mut form.operation else {
+                panic!("expected the hinge editor");
+            };
+            *initial = angle;
+            frame(&ctx, &mut editor, vec![]);
+            assert!(has_draft(&editor));
+            editor.assets.ready.insert(key.clone(), asset);
+            frame(&ctx, &mut editor, vec![]);
+            if replace_asset {
+                Arc::make_mut(editor.assets.ready.get_mut(&key).unwrap()).cache_key[0] ^= 1;
+            }
+            click(&ctx, &mut editor, "Apply");
+            if replace_asset {
+                assert_eq!(editor.document().unwrap().digest(), original);
+                assert!(
+                    editor
+                        .mechanism
+                        .form
+                        .as_ref()
+                        .unwrap()
+                        .error
+                        .as_deref()
+                        .is_some_and(|error| error.contains("geometry changed"))
+                );
+            } else {
+                assert!(!has_draft(&editor));
+                let graph = editor.graph.as_ref().unwrap();
+                let pose = |id| {
+                    graph.bodies[&Address {
+                        scope: Vec::new(),
+                        object: ObjectId::new(id).unwrap(),
+                    }]
+                        .pose
+                };
+                assert_eq!(pose("housing"), Pose::default());
+                let shaft = pose("shaft");
+                let [x, y, z] = shaft.position;
+                assert!((x - (0.5 + 0.5 * angle.cos())).abs() < 1e-10);
+                assert!((y - 0.5 * angle.sin()).abs() < 1e-10);
+                assert_eq!(z, 0.);
+            }
+        }
+    }
+
     #[test]
     fn default_joint_features_remain_visible_before_precision_fields_in_narrow_windows() {
         let (_temp, session) = fixture("component.xml");

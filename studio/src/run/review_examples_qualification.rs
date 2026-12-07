@@ -1062,6 +1062,7 @@ fn powered_rover_repeats_one_command_schedule_on_three_authored_surfaces() {
             },
             provenance: Some("Illustrative traction fixture".into()),
             preset: None,
+            appearance_color: None,
         };
         let mut environment = definition.environment.clone();
         environment.ground_material = MaterialRef::Local(material.id.clone());

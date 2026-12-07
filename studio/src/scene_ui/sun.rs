@@ -11,7 +11,7 @@ pub(super) fn globe(ui: &mut egui::Ui, light: &mut WorldLighting) {
     if response.clicked() {
         response.request_focus();
     }
-    let mut motion = response.drag_delta();
+    let mut motion = pointer_motion(ui, &response);
     if response.has_focus() {
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
@@ -76,6 +76,43 @@ pub(super) fn globe(ui: &mut egui::Ui, light: &mut WorldLighting) {
     });
     theme::focus(ui, &response);
     response.on_hover_and_drag_cursor(egui::CursorIcon::Grab);
+}
+
+#[derive(Clone, Copy, Default)]
+struct GlobeDrag {
+    last: Pos2,
+    moved: bool,
+}
+
+fn pointer_motion(ui: &egui::Ui, response: &egui::Response) -> Vec2 {
+    let id = response.id.with("globe-drag");
+    let prior = ui.data_mut(|data| data.remove_temp::<GlobeDrag>(id));
+    let (press, release, pointer, down, focused) = crate::ui::panels::primary_pointer(ui);
+    if !response.enabled() || !focused || egui::Popup::is_any_open(ui.ctx()) {
+        return Vec2::ZERO;
+    }
+    let drag = match press {
+        Some(at) => (response.interact_rect.contains(at)
+            && ui.ctx().layer_id_at(at) == Some(response.layer_id))
+        .then_some(GlobeDrag {
+            last: at,
+            moved: false,
+        }),
+        None => prior,
+    };
+    let (Some(mut drag), Some(pointer)) = (drag, release.or(pointer)) else {
+        return Vec2::ZERO;
+    };
+    // Use the release position too, including when motion and release share a frame.
+    let delta = pointer - drag.last;
+    drag.moved |= delta.length_sq() >= 9.;
+    if drag.moved {
+        drag.last = pointer;
+    }
+    if down && release.is_none() {
+        ui.data_mut(|data| data.insert_temp(id, drag));
+    }
+    if drag.moved { delta } else { Vec2::ZERO }
 }
 
 fn rotate(light: &mut WorldLighting, motion: Vec2) {
@@ -214,6 +251,20 @@ mod tests {
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
             }]),
+            (30., 29.)
+        );
+        assert_eq!(
+            frame(vec![
+                egui::Event::PointerMoved(start),
+                button(start, true),
+                egui::Event::PointerMoved(end),
+                button(end, false),
+            ]),
+            (60., 39.)
+        );
+        frame(vec![egui::Event::PointerMoved(end), button(end, true)]);
+        assert_eq!(
+            frame(vec![egui::Event::PointerMoved(start), button(start, false)]),
             (30., 29.)
         );
     }

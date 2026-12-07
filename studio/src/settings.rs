@@ -2,7 +2,7 @@
 use crate::{
     app::Editor,
     preparation::Job,
-    state::Preferences,
+    state::{Appearance, Preferences},
     ui::{icons::Icon, modal, theme, typography, widgets},
 };
 use bevy_egui::egui;
@@ -42,6 +42,7 @@ impl Category {
 }
 #[derive(Clone, PartialEq)]
 struct Values {
+    appearance: Appearance,
     orbit: f32,
     pan: f32,
     navigation: crate::state::NavigationInput,
@@ -58,6 +59,7 @@ struct Values {
 impl From<&Preferences> for Values {
     fn from(p: &Preferences) -> Self {
         Self {
+            appearance: p.appearance,
             orbit: p.orbit_sensitivity,
             pan: p.pan_sensitivity,
             navigation: p.navigation_input,
@@ -76,7 +78,7 @@ impl From<&Preferences> for Values {
 impl Values {
     fn reset_page(&mut self, category: Category, defaults: Self) {
         match category {
-            Category::Interface => (),
+            Category::Interface => self.appearance = defaults.appearance,
             Category::Viewport => {
                 self.orbit = defaults.orbit;
                 self.pan = defaults.pan;
@@ -126,6 +128,7 @@ impl Values {
     fn apply(&self, preferences: &mut Preferences) -> Result<(), String> {
         self.validate()?;
         let mut next = preferences.clone();
+        next.appearance = self.appearance;
         next.orbit_sensitivity = self.orbit;
         next.pan_sensitivity = self.pan;
         next.navigation_input = self.navigation;
@@ -523,8 +526,27 @@ fn settings_content(
                 count += field(
                     ui,
                     category,
+                    "Appearance",
+                    "Apply a theme to Studio and the viewport, or follow the system appearance.",
+                    &query,
+                    |ui, label| {
+                        widgets::form::radio_options(
+                            ui,
+                            label,
+                            &mut values.appearance,
+                            &[
+                                (Appearance::System, "System"),
+                                (Appearance::Light, "Light"),
+                                (Appearance::Dark, "Dark"),
+                            ],
+                        );
+                    },
+                );
+                count += field(
+                    ui,
+                    category,
                     "Display scale",
-                    "Studio follows system display scaling. Testing at other interface scales will come later.",
+                    "Studio follows the system display scale.",
                     &query,
                     |ui, label| {
                         ui.add_enabled_ui(false, |ui| {
@@ -829,6 +851,7 @@ mod tests {
         editor.view.distance = 8.;
         let mut expected = editor.view.clone();
         let mut values = Values::from(&editor.preferences);
+        values.appearance = Appearance::Light;
         values.pan = 2.;
         values.invert_x = true;
         values.unit = "mm".into();
@@ -839,6 +862,7 @@ mod tests {
         expected.pan_sensitivity = 2.;
         expected.invert_x = true;
         assert!(editor.view == expected);
+        assert_eq!(editor.preferences.appearance, Appearance::Light);
         assert_eq!(editor.preferences.recents, vec![path.clone()]);
         assert_eq!(
             editor.preferences.work_metadata[&path].tags,
@@ -883,6 +907,7 @@ mod tests {
         editor.preferences =
             serde_json::from_str(r#"{"ui_scale":1.5,"length_unit":"mm"}"#).unwrap();
         assert_eq!(editor.preferences.length_unit, "mm");
+        assert_eq!(editor.preferences.appearance, Appearance::System);
 
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
@@ -919,7 +944,9 @@ mod tests {
             let scales: Vec<_> = nodes
                 .iter()
                 .filter_map(|(_, node)| {
-                    (node.role() == egui::accesskit::Role::RadioButton).then_some(node)
+                    (node.role() == egui::accesskit::Role::RadioButton
+                        && node.label().is_some_and(|label| label.ends_with('%')))
+                    .then_some(node)
                 })
                 .collect();
             assert!(!scales.is_empty());

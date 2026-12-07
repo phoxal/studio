@@ -5,14 +5,18 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 use phoxal::model::identity::{ObjectId, SourceDigest};
 
 use super::cad_edit::{LengthDisplayUnit, LengthInput};
-use super::{Editor, Fields, PendingStockPick, axes, cad_edit, cad_task, egui, theme, widgets};
+use super::{
+    Editor, Fields, PendingStockPick, StockResult, axes, cad_edit, cad_task, egui, theme, widgets,
+};
 use crate::{
     assets::{
         StockPick,
         step::{StockFaceMiss, StockFaceReport},
     },
     model::Axis,
-    source::{CadGeometry, CadHoleDepth, CadLength, Edit, Pose},
+    source::{
+        CadGeometry, CadHoleCenter, CadHoleDepth, CadHolePoint, CadLength, Definition, Pose, Solid,
+    },
     ui::quantity,
 };
 
@@ -24,6 +28,9 @@ pub(super) struct Task {
     entry: Option<Entry>,
     center: [f64; 3],
     coordinates: Fields,
+    from_sketch: bool,
+    choosing_face: bool,
+    point: Option<(CadHoleCenter, String)>,
     diameter: LengthInput,
     blind: bool,
     depth: LengthInput,
@@ -41,6 +48,15 @@ struct Entry {
 struct Placement {
     pose: Pose,
     base_digest: Option<[u8; 32]>,
+    depth_axis: f64,
+    boundary: Vec<Vec<[f64; 2]>>,
+}
+
+struct PointCandidate {
+    screen: egui::Pos2,
+    local: [f64; 3],
+    center: CadHoleCenter,
+    label: String,
 }
 
 impl Task {
@@ -55,6 +71,9 @@ impl Task {
             entry: None,
             center,
             coordinates: Fields::default(),
+            from_sketch: false,
+            choosing_face: false,
+            point: None,
             diameter: LengthInput::new(INITIAL_DIAMETER, unit),
             blind: false,
             depth: LengthInput::new(INITIAL_DEPTH, unit),
@@ -67,35 +86,166 @@ impl Task {
 
     pub(super) fn has_changes(&self) -> bool {
         self.entry.is_some()
+            || self.from_sketch
             || self.diameter.changed_from(INITIAL_DIAMETER)
             || self.blind
             || self.depth.changed_from(INITIAL_DEPTH)
     }
 
     pub(super) fn can_pick(&self) -> bool {
-        self.picking.is_none() && !self.preview.building() && !self.preview.ready()
+        self.can_edit() && (!self.from_sketch || self.choosing_face || self.face().is_none())
+    }
+
+    fn can_edit(&self) -> bool {
+        self.picking.is_none()
+    }
+
+    fn face(&self) -> Option<(Axis, &Placement)> {
+        let entry = self.entry.as_ref()?;
+        Some((entry.side, entry.placement.as_ref()?))
+    }
+
+    pub(super) fn sketch_points(
+        &mut self,
+        ui: &egui::Ui,
+        editor: &Editor,
+        body: &Solid,
+        response: &egui::Response,
+        allowed: bool,
+    ) {
+        if !self.from_sketch || self.choosing_face || !self.can_edit() {
+            return;
+        }
+        let Some((side, face)) = self.face() else {
+            return;
+        };
+        let Some(document) = editor.document() else {
+            return;
+        };
+        let Definition::Assembly(component) = document.definition() else {
+            return;
+        };
+        let transform = crate::mechanics::relative(body.pose, Pose::default());
+        let cursor = (allowed && !response.dragged())
+            .then(|| response.hover_pos().or(response.interact_pointer_pos()))
+            .flatten();
+        let depth_axis = normal_axis(side);
+        let selected = self.point.as_ref().map(|(center, _)| center);
+        let bodies = crate::viewport::bodies(editor);
+        let mut nearest: Option<(f32, PointCandidate)> = None;
+        for sketch in &component.sketches {
+            for point in &sketch.points {
+                let binding = CadHolePoint {
+                    sketch: sketch.id.clone(),
+                    point: point.id.clone(),
+                    solid_from_component: transform,
+                };
+                let Ok(center) = binding.resolve(sketch, side) else {
+                    continue;
+                };
+                let metres = center.metres();
+                if !face.boundary.iter().fold(false, |inside, ring| {
+                    inside ^ super::sketch::inside_outline(ring, metres)
+                }) {
+                    continue;
+                }
+                let mut local = [0.; 3];
+                local[depth_axis] = face.depth_axis;
+                for (axis, value) in side.plane_indices().into_iter().zip(metres) {
+                    local[axis] = value;
+                }
+                let world = crate::mechanics::point(face.pose, local);
+                let Some(screen) = crate::workbench::spatial::project(editor, world.into())
+                    .filter(|screen| response.rect.contains(*screen))
+                else {
+                    continue;
+                };
+                let Some(surface) = crate::viewport::surface_among(editor, screen, &bodies) else {
+                    continue;
+                };
+                let distance = bevy::math::DVec3::from_array(surface.position)
+                    .distance(bevy::math::DVec3::from_array(world));
+                if surface.body.object != body.id
+                    || surface.body.scope != editor.occurrence
+                    || distance > 1e-5
+                {
+                    continue;
+                }
+                let active = selected == Some(&center);
+                let color = if active {
+                    theme::ACCENT.color()
+                } else {
+                    theme::TEXT.color()
+                };
+                super::sketch::paint_reference_point(
+                    ui.painter(),
+                    screen,
+                    egui::Stroke::new(1.5, color),
+                );
+                if let Some(distance) = cursor
+                    .map(|cursor| cursor.distance_sq(screen))
+                    .filter(|&distance| distance <= 100.)
+                    && nearest.as_ref().is_none_or(|(best, ..)| distance < *best)
+                {
+                    nearest = Some((
+                        distance,
+                        PointCandidate {
+                            screen,
+                            local,
+                            center,
+                            label: format!("{} · {}", sketch.label, point.id),
+                        },
+                    ));
+                }
+            }
+        }
+        if let Some((
+            _,
+            PointCandidate {
+                screen,
+                local,
+                center,
+                label,
+            },
+        )) = nearest
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            super::sketch::paint_reference_point(
+                ui.painter(),
+                screen,
+                egui::Stroke::new(2., theme::ACCENT.color()),
+            );
+            if response.clicked_by(egui::PointerButton::Primary) {
+                self.center = local;
+                self.point = Some((center, label));
+                self.feedback = None;
+            }
+        } else if allowed && response.clicked_by(egui::PointerButton::Primary) {
+            self.feedback = Some(cad_edit::PreviewError::Action(
+                "Choose a Sketch point on this entry face.".into(),
+            ));
+        }
     }
 
     pub(super) fn select_from_viewport(
         &mut self,
         revision: SourceDigest,
         result: Result<(StockPick<StockFaceReport>, Pose), String>,
+        explicit: bool,
     ) {
         self.feedback = None;
         match result {
-            Ok((pick, pose)) => {
-                self.picking = Some(PendingStockPick {
-                    revision,
-                    pick,
-                    pose,
-                })
-            }
-            Err(error) => self.feedback = Some(cad_edit::PreviewError::Action(error)),
+            Ok(hit) => self.picking = Some(PendingStockPick::new(revision, hit, explicit)),
+            Err(error) if explicit => self.feedback = Some(cad_edit::PreviewError::Action(error)),
+            Err(_) => {}
         }
     }
 
     pub(super) fn outline(&self) -> Option<([f64; 3], [f64; 3], f64)> {
-        if self.preview.ready() || !self.coordinates.all_valid() {
+        if self.preview.ready()
+            || !self.coordinates.all_valid()
+            || (self.from_sketch && self.point.is_none())
+        {
             return None;
         }
         let entry = self.entry.as_ref()?;
@@ -121,30 +271,38 @@ impl Task {
         solid: &ObjectId,
         source_current: bool,
     ) -> bool {
-        let (editable, ready, candidate) = cad_task::body(ui, |ui| {
-            let working = self.picking.is_some() || self.preview.building();
-            if self.preview.ready() {
-                ui.horizontal(|ui| {
-                    ui.colored_label(theme::SUCCESS.color(), "Exact preview");
-                    if widgets::button::action(
-                        ui,
-                        "Edit Hole",
-                        widgets::Action::Ordinary,
-                        source_current,
-                    )
-                    .clicked()
-                    {
-                        self.preview = cad_edit::Preview::Editing;
-                    }
-                });
-            } else if !working && self.feedback.is_none() {
-                ui.label(if self.entry.is_some() {
-                    "Click a flat face to move the center."
+        cad_task::body(ui, |ui| {
+            let working = self.picking.is_some();
+            let face = self.entry.as_ref().map_or("Select a planar face", |entry| {
+                cad_edit::side_name(entry.side)
+            });
+            let selection = cad_task::selection_with_clear(
+                ui,
+                "Entry face",
+                face,
+                source_current && !working,
+                self.can_pick(),
+                self.entry.as_ref().map(|_| "Clear entry face"),
+            );
+            if matches!(selection, cad_task::SelectionAction::Clear) {
+                self.entry = None;
+                self.point = None;
+                self.coordinates = Fields::default();
+            }
+            if !matches!(selection, cad_task::SelectionAction::Wait) {
+                self.preview.reset();
+                self.feedback = None;
+                self.choosing_face = true;
+            }
+            if !working && self.feedback.is_none() && (self.entry.is_none() || self.choosing_face) {
+                ui.label(if self.from_sketch && !self.can_pick() {
+                    "Pick a Sketch point on the entry face."
+                } else if self.entry.is_some() {
+                    "Click a flat face on this Solid to move the center."
                 } else {
-                    "Click a flat face to place the center."
+                    "Click a flat face on this Solid to place the center."
                 });
             }
-            self.preview.progress(ui);
             if self.picking.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -158,91 +316,97 @@ impl Task {
                     "Source changed. Reopen Hole to continue.",
                 );
             }
-            self.show_feedback(ui);
             let editable = source_current && !working;
-            let ready = self.preview.ready();
-            let candidate = if ready {
-                self.show_summary(ui);
-                None
-            } else {
-                let (diameter, depth) = ui.add_enabled_ui(editable, |ui| self.show_size(ui)).inner;
-                let placement = ui
-                    .add_enabled_ui(editable, |ui| self.show_placement(ui))
-                    .inner;
-                if let Some(cad_edit::PreviewError::Build(diagnostic)) = &self.feedback {
-                    widgets::diagnostics::disclosure(ui, "Details", diagnostic);
-                }
-                placement.and_then(|(side, center)| {
-                    Some(Edit::AddCadHole {
-                        solid: solid.clone(),
-                        feature: self.feature.clone(),
-                        side,
-                        center,
-                        diameter: diameter?,
-                        depth: depth?,
-                    })
-                })
-            };
-            (editable, ready, candidate)
-        });
-        let actions = cad_task::actions(
-            ui,
-            if ready { "Add Hole" } else { "Preview Hole" },
-            editable && (ready || candidate.is_some()),
-        );
-        if actions.accept && ready {
-            self.preview.apply();
-        } else if actions.accept
-            && let Some(edit) = candidate
-        {
-            self.feedback = None;
+            let placement = ui
+                .add_enabled_ui(editable, |ui| self.show_placement(ui))
+                .inner;
+            let (diameter, depth) = ui.add_enabled_ui(editable, |ui| self.show_size(ui)).inner;
             let base_digest = self
                 .entry
                 .as_ref()
                 .and_then(|entry| entry.placement.as_ref()?.base_digest);
-            match cad_edit::prepare_solid(editor, owner, solid, base_digest, vec![edit]) {
-                Ok(job) => self.preview = cad_edit::Preview::Building(job),
-                Err(message) => self.feedback = Some(cad_edit::PreviewError::Action(message)),
+            let choosing_new_face = self.choosing_face
+                && self
+                    .entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.placement.is_some());
+            let candidate = placement
+                .filter(|_| editable && !choosing_new_face)
+                .and_then(|(side, center)| {
+                    Some(cad_edit::PreviewInput::Hole(
+                        side, center, diameter?, depth?,
+                    ))
+                });
+            self.preview
+                .update(ui, candidate, &mut self.feedback, |input| {
+                    cad_edit::prepare_solid(
+                        editor,
+                        owner,
+                        solid,
+                        base_digest,
+                        vec![input.edit(solid, &self.feature)],
+                    )
+                });
+            self.show_feedback(ui);
+            if let Some(cad_edit::PreviewError::Build(diagnostic)) = &self.feedback {
+                widgets::diagnostics::disclosure(ui, "Details", &diagnostic.message);
             }
+        });
+        let actions = self.preview.actions(ui, "Add Hole");
+        if actions.accept {
+            self.preview.apply();
         }
         actions.cancel
     }
 
-    fn show_summary(&self, ui: &mut egui::Ui) {
-        let Some(entry) = &self.entry else { return };
-        ui.add_space(6.);
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(if self.blind {
-                "Blind hole"
-            } else {
-                "Through hole"
-            });
-            ui.label(format!(
-                "{} diameter",
-                self.diameter.summary(ui, &self.parameters)
-            ));
-            if self.blind {
-                ui.label(format!("{} deep", self.depth.summary(ui, &self.parameters)));
-            }
-        });
-        ui.label(cad_edit::side_name(entry.side));
-        let (unit, factor) = quantity::preferred(ui.ctx(), "m", 1.);
-        let decimals = quantity::geometry_decimals(ui.ctx(), unit).unwrap_or(3);
-        ui.horizontal_wrapped(|ui| {
-            for axis in plane_axes(entry.side) {
-                let label = ["X", "Y", "Z"][axis];
-                let value = quantity::coordinate(self.center[axis] / factor, decimals);
-                ui.weak(format!("{label} {value} {unit}"));
-            }
-        });
-    }
-
-    fn show_placement(&mut self, ui: &mut egui::Ui) -> Option<(Axis, [f64; 2])> {
+    fn show_placement(&mut self, ui: &mut egui::Ui) -> Option<(Axis, CadHoleCenter)> {
         let side = self.entry.as_ref().map(|entry| entry.side);
-        if let Some(side) = side {
-            ui.label(format!("Entry face · {}", cad_edit::side_name(side)));
+        let previous = self.from_sketch;
+        widgets::form::choice(
+            ui,
+            "cad-hole-placement",
+            "Placement",
+            if self.from_sketch {
+                "Sketch Point"
+            } else {
+                "On Face"
+            },
+            |ui| {
+                widgets::form::menu_choice(ui, &mut self.from_sketch, false, "On Face");
+                widgets::form::menu_choice(ui, &mut self.from_sketch, true, "Sketch Point");
+            },
+        );
+        if previous != self.from_sketch {
+            self.choosing_face = false;
+            self.point = None;
+            self.coordinates = Fields::default();
+            self.feedback = None;
         }
-        let center = side.and_then(|side| self.show_center(ui, side));
+        let center = if self.from_sketch {
+            let label = self
+                .point
+                .as_ref()
+                .map_or("Select a Sketch point", |(_, label)| label);
+            let selection = cad_task::selection_with_clear(
+                ui,
+                "Sketch point",
+                label,
+                self.face().is_some(),
+                !self.choosing_face,
+                self.point.as_ref().map(|_| "Clear Sketch point"),
+            );
+            if matches!(selection, cad_task::SelectionAction::Clear) {
+                self.point = None;
+            }
+            if !matches!(selection, cad_task::SelectionAction::Wait) {
+                self.choosing_face = false;
+                self.feedback = None;
+            }
+            self.point.as_ref().map(|(center, _)| center.clone())
+        } else {
+            side.and_then(|side| self.show_center(ui, side))
+                .map(CadHoleCenter::Coordinates)
+        };
         egui::CollapsingHeader::new("Choose Entry Side")
             .id_salt("cad-hole-entry")
             .show(ui, |ui| {
@@ -269,6 +433,8 @@ impl Task {
                         placement: None,
                     });
                     self.coordinates = Fields::default();
+                    self.point = None;
+                    self.choosing_face = true;
                     self.feedback = None;
                 }
             });
@@ -316,9 +482,12 @@ impl Task {
                 ui.colored_label(theme::ERROR.color(), message);
             }
             Some(cad_edit::PreviewError::Build(diagnostic)) => {
-                let message = if diagnostic.contains("Blind hole needs") {
+                let message = if diagnostic.message.contains("Blind hole needs") {
                     "Reduce the depth or diameter, or move the center."
-                } else if diagnostic.contains(&format!("CAD feature '{}':", self.feature)) {
+                } else if diagnostic
+                    .message
+                    .contains(&format!("CAD feature '{}':", self.feature))
+                {
                     "Move the center or reduce the diameter."
                 } else {
                     "Could not build the CAD preview."
@@ -330,7 +499,7 @@ impl Task {
     }
 
     fn show_center(&mut self, ui: &mut egui::Ui, side: Axis) -> Option<[f64; 2]> {
-        let axes = plane_axes(side);
+        let axes = side.plane_indices();
         let (_, factor) = quantity::preferred(ui.ctx(), "m", 1.);
         let limit = 1e3 / factor;
         self.coordinates.valid = true;
@@ -366,17 +535,9 @@ impl Task {
         owner: &Path,
         revision: SourceDigest,
     ) -> bool {
-        if let Some(pending) = &mut self.picking
-            && let Some(result) = pending.pick.job.poll()
-        {
-            let pose = pending.pose;
-            let base_digest = pending.pick.base_digest;
-            let captured = pending.revision;
+        if let Some(result) = self.picking.as_mut().and_then(PendingStockPick::poll) {
             self.picking = None;
-            self.feedback = self
-                .admit_pick(editor, captured, pose, base_digest, result)
-                .err()
-                .map(cad_edit::PreviewError::Action);
+            self.accept_pick(editor, result);
         }
         match self.preview.poll(editor, owner, revision) {
             Ok(applied) => applied,
@@ -385,6 +546,20 @@ impl Task {
                 false
             }
         }
+    }
+
+    pub(super) fn accept_pick(&mut self, editor: &Editor, pick: StockResult<StockFaceReport>) {
+        self.feedback = self
+            .admit_pick(
+                editor,
+                pick.revision,
+                pick.pose,
+                pick.base_digest,
+                pick.result,
+            )
+            .err()
+            .filter(|_| pick.explicit)
+            .map(cad_edit::PreviewError::Action);
     }
 
     fn admit_pick(
@@ -409,22 +584,35 @@ impl Task {
             _ => "Click inside a visible planar face.",
         })?;
         let side = Axis::parse(&hit.side).ok_or("The selected face has no valid side.")?;
+        let axes = side.plane_indices();
         self.center = hit.point_m;
         self.coordinates = Fields::default();
+        self.point = None;
+        self.choosing_face = false;
         self.entry = Some(Entry {
             side,
-            placement: Some(Placement { pose, base_digest }),
+            placement: Some(Placement {
+                pose,
+                base_digest,
+                depth_axis: hit.point_m[normal_axis(side)],
+                boundary: hit
+                    .boundary_m
+                    .into_iter()
+                    .map(|ring| {
+                        ring.into_iter()
+                            .map(|point| axes.map(|axis| point[axis]))
+                            .collect()
+                    })
+                    .collect(),
+            }),
         });
         Ok(())
     }
 }
 
-fn plane_axes(side: Axis) -> [usize; 2] {
-    match side {
-        Axis::PositiveX | Axis::NegativeX => [1, 2],
-        Axis::PositiveY | Axis::NegativeY => [0, 2],
-        Axis::PositiveZ | Axis::NegativeZ => [0, 1],
-    }
+fn normal_axis(side: Axis) -> usize {
+    let [a, b] = side.plane_indices();
+    3 - a - b
 }
 
 #[cfg(test)]
@@ -515,7 +703,7 @@ mod tests {
         let super::super::CadPanel::Hole(task) = panel else {
             panic!("expected Hole")
         };
-        task.select_from_viewport(captured, Ok((pick, Pose::default())));
+        task.select_from_viewport(captured, Ok((pick, Pose::default())), true);
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
         while super::super::cad_hole_outline(&editor).is_none() {
             let labels = frame(&ctx, &mut editor, vec![]);
@@ -531,7 +719,6 @@ mod tests {
         assert_eq!(normal, Axis::PositiveZ.vector());
         assert_eq!(radius, 0.003);
 
-        click(&ctx, &mut editor, "Preview Hole");
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
         while super::super::cad_modifier_preview(&editor).is_none() {
             assert!(
@@ -564,7 +751,8 @@ mod tests {
             panic!("expected Hole");
         };
         assert_eq!(*side, Axis::PositiveZ);
-        assert!((center[0] - 0.012).abs() < 1e-12 && (center[1] + 0.005).abs() < 1e-12);
+        let [x, y] = center.metres();
+        assert!((x - 0.012).abs() < 1e-12 && (y + 0.005).abs() < 1e-12);
         assert_eq!(diameter.metres(), 0.006);
         assert!(matches!(depth, CadHoleDepth::Through));
         assert!(editor.session.as_ref().unwrap().has_undo());

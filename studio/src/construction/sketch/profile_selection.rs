@@ -1,8 +1,8 @@
 //! Pick the displayed region of an authored Sketch without editing its geometry.
-use super::{linked, offset_plane, outline, paint_projected_outline, theme, viewport_plane};
+use super::{linked, outline, paint_projected_outline, section, theme, viewport_plane};
 use crate::{
     app::Editor,
-    source::{ComponentSketch, SketchProfile, SourceDocument},
+    source::{ComponentSketch, Pose, SketchProfile, SourceDocument},
 };
 use bevy_egui::egui;
 use phoxal::model::identity::InstanceId;
@@ -46,7 +46,7 @@ pub(super) enum Pick {
 pub(super) fn paint<'a>(
     editor: &Editor,
     response: &egui::Response,
-    profiles: impl Iterator<Item = (&'a ComponentSketch, &'a SketchProfile)>,
+    profiles: impl Iterator<Item = (&'a ComponentSketch, &'a SketchProfile, Pose)>,
     selected: Option<&linked::ProfileKey>,
     picking: bool,
     allow_shift: bool,
@@ -57,8 +57,7 @@ pub(super) fn paint<'a>(
         .filter(|_| picking && !response.dragged());
     let mut hits = Vec::new();
     let mut highlighted = Vec::new();
-    for (sketch, profile) in profiles {
-        let frame = offset_plane(sketch.plane, sketch.offset.metres());
+    for (sketch, profile, frame) in profiles {
         let region = Region::from_profile(profile);
         let selected =
             selected.is_some_and(|key| key.sketch == sketch.id && key.profile == profile.id);
@@ -71,12 +70,7 @@ pub(super) fn paint<'a>(
         if hovered || selected {
             highlighted.push((frame, region, selected, hovered.then(|| hits.len() - 1)));
         } else {
-            region.paint(
-                painter,
-                editor,
-                frame,
-                egui::Stroke::new(1.5, theme::SECONDARY.color()),
-            );
+            region.paint(painter, editor, frame, false);
         }
     }
 
@@ -94,12 +88,7 @@ pub(super) fn paint<'a>(
     };
     for (frame, region, selected, hit) in highlighted {
         let emphasis = selected || hit.is_some_and(|hit| Some(hit) == active_hit);
-        let stroke = if emphasis {
-            egui::Stroke::new(2.5, theme::ACCENT.color())
-        } else {
-            egui::Stroke::new(1.5, theme::SECONDARY.color())
-        };
-        region.paint(painter, editor, frame, stroke);
+        region.paint(painter, editor, frame, emphasis);
     }
 
     let modifiers = crate::ui::click_modifiers(painter.ctx(), response);
@@ -141,6 +130,7 @@ pub(super) fn innermost(boundaries: &[Boundary]) -> Option<usize> {
 }
 
 struct Region {
+    link_color: Option<egui::Color32>,
     exterior: Vec<[f64; 2]>,
     cutouts: Vec<Vec<[f64; 2]>>,
 }
@@ -148,6 +138,7 @@ struct Region {
 impl Region {
     fn from_profile(profile: &SketchProfile) -> Self {
         Self {
+            link_color: profile.section.as_ref().map(section::link_color),
             exterior: outline(&profile.exterior),
             cutouts: profile.cutouts.iter().map(outline).collect(),
         }
@@ -166,15 +157,21 @@ impl Region {
         painter: &egui::Painter,
         editor: &Editor,
         frame: crate::source::Pose,
-        stroke: egui::Stroke,
+        emphasized: bool,
     ) {
+        let stroke = match (self.link_color, emphasized) {
+            (Some(color), true) => egui::Stroke::new(2.8, color),
+            (Some(color), false) => egui::Stroke::new(1.8, color),
+            (None, true) => egui::Stroke::new(2.5, theme::ACCENT.color()),
+            (None, false) => egui::Stroke::new(1.5, theme::SECONDARY.color()),
+        };
         for points in std::iter::once(&self.exterior).chain(&self.cutouts) {
             paint_projected_outline(painter, editor, frame, points, stroke);
         }
     }
 }
 
-pub(super) fn inside_outline(outline: &[[f64; 2]], [x, y]: [f64; 2]) -> bool {
+pub(in crate::construction) fn inside_outline(outline: &[[f64; 2]], [x, y]: [f64; 2]) -> bool {
     // Count crossings of the horizontal ray, including only one end of each edge.
     let mut inside = false;
     for edge in outline.windows(2) {
@@ -212,6 +209,7 @@ mod tests {
     #[test]
     fn profile_selection_excludes_the_concave_notch_and_cutouts() {
         let region = Region {
+            link_color: None,
             exterior: vec![
                 [0., 0.],
                 [0.08, 0.],

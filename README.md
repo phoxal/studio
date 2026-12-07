@@ -105,6 +105,10 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 Keep unit tests with their implementation and drive black-box integration tests through the public binary.
 For user-facing changes, exercise the affected workflow in the native app or CLI, including failure and recovery.
 Use Computer Use for the native app and review layouts at normal and minimum window sizes.
+For a batch of interface changes, `cargo test --locked --workspace --no-run --timings` builds the test targets and the desktop executable used by the CLI tests.
+With Cargo's default target directory, reuse `target/debug/phoxal-studio` in the disposable native review bundle for the whole batch.
+Run the workspace tests and the applicable exact CAD checks from that build while reviewing the app.
+Build the native CAD worker when its source changes and keep its matching Frameworks directory beside it.
 Close the review instance after verifying the workflow.
 Record simulation, native interface, and physical evidence against the environment where each ran.
 

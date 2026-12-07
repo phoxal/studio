@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::studio_session) enum Appearance {
+    /// Use the assigned physical material's default appearance for modeled geometry.
+    PhysicalMaterial,
     /// Color and opacity for a modeled primitive or authored CAD Solid.
     SurfaceColor {
         /// Red, green, blue and opacity. Each channel is between 0 and 1.
@@ -24,6 +26,7 @@ pub(in crate::studio_session) enum Appearance {
 impl From<Appearance> for SolidAppearance {
     fn from(appearance: Appearance) -> Self {
         match appearance {
+            Appearance::PhysicalMaterial => Self::PhysicalMaterial,
             Appearance::SurfaceColor { rgba_srgb } => Self::SurfaceColor(rgba_srgb),
             Appearance::ImportedColors => Self::ImportedColors,
             Appearance::ImportedColorOverride { rgb_srgb } => Self::ImportedColorOverride(rgb_srgb),
@@ -41,9 +44,12 @@ impl From<&Solid> for Appearance {
                     Self::ImportedColorOverride { rgb_srgb }
                 })
         } else {
-            Self::SurfaceColor {
-                rgba_srgb: solid.visual.color,
-            }
+            solid
+                .visual
+                .color
+                .map_or(Self::PhysicalMaterial, |rgba_srgb| Self::SurfaceColor {
+                    rgba_srgb,
+                })
         }
     }
 }

@@ -2249,18 +2249,19 @@ mod qualification {
             .unwrap()
             .0
             .mass();
-        let worker = Worker::new();
-        worker
-            .send(Command::Adopt(
-                Simulation::new(prepared, RunGeneration::INITIAL).map(Box::new),
-            ))
-            .unwrap();
-        let first = worker.inspect().observation.unwrap();
+        let simulation = Simulation::new(prepared, RunGeneration::INITIAL).unwrap();
+        let first = simulation.observation();
         assert_eq!(first.tick, 0);
         let body = first.bodies.keys().next().unwrap();
         assert!((first.bodies[body].mass_kg - expected).abs() < 1e-10);
+        let worker = Worker::new();
+        worker
+            .send(Command::Adopt(Ok(Box::new(simulation))))
+            .unwrap();
+        worker.send(Command::Pause(first.identity.clone())).unwrap();
+        assert_eq!(worker.inspect().mode, Mode::Paused);
         worker.send(Command::Step(first.identity.clone())).unwrap();
-        worker.inspect();
+        assert!(worker.inspect().observation.unwrap().tick > 0);
         worker.send(Command::Reset(first.identity.clone())).unwrap();
         let reset = worker.inspect().observation.unwrap();
         assert_eq!(reset.tick, 0);

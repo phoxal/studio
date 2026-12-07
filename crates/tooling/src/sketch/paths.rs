@@ -1,9 +1,7 @@
 //! Close unbranched outlines from authored Sketch paths while retaining exact expressions.
+use super::Point2;
 use super::{Curve, TOLERANCE};
-use glam::DVec2;
-use phoxal_tooling::source::{
-    CadContour, CadContourSegment, CadLength, SketchPath, SketchPathSegment,
-};
+use crate::source::{CadContour, CadContourSegment, CadLength, SketchPath, SketchPathSegment};
 use std::collections::BTreeSet;
 
 type Point = [CadLength; 2];
@@ -315,17 +313,21 @@ pub fn validate_curves(contour: &CadContour) -> Result<(), OutlineError> {
         if !SketchPathSegment::valid_points(a.0, a.1, b.0) {
             return Err(OutlineError::InvalidSegment);
         }
-        let curve = Curve::segment(DVec2::from(a.0), a.1.map(DVec2::from), DVec2::from(b.0))
+        let curve = Curve::segment(Point2::from(a.0), a.1.map(Point2::from), Point2::from(b.0))
             .ok_or(OutlineError::InvalidSegment)?;
         curves.push(curve);
     }
+    validate_chain(&curves, true)
+}
+
+pub(super) fn validate_chain(curves: &[Curve], closed: bool) -> Result<(), OutlineError> {
     let mut cuts = Vec::with_capacity(2);
     for (index, curve) in curves.iter().copied().enumerate() {
         for (next, other) in curves.iter().copied().enumerate().skip(index + 1) {
             let next_point = (next == index + 1).then(|| curve.point(1.));
-            let wrap = (index == 0 && next + 1 == curves.len()).then(|| curve.point(0.));
+            let wrap = (closed && index == 0 && next + 1 == curves.len()).then(|| curve.point(0.));
             let allowed = [next_point, wrap];
-            let unexpected = |point: DVec2| {
+            let unexpected = |point: Point2| {
                 !allowed
                     .iter()
                     .flatten()
@@ -352,8 +354,8 @@ pub fn validate_curves(contour: &CadContour) -> Result<(), OutlineError> {
     Ok(())
 }
 
-fn metres(point: &Point) -> DVec2 {
-    DVec2::from(point.each_ref().map(CadLength::metres))
+fn metres(point: &Point) -> Point2 {
+    Point2::from(point.each_ref().map(CadLength::metres))
 }
 
 #[cfg(test)]

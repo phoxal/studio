@@ -9,6 +9,7 @@ use crate::source::{
     CadContour, CadLength, CadPlane, CadProfile, CadSketchPlane, ComponentSketch,
     SketchConstructionLine, SketchPath, SketchPathSegment,
 };
+use std::collections::BTreeSet;
 
 type Position = [f64; 2];
 const DRIVEN: &str = "This endpoint follows a line relationship. Move its reference instead.";
@@ -18,8 +19,43 @@ const LOCKED_X: &str = "X follows an expression. Edit the expression to move X."
 const LOCKED_Y: &str = "Y follows an expression. Edit the expression to move Y.";
 
 impl Draft {
+    pub(super) fn show_path_vertex(&mut self, ui: &mut egui::Ui, index: usize, vertex: usize) {
+        let path = &self.open_paths[index];
+        let owner = path.id().clone();
+        let joined = self.path_drives_profile(&owner);
+        let before = path.vertices().nth(vertex).expect("Selected path vertex");
+        ui.push_id(owner, |ui| {
+            self.open_paths[index].show_point(ui, vertex, false)
+        });
+        if joined {
+            let requested = self.open_paths[index].replace_vertex(vertex, before);
+            if requested != before {
+                let pick = Pick::new(
+                    Selection::OpenPath(index),
+                    Picked::Point(Point::Vertex(vertex)),
+                );
+                self.drag_notice = match self.move_point(pick, requested) {
+                    Ok(notice) => notice.map(str::to_owned),
+                    Err(error) => {
+                        self.open_paths[index].set_dragged_point(vertex, false, before);
+                        Some(error)
+                    }
+                };
+            }
+            if let Some(notice) = &self.drag_notice {
+                ui.weak(notice);
+            }
+        }
+    }
+
     pub(super) fn can_drag_point(&self, pick: Pick) -> bool {
+        if self.offset_driven(pick) || self.tangent_controls_point(pick) {
+            return false;
+        }
         match (pick.item, pick.part) {
+            (Selection::Point(index), Some(Picked::Whole)) => {
+                self.reference_points[index].midpoint.is_none()
+            }
             (Selection::Profile(index), Some(Picked::Point(Point::Vertex(_)))) => {
                 matches!(
                     self.profiles[index].shape,
@@ -48,6 +84,19 @@ impl Draft {
         pick: Pick,
         target: Position,
     ) -> Result<Option<&'static str>, String> {
+        if matches!(pick.item, Selection::Profile(index) if self.profiles[index].section.is_some())
+        {
+            return Err("Detach the linked outline before moving its geometry.".into());
+        }
+        if let Selection::Point(index) = pick.item {
+            if self.reference_points[index].midpoint.is_some() {
+                return Err("Detach the midpoint before moving this point.".into());
+            }
+            if self.point_has_symmetry(&self.reference_points[index].id) {
+                return self.move_symmetric_point(index, target);
+            }
+            return self.reference_points[index].move_to(target);
+        }
         let (point, cutout) = match pick.part {
             Some(Picked::Point(point)) => (point, None),
             Some(Picked::Cutout(index)) => (Point::Center, Some(index)),
@@ -86,7 +135,14 @@ impl Draft {
         if candidate == before {
             return Ok(notice);
         }
+        let neighbors =
+            if let (Selection::OpenPath(index), Point::Vertex(vertex)) = (pick.item, point) {
+                move_outline_joint(&before, &mut candidate, index, vertex)?
+            } else {
+                Vec::new()
+            };
         let related = candidate.evaluate_line_constraints()?;
+        let freedoms = candidate.evaluate_derived_geometry()?;
         validate_moved_geometry(&before, &candidate)?;
 
         let metres = |coordinates: &[CadLength; 2]| coordinates.each_ref().map(CadLength::metres);
@@ -114,7 +170,15 @@ impl Draft {
             }
             _ => unreachable!("the edited point belongs to the validated Sketch"),
         }
+        for (index, vertex) in neighbors {
+            let position = metres(path_point(
+                &mut candidate.open_paths[index],
+                Point::Vertex(vertex),
+            ));
+            self.open_paths[index].set_dragged_point(vertex, false, position);
+        }
         self.apply_line_updates(related);
+        self.adopt_derived_geometry(&candidate, freedoms);
         Ok(notice)
     }
 
@@ -162,6 +226,7 @@ impl Draft {
                 }
                 .each_ref()
             }
+            Selection::Point(_) => return None,
         };
         match coordinates.map(|coordinate| !coordinate.is_literal()) {
             [true, true] => Some(LOCKED),
@@ -198,6 +263,80 @@ impl Draft {
                 });
         });
     }
+}
+
+fn move_outline_joint(
+    before: &ComponentSketch,
+    candidate: &mut ComponentSketch,
+    index: usize,
+    vertex: usize,
+) -> Result<Vec<(usize, usize)>, String> {
+    let path = &before.open_paths[index];
+    if (vertex != 0 && vertex != path.segments.len()) || !before.path_drives_profile(&path.id) {
+        return Ok(Vec::new());
+    }
+    let endpoints = |path: &SketchPath| {
+        [
+            &path.start,
+            &path.segments.last().expect("Nonempty path").end,
+        ]
+        .map(|point| point.each_ref().map(CadLength::metres))
+    };
+    let origin = endpoints(path)[usize::from(vertex != 0)];
+    let destination = endpoints(&candidate.open_paths[index])[usize::from(vertex != 0)];
+    let coincides = |position: Position| {
+        phoxal_geometry::sketch::Point2::from(position).distance(origin.into())
+            <= phoxal_geometry::sketch::TOLERANCE
+    };
+    let at_joint = before
+        .open_paths
+        .iter()
+        .filter(|path| endpoints(path).into_iter().any(coincides))
+        .map(|path| &path.id)
+        .collect::<BTreeSet<_>>();
+    let mut group = BTreeSet::from([&path.id]);
+    loop {
+        let size = group.len();
+        for profile in &before.profiles {
+            if profile.source_paths.iter().any(|id| group.contains(id)) {
+                group.extend(
+                    profile
+                        .source_paths
+                        .iter()
+                        .filter(|id| at_joint.contains(id)),
+                );
+            }
+        }
+        if size == group.len() {
+            break;
+        }
+    }
+    let mut neighbors = Vec::new();
+    for (other, path) in before.open_paths.iter().enumerate() {
+        if !group.contains(&path.id) {
+            continue;
+        }
+        for (handle, position) in [0, path.segments.len()].into_iter().zip(endpoints(path)) {
+            if (other, handle) == (index, vertex)
+                || !coincides(position)
+                || (handle == 0 && before.tangent_arcs.iter().any(|arc| arc.target == path.id))
+                || before
+                    .offsets
+                    .iter()
+                    .any(|offset| offset.target.owner == path.id)
+                || driven_endpoint(before, Selection::OpenPath(other), Point::Vertex(handle))
+            {
+                continue;
+            }
+            let coordinates = path_point(&mut candidate.open_paths[other], Point::Vertex(handle));
+            move_coordinates(coordinates, destination)?;
+            if coordinates.each_ref().map(CadLength::metres) != destination {
+                return Err("The joined endpoint follows an expression. Edit its driving value to move the outline.".into());
+            }
+            neighbors.push((other, handle));
+        }
+    }
+    Ok(neighbors)
 }
 
 fn profile_coordinates(shape: &CadProfile, point: Point) -> Option<[&CadLength; 2]> {
@@ -297,6 +436,7 @@ fn driven_endpoint(sketch: &ComponentSketch, item: Selection, point: Point) -> b
         return false;
     };
     let (owner, vertex_count) = match item {
+        Selection::Point(_) => return false,
         Selection::ConstructionLine(index) => (&sketch.construction_lines[index].id, 2),
         Selection::OpenPath(index) => {
             let path = &sketch.open_paths[index];

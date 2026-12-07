@@ -37,8 +37,8 @@ impl SketchLineRelation {
     }
 }
 
-/// The zero-based straight segment of an exterior, path or construction line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A zero-based segment of an exterior, path or construction line.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SketchSegmentRef {
     pub owner: ObjectId,
     pub edge: usize,
@@ -122,11 +122,84 @@ impl ComponentSketch {
         self.constraint_edge(key).map(|edge| edge.points)
     }
 
+    /// Straight authored entities with the same indices used by Sketch relationships.
+    pub fn straight_segments(&self) -> impl Iterator<Item = (SketchSegmentRef, [Point; 2])> {
+        let guides = self.construction_lines.iter().map(|line| {
+            let key = SketchSegmentRef {
+                owner: line.id.clone(),
+                edge: 0,
+            };
+            (key, line.endpoints())
+        });
+        let paths = self.open_paths.iter().flat_map(|path| {
+            let mut start = path.start.each_ref().map(CadLength::metres);
+            path.segments
+                .iter()
+                .enumerate()
+                .filter_map(move |(edge, segment)| {
+                    let end = segment.end.each_ref().map(CadLength::metres);
+                    let points = [start, end];
+                    start = end;
+                    segment.through.is_none().then(|| {
+                        (
+                            SketchSegmentRef {
+                                owner: path.id.clone(),
+                                edge,
+                            },
+                            points,
+                        )
+                    })
+                })
+        });
+        let profiles = self
+            .profiles
+            .iter()
+            .filter(|profile| profile.section.is_none() && profile.source_paths.is_empty())
+            .flat_map(|profile| {
+                let count = match &profile.exterior {
+                    CadProfile::Rectangle { .. } => 4,
+                    CadProfile::Polygon(points) => points.len(),
+                    CadProfile::Contour(contour) => contour.segments().len(),
+                    CadProfile::Circle { .. } => 0,
+                };
+                (0..count).filter_map(|edge| {
+                    let key = SketchSegmentRef {
+                        owner: profile.id.clone(),
+                        edge,
+                    };
+                    let points = self.straight_segment(&key)?;
+                    Some((key, points))
+                })
+            });
+        guides.chain(paths).chain(profiles)
+    }
+
+    pub(super) fn preserves_revolution_axis(
+        &self,
+        replacement: &Self,
+        line: &SketchSegmentRef,
+    ) -> bool {
+        let single_path = |sketch: &Self| {
+            sketch.open_paths.iter().any(|path| {
+                path.id == line.owner
+                    && matches!(path.segments.as_slice(), [segment] if segment.through.is_none())
+            })
+        };
+        (line.edge == 0 && single_path(self) && single_path(replacement))
+            || self.preserves_segment_identity(replacement, line)
+    }
+
     /// Full geometry replacements can carry positional references only when their ordering is known.
     pub fn preserves_segment_identity(&self, replacement: &Self, key: &SketchSegmentRef) -> bool {
-        if replacement.straight_segment(key).is_none() {
-            return false;
-        }
+        replacement.straight_segment(key).is_some()
+            && self.preserves_segment_owner(replacement, key)
+    }
+
+    pub(super) fn preserves_segment_owner(
+        &self,
+        replacement: &Self,
+        key: &SketchSegmentRef,
+    ) -> bool {
         if self
             .construction_lines
             .iter()
@@ -343,10 +416,9 @@ impl ComponentSketch {
                 .is_none()
                 .then(|| edge(start, &segment.end, index + 1));
         }
-        let profile = self
-            .profiles
-            .iter()
-            .find(|profile| profile.id == key.owner)?;
+        let profile = self.profiles.iter().find(|profile| {
+            profile.id == key.owner && profile.source_paths.is_empty() && profile.section.is_none()
+        })?;
         match &profile.exterior {
             CadProfile::Contour(contour) => {
                 let segments = contour.segments();

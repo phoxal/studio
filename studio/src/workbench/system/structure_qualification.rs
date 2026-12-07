@@ -288,7 +288,6 @@ fn connection_menus_reach_picking_only_when_two_parts_exist() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     };
-    click(&ctx, &mut editor, "Mechanics", Primary);
     for count in 0..=2 {
         let nodes = frame(&ctx, &mut editor, vec![]);
         let instruction = match count {

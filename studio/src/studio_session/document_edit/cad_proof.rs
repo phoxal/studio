@@ -94,10 +94,12 @@ fn explicit_cad_solid(edit: &Edit) -> Option<&ObjectId> {
         Edit::SetCadParameter { solid, .. }
         | Edit::AddCadHole { solid, .. }
         | Edit::AddCadRepetition { solid, .. }
+        | Edit::SetCadRepetition { solid, .. }
         | Edit::AddCadEdgeTreatment { solid, .. }
         | Edit::AddCadShell { solid, .. }
         | Edit::AddCadBooleanSweep { solid, .. }
         | Edit::SetCadSweepOperation { solid, .. }
+        | Edit::SetCadSweepProfile { solid, .. }
         | Edit::SetCadFeatureSuppressed { solid, .. }
         | Edit::RemoveCadFeature { solid, .. }
         | Edit::SetCadFeatureLengths { solid, .. } => Some(solid),

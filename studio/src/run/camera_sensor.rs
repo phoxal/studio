@@ -70,7 +70,7 @@ impl Simulation {
                         let solid = &body.solid;
                         let color = match solid.geometry {
                             crate::source::Geometry::Cad(_) => {
-                                let [r, g, b, _] = solid.visual.color;
+                                let [r, g, b, _] = body.surface_color();
                                 Some([r, g, b])
                             }
                             _ => solid.visual.import_color,
@@ -279,7 +279,7 @@ impl Simulation {
             .contact_surfaces
             .body(handle)
             .and_then(|address| self.body_model(address))
-            .map_or([0.48, 0.50, 0.52, 1.], |body| body.solid.visual.color);
+            .map_or([0.48, 0.50, 0.52, 1.], |body| body.surface_color());
         Some((
             handle,
             CameraSurface {

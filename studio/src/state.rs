@@ -52,6 +52,7 @@ pub struct Preferences {
     pub inspection_height: f32,
     pub console_height: f32,
     pub panel_layouts: crate::ui::panels::Layouts,
+    pub(crate) appearance: Appearance,
     pub pan_sensitivity: f32,
     pub navigation_input: NavigationInput,
     pub invert_orbit_x: bool,
@@ -71,6 +72,15 @@ pub struct Preferences {
     pub(crate) hardware_hosts: BTreeMap<PathBuf, HardwareHost>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) hardware_enrollments: BTreeMap<PathBuf, PendingHostEnrollment>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -97,6 +107,7 @@ pub(crate) struct SketchDisplay {
     pub dimensions: bool,
     pub constraints: bool,
     pub profiles: bool,
+    pub points: bool,
     pub grid: bool,
     pub snap: bool,
 }
@@ -107,6 +118,7 @@ impl Default for SketchDisplay {
             dimensions: true,
             constraints: true,
             profiles: true,
+            points: true,
             grid: true,
             snap: true,
         }
@@ -139,6 +151,7 @@ impl Default for Preferences {
             inspection_height: 224.,
             console_height: 180.,
             panel_layouts: Default::default(),
+            appearance: Appearance::default(),
             pan_sensitivity: 1.,
             navigation_input: NavigationInput::default(),
             invert_orbit_x: false,

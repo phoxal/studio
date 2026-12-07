@@ -13,548 +13,615 @@ use crate::{
 };
 use bevy_egui::egui;
 
-const EXPANDED_SOLID_WIDTH: f32 = 1060.;
-const GROUP_DIVIDER_WIDTH: f32 = 10.;
-const TILE_HEIGHT: f32 = 44.;
 pub(crate) const CAD_ICON_SIZE: f32 = 18.;
-const MORE_TOOLS: &str = "More tools";
-const MODE_TABS: [(&str, &str); 2] = [("Geometry", "Geometry"), ("Mechanics", "Mechanics")];
-const MODE_TABS_ID: &str = "design-cad-command-group";
+const TOOL_HEIGHT: f32 = 38.;
+const CATEGORY_HEIGHT: f32 = 20.;
+pub(super) const TOOLBAR_HEIGHT: f32 = TOOL_HEIGHT + CATEGORY_HEIGHT;
+const CATEGORY_SPACING: f32 = 5.;
+const TOOL_SPACING: f32 = 2.;
 
-type FeatureEntry = (&'static str, Mark, CadCommand);
-const FINISH: [FeatureEntry; 2] = [
-    ("Hole", Mark::Ring, CadCommand::Hole),
-    ("Fillet", Mark::Fillet, CadCommand::Fillet),
-];
-const MODIFY: [FeatureEntry; 2] = [
-    ("Chamfer", Mark::Chamfer, CadCommand::Chamfer),
-    ("Shell", Mark::Shell, CadCommand::Shell),
-];
-const REPEAT: [FeatureEntry; 2] = [
-    ("Pattern", Mark::Icon(Icon::Grid), CadCommand::Pattern),
-    ("Mirror", Mark::Mirror, CadCommand::Mirror),
-];
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) enum Group {
-    #[default]
-    Solid,
-    Mechanics,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Sketch,
+    Extrude,
+    Revolve,
+    Hole,
+    Primitive,
+    Pattern,
+    Mirror,
+    Fillet,
+    Chamfer,
+    Shell,
+    Move,
+    Parameters,
+    PhysicalMaterial,
+    Component,
+    SceneParticipant,
+    SceneFrame,
+    Joint,
+    Attach,
+    Detach,
+    Align,
+    Mount,
+    Measure,
+    Section,
+    Import,
+    Capability,
 }
 
-fn shape_owner(editor: &Editor) -> bool {
-    editor
-        .document()
-        .is_some_and(|doc| doc.kind() == Kind::Component && !doc.is_composite_component())
-}
+use Tool::*;
 
-pub(super) fn has_mode_tabs(editor: &Editor) -> bool {
-    shape_owner(editor)
-        && !construction::feature_task_active(editor)
-        && !sketch::drawing_active(editor)
-}
+const CATEGORIES: [(&str, &[Tool], usize); 7] = [
+    (
+        "Create",
+        &[Sketch, Extrude, Revolve, Hole, Primitive, Pattern, Mirror],
+        5,
+    ),
+    (
+        "Modify",
+        &[Fillet, Chamfer, Shell, Move, PhysicalMaterial, Parameters],
+        4,
+    ),
+    (
+        "Assemble",
+        &[
+            Component,
+            SceneParticipant,
+            Joint,
+            Attach,
+            Align,
+            Detach,
+            Mount,
+        ],
+        2,
+    ),
+    ("Construct", &[SceneFrame], 1),
+    ("Inspect", &[Measure, Section], 1),
+    ("Insert", &[Import], 1),
+    ("Configure", &[Capability], 1),
+];
 
-fn mode_tabs(ui: &mut egui::Ui) {
-    let id = egui::Id::new(MODE_TABS_ID);
-    let active = usize::from(group(ui) == Group::Mechanics);
-    if ui.available_width() < 670. {
-        let button = widgets::button::chrome_menu(
-            ui,
-            Icon::Solid,
-            MODE_TABS[active].0,
-            "Switch between Geometry and Mechanics.",
-        );
-        widgets::submenu::popup(&button, |ui| {
-            for (index, (label, _)) in MODE_TABS.into_iter().enumerate() {
-                let icon = if index == 0 { Icon::Solid } else { Icon::Joint };
-                if widgets::submenu::command(ui, icon, label, "", true, "Switch editing tools.") {
-                    set_group(ui, index);
-                    ui.close();
+impl Tool {
+    fn presentation(self) -> (&'static str, Mark, &'static str) {
+        use Mark::Icon as Glyph;
+        match self {
+            Sketch => (
+                "Sketch",
+                Glyph(Icon::Sketch),
+                "Draw on an origin plane or a planar face, or edit the selected Sketch.",
+            ),
+            Extrude => (
+                "Extrude",
+                Mark::Extrude,
+                "Extrude profiles to create, join, cut, or intersect a Solid.",
+            ),
+            Revolve => ("Revolve", Mark::Revolve, "Revolve profiles around an axis."),
+            Hole => (
+                "Hole",
+                Mark::Ring,
+                "Place and preview a hole on a flat face.",
+            ),
+            Primitive => (
+                "Primitive",
+                Glyph(Icon::Box),
+                "Place a box, sphere or cylinder.",
+            ),
+            Pattern => (
+                "Pattern",
+                Glyph(Icon::Grid),
+                "Create a linear or circular pattern of an existing feature.",
+            ),
+            Mirror => (
+                "Mirror",
+                Mark::Mirror,
+                "Reflect an existing feature across a plane.",
+            ),
+            Fillet => ("Fillet", Mark::Fillet, "Round edges on a CAD Solid."),
+            Chamfer => ("Chamfer", Mark::Chamfer, "Bevel edges on a CAD Solid."),
+            Shell => (
+                "Shell",
+                Mark::Shell,
+                "Hollow a CAD Solid with optional openings.",
+            ),
+            Move => (
+                "Move",
+                Glyph(Icon::Move),
+                "Change an object's position and rotation.",
+            ),
+            Parameters => (
+                "CAD Parameters",
+                Glyph(Icon::Settings),
+                "Define named lengths and expressions shared by this Component's Sketches and Solids.",
+            ),
+            PhysicalMaterial => (
+                construction::material_assignment::TITLE,
+                Glyph(Icon::Solid),
+                "Assign a physical material to a Solid in this Component.",
+            ),
+            Component => (
+                "Component",
+                Glyph(Icon::System),
+                "Design a new Component or place an existing one.",
+            ),
+            SceneParticipant => (
+                "Add to Scene",
+                Glyph(Icon::Plus),
+                "Place a System, Component, or test object.",
+            ),
+            SceneFrame => (
+                "Add Frame…",
+                Glyph(Icon::Transform),
+                "Define a named frame in the Scene.",
+            ),
+            Joint => (
+                "Joint",
+                Glyph(Icon::Connect),
+                "Use two selected local Solids or pick two surfaces. Shortcut: C.",
+            ),
+            Attach => (
+                "Attach",
+                Glyph(Icon::Connect),
+                "Choose how to connect two physical parts.",
+            ),
+            Detach => (
+                "Detach",
+                Glyph(Icon::Close),
+                "Disconnect the selected Attachment. The Components stay in the assembly.",
+            ),
+            Align => ("Align", Mark::Align, "Align parts to a reference or plane."),
+            Mount => (
+                "Mount",
+                Glyph(Icon::Focus),
+                "Define a named mounting frame on a Solid.",
+            ),
+            Measure => (
+                "Measure",
+                Mark::Ruler,
+                "Measure between two surface points or check the fit of two Solids.",
+            ),
+            Section => (
+                "Section Analysis",
+                Glyph(Icon::Clearance),
+                "Inspect the inside of this definition with a movable cutting plane.",
+            ),
+            Import => (
+                "Import",
+                Glyph(Icon::Folder),
+                "Import a GLB mesh, a single STEP body for CAD, or a STEP assembly as rigid geometry.",
+            ),
+            Capability => (
+                "Capability",
+                Glyph(Icon::Hardware),
+                "Add a physical capability to the active integrated Component.",
+            ),
+        }
+    }
+
+    fn command(self) -> Option<CadCommand> {
+        Some(match self {
+            Hole => CadCommand::Hole,
+            Fillet => CadCommand::Fillet,
+            Chamfer => CadCommand::Chamfer,
+            Shell => CadCommand::Shell,
+            Pattern => CadCommand::Pattern,
+            Mirror => CadCommand::Mirror,
+            Move => CadCommand::Move,
+            _ => return None,
+        })
+    }
+
+    fn sweep(self) -> Option<sketch::SweepKind> {
+        match self {
+            Extrude => Some(sketch::SweepKind::Extrusion),
+            Revolve => Some(sketch::SweepKind::Revolution),
+            _ => None,
+        }
+    }
+
+    fn visible(self, editor: &Editor, integrated: bool) -> bool {
+        match self {
+            Sketch | Extrude | Revolve | Hole | Primitive | Pattern | Mirror | Fillet | Chamfer
+            | Shell | Joint | Mount | Import | Capability | Parameters | PhysicalMaterial => {
+                integrated
+            }
+            Component => editor
+                .document()
+                .is_some_and(|doc| doc.kind() != Kind::Scene && doc.can_include_components()),
+            SceneParticipant | SceneFrame => editor
+                .document()
+                .is_some_and(|doc| doc.kind() == Kind::Scene),
+            Attach | Detach => !integrated && !super::scene::active(editor),
+            Align => !super::scene::active(editor),
+            Move | Measure | Section => true,
+        }
+    }
+
+    fn available(self, editor: &Editor) -> bool {
+        let authoring = viewport_tools::authoring(editor) && editor.editable();
+        let editing = editor.edit_in_progress_except_occurrence_inspection();
+        match self {
+            Measure => !editing && measurement::available(editor),
+            Section => !editing && crate::viewport::section::available(editor),
+            _ if !authoring => false,
+            _ if self.command().is_some() => {
+                construction::cad_command_available(editor, self.command().unwrap())
+            }
+            _ if editing => false,
+            Sketch | Primitive | Import => construction::can_begin_sketch(editor),
+            PhysicalMaterial => construction::material_assignment::available(editor),
+            SceneParticipant | SceneFrame => !crate::scene_ui::has_draft(editor),
+            Joint => spatial::connect_available(editor),
+            Attach => {
+                spatial::connect_available(editor)
+                    || assembly_ui::can_connect_mounts(editor)
+                    || assembly_ui::can_attach_at_current_positions(editor)
+            }
+            Detach => selected_attachment(editor).is_some(),
+            Align => construction::cad_command_available(editor, CadCommand::AlignPlane),
+            Mount => editor
+                .graph
+                .as_ref()
+                .is_some_and(|graph| !graph.bodies.is_empty()),
+            _ => true,
+        }
+    }
+
+    fn is_menu(self) -> bool {
+        matches!(
+            self,
+            Primitive
+                | Component
+                | SceneParticipant
+                | Attach
+                | Align
+                | Mount
+                | Measure
+                | Capability
+        )
+    }
+
+    fn menu(self, ui: &mut egui::Ui, editor: &mut Editor) {
+        use widgets::submenu;
+        match self {
+            Primitive => construction::primitive_menu(ui, editor),
+            Component => super::system::composition_menu(ui, editor),
+            SceneParticipant => super::scene::system_add(ui, editor),
+            Attach => {
+                if submenu::command(
+                    ui,
+                    Icon::Connect,
+                    "Connect surfaces…",
+                    "C",
+                    spatial::connect_available(editor),
+                    "Choose two physical surfaces and review their attachment.",
+                ) {
+                    construction::begin_connect(editor);
+                }
+                assembly_ui::connections_menu(ui, editor);
+            }
+            Align => spatial::alignment_menu(ui, editor),
+            Mount => assembly_ui::mount::add_menu(ui, editor),
+            Measure => {
+                if submenu::command(
+                    ui,
+                    Icon::PointDistance,
+                    "Point Distance",
+                    "",
+                    true,
+                    "Measure the distance between two points you pick on surfaces.",
+                ) {
+                    measurement::begin(editor);
+                }
+                if submenu::command(
+                    ui,
+                    Icon::Clearance,
+                    "Clearance",
+                    "",
+                    measurement::clearance_available(editor),
+                    "Pick two Solids to measure minimum clearance, contact, or interference from exact geometry.",
+                ) {
+                    measurement::begin_clearance(editor);
                 }
             }
-        });
-    } else if let Some(selected) = widgets::tabs::inline(ui, id, active, &MODE_TABS) {
-        set_group(ui, selected);
-    }
-}
-
-fn set_group(ui: &egui::Ui, index: usize) {
-    let group = if index == 0 {
-        Group::Solid
-    } else {
-        Group::Mechanics
-    };
-    ui.data_mut(|data| data.insert_temp(egui::Id::new(MODE_TABS_ID), group));
-}
-
-pub(super) fn group(ui: &egui::Ui) -> Group {
-    ui.data(|data| data.get_temp(egui::Id::new(MODE_TABS_ID)))
-        .unwrap_or_default()
-}
-
-pub(super) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
-    if has_mode_tabs(editor) {
-        mode_tabs(ui);
-        group_divider(ui);
-    }
-    if !shape_owner(editor) || group(ui) == Group::Mechanics {
-        mechanics(ui, editor);
-    } else {
-        solid(ui, editor);
-    }
-}
-
-fn solid(ui: &mut egui::Ui, editor: &mut Editor) {
-    let toolbar_width = ui.available_width();
-    let editing = editor.edit_in_progress();
-    let create = viewport_tools::authoring(editor)
-        && editor.editable()
-        && construction::can_begin_sketch(editor);
-    let create_help = if construction::import_active(editor) {
-        "Wait for import preparation or cancel the import."
-    } else if editing {
-        "Finish or cancel the current edit first."
-    } else if !editor.editable() {
-        "Open an editable integrated Component in Design."
-    } else {
-        "Wait for the current geometry import to finish."
-    };
-
-    let selected_sketch = editor
-        .selected()
-        .filter(|id| {
-            editor.document().is_some_and(|doc| {
-                matches!(doc.definition(), Definition::Assembly(component)
-                if component.sketches.iter().any(|sketch| &sketch.id == *id))
-            })
-        })
-        .cloned();
-    if command(
-        ui,
-        if selected_sketch.is_some() {
-            "Edit Sketch"
-        } else {
-            "Sketch"
-        },
-        Mark::Icon(Icon::Sketch),
-        create,
-        if !create {
-            create_help
-        } else if selected_sketch.is_some() {
-            "Open the selected Sketch for editing."
-        } else {
-            "Choose an origin plane or a planar face for a blank Sketch."
-        },
-    )
-    .clicked()
-    {
-        if let Some(id) = selected_sketch {
-            construction::open_sketch(editor, &id);
-        } else {
-            construction::begin_sketch(editor);
-        }
-    }
-    let primitive = command_menu(
-        ui,
-        "Primitive",
-        Mark::Icon(Icon::Box),
-        create,
-        if create {
-            "Place a box, sphere or cylinder."
-        } else {
-            create_help
-        },
-    );
-    widgets::submenu::popup(&primitive, |ui| construction::primitive_menu(ui, editor));
-    if command(
-        ui,
-        "Import",
-        Mark::Icon(Icon::Folder),
-        create,
-        if create {
-            "Import a GLB mesh, a single STEP body for CAD, or a STEP assembly as rigid geometry."
-        } else {
-            create_help
-        },
-    )
-    .clicked()
-    {
-        construction::begin_import(editor);
-    }
-
-    group_divider(ui);
-    for (kind, label, mark) in [
-        (sketch::SweepKind::Extrusion, "Extrude", Mark::Extrude),
-        (
-            sketch::SweepKind::Revolution,
-            "Revolve",
-            Mark::Icon(Icon::Rotate),
-        ),
-    ] {
-        let available = create && sketch::sweep_available(editor, kind);
-        let help = if !create {
-            create_help
-        } else if !available {
-            "Finish a Sketch with a compatible closed profile first."
-        } else {
-            "Use a closed Sketch profile to create, join, cut or intersect a Solid."
-        };
-        if command(ui, label, mark, available, help).clicked() {
-            construction::begin_sketch_sweep(editor, kind);
+            Capability => {
+                let selected = editor.selected().cloned().filter(|id| {
+                    editor.document().is_some_and(|doc| {
+                        matches!(doc.definition(), Definition::Assembly(model)
+                            if model.solids.iter().any(|solid| &solid.id == id))
+                    })
+                });
+                crate::integration_ui::add_feature_menu(ui, editor, selected.as_ref());
+            }
+            _ => unreachable!("only tools with a menu can open a submenu"),
         }
     }
 
-    let finishing_width = group_width(ui, FINISH.map(|entry| entry.0), false);
-    let advanced_width = group_width(ui, MODIFY.map(|entry| entry.0), false)
-        + group_width(ui, REPEAT.map(|entry| entry.0), false);
-    let overflow_width = group_width(ui, [MORE_TOOLS], true);
-    let available = ui.available_width();
-    let show_repeat =
-        toolbar_width >= EXPANDED_SOLID_WIDTH && available >= finishing_width + advanced_width;
-    let show_finish = show_repeat || available >= finishing_width + overflow_width;
-    if show_finish {
-        feature_group(ui, editor, FINISH);
-    }
-    if show_repeat {
-        feature_group(ui, editor, MODIFY);
-        feature_group(ui, editor, REPEAT);
-        return;
-    }
-    group_divider(ui);
-    let overflow = command_menu(
-        ui,
-        MORE_TOOLS,
-        Mark::More,
-        true,
-        "Open finishing and repetition tools that are grouped at this window width.",
-    );
-    widgets::submenu::popup(&overflow, |ui| {
-        if !show_finish {
-            overflow_group(ui, editor, "Finishing", FINISH);
-            widgets::submenu::separator(ui);
+    fn available_in(self, editor: &Editor, sketch_active: bool) -> bool {
+        if sketch_active {
+            self.sweep().is_some() && sketch::can_finish_into_sweep(editor)
+        } else {
+            self.available(editor)
         }
-        overflow_group(ui, editor, "Modify", MODIFY);
-        widgets::submenu::separator(ui);
-        overflow_group(ui, editor, "Repetition", REPEAT);
-    });
-}
-
-fn group_width<const N: usize>(ui: &egui::Ui, labels: [&str; N], menu: bool) -> f32 {
-    let tiles: f32 = labels
-        .into_iter()
-        .map(|label| {
-            let text = command_text(ui, label, theme::TEXT.color());
-            tile_width(&text, menu)
-        })
-        .sum();
-    GROUP_DIVIDER_WIDTH + tiles + ui.spacing().item_spacing.x * (N + 1) as f32
-}
-
-fn group_divider(ui: &mut egui::Ui) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(GROUP_DIVIDER_WIDTH, 32.), egui::Sense::hover());
-    ui.painter().vline(
-        rect.center().x,
-        rect.y_range(),
-        egui::Stroke::new(1., theme::DIVIDER.color()),
-    );
-}
-
-fn feature_group<const N: usize>(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    entries: [FeatureEntry; N],
-) {
-    group_divider(ui);
-    for entry in entries {
-        feature(ui, editor, entry, false);
     }
-}
 
-fn overflow_group<const N: usize>(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    label: &str,
-    entries: [FeatureEntry; N],
-) {
-    ui.weak(label);
-    for entry in entries {
-        feature(ui, editor, entry, true);
-    }
-}
-
-fn feature(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    (label, mark, tool): FeatureEntry,
-    overflow: bool,
-) {
-    let enabled = construction::selected_cad_command_available(editor, tool);
-    let help = if enabled {
-        match tool {
-            CadCommand::Hole => "Place and preview a hole on a flat face.",
-            CadCommand::Fillet => "Round selected base edges.",
-            CadCommand::Chamfer => "Bevel selected base edges.",
-            CadCommand::Shell => "Hollow the selected CAD Solid through one or more faces.",
-            CadCommand::Pattern => "Create a linear or circular pattern of an existing feature.",
-            CadCommand::Mirror => "Reflect an existing feature across a plane.",
+    fn activate(self, editor: &mut Editor) {
+        if let Some(command) = self.command() {
+            construction::begin_cad_command(editor, command);
+        } else if let Some(kind) = self.sweep() {
+            if sketch::drawing_active(editor) {
+                sketch::finish_into_sweep(editor, kind);
+            } else {
+                construction::begin_sketch_sweep(editor, kind);
+            }
+        } else {
+            match self {
+                Sketch => {
+                    let existing = editor
+                        .selected()
+                        .filter(|id| {
+                            editor.document().is_some_and(|doc| {
+                                matches!(doc.definition(), Definition::Assembly(component)
+                                if component.sketches.iter().any(|sketch| &sketch.id == *id))
+                            })
+                        })
+                        .cloned();
+                    if let Some(id) = existing {
+                        construction::open_sketch(editor, &id);
+                    } else {
+                        construction::begin_sketch(editor);
+                    }
+                }
+                Import => construction::begin_import(editor),
+                Parameters => construction::open_component_parameters(editor),
+                PhysicalMaterial => construction::material_assignment::begin(editor),
+                Joint => construction::begin_connect(editor),
+                Detach => {
+                    if let Some(id) = selected_attachment(editor)
+                        && let Err(error) = assembly_ui::remove(editor, id)
+                    {
+                        editor.fail(error);
+                    }
+                }
+                Section => crate::viewport::section::begin(editor),
+                SceneFrame => super::scene::open_frame(editor),
+                _ => unreachable!("only direct CAD tools can be activated"),
+            }
         }
-    } else if matches!(tool, CadCommand::Pattern | CadCommand::Mirror)
-        && !editor.has_unapplied_editor_draft()
-    {
-        "Select an active hole or Boolean operation in the Timeline, or select a CAD Solid."
-    } else if editor.edit_in_progress() {
-        "Finish or cancel the current edit first."
-    } else if matches!(tool, CadCommand::Pattern | CadCommand::Mirror) {
-        "Select an editable CAD Solid with an active repeatable feature."
-    } else {
-        "Select an editable CAD Solid with room for another feature."
-    };
-    let clicked = if overflow {
-        widgets::submenu::command_with_glyph(
+    }
+
+    fn dropdown(self, ui: &mut egui::Ui, editor: &mut Editor, sketch_active: bool) {
+        let (label, mark, help) = self.presentation();
+        let available = self.available_in(editor, sketch_active);
+        if self.is_menu() && available {
+            widgets::submenu::branch_with_glyph(
+                ui,
+                label,
+                "",
+                help,
+                |painter, center, color| mark.paint_sized(painter, center, color, 16.),
+                |ui| self.menu(ui, editor),
+            );
+        } else if widgets::submenu::command_with_glyph(
             ui,
             label,
-            "",
-            enabled,
+            if self == Joint { "C" } else { "" },
+            available,
             help,
-            |painter, center, color| {
-                mark.paint_sized(painter, center, color, 16.);
-            },
-        )
-    } else {
-        command(ui, label, mark, enabled, help).clicked()
-    };
-    if clicked {
-        construction::begin_selected_cad_command(editor, tool);
+            |painter, center, color| mark.paint_sized(painter, center, color, 16.),
+        ) {
+            self.activate(editor);
+        }
     }
 }
 
-fn mechanics(ui: &mut egui::Ui, editor: &mut Editor) {
-    let document = editor.document();
-    let integrated = document
-        .as_ref()
+fn selected_attachment(editor: &Editor) -> Option<phoxal::model::identity::ObjectId> {
+    let selected = editor.selected()?;
+    let document = editor.document()?;
+    document
+        .definition()
+        .integration()?
+        .attachments
+        .iter()
+        .find(|link| &link.id == selected)
+        .map(|link| link.id.clone())
+}
+
+fn category_width(ui: &egui::Ui, label: &str) -> f32 {
+    (command_text(ui, label, theme::TEXT.color()).size().x + 25.).max(60.)
+}
+
+fn tool_width(ui: &egui::Ui, label: &str, menu: bool) -> f32 {
+    (command_text(ui, label, theme::TEXT.color()).size().x + if menu { 22. } else { 10. }).max(43.)
+}
+
+pub(crate) fn feature_mark(command: &str) -> Mark {
+    CATEGORIES
+        .iter()
+        .flat_map(|(_, tools, _)| tools.iter())
+        .find_map(|tool| {
+            let (label, mark, _) = tool.presentation();
+            (label == command).then_some(mark)
+        })
+        .unwrap_or(Mark::Icon(Icon::Solid))
+}
+
+pub(super) fn toolbar(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    sketch_active: bool,
+    feature_active: bool,
+) {
+    let integrated = editor
+        .document()
         .is_some_and(|doc| doc.kind() == Kind::Component && !doc.is_composite_component());
-    let editing = editor.edit_in_progress_except_occurrence_inspection();
-    let authoring = viewport_tools::authoring(editor) && editor.editable() && !editing;
-    if document
-        .as_ref()
-        .is_some_and(|doc| doc.can_include_components())
-    {
-        let component = command_menu(
-            ui,
-            "Component",
-            Mark::Icon(Icon::System),
-            authoring,
-            "Design a new Component or place an existing one.",
-        );
-        widgets::submenu::popup(&component, |ui| super::system::composition_menu(ui, editor));
-    }
-    let connect = authoring && spatial::connect_available(editor);
-    if integrated {
-        if command(
-            ui,
-            "Joint",
-            Mark::Icon(Icon::Connect),
-            connect,
-            if connect {
-                "Use two selected local Solids or pick two surfaces. Shortcut: C."
-            } else {
-                "Two editable local Solids are needed to create a Joint."
-            },
-        )
-        .clicked()
-        {
-            construction::begin_connect(editor);
-        }
-    } else {
-        let mounts = authoring && assembly_ui::can_connect_mounts(editor);
-        let positions = authoring && assembly_ui::can_attach_at_current_positions(editor);
-        let attach = command_menu(
-            ui,
-            "Attach",
-            Mark::Icon(Icon::Connect),
-            connect || mounts || positions,
-            if connect || mounts || positions {
-                "Choose how to connect two physical parts."
-            } else {
-                "Two available physical parts are needed to create a connection."
-            },
-        );
-        widgets::submenu::popup(&attach, |ui| {
-            if widgets::submenu::command(
-                ui,
-                Icon::Connect,
-                "Connect surfaces…",
-                if connect { "C" } else { "" },
-                connect,
-                "Choose two physical surfaces and review their attachment.",
-            ) {
-                construction::begin_connect(editor);
-                ui.close();
-            }
-            assembly_ui::connections_menu(ui, editor);
-        });
-    }
-
-    let has_bodies = editor
-        .graph
-        .as_ref()
-        .is_some_and(|graph| !graph.bodies.is_empty());
-    if integrated {
-        let mount = command_menu(
-            ui,
-            "Mount",
-            Mark::Icon(Icon::Focus),
-            authoring && has_bodies,
-            "Add a Solid to define a named mounting frame on it.",
-        );
-        widgets::submenu::popup(&mount, |ui| assembly_ui::mount::add_menu(ui, editor));
-        let capability = command_menu(
-            ui,
-            "Capability",
-            Mark::Icon(Icon::Hardware),
-            authoring,
-            "Add a physical capability to the active integrated Component.",
-        );
-        widgets::submenu::popup(&capability, |ui| {
-            let selected = editor.selected().cloned().filter(|id| {
-                document.as_ref().is_some_and(|doc| {
-                    matches!(doc.definition(), Definition::Assembly(model) if model.solids.iter().any(|solid| &solid.id == id))
-                })
-            });
-            crate::integration_ui::add_feature_menu(ui, editor, selected.as_ref());
-        });
-    } else {
-        let attachment = editor.selected().cloned().filter(|selected| {
-            document
-                .as_ref()
-                .and_then(|doc| doc.definition().integration())
-                .is_some_and(|integration| {
-                    integration
-                        .attachments
-                        .iter()
-                        .any(|link| link.id == *selected)
-                })
-        });
-        if command(
-            ui,
-            "Detach",
-            Mark::Icon(Icon::Close),
-            authoring && attachment.is_some(),
-            "Select an attachment in the Assembly Browser to disconnect the parts. The source Components stay in the assembly.",
-        ).clicked() && let Some(id) = attachment && let Err(error) = assembly_ui::remove(editor, id) {
-            editor.fail(error);
-        }
-    }
-
-    let move_enabled = authoring && spatial::transform_available(editor);
-    if command(
-        ui,
-        "Move",
-        Mark::Icon(Icon::Move),
-        move_enabled,
-        if move_enabled {
-            "Enter the selected object's position and rotation."
-        } else {
-            "Select an editable physical object to move."
-        },
-    )
-    .clicked()
-    {
-        spatial::open_exact(editor);
-    }
-
-    let align = command_menu(
-        ui,
-        "Align",
-        Mark::Align,
-        authoring && spatial::alignment_available(editor),
-        "Select a part to align to a plane. Shift-click more parts to align them together.",
-    );
-    widgets::submenu::popup(&align, |ui| spatial::alignment_menu(ui, editor));
-
-    let measure = command_menu(
-        ui,
-        "Measure",
-        Mark::Ruler,
-        !editing
-            && measurement::available(editor)
-            && (has_bodies
-                || crate::viewport::modeling_context::visible(editor)
-                || crate::viewport::modeling_context::temporary_info(editor)
-                    .next()
-                    .is_some()),
-        "Measure between two surface points or check the fit of two Solids.",
-    );
-    widgets::submenu::popup(&measure, |ui| {
-        if widgets::submenu::command(
-            ui,
-            Icon::PointDistance,
-            "Point Distance",
-            "",
-            true,
-            "Measure the distance between two points you pick on surfaces.",
-        ) {
-            measurement::begin(editor);
-            ui.close();
-        }
-        if widgets::submenu::command(
-            ui,
-            Icon::Clearance,
-            "Clearance",
-            "",
-            measurement::clearance_available(editor),
-            "Pick two Solids to measure minimum clearance, contact, or interference from exact geometry.",
-        ) {
-            measurement::begin_clearance(editor);
-            ui.close();
-        }
+    let base_widths = CATEGORIES.map(|(label, _, _)| category_width(ui, label));
+    let mut widths = base_widths;
+    let mut counts = [0; CATEGORIES.len()];
+    let visible = CATEGORIES.map(|(_, tools, _)| {
+        tools
+            .iter()
+            .copied()
+            .filter(|tool| tool.visible(editor, integrated))
+            .collect::<Vec<_>>()
     });
-}
+    let mut remaining = ui.available_width()
+        - base_widths.iter().sum::<f32>()
+        - CATEGORY_SPACING * (CATEGORIES.len() - 1) as f32;
+    // Keep categories in place as space changes. Allocate common tools in rounds so
+    // widening the window does not give all available room to the first category.
+    for index in 0..5 {
+        for (group, (_, _, promoted)) in CATEGORIES.iter().enumerate() {
+            if index >= *promoted || counts[group] != index {
+                continue;
+            }
+            let Some(&tool) = visible[group].get(index) else {
+                continue;
+            };
+            let width = visible[group][..=index]
+                .iter()
+                .map(|tool| tool_width(ui, tool.presentation().0, tool.is_menu()))
+                .sum::<f32>()
+                + TOOL_SPACING * index as f32;
+            let increase = width.max(base_widths[group]) - widths[group];
+            if remaining >= increase || (index == 0 && tool == Sketch && increase <= 1.) {
+                remaining -= increase;
+                widths[group] += increase;
+                counts[group] += 1;
+            }
+        }
+    }
 
-fn command(
-    ui: &mut egui::Ui,
-    label: &str,
-    mark: Mark,
-    enabled: bool,
-    help: &str,
-) -> egui::Response {
-    labeled_tool(ui, label, mark, enabled, help, false)
-}
+    let can_continue_sketch = sketch_active && sketch::can_finish_into_sweep(editor);
+    let active_feature = feature_active
+        .then(|| construction::active_feature_title(editor))
+        .flatten();
+    ui.spacing_mut().item_spacing.x = CATEGORY_SPACING;
+    for (group, (label, _, _)) in CATEGORIES.iter().enumerate() {
+        let size = egui::vec2(widths[group], TOOLBAR_HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        if group > 0 {
+            ui.painter().vline(
+                rect.left() - CATEGORY_SPACING * 0.5,
+                (rect.top() + 6.)..=(rect.bottom() - 6.),
+                egui::Stroke::new(1., theme::DIVIDER.color()),
+            );
+        }
+        let tools_rect = rect.with_max_y(rect.top() + TOOL_HEIGHT);
+        let category_rect = rect.with_min_y(tools_rect.bottom());
+        let enabled =
+            !feature_active && (!sketch_active || (*label == "Create" && can_continue_sketch));
+        let mut tools_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt((label, "tools"))
+                .max_rect(tools_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        tools_ui.spacing_mut().item_spacing.x = TOOL_SPACING;
+        let tools = &visible[group][..counts[group]];
+        let tools_width = tools
+            .iter()
+            .map(|tool| tool_width(&tools_ui, tool.presentation().0, tool.is_menu()))
+            .sum::<f32>()
+            + TOOL_SPACING * tools.len().saturating_sub(1) as f32;
+        let inset = (size.x - tools_width) / 2. - TOOL_SPACING;
+        if inset > 0. {
+            tools_ui.add_space(inset);
+        }
+        for &tool in tools {
+            let (label, mark, help) = tool.presentation();
+            let active = sketch_active && tool == Sketch
+                || active_feature == Some(label)
+                || tool
+                    .command()
+                    .is_some_and(|command| construction::cad_target_is(editor, command));
+            let available = !feature_active && tool.available_in(editor, sketch_active);
+            let response = labeled_tool(
+                &mut tools_ui,
+                label,
+                help,
+                available || active,
+                active.then_some(true),
+                tool.is_menu(),
+                |painter, center, color| mark.paint_sized(painter, center, color, CAD_ICON_SIZE),
+            );
+            if tool.is_menu() {
+                widgets::submenu::popup(&response, |ui| tool.menu(ui, editor));
+            } else if available && response.clicked() {
+                tool.activate(editor);
+            }
+        }
 
-fn command_menu(
-    ui: &mut egui::Ui,
-    label: &str,
-    mark: Mark,
-    enabled: bool,
-    help: &str,
-) -> egui::Response {
-    labeled_tool(ui, label, mark, enabled, help, true)
+        let mut category_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt((label, "category"))
+                .max_rect(category_rect)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+        );
+        let text = command_text(&category_ui, label, theme::SECONDARY.color());
+        let button = widgets::button::toolbar_glyph(
+            &mut category_ui,
+            label,
+            &format!("Open {label} tools."),
+            None,
+            enabled,
+            egui::vec2(size.x, CATEGORY_HEIGHT),
+            |painter, center, color| {
+                let text_size = text.size();
+                let origin = center - egui::vec2(text_size.x / 2. + 5., text_size.y / 2.);
+                let color = if enabled && !visible[group].is_empty() {
+                    color
+                } else {
+                    theme::SECONDARY.color()
+                };
+                painter.galley_with_override_text_color(origin, text, color);
+                chevron(
+                    painter,
+                    center + egui::vec2(text_size.x / 2. + 3., 0.),
+                    color,
+                );
+            },
+        );
+        widgets::submenu::popup(&button, |ui| {
+            if visible[group].is_empty() {
+                ui.weak("No tools in this scope.");
+            }
+            for &tool in &visible[group] {
+                tool.dropdown(ui, editor, sketch_active);
+            }
+            if *label == "Assemble" && super::scene::active(editor) {
+                super::scene::assembly_command(ui, editor);
+            }
+        });
+    }
 }
 
 fn labeled_tool(
     ui: &mut egui::Ui,
     label: &str,
-    mark: Mark,
-    enabled: bool,
     help: &str,
+    enabled: bool,
+    selected: Option<bool>,
     menu: bool,
+    glyph: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
 ) -> egui::Response {
     let text = command_text(ui, label, theme::TEXT.color());
-    let width = tile_width(&text, menu);
-    let gap = 3.;
+    let width = tool_width(ui, label, menu);
     let label_size = text.size();
+    let gap = 2.;
     widgets::button::toolbar_glyph(
         ui,
         label,
         help,
-        None,
+        selected,
         enabled,
-        egui::vec2(width, TILE_HEIGHT),
+        egui::vec2(width, TOOL_HEIGHT),
         |painter, center, color| {
             let top = center.y - (CAD_ICON_SIZE + gap + label_size.y) / 2.;
-            let icon_center = egui::pos2(center.x, top + CAD_ICON_SIZE / 2.);
-            mark.paint_sized(painter, icon_center, color, CAD_ICON_SIZE);
+            glyph(
+                painter,
+                egui::pos2(center.x, top + CAD_ICON_SIZE / 2.),
+                color,
+            );
             let origin = egui::pos2(
                 center.x - label_size.x / 2. - if menu { 5. } else { 0. },
                 top + CAD_ICON_SIZE + gap,
@@ -589,10 +656,6 @@ fn command_text(ui: &egui::Ui, label: &str, color: egui::Color32) -> std::sync::
         .layout_no_wrap(label.into(), egui::FontId::proportional(12.), color)
 }
 
-fn tile_width(text: &egui::Galley, menu: bool) -> f32 {
-    (text.size().x + if menu { 24. } else { 16. }).max(65.)
-}
-
 pub(crate) fn sketch_tool(
     ui: &mut egui::Ui,
     label: &str,
@@ -602,29 +665,14 @@ pub(crate) fn sketch_tool(
     menu: bool,
     glyph: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
 ) -> egui::Response {
-    let tooltip = format!("{label}\n{help}");
-    widgets::button::toolbar_glyph(
-        ui,
-        label,
-        &tooltip,
-        selected,
-        enabled,
-        egui::vec2(if menu { 40. } else { 32. }, 32.),
-        |painter, center, color| {
-            if menu {
-                glyph(painter, center - egui::vec2(5., 0.), color);
-                chevron(painter, center + egui::vec2(10., 0.), color);
-            } else {
-                glyph(painter, center, color);
-            }
-        },
-    )
+    labeled_tool(ui, label, help, enabled, selected, menu, glyph)
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mark {
     Icon(Icon),
     Extrude,
+    Revolve,
     Ring,
     Fillet,
     Chamfer,
@@ -632,7 +680,8 @@ pub(crate) enum Mark {
     Mirror,
     Align,
     Ruler,
-    More,
+    ProjectFace,
+    Intersect,
 }
 
 impl Mark {
@@ -657,10 +706,35 @@ impl Mark {
         };
         match self {
             Self::Icon(icon) => icons::paint_sized(painter, center, icon, color, size),
+            Self::ProjectFace => {
+                path(&[(-10., 4.), (-2., 0.), (10., 0.), (2., 4.), (-10., 4.)]);
+                path(&[(-10., 9.), (-2., 5.), (10., 5.), (2., 9.), (-10., 9.)]);
+                line((0., -10.), (0., -1.));
+                path(&[(-3., -4.), (0., -1.), (3., -4.)]);
+            }
+            Self::Intersect => {
+                path(&[(-10., 4.), (-2., -2.), (10., -2.), (2., 4.), (-10., 4.)]);
+                path(&[(-4., -8.), (4., -8.), (4., 8.), (-4., 8.), (-4., -8.)]);
+                line((-4., 1.), (4., -1.));
+            }
             Self::Extrude => {
                 path(&[(-9., 3.), (-9., 8.), (9., 8.), (9., 3.)]);
                 line((0., 4.), (0., -9.));
                 path(&[(-4., -5.), (0., -9.), (4., -5.)]);
+            }
+            Self::Revolve => {
+                line((0., -10.), (0., 10.));
+                path(&[(0., -6.), (6., -6.), (6., 1.), (0., 1.)]);
+                path(&[
+                    (-6., -3.),
+                    (-9., 0.),
+                    (-8., 4.),
+                    (-3., 7.),
+                    (4., 7.),
+                    (9., 4.),
+                    (9., 1.),
+                ]);
+                path(&[(5., 3.), (9., 0.), (11., 4.)]);
             }
             Self::Ring => {
                 painter.circle_stroke(center, 9.1 * scale, stroke);
@@ -704,11 +778,6 @@ impl Mark {
                 path(&[(-10., -5.), (-5., -10.), (10., 5.), (5., 10.), (-10., -5.)]);
                 for x in [-2., 2., 6.] {
                     line((x, x - 5.), (x - 2.8, x - 2.2));
-                }
-            }
-            Self::More => {
-                for x in [-7., 0., 7.] {
-                    painter.circle_filled(point(x, 0.), 1.65 * scale, color);
                 }
             }
         }
@@ -762,60 +831,49 @@ mod tests {
                 );
             }
         };
-        let controls = draw(&mut editor, compact);
-        assert!(controls["Search"].y < controls["Geometry"].y);
-        assert!((controls["Mechanics"].y - controls["Geometry"].y).abs() <= 1.);
-        assert!(controls["Mechanics"].x < controls["Save"].x);
-        click(&mut editor, compact, controls["Mechanics"]);
-        let mechanics = draw(&mut editor, compact);
-        assert!(mechanics.contains_key("Joint") && !mechanics.contains_key("Sketch"));
-        click(&mut editor, compact, mechanics["Geometry"]);
-        let controls = draw(&mut editor, compact);
-        let row = controls["Sketch"].y;
-        assert_eq!(row, controls["Geometry"].y);
-        assert!(controls["View"].y > editor.canvas.center().y);
-        for label in ["Primitive", "Import", "Extrude", "Revolve", MORE_TOOLS] {
-            let point = controls
-                .get(label)
-                .unwrap_or_else(|| panic!("missing {label}"));
-            assert!(
-                (point.y - row).abs() <= 1. && point.x < compact.x,
-                "{label}: {point:?}"
-            );
+        for size in [compact, wide] {
+            let controls = draw(&mut editor, size);
+            let row = controls["Create"].y;
+            assert!(controls["Search"].y < row);
+            assert!(controls["Sketch"].y < row);
+            for (label, _, _) in CATEGORIES {
+                assert!(
+                    (controls[label].y - row).abs() <= 1.,
+                    "{label}: {controls:?}"
+                );
+                assert!(controls[label].x < size.x);
+            }
+            assert!(controls["View"].y > editor.canvas.center().y);
+            click(&mut editor, size, controls["Create"]);
+            let menu = draw(&mut editor, size);
+            for label in [
+                "Sketch",
+                "Extrude",
+                "Revolve",
+                "Hole",
+                "Primitive",
+                "Pattern",
+                "Mirror",
+            ] {
+                assert!(menu.contains_key(label), "missing {label}");
+            }
+            click(&mut editor, size, menu["Pattern"]);
+            assert!(construction::picking_cad_target(&editor));
+            let task = draw(&mut editor, size);
+            assert!(task.contains_key("Cancel"));
+            click(&mut editor, size, task["Cancel"]);
+            assert!(!construction::picking_cad_target(&editor));
+            assert_eq!(editor.document().unwrap().digest(), original);
         }
-        assert!(!controls.contains_key("Pattern") && !controls.contains_key("Mirror"));
-        click(&mut editor, compact, controls[MORE_TOOLS]);
-        let menu = draw(&mut editor, compact);
-        assert!(menu.contains_key("Repetition") && menu.contains_key("Mirror"));
-        assert!(menu.contains_key("Chamfer") && menu.contains_key("Shell"));
-        for label in ["Hole", "Fillet"] {
-            let in_row = controls
-                .get(label)
-                .is_some_and(|point| (point.y - row).abs() <= 1. && point.x < compact.x);
-            assert!(in_row || menu.contains_key(label), "missing {label}");
-        }
-        click(&mut editor, compact, menu["Pattern"]);
-        assert!(!construction::feature_task_active(&editor));
-
-        let expanded = draw(&mut editor, wide);
-        assert!(!egui::Popup::is_any_open(&ctx));
-        assert!(
-            expanded
-                .get("Pattern")
-                .or_else(|| expanded.get(MORE_TOOLS))
-                .is_some()
-        );
-        assert_eq!(expanded["Geometry"].y, expanded["Sketch"].y);
 
         editor.select(ObjectId::new("plate").unwrap());
         let controls = draw(&mut editor, compact);
-        click(&mut editor, compact, controls[MORE_TOOLS]);
+        click(&mut editor, compact, controls["Create"]);
         let menu = draw(&mut editor, compact);
         click(&mut editor, compact, menu["Pattern"]);
         let task = draw(&mut editor, compact);
-        assert!(task.contains_key("Preview Pattern"));
-        assert!(!task.contains_key("Mechanics"));
-        assert!(!task.contains_key(MORE_TOOLS));
+        assert!(task.contains_key("Add Pattern"));
+        assert!(!construction::picking_cad_target(&editor));
         assert!(editor.canvas.width() > 300.);
         assert_eq!(editor.document().unwrap().digest(), original);
     }

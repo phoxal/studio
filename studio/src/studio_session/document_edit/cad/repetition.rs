@@ -2,7 +2,8 @@
 
 use super::{Plane, parameter_values, target};
 use crate::source::{
-    CadAngle, CadAxis, CadLength, CadPatternDirection, CadRepetition, Edit, SourceDocument,
+    CadAngle, CadAxis, CadDirection, CadLength, CadMirrorPlane, CadPatternAxis,
+    CadPatternDirection, CadRepetition, Edit, SourceDocument,
 };
 use phoxal::model::identity::ObjectId;
 use schemars::JsonSchema;
@@ -26,27 +27,30 @@ pub(in crate::studio_session) struct Repetition {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Placement {
     Mirror {
-        /// Solid-local plane to reflect across.
-        plane: Plane,
+        /// Solid-local origin plane or a three-component normal.
+        plane: MirrorPlane,
+        /// Signed distance in metres from the Solid origin for a plane defined by a normal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plane_distance_m: Option<f64>,
         /// Signed length along the plane normal. Defaults to zero.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offset: Option<String>,
     },
     LinearPattern {
         /// Solid-local axis. The sign of spacing determines direction.
-        axis: PatternAxis,
+        axis: RepetitionAxis,
         /// Total positions, including the original.
         #[schemars(range(min = CadRepetition::MIN_COUNT, max = CadRepetition::MAX_COUNT))]
         count: u64,
         /// Signed length or CAD expression between adjacent positions, such as `pitch` or `-20 mm`.
         spacing: String,
-        /// Optional perpendicular direction. Both counts multiply to at most 64 total positions.
+        /// Optional nonparallel direction. Both counts multiply to at most 64 total positions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         second: Option<LinearDirection>,
     },
     CircularPattern {
         /// Solid-local axis for the rotation through the center.
-        axis: PatternAxis,
+        axis: RepetitionAxis,
         /// Total positions, including the original.
         #[schemars(range(min = CadRepetition::MIN_COUNT, max = CadRepetition::MAX_COUNT))]
         count: u64,
@@ -61,7 +65,7 @@ enum Placement {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct LinearDirection {
-    axis: PatternAxis,
+    axis: RepetitionAxis,
     /// Positions in this direction, including the first row.
     #[schemars(range(min = CadRepetition::MIN_COUNT, max = CadRepetition::MAX_COUNT))]
     count: u64,
@@ -72,7 +76,7 @@ struct LinearDirection {
 impl LinearDirection {
     fn authored(self, values: &BTreeMap<String, f64>) -> Result<CadPatternDirection, String> {
         Ok(CadPatternDirection {
-            axis: self.axis.into(),
+            axis: self.axis.authored()?,
             count: total_positions(self.count)?,
             spacing: CadLength::parse_expression(&self.spacing, values)
                 .map_err(|error| format!("Second spacing: {error}"))?,
@@ -86,6 +90,51 @@ enum PatternAxis {
     X,
     Y,
     Z,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum RepetitionAxis {
+    Principal(PatternAxis),
+    Vector([f64; 3]),
+}
+
+impl RepetitionAxis {
+    fn authored(self) -> Result<CadPatternAxis, String> {
+        match self {
+            Self::Principal(axis) => Ok(CadPatternAxis::Principal(axis.into())),
+            Self::Vector(direction) => CadDirection::new(direction)
+                .map(CadPatternAxis::Custom)
+                .ok_or_else(|| "Use a finite nonzero pattern direction.".into()),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum MirrorPlane {
+    Principal(Plane),
+    Normal([f64; 3]),
+}
+
+impl MirrorPlane {
+    fn authored(self, distance: Option<f64>) -> Result<CadMirrorPlane, String> {
+        match self {
+            Self::Principal(plane) if distance.is_none() => {
+                Ok(CadMirrorPlane::Principal(plane.into()))
+            }
+            Self::Principal(_) => Err("Use offset with an origin plane.".into()),
+            Self::Normal(normal) => {
+                let normal =
+                    CadDirection::new(normal).ok_or("Use a finite nonzero plane normal.")?;
+                let distance_m = distance.unwrap_or(0.);
+                if !(-1e3..=1e3).contains(&distance_m) {
+                    return Err("The mirror plane is outside the supported range.".into());
+                }
+                Ok(CadMirrorPlane::Face { normal, distance_m })
+            }
+        }
+    }
 }
 
 impl From<PatternAxis> for CadAxis {
@@ -123,8 +172,12 @@ impl Repetition {
 impl Placement {
     fn authored(self, values: &BTreeMap<String, f64>) -> Result<CadRepetition, String> {
         Ok(match self {
-            Self::Mirror { plane, offset } => CadRepetition::Mirror {
-                plane: plane.into(),
+            Self::Mirror {
+                plane,
+                plane_distance_m,
+                offset,
+            } => CadRepetition::Mirror {
+                plane: plane.authored(plane_distance_m)?,
                 offset: CadLength::parse_expression(offset.as_deref().unwrap_or("0 mm"), values)
                     .map_err(|error| format!("Plane offset: {error}"))?,
             },
@@ -134,7 +187,7 @@ impl Placement {
                 spacing,
                 second,
             } => CadRepetition::Linear {
-                axis: axis.into(),
+                axis: axis.authored()?,
                 count: total_positions(count)?,
                 spacing: CadLength::parse_expression(&spacing, values)
                     .map_err(|error| format!("Pattern spacing: {error}"))?,
@@ -148,7 +201,7 @@ impl Placement {
                 center_m,
                 sweep_deg,
             } => CadRepetition::Circular {
-                axis: axis.into(),
+                axis: axis.authored()?,
                 count: total_positions(count)?,
                 center: center_m,
                 angle: CadAngle::literal_signed_degrees(sweep_deg)

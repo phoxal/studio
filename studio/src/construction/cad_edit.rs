@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
@@ -15,7 +15,10 @@ use crate::{
     assets::{self, CadPreviewStage},
     imported::MAX_SOURCE_BYTES,
     model::Axis,
-    source::{CadGeometry, CadLength, Definition, Edit, Geometry, Solid, SourceDocument},
+    source::{
+        CadEdge, CadEdgeTreatment, CadGeometry, CadHoleCenter, CadHoleDepth, CadLength,
+        CadRepetition, Definition, Edit, Geometry, Solid, SourceDocument,
+    },
     ui::{quantity, widgets},
 };
 pub(super) use phoxal_tooling::project::LengthDisplayUnit;
@@ -60,8 +63,28 @@ impl From<&str> for BuildFailure {
     }
 }
 
+pub(super) struct Preview<Input = PreviewInput> {
+    input: Option<Input>,
+    build_at: Option<Instant>,
+    state: PreviewState,
+    previous: Option<Box<Prepared>>,
+    apply_on_ready: bool,
+}
+
+impl<Input> Default for Preview<Input> {
+    fn default() -> Self {
+        Self {
+            input: None,
+            build_at: None,
+            state: PreviewState::default(),
+            previous: None,
+            apply_on_ready: false,
+        }
+    }
+}
+
 #[derive(Default)]
-pub(super) enum Preview {
+enum PreviewState {
     #[default]
     Editing,
     Building(Build),
@@ -69,27 +92,158 @@ pub(super) enum Preview {
     Accepting(Box<Prepared>),
 }
 
-impl Preview {
-    pub(super) fn building(&self) -> bool {
-        matches!(self, Self::Building(_))
+#[derive(PartialEq)]
+pub(super) enum PreviewInput {
+    Hole(Axis, CadHoleCenter, CadLength, CadHoleDepth),
+    Shell(Vec<Axis>, CadLength),
+    Edges(Vec<CadEdge>, CadEdgeTreatment, bool),
+    Repeat(ObjectId, CadRepetition, bool),
+}
+
+impl PreviewInput {
+    pub(super) fn edit(&self, solid: &ObjectId, feature: &ObjectId) -> Edit {
+        let solid = solid.clone();
+        let feature = feature.clone();
+        match self {
+            Self::Hole(side, center, diameter, depth) => Edit::AddCadHole {
+                solid,
+                feature,
+                side: *side,
+                center: center.clone(),
+                diameter: diameter.clone(),
+                depth: depth.clone(),
+            },
+            Self::Shell(openings, thickness) => Edit::AddCadShell {
+                solid,
+                feature,
+                openings: openings.clone(),
+                thickness: thickness.clone(),
+            },
+            Self::Edges(edges, treatment, true) => Edit::SetCadEdgeTreatment {
+                solid,
+                feature,
+                edges: edges.clone(),
+                treatment: treatment.clone(),
+            },
+            Self::Edges(edges, treatment, false) => Edit::AddCadEdgeTreatment {
+                solid,
+                feature,
+                edges: edges.clone(),
+                treatment: treatment.clone(),
+            },
+            Self::Repeat(source, placement, true) => Edit::SetCadRepetition {
+                solid,
+                feature,
+                source: source.clone(),
+                placement: placement.clone(),
+            },
+            Self::Repeat(source, placement, false) => Edit::AddCadRepetition {
+                solid,
+                feature,
+                source: source.clone(),
+                placement: placement.clone(),
+            },
+        }
+    }
+}
+
+impl<Input: PartialEq> Preview<Input> {
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn update(
+        &mut self,
+        ui: &egui::Ui,
+        input: Option<Input>,
+        feedback: &mut Option<PreviewError>,
+        prepare: impl FnOnce(&Input) -> Result<Build, String>,
+    ) {
+        if self.input != input {
+            let state = std::mem::take(&mut self.state);
+            if input.is_none() {
+                self.previous = None;
+            } else if let PreviewState::Ready(prepared) = state {
+                self.previous = Some(prepared);
+            }
+            self.apply_on_ready = false;
+            if input.is_some() || matches!(feedback, Some(PreviewError::Build(_))) {
+                *feedback = None;
+            }
+            self.build_at = input
+                .as_ref()
+                .map(|_| Instant::now() + Duration::from_millis(100));
+            self.input = input;
+        }
+        if let Some(at) = self.build_at {
+            if let Some(remaining) = at.checked_duration_since(Instant::now()) {
+                ui.ctx().request_repaint_after(remaining);
+                return;
+            }
+            self.build_at = None;
+            if let Some(input) = &self.input {
+                match prepare(input) {
+                    Ok(job) => self.state = PreviewState::Building(job),
+                    Err(error) => {
+                        self.previous = None;
+                        *feedback = Some(PreviewError::Action(error));
+                    }
+                }
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     pub(super) fn ready(&self) -> bool {
-        matches!(self, Self::Ready(_) | Self::Accepting(_))
+        matches!(
+            self.state,
+            PreviewState::Ready(_) | PreviewState::Accepting(_)
+        )
+    }
+
+    pub(super) fn building(&self) -> bool {
+        matches!(self.state, PreviewState::Building(_))
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.build_at.is_some() || self.building()
+    }
+
+    pub(super) fn actions(&self, ui: &mut egui::Ui, primary: &str) -> super::cad_task::Actions {
+        let progress = self.pending().then_some(if self.previous.is_some() {
+            "Updating exact preview"
+        } else {
+            "Preparing exact preview"
+        });
+        if self.building() {
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+        super::cad_task::actions_with_progress(ui, primary, self.ready(), "Cancel", progress)
     }
 
     pub(super) fn progress(&self, ui: &mut egui::Ui) {
-        if let Self::Building(build) = self {
+        if let PreviewState::Building(build) = &self.state {
             build.show(ui, "Preparing exact preview");
         }
     }
 
     pub(super) fn apply(&mut self) {
-        if !matches!(self, Self::Ready(_)) {
-            return;
+        if matches!(self.state, PreviewState::Ready(_))
+            && let PreviewState::Ready(prepared) = std::mem::take(&mut self.state)
+        {
+            self.state = PreviewState::Accepting(prepared);
         }
-        if let Self::Ready(prepared) = std::mem::take(self) {
-            *self = Self::Accepting(prepared);
+    }
+
+    pub(super) fn apply_when_ready(&mut self) -> bool {
+        if self.ready() {
+            self.apply();
+            true
+        } else if self.pending() {
+            self.apply_on_ready = true;
+            true
+        } else {
+            false
         }
     }
 
@@ -98,10 +252,7 @@ impl Preview {
         id: &ObjectId,
         pose: crate::source::Pose,
     ) -> Option<super::SolidPreview<'_>> {
-        let (Self::Ready(prepared) | Self::Accepting(prepared)) = self else {
-            return None;
-        };
-        let candidate = prepared.solid(id)?;
+        let candidate = self.prepared()?.solid(id)?;
         Some(super::SolidPreview {
             replace: Some(&candidate.solid.id),
             solid: &candidate.solid,
@@ -110,23 +261,35 @@ impl Preview {
         })
     }
 
+    pub(super) fn prepared(&self) -> Option<&Prepared> {
+        match &self.state {
+            PreviewState::Ready(prepared) | PreviewState::Accepting(prepared) => Some(prepared),
+            _ => self.previous.as_deref(),
+        }
+    }
+
     pub(super) fn poll(
         &mut self,
         editor: &mut Editor,
         owner: &Path,
         revision: SourceDigest,
     ) -> Result<bool, PreviewError> {
-        match self {
-            Self::Building(job) => {
+        match &mut self.state {
+            PreviewState::Building(job) => {
                 if let Some(result) = job.poll() {
-                    *self = Self::Editing;
-                    *self = Self::Ready(Box::new(
-                        result.map_err(|failure| PreviewError::Build(failure.message))?,
-                    ));
+                    self.state = PreviewState::Editing;
+                    self.previous = None;
+                    let apply = std::mem::take(&mut self.apply_on_ready);
+                    let prepared = result.map_err(PreviewError::Build)?;
+                    if apply {
+                        admit(editor, owner, revision, prepared).map_err(PreviewError::Action)?;
+                        return Ok(true);
+                    }
+                    self.state = PreviewState::Ready(Box::new(prepared));
                 }
             }
-            Self::Accepting(_) => {
-                let Self::Accepting(prepared) = std::mem::take(self) else {
+            PreviewState::Accepting(_) => {
+                let PreviewState::Accepting(prepared) = std::mem::take(&mut self.state) else {
                     unreachable!()
                 };
                 admit(editor, owner, revision, *prepared).map_err(PreviewError::Action)?;
@@ -139,8 +302,17 @@ impl Preview {
 }
 
 pub(super) enum PreviewError {
-    Build(String),
+    Build(BuildFailure),
     Action(String),
+}
+
+impl PreviewError {
+    pub(super) fn message(&self) -> &str {
+        match self {
+            Self::Build(failure) => &failure.message,
+            Self::Action(message) => message,
+        }
+    }
 }
 
 pub(super) struct Build {
@@ -562,6 +734,17 @@ impl LengthInput {
         self.text.trim().parse::<f64>() != Ok(metres / self.unit.metres_per_unit())
     }
 
+    pub(super) fn set_from_pointer(&mut self, ctx: &egui::Context, metres: f64) -> bool {
+        let value = metres / self.unit.metres_per_unit();
+        let decimals = quantity::geometry_decimals(ctx, self.unit.as_str()).unwrap_or(3);
+        let text = quantity::compact_trimmed(value, decimals);
+        if self.text == text {
+            return false;
+        }
+        self.text = text;
+        true
+    }
+
     pub(super) fn edit(
         &mut self,
         ui: &mut egui::Ui,
@@ -578,13 +761,6 @@ impl LengthInput {
 
     pub(super) fn parse(&self, parameters: &BTreeMap<String, f64>) -> Result<CadLength, String> {
         CadLength::from_display_expression(&self.text, parameters, self.unit)
-    }
-
-    pub(super) fn summary(&self, ui: &egui::Ui, parameters: &BTreeMap<String, f64>) -> String {
-        self.parse(parameters).map_or_else(
-            |_| self.text.trim().to_owned(),
-            |length| quantity::display_length(ui.ctx(), length.metres()),
-        )
     }
 
     pub(super) fn positive(
@@ -728,6 +904,22 @@ mod tests {
             );
             field.text = "2 s".into();
             assert!(field.parse(&parameters).is_err());
+        }
+    }
+
+    #[test]
+    fn pointer_dimensions_use_the_same_physical_precision_in_both_units() {
+        let ctx = egui::Context::default();
+        let metres = 0.004168757403387622;
+        for (unit, expected) in [
+            (LengthDisplayUnit::Millimetres, "4.169"),
+            (LengthDisplayUnit::Metres, "0.004169"),
+        ] {
+            let mut field = LengthInput::new(0.002, unit);
+            assert!(field.set_from_pointer(&ctx, metres));
+            assert_eq!(field.text, expected);
+            assert!(!field.set_from_pointer(&ctx, metres + 1e-8));
+            assert!((field.parse(&BTreeMap::new()).unwrap().metres() - 0.004169).abs() < 1e-12);
         }
     }
 

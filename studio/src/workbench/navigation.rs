@@ -178,7 +178,7 @@ pub(super) fn popup_blocks_camera(ctx: &egui::Context) -> bool {
     egui::Popup::is_any_open(ctx) && !super::viewport_tools::view_menu_open(ctx)
 }
 
-pub(super) fn viewport_drag(
+pub(crate) fn viewport_drag(
     ui: &egui::Ui,
     editor: &mut Editor,
     response: &egui::Response,

@@ -8,7 +8,9 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Section.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass_FaceClassifier.hxx>
@@ -524,15 +526,29 @@ gp_Dir cad_direction(const std::string& axis) {
     return gp_Dir(axis == "x", axis == "y", axis == "z");
 }
 
+gp_Dir repetition_direction(const std::string& axis) {
+    if (axis == "x" || axis == "y" || axis == "z") {
+        return cad_direction(axis);
+    }
+    double x{}, y{}, z{};
+    char first{}, second{};
+    std::istringstream vector(axis);
+    require(bool(vector >> x >> first >> y >> second >> z) && first == ',' && second == ',' &&
+            vector.eof() && std::abs(std::hypot(x, y, z) - 1.) <= 1e-8,
+            "Expected a principal axis or a unit direction");
+    return gp_Dir(x, y, z);
+}
+
 std::vector<gp_Trsf> read_placements(std::istream& input, const std::string& operation) {
     gp_Trsf transform;
     if (operation == "mirror") {
         std::string plane;
         double offset{};
-        require(bool(input >> plane >> offset) &&
-                (plane == "xy" || plane == "xz" || plane == "yz") && std::abs(offset) <= 1e6,
+        require(bool(input >> plane >> offset) && std::abs(offset) <= 1e6,
                 "Expected a mirror plane and bounded offset");
-        const gp_Dir normal(plane == "yz", plane == "xz", plane == "xy");
+        const auto normal = plane == "xy" || plane == "xz" || plane == "yz"
+            ? gp_Dir(plane == "yz", plane == "xz", plane == "xy")
+            : repetition_direction(plane);
         transform.SetMirror(gp_Ax2(gp_Pnt(normal.XYZ() * offset), normal));
         return {transform};
     }
@@ -540,7 +556,7 @@ std::vector<gp_Trsf> read_placements(std::istream& input, const std::string& ope
     unsigned count{};
     require(bool(input >> axis >> count) && count >= 2 && count <= 64,
             "Expected a pattern axis and 2 to 64 occurrences");
-    const auto direction = cad_direction(axis);
+    const auto direction = repetition_direction(axis);
     std::vector<gp_Trsf> copies;
     copies.reserve(count - 1);
     if (operation == "linear_pattern" || operation == "grid_pattern") {
@@ -552,10 +568,13 @@ std::vector<gp_Trsf> read_placements(std::istream& input, const std::string& ope
         if (operation == "grid_pattern") {
             std::string row_axis;
             double row_spacing{};
-            require(bool(input >> row_axis >> rows >> row_spacing) && row_axis != axis &&
+            require(bool(input >> row_axis >> rows >> row_spacing) &&
                     rows >= 2 && rows <= 64 && count * rows <= 64 &&
                     cad_length(std::abs(row_spacing)), "Invalid second pattern direction");
-            row_step = gp_Vec(cad_direction(row_axis)) * row_spacing;
+            const auto row_direction = repetition_direction(row_axis);
+            require(std::abs(direction.Dot(row_direction)) < 1. - 1e-8,
+                    "The second pattern direction must not be parallel to the first");
+            row_step = gp_Vec(row_direction) * row_spacing;
         }
         const auto column_step = gp_Vec(direction) * spacing;
         copies.reserve(count * rows - 1);
@@ -693,12 +712,12 @@ std::vector<CadFeature> read_features(std::istream& input, const std::string& ba
 }
 
 void cut_cylinder(TopoDS_Shape& shape, const gp_Ax2& axis, double height, double radius,
-                  phoxal::cad::StockReferences& references) {
+                  phoxal::cad::StockReferences& references, std::string_view feature) {
     const auto cutter = BRepPrimAPI_MakeCylinder(axis, radius, height).Shape();
     BRepAlgoAPI_Cut cut(shape, cutter);
     require(cut.IsDone() && !cut.HasErrors() && !single_closed_solid(cut.Shape()).IsNull() &&
             BRepCheck_Analyzer(cut.Shape()).IsValid(), "Open Cascade could not rebuild a valid hole");
-    references.advance(cut, cut.Shape());
+    references.advance(cut, cut.Shape(), cutter, feature);
     shape = cut.Shape();
 }
 
@@ -713,7 +732,8 @@ gp_Ax1 hole_axis(const Hole& hole, const phoxal::cad::Bounds& base_bounds) {
 
 void build_hole(TopoDS_Shape& shape, const Hole& hole, const gp_Ax1& drilling,
                 const phoxal::cad::Bounds& bounds, std::vector<ParallelBore>& holes,
-                bool& check_stock, bool imported, phoxal::cad::StockReferences& references) {
+                bool& check_stock, bool imported, phoxal::cad::StockReferences& references,
+                std::string_view feature = {}) {
     const auto center = drilling.Location();
     const auto direction = drilling.Direction();
     const auto clearance = hole.radius + tolerance;
@@ -727,7 +747,7 @@ void build_hole(TopoDS_Shape& shape, const Hole& hole, const gp_Ax1& drilling,
         require(crosses_stock(shape, BRepPrimAPI_MakeCylinder(cutter, clearance, margin + proof_depth).Shape(),
                              clearance, direction, std::array<double, 2>{entry, entry + proof_depth}),
                 "Blind hole needs a flat entry and uninterrupted stock beyond its floor");
-        cut_cylinder(shape, cutter, margin + depth, hole.radius, references);
+        cut_cylinder(shape, cutter, margin + depth, hole.radius, references, feature);
         check_stock = true;
         return;
     }
@@ -763,7 +783,7 @@ void build_hole(TopoDS_Shape& shape, const Hole& hole, const gp_Ax1& drilling,
                 imported ? "the bore must cross one uninterrupted thickness of the STEP base with flat entry and exit"
                          : "the bore must cross one uninterrupted thickness with flat entry and exit");
     }
-    cut_cylinder(shape, cutter, height, hole.radius, references);
+    cut_cylinder(shape, cutter, height, hole.radius, references, feature);
     if (along_z) {
         holes.push_back({center.X(), center.Y(), hole.radius});
     } else {
@@ -847,7 +867,7 @@ phoxal::cad::Bounds cad_bounds(const TopoDS_Shape& shape) {
 }
 
 void apply_boolean_tool(TopoDS_Shape& shape, const TopoDS_Shape& tool, BooleanMode mode,
-                        phoxal::cad::StockReferences& references) {
+                        phoxal::cad::StockReferences& references, std::string_view feature = {}) {
     require(!single_closed_solid(tool).IsNull() && BRepCheck_Analyzer(tool).IsValid(),
             "Sketch operation must create one valid closed solid");
     const auto finish = [&](BRepAlgoAPI_BooleanOperation& operation) {
@@ -863,7 +883,7 @@ void apply_boolean_tool(TopoDS_Shape& shape, const TopoDS_Shape& tool, BooleanMo
                 change > std::max(tolerance * tolerance * tolerance, before.Mass() * 1e-11),
                 mode == BooleanMode::Add ? "The added shape must contribute material" :
                 mode == BooleanMode::Cut ? "The cut must remove material" : "The intersection must trim material");
-        references.advance(operation, operation.Shape());
+        references.advance(operation, operation.Shape(), tool, feature);
         shape = operation.Shape();
     };
     switch (mode) {
@@ -916,7 +936,7 @@ struct EvaluatedCad {
     std::string base_feature;
 };
 
-enum class StockTracking { Features, AllEdges, AllFaces, BoxFaces };
+enum class StockTracking { Features, AllEdges, AllFaces, BoxFaces, RepeatSources };
 
 bool stock_feature_id(const std::string& id) {
     return !id.empty() && id.size() <= 128 && std::all_of(id.begin(), id.end(), [](char c) {
@@ -1002,6 +1022,9 @@ EvaluatedCad build_cad(const char* path, const char* base_path,
     }
     const auto base_bounds = bounds;
     phoxal::cad::StockReferences references(shape, base_bounds, tolerance, edge_references, face_references);
+    if (tracking == StockTracking::RepeatSources) {
+        references.track_repeat_sources(shape);
+    }
     std::vector<ParallelBore> holes;
     bool check_stock = !analytic_box;
     for (const auto& feature : features) {
@@ -1014,7 +1037,8 @@ EvaluatedCad build_cad(const char* path, const char* base_path,
                     const BRepClass_FaceClassifier entry(face, axis.Location(), tolerance);
                     require(entry.State() == TopAbs_IN, "Blind hole center must be inside the selected base face");
                 }
-                build_hole(shape, *hole, axis, bounds, holes, check_stock, base_path != nullptr, references);
+                build_hole(shape, *hole, axis, bounds, holes, check_stock, base_path != nullptr,
+                           references, feature.id);
                 continue;
             } else if (const auto* treatment = std::get_if<EdgeTreatment>(&feature.operation)) {
                 build_edge_treatment(shape, *treatment, references, cue);
@@ -1043,7 +1067,7 @@ EvaluatedCad build_cad(const char* path, const char* base_path,
                 const auto& sweep = std::get<BooleanSweep>(feature.operation);
                 const auto before = cue ? shape : TopoDS_Shape{};
                 apply_boolean_tool(shape, phoxal::cad::sweep_shape(sweep.sweep, tolerance),
-                                   sweep.mode, references);
+                                   sweep.mode, references, feature.id);
                 if (cue) {
                     const bool added = sweep.mode == BooleanMode::Add;
                     BRepAlgoAPI_Cut change(added ? shape : before, added ? before : shape);
@@ -1263,21 +1287,29 @@ struct PickRequest {
     std::string mode;
 };
 
+phoxal::cad::PickRay read_pick_ray(std::istream& request) {
+    double x{}, y{}, z{}, dx{}, dy{}, dz{}, distance{}, snap{};
+    require(bool(request >> x >> y >> z >> dx >> dy >> dz >> distance >> snap) &&
+            std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
+            std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz) &&
+            std::isfinite(distance) && distance > 0. && std::isfinite(snap) && snap >= 0.,
+            "Invalid CAD pick ray");
+    return {gp_Lin(gp_Pnt(x, y, z), gp_Dir(dx, dy, dz)), distance, snap};
+}
+
 PickRequest read_pick_request(const fs::path& parameters) {
     require(fs::is_regular_file(parameters) && fs::file_size(parameters) <= 2048,
             "Invalid CAD pick request");
     std::ifstream request(parameters);
     request.imbue(std::locale::classic());
     std::string version, mode, trailing;
-    double x{}, y{}, z{}, dx{}, dy{}, dz{}, distance{}, snap{};
-    require(bool(request >> version >> mode >> x >> y >> z >> dx >> dy >> dz >> distance >> snap) &&
+    require(bool(request >> version >> mode) &&
             version == "step-pick-v1" && (mode == "face" || mode == "edge" || mode == "bore" ||
-                                         mode == "plane" || mode == "axis" || mode == "vertex") &&
-            std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
-            std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz) &&
-            std::isfinite(distance) && distance > 0. && std::isfinite(snap) && snap >= 0. &&
-            !(request >> trailing) && request.eof(), "Invalid CAD pick ray");
-    return {{gp_Lin(gp_Pnt(x, y, z), gp_Dir(dx, dy, dz)), distance, snap}, std::move(mode)};
+                                         mode == "plane" || mode == "axis" || mode == "vertex"),
+            "Invalid CAD pick mode");
+    const auto ray = read_pick_ray(request);
+    require(!(request >> trailing) && request.eof(), "Invalid CAD pick request");
+    return {ray, std::move(mode)};
 }
 
 std::ofstream open_pick_report(const char* report) {
@@ -1301,6 +1333,131 @@ void pick_geometry(const fs::path& manifest, const fs::path& parameters, const c
     require(output.good(), "Could not write the CAD pick report");
 }
 
+void write_solid_section(std::ostream& output, const TopoDS_Shape& shape, const gp_Pln& sketch) {
+    const auto origin = sketch.Location();
+    const auto normal = sketch.Axis().Direction();
+    Bnd_Box bounds;
+    BRepBndLib::Add(shape, bounds);
+    require(!bounds.IsVoid() && !bounds.IsOpen(), "Sketch Intersect requires finite Solid bounds");
+    const auto low = bounds.CornerMin();
+    const auto high = bounds.CornerMax();
+    gp_Pnt center((low.XYZ() + high.XYZ()) / 2.);
+    const double radius = low.Distance(high) / 2. + tolerance;
+    const double separation = gp_Vec(origin, center).Dot(gp_Vec(normal));
+    if (std::abs(separation) <= radius) {
+        center.Translate(gp_Vec(normal) * -separation);
+        const auto plane = BRepBuilderAPI_MakeFace(gp_Pln(center, normal),
+                                                   -radius, radius, -radius, radius).Face();
+        BRepAlgoAPI_Common section(shape, plane);
+        require(section.IsDone() && !section.HasErrors(), "Could not intersect the Solid with the Sketch plane");
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(section.Shape(), TopAbs_FACE, faces);
+        require(faces.Extent() <= 32, "This intersection exceeds the Sketch profile limit");
+        for (int i = 1; i <= faces.Extent(); ++i) {
+            if (i > 1) {
+                output << ',';
+            }
+            phoxal::cad::pick_face_outline(output, TopoDS::Face(faces(i)));
+        }
+    }
+}
+
+void write_entity_section(std::ostream& output, const TopoDS_Shape& shape, const gp_Pln& sketch,
+                          const phoxal::cad::PickRay& ray, const std::string& mode) {
+    const auto empty = [&](const char* status) {
+        output << "],\"curves\":[],\"points\":[],\"status\":\"" << status << '"';
+    };
+    IntCurvesFace_ShapeIntersector hits;
+    const auto first = phoxal::cad::first_visible_hit(hits, shape, ray, tolerance);
+    TopoDS_Shape entity;
+    if (mode == "face") {
+        if (first == 0 || hits.State(first) != TopAbs_IN ||
+            !phoxal::cad::unique_nearest_face(hits, first, tolerance)) {
+            return empty("no_target");
+        }
+        const auto face = hits.Face(first);
+        const BRepAdaptor_Surface surface(face);
+        if (surface.GetType() == GeomAbs_Plane &&
+            surface.Plane().Axis().Direction().IsParallel(sketch.Axis().Direction(), 1e-10) &&
+            sketch.Distance(surface.Plane().Location()) <= tolerance) {
+            phoxal::cad::pick_face_outline(output, face);
+            return empty("ok");
+        }
+        entity = face;
+    } else {
+        const auto hit = first == 0 ? std::nullopt :
+            phoxal::cad::nearest_edge(hits, first, ray, tolerance);
+        if (!hit) {
+            return empty("no_target");
+        }
+        entity = hit->edge;
+    }
+
+    BRepAlgoAPI_Section section(entity, sketch);
+    require(section.IsDone() && !section.HasErrors(),
+            "Could not intersect the selection with the Sketch plane.");
+    TopTools_IndexedMapOfShape curves, vertices, endpoints;
+    TopExp::MapShapes(section.Shape(), TopAbs_EDGE, curves);
+    TopExp::MapShapes(section.Shape(), TopAbs_VERTEX, vertices);
+    require(curves.Extent() <= 64 && vertices.Extent() <= 128,
+            "The intersection contains too many Sketch entities.");
+    std::ostringstream segments;
+    segments.imbue(std::locale::classic());
+    segments << std::setprecision(17);
+    int count = 0;
+    for (int i = 1; i <= curves.Extent(); ++i) {
+        const auto edge = TopoDS::Edge(curves(i));
+        if (!phoxal::cad::write_planar_edge(segments, edge, count)) {
+            return empty("unsupported_curve");
+        }
+        TopExp::MapShapes(edge, TopAbs_VERTEX, endpoints);
+    }
+    output << "],\"curves\":[" << segments.str() << "],\"points\":[";
+    bool separate = false;
+    for (int i = 1; i <= vertices.Extent(); ++i) {
+        if (!endpoints.Contains(vertices(i))) {
+            if (separate) output << ',';
+            phoxal::cad::pick_point(output, BRep_Tool::Pnt(TopoDS::Vertex(vertices(i))));
+            separate = true;
+        }
+    }
+    output << "],\"status\":\"ok\"";
+}
+
+void sketch_section(const fs::path& manifest, const fs::path& parameters, const char* report) {
+    auto input = open_export_manifest(manifest);
+    const auto header = read_export_header(input);
+    require(header.mode == "part", "Sketch Intersect requires one Solid");
+    const auto part = read_export_part(input, manifest.parent_path(), 0);
+    finish_export(input);
+    const auto shape = reorient(part.shape, part.pose);
+
+    require(fs::is_regular_file(parameters) && fs::file_size(parameters) <= 1024,
+            "Invalid Sketch Intersect request");
+    std::ifstream request(parameters);
+    request.imbue(std::locale::classic());
+    std::string version, mode, trailing;
+    double x{}, y{}, z{}, nx{}, ny{}, nz{};
+    require(bool(request >> version >> mode >> x >> y >> z >> nx >> ny >> nz) &&
+            version == "sketch-section-v2" && (mode == "solid" || mode == "face" || mode == "edge") &&
+            std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
+            std::isfinite(nx) && std::isfinite(ny) && std::isfinite(nz), "Invalid Sketch plane");
+    const auto ray = read_pick_ray(request);
+    require(!(request >> trailing) && request.eof(), "Invalid Sketch Intersect request");
+
+    const gp_Pln sketch(gp_Pnt(x, y, z), gp_Dir(nx, ny, nz));
+    auto output = open_pick_report(report);
+    output << "{\"version\":2,\"profiles\":[";
+    if (mode == "solid") {
+        write_solid_section(output, shape, sketch);
+        output << "],\"curves\":[],\"points\":[],\"status\":\"ok\"";
+    } else {
+        write_entity_section(output, shape, sketch, ray, mode);
+    }
+    output << "}\n";
+    require(output.good(), "Could not write the Sketch Intersect report");
+}
+
 void pick_stock_edge(const char* model, const fs::path& parameters, const char* report,
                      const char* base_path) {
     const auto [ray, mode] = read_pick_request(parameters);
@@ -1320,6 +1477,26 @@ void pick_stock_face(const char* model, const fs::path& parameters, const char* 
     phoxal::cad::pick_stock_face(output, evaluated.shape, evaluated.references,
                                 evaluated.base_feature, ray, tolerance);
     require(output.good(), "Could not write the CAD pick report");
+}
+
+void pick_repeat_source(const char* model, const fs::path& parameters, const char* report,
+                        const char* base_path) {
+    const auto [ray, mode] = read_pick_request(parameters);
+    require(mode == "face", "Feature picking requires a surface ray");
+    const auto evaluated = build_cad(model, base_path, StockTracking::RepeatSources);
+    const auto& sources = evaluated.references.repeat_sources();
+    const int owner = phoxal::cad::repeat_source(evaluated.shape, sources, ray, tolerance);
+    auto output = open_pick_report(report);
+    output << "{\"version\":1,\"feature\":";
+    if (owner > 0) {
+        const auto& feature = sources.name(owner);
+        require(stock_feature_id(feature), "Invalid repetition source feature ID");
+        output << '"' << feature << '"';
+    } else {
+        output << "null";
+    }
+    output << "}\n";
+    require(output.good(), "Could not write the CAD feature pick report");
 }
 
 void resolve_stock_edge(const char* model, const fs::path& parameters, const char* report,
@@ -1436,10 +1613,14 @@ int main(int argc, char** argv) {
             export_mesh(argv[2], argv[3]);
         } else if (argc == 5 && std::string(argv[1]) == "--pick") {
             pick_geometry(argv[2], argv[3], argv[4]);
+        } else if (argc == 5 && std::string(argv[1]) == "--sketch-section") {
+            sketch_section(argv[2], argv[3], argv[4]);
         } else if ((argc == 5 || argc == 6) && std::string(argv[1]) == "--pick-stock-edge") {
             pick_stock_edge(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : nullptr);
         } else if ((argc == 5 || argc == 6) && std::string(argv[1]) == "--pick-stock-face") {
             pick_stock_face(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : nullptr);
+        } else if ((argc == 5 || argc == 6) && std::string(argv[1]) == "--pick-repeat-source") {
+            pick_repeat_source(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : nullptr);
         } else if ((argc == 5 || argc == 6) && std::string(argv[1]) == "--resolve-stock-edge") {
             resolve_stock_edge(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : nullptr);
         } else if (argc == 5 && std::string(argv[1]) == "--resolve-stock-anchors") {

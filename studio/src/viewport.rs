@@ -14,6 +14,7 @@ use rapier3d::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     sync::Arc,
 };
 mod cad_edges;
@@ -24,7 +25,7 @@ pub(crate) mod independent;
 pub(crate) mod lighting;
 pub(crate) mod measurement;
 pub(crate) mod modeling_context;
-mod mount_marker;
+pub(crate) mod mount_marker;
 mod palette;
 pub(crate) mod section;
 pub(crate) mod selection;
@@ -137,6 +138,15 @@ fn draw_cad_selection(editor: Res<Editor>, mut gizmos: Gizmos<CadSelectionGizmos
     }
     let radius =
         editor.view.distance * camera::VERTICAL_FACTOR * 10. / editor.canvas.height().max(1.);
+    for (point, direction) in crate::construction::cad_pattern_axis_markers(&editor) {
+        let center = camera::point(point);
+        let direction = camera::point(direction).normalize();
+        gizmos.line(
+            center - direction * radius,
+            center + direction * radius,
+            color,
+        );
+    }
     for (point, normal) in crate::construction::selected_cad_face_markers(&editor) {
         let normal = camera::point(normal).normalize();
         let center = camera::point(point) + normal * (radius * 0.025);
@@ -354,10 +364,10 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
                 && crate::workbench::spatial::preview_graph(editor).is_some()
                 && crate::workbench::spatial::highlighted(editor, &body.address)
             {
-                let [r, g, b, _] = body.solid.visual.color;
+                let [r, g, b, _] = body.surface_color();
                 [r, g, b, 0.65]
             } else {
-                body.solid.visual.color
+                body.surface_color()
             },
         });
     }
@@ -378,7 +388,7 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
                         selection: ObjectId::new(address.scope.get(scope.len())?.as_str()).ok()?,
                         pose: crate::mechanics::relative(base, pose),
                         geometry: body.solid.geometry.clone(),
-                        color: body.solid.visual.color,
+                        color: body.surface_color(),
                         import_color: body.solid.visual.import_color,
                         solid_color: matches!(body.solid.geometry, Geometry::Cad(_)),
                     })
@@ -527,9 +537,10 @@ pub(crate) fn fit_solid_preview(
     context: Option<&ObjectId>,
     include_other_solids: bool,
 ) {
-    let Some(previews) = cad_previews(editor) else {
+    let mut previews = cad_previews(editor).peekable();
+    if previews.peek().is_none() {
         return;
-    };
+    }
     let mut points = previews
         .flat_map(|preview| {
             let (low, high) = preview.geometry.asset.bounds;
@@ -546,7 +557,28 @@ pub(crate) fn fit_solid_preview(
             }
         }
     }
-    fit_model_points(editor, &points, editor.canvas.width());
+    let available = crate::workbench::design_overlay::model_frame_rect(editor);
+    fit_model_points_in(editor, &points, available);
+}
+
+pub(crate) fn fit_model_points_in(
+    editor: &mut Editor,
+    points: &[Vec3],
+    available: bevy_egui::egui::Rect,
+) {
+    if editor.canvas.is_positive() && available.is_positive() {
+        fit_canvas_points(
+            &mut editor.view,
+            points,
+            editor.canvas,
+            available,
+            camera::MIN_DISTANCE,
+        );
+        editor.pending_frame = None;
+        editor.frame_request = editor.frame_request.wrapping_add(1);
+    } else {
+        fit_model_points(editor, points, editor.canvas.width());
+    }
 }
 
 pub(crate) fn fit_model_points(editor: &mut Editor, points: &[Vec3], width: f32) {
@@ -572,12 +604,80 @@ pub(crate) struct PendingFrame {
     target: FrameTarget,
 }
 
+pub(crate) struct ResizeFrame {
+    view: camera::View,
+    request: u64,
+    source: Option<PathBuf>,
+    occurrence: Vec<InstanceId>,
+    selection: Option<FitSelection>,
+    target: FrameTarget,
+}
+
+struct FitSelection {
+    primary: Option<ObjectId>,
+    additional: BTreeSet<ObjectId>,
+}
+
+impl ResizeFrame {
+    fn new(editor: &Editor, target: FrameTarget) -> Self {
+        Self {
+            view: editor.view.clone(),
+            request: editor.frame_request,
+            source: editor.active.clone(),
+            occurrence: editor.occurrence.clone(),
+            selection: matches!(target, FrameTarget::Selection).then(|| FitSelection {
+                primary: editor.selected().cloned(),
+                additional: editor.construction.additional.clone(),
+            }),
+            target,
+        }
+    }
+
+    fn current_view(&self, editor: &Editor) -> bool {
+        self.view == editor.view
+            && self.request == editor.frame_request
+            && self.source == editor.active
+            && self.occurrence == editor.occurrence
+    }
+
+    fn current_selection(&self, editor: &Editor) -> bool {
+        self.selection.as_ref().is_none_or(|selected| {
+            selected.primary.as_ref() == editor.selected()
+                && selected.additional == editor.construction.additional
+        })
+    }
+}
+
 pub(crate) fn model_frame_awaits_geometry(editor: &Editor) -> bool {
     editor.pending_frame.as_ref().is_some_and(|pending| {
         matches!(pending.target, FrameTarget::Selection | FrameTarget::All)
             && pending.view == editor.view
             && pending.revision == editor.revision
     })
+}
+
+fn model_view_is_fitted(editor: &Editor) -> bool {
+    // The fit remains relevant after picking the feature's Solid.
+    editor
+        .resize_frame
+        .as_ref()
+        .is_some_and(|frame| frame.current_view(editor))
+}
+
+/// Axis snaps and projection changes retain an active fit while its geometry loads.
+pub(crate) fn keep_pending_frame_after_view_preset(editor: &mut Editor, before: &camera::View) {
+    if let Some(pending) = editor.pending_frame.as_mut()
+        && &pending.view == before
+        && pending.revision == editor.revision
+    {
+        pending.view = editor.view.clone();
+    }
+}
+
+pub(crate) fn set_camera_projection(editor: &mut Editor, orthographic: bool) {
+    let before = editor.view.clone();
+    editor.view.orthographic = orthographic;
+    keep_pending_frame_after_view_preset(editor, &before);
 }
 
 /// Retry after geometry or Run data changes, while honoring intervening user edits and camera moves.
@@ -591,17 +691,48 @@ pub(crate) fn resume_pending_frame(editor: &mut Editor, previous_revision: u64) 
 }
 
 fn frame(editor: &mut Editor, target: FrameTarget) {
-    let available = crate::workbench::design_overlay::frame_rect(editor);
+    let available = crate::workbench::design_overlay::model_frame_rect(editor);
     frame_in(editor, target, available);
 }
 
 fn frame_in(editor: &mut Editor, target: FrameTarget, available: bevy_egui::egui::Rect) {
     let before = editor.view.clone();
-    fit_contents_in(editor, target, available);
+    let fitted = fit_contents_in(editor, target, available);
     if editor.pending_frame.is_none() {
         crate::workbench::remember_view(editor, before);
         editor.frame_request = editor.frame_request.wrapping_add(1);
     }
+    editor.resize_frame = fitted
+        .filter(|target| {
+            matches!(target, FrameTarget::Selection | FrameTarget::All)
+                && crate::workbench::activity::design_active(editor)
+        })
+        .map(|target| ResizeFrame::new(editor, target));
+}
+
+/// Keep an explicit fit through layout changes while that camera is still in use.
+pub(crate) fn resize_fitted_view(editor: &mut Editor, previous_canvas: bevy_egui::egui::Rect) {
+    if editor.canvas.size() == previous_canvas.size() || !editor.canvas.is_positive() {
+        return;
+    }
+    let Some(frame) = editor.resize_frame.take() else {
+        return;
+    };
+    if !frame.current_view(editor)
+        || !frame.current_selection(editor)
+        || editor.system_follow.is_some()
+        || editor.pending_frame.is_some()
+        || crate::workbench::spatial::dragging(editor)
+    {
+        return;
+    }
+    let available = crate::workbench::design_overlay::model_frame_rect(editor);
+    editor.resize_frame =
+        fit_contents_in(editor, frame.target, available).map(|target| ResizeFrame {
+            view: editor.view.clone(),
+            target,
+            ..frame
+        });
 }
 fn inspecting_capture(editor: &Editor) -> bool {
     runtime(editor) && (crate::scenario_ui::visual_active(editor) || editor.run.inspector.open)
@@ -761,6 +892,7 @@ pub(crate) struct EditorFraming {
     occupied: bevy_egui::egui::Rect,
     request: u64,
     whole_scope: bool,
+    feature_fit: Option<ResizeFrame>,
 }
 impl EditorFraming {
     pub fn new(editor: &Editor) -> Self {
@@ -771,7 +903,16 @@ impl EditorFraming {
             occupied: bevy_egui::egui::Rect::NOTHING,
             request: editor.frame_request,
             whole_scope: false,
+            feature_fit: None,
         }
+    }
+    pub(crate) fn for_feature(editor: &mut Editor) -> Self {
+        let mut framing = Self::new(editor);
+        if model_view_is_fitted(editor) {
+            // The Task Panel owns layout changes until this fitted view is restored.
+            framing.feature_fit = editor.resize_frame.take();
+        }
+        framing
     }
     pub fn whole_scope(editor: &Editor) -> Self {
         Self {
@@ -788,6 +929,56 @@ impl EditorFraming {
         self.framed = editor.view.clone();
         self.canvas = editor.canvas;
     }
+
+    /// Keep a previously fitted Solid visible as the task opens or the canvas resizes.
+    pub(crate) fn fit_feature_layout(
+        &mut self,
+        editor: &mut Editor,
+        solid: &ObjectId,
+        panel: bevy_egui::egui::Rect,
+    ) {
+        if self.feature_fit.is_none() {
+            return;
+        }
+        if editor.view != self.framed || editor.frame_request != self.request {
+            self.feature_fit = None;
+            return;
+        }
+        if self.canvas == editor.canvas || !panel.is_positive() || !editor.canvas.is_positive() {
+            return;
+        }
+        let Some(body) = bodies(editor)
+            .into_iter()
+            .find(|body| body.address.scope == editor.occurrence && &body.address.object == solid)
+        else {
+            self.canvas = editor.canvas;
+            return;
+        };
+        let Some((low, high)) = body_bounds(editor, &body) else {
+            if !editor.assets.is_loading() {
+                self.canvas = editor.canvas;
+            }
+            return;
+        };
+        self.canvas = editor.canvas;
+        let available = crate::workbench::design_overlay::model_frame_rect(editor);
+        if available.is_positive()
+            && !available.intersects(panel)
+            && projected_pose_bounds(editor, body.pose, (low, high))
+                .is_some_and(|bounds| !available.contains_rect(bounds))
+        {
+            let distance = editor.view.distance;
+            fit_canvas_points(
+                &mut editor.view,
+                &body_corners(body.pose, low, high),
+                editor.canvas,
+                available,
+                distance,
+            );
+            self.framed = editor.view.clone();
+        }
+    }
+
     /// Contextual panels preserve the camera until the user deliberately frames the model.
     pub fn update_panel(&mut self, editor: &mut Editor, occupied: bevy_egui::egui::Rect) {
         if self.request == editor.frame_request {
@@ -829,7 +1020,7 @@ impl EditorFraming {
             } else {
                 FrameTarget::Selection
             };
-            fit_contents_in(editor, target, available);
+            let _ = fit_contents_in(editor, target, available);
             self.framed = editor.view.clone();
             return;
         }
@@ -847,14 +1038,19 @@ impl EditorFraming {
         self.framed = editor.view.clone();
     }
     pub(crate) fn restored_view(&self, editor: &Editor) -> camera::View {
-        if editor.view == self.framed {
+        if editor.view == self.framed && editor.frame_request == self.request {
             self.before.clone()
         } else {
             editor.view.clone()
         }
     }
     pub fn restore(self, editor: &mut Editor) {
-        editor.view = self.restored_view(editor);
+        if editor.view == self.framed && editor.frame_request == self.request {
+            editor.view = self.before;
+            if let Some(fit) = self.feature_fit {
+                editor.resize_frame = Some(fit);
+            }
+        }
     }
 }
 pub fn fit(editor: &mut Editor) {
@@ -869,16 +1065,20 @@ pub(crate) fn fit_bodies(editor: &mut Editor, bodies: Vec<crate::assembly::Addre
     frame(editor, FrameTarget::Bodies(bodies));
 }
 fn fit_contents(editor: &mut Editor, target: FrameTarget) {
-    fit_contents_in(editor, target, editor.canvas);
+    let _ = fit_contents_in(editor, target, editor.canvas);
 }
 
-fn fit_contents_in(editor: &mut Editor, mut target: FrameTarget, available: bevy_egui::egui::Rect) {
+fn fit_contents_in(
+    editor: &mut Editor,
+    mut target: FrameTarget,
+    available: bevy_egui::egui::Rect,
+) -> Option<FrameTarget> {
     editor.pending_frame = None;
     if matches!(target, FrameTarget::Selection)
         && let Some(pose) = crate::scene_ui::frame::selected_pose(editor)
     {
         editor.view.pivot = pose.position;
-        return;
+        return None;
     }
     let bodies = bodies(editor);
     if matches!(target, FrameTarget::Selection)
@@ -901,11 +1101,11 @@ fn fit_contents_in(editor: &mut Editor, mut target: FrameTarget, available: bevy
             revision: editor.revision,
             target,
         });
-        return;
+        return None;
     };
     if !editor.canvas.is_finite() || !editor.canvas.is_positive() || !available.is_positive() {
         fit_points(&mut editor.view, &points, 1.);
-        return;
+        return None;
     }
     fit_canvas_points(
         &mut editor.view,
@@ -914,6 +1114,7 @@ fn fit_contents_in(editor: &mut Editor, mut target: FrameTarget, available: bevy
         available,
         camera::MIN_DISTANCE,
     );
+    (!points.is_empty()).then_some(target)
 }
 
 fn fit_canvas_points(
@@ -1014,7 +1215,7 @@ fn geometry_bounds(
     ))
 }
 
-fn body_corners(pose: Pose, low: [f64; 3], high: [f64; 3]) -> [Vec3; 8] {
+pub(crate) fn body_corners(pose: Pose, low: [f64; 3], high: [f64; 3]) -> [Vec3; 8] {
     std::array::from_fn(|corner| {
         let local = std::array::from_fn(|axis| {
             if corner & (1 << axis) == 0 {
@@ -1108,19 +1309,22 @@ fn fit_points_in(
 }
 
 fn cad_preview(editor: &Editor) -> Option<crate::construction::SolidPreview<'_>> {
-    if runtime(editor) {
-        return None;
-    }
     crate::construction::sketch::solid_preview(editor)
         .or_else(|| crate::construction::cad_modifier_preview(editor))
 }
 
-fn cad_previews(
-    editor: &Editor,
-) -> Option<impl Iterator<Item = crate::construction::SolidPreview<'_>>> {
-    Some(std::iter::once(cad_preview(editor)?).chain(
-        crate::construction::sketch::additional_solid_previews(editor),
-    ))
+fn cad_previews(editor: &Editor) -> impl Iterator<Item = crate::construction::SolidPreview<'_>> {
+    (!runtime(editor))
+        .then_some(editor)
+        .into_iter()
+        .flat_map(|editor| {
+            cad_preview(editor)
+                .into_iter()
+                .chain(crate::construction::sketch::additional_solid_previews(
+                    editor,
+                ))
+                .chain(crate::construction::cad_dimension_previews(editor))
+        })
 }
 
 fn solid_material(color: [f64; 4]) -> StandardMaterial {
@@ -1141,7 +1345,7 @@ fn component_coloring_active(editor: &Editor) -> bool {
     editor.view.cad_display == camera::CadDisplay::ColorByComponent
         && crate::workbench::activity::design_active(editor)
         && !runtime(editor)
-        && cad_preview(editor).is_none()
+        && cad_previews(editor).next().is_none()
         && !crate::construction::sketch::drawing_active(editor)
         && editor.construction.placing.is_none()
         && crate::assembly_ui::placement_child(editor).is_none()
@@ -1218,8 +1422,6 @@ pub fn project(
     mut images: ResMut<Assets<Image>>,
 ) {
     let cad = cad_previews(&editor)
-        .into_iter()
-        .flatten()
         .map(|preview| {
             let color = if preview.replace.is_none() {
                 crate::ui::theme::ACCENT
@@ -1227,7 +1429,10 @@ pub fn project(
                     .to_array()
                     .map(|channel| f64::from(channel) / 255.)
             } else {
-                preview.solid.visual.color
+                let material = editor
+                    .document()
+                    .and_then(|doc| preview.solid.physical.resolve(doc.materials()));
+                preview.solid.visual.surface_color(material.as_ref())
             };
             (preview, color)
         })
@@ -1253,7 +1458,8 @@ pub fn project(
         .collect();
     let edited_sketch_solids = crate::construction::sketch::edited_sketch_solids(&editor);
     let editing_sketch = crate::construction::sketch::drawing_active(&editor)
-        && !crate::construction::sketch::picking_plane(&editor);
+        && !crate::construction::sketch::picking_plane(&editor)
+        && !crate::construction::sketch::projection_view_active(&editor);
     let color_by_component = component_coloring_active(&editor);
     let section_active = section::active(&editor);
     let section_projection = section::projection(&editor);
@@ -1328,10 +1534,12 @@ pub fn project(
     let preview = std::mem::take(&mut cache.bodies);
     let colors = color_by_component.then(|| component_colors(&editor, &preview));
     let captured = cache.capture.is_some();
-    let join_stock_visible = cad.first().is_some_and(|(operation, _)| {
-        matches!(&operation.geometry.feature, Some(FeaturePreview::Added(_)))
-            && operation.replace.is_some_and(|id| {
-                preview.iter().any(|body| {
+    let join_stock_ids: BTreeSet<_> = cad
+        .iter()
+        .filter_map(|(operation, _)| {
+            let id = operation.replace?;
+            let keep = matches!(&operation.geometry.feature, Some(FeaturePreview::Added(_)))
+                && preview.iter().any(|body| {
                     body.address.scope == editor.occurrence
                         && &body.address.object == id
                         && body
@@ -1339,17 +1547,17 @@ pub fn project(
                             .as_ref()
                             .and_then(|key| asset(&editor, key))
                             .is_some()
-                })
-            })
-    });
+                });
+            keep.then_some(id)
+        })
+        .collect();
+    let replaced_ids: BTreeSet<_> = cad
+        .iter()
+        .filter_map(|(operation, _)| operation.replace)
+        .filter(|id| !join_stock_ids.contains(id))
+        .collect();
     let replaces = |body: &Body| {
-        !join_stock_visible
-            && cad
-                .first()
-                .and_then(|(preview, _)| preview.replace)
-                .is_some_and(|id| {
-                    editor.occurrence == body.address.scope && *id == body.address.object
-                })
+        editor.occurrence == body.address.scope && replaced_ids.contains(&body.address.object)
     };
     let hides_linked_solid = |body: &Body| {
         body.address.scope == editor.occurrence
@@ -1509,7 +1717,9 @@ pub fn project(
         );
     }
     for (preview, color) in &cad {
-        let join_stock_visible = join_stock_visible && preview.replace.is_some();
+        let join_stock_visible = preview
+            .replace
+            .is_some_and(|id| join_stock_ids.contains(id));
         let transform = Transform::from_translation(camera::point(preview.pose.position))
             .with_rotation(camera::rotation(preview.pose.rotation));
         let change = match &preview.geometry.feature {
@@ -2059,6 +2269,16 @@ pub(crate) fn pick_joint_reference(
     cursor: bevy_egui::egui::Pos2,
     kind: crate::assets::step::PickKind,
 ) -> Result<crate::preparation::Job<Option<crate::assets::step::PickHit>>, String> {
+    pick_exact_reference(editor, hit, cursor, kind, None)
+}
+
+pub(crate) fn pick_exact_reference(
+    editor: &Editor,
+    hit: &SurfaceHit,
+    cursor: bevy_egui::egui::Pos2,
+    kind: crate::assets::step::PickKind,
+    fallback: Option<crate::assets::step::PickKind>,
+) -> Result<crate::preparation::Job<Option<crate::assets::step::PickHit>>, String> {
     use crate::assets::step::PickRay;
     if !editor.editable() || runtime(editor) || hit.body.scope != editor.occurrence {
         return Err("Choose geometry on an editable Solid in this Component.".into());
@@ -2075,7 +2295,7 @@ pub(crate) fn pick_joint_reference(
     let (ray, range) = surface_ray(editor, cursor).ok_or("The viewport ray is unavailable.")?;
     let tolerance = pick_tolerance(editor, cursor, &ray, hit.position)
         .ok_or("The viewport scale is unavailable.")?;
-    let request = PickRay {
+    let request = move |kind| PickRay {
         kind,
         origin: ray.origin.to_array(),
         direction: ray.dir.to_array(),
@@ -2083,13 +2303,20 @@ pub(crate) fn pick_joint_reference(
         tolerance,
     };
     Ok(crate::preparation::Job::spawn(move |cancel| {
-        crate::assets::pick_reference(
-            &body.geometry,
-            asset.as_deref(),
-            body.pose,
-            request,
-            &cancel,
-        )
+        let pick = |kind| {
+            crate::assets::pick_reference(
+                &body.geometry,
+                asset.as_deref(),
+                body.pose,
+                request(kind),
+                &cancel,
+            )
+        };
+        let hit = pick(kind)?;
+        match (hit, fallback) {
+            (None, Some(kind)) => pick(kind),
+            (hit, _) => Ok(hit),
+        }
     }))
 }
 
@@ -2122,13 +2349,13 @@ pub(crate) fn prepare_stock_edge(
     ),
     String,
 > {
-    prepare_stock_pick(
+    StockSelection::capture(
         editor,
         address,
         cursor,
-        crate::assets::step::PickKind::Edge,
-        crate::assets::prepare_stock_edge,
-    )
+        "Select a straight base edge on the selected Solid.",
+    )?
+    .edge(editor)
 }
 
 pub(crate) fn resolve_stock_edge(
@@ -2178,80 +2405,189 @@ pub(crate) fn prepare_stock_face(
     ),
     String,
 > {
-    prepare_stock_pick(
+    StockSelection::capture(
         editor,
         address,
         cursor,
-        crate::assets::step::PickKind::StockFace,
-        crate::assets::prepare_stock_face,
-    )
+        "Select a planar face on the selected Solid.",
+    )?
+    .face(editor)
 }
 
-fn prepare_stock_pick<T>(
-    editor: &Editor,
-    address: &crate::assembly::Address,
-    cursor: bevy_egui::egui::Pos2,
-    kind: crate::assets::step::PickKind,
-    prepare: impl FnOnce(
-        &crate::resolution::ResolvedRoot,
-        &std::path::Path,
-        &crate::source::CadGeometry,
-        &crate::assets::Key,
-        &crate::imported::Asset,
-        crate::assets::step::PickRay,
-    ) -> Result<crate::assets::StockPick<T>, String>,
-) -> Result<(crate::assets::StockPick<T>, Pose), String> {
-    use crate::assets::step::PickRay;
-    use bevy::math::{DQuat, DVec3};
+/// A viewport selection in the Solid's local geometry, independent of later camera motion.
+pub(crate) struct StockSelection {
+    pub(crate) address: crate::assembly::Address,
+    owner: std::path::PathBuf,
+    key: crate::assets::Key,
+    pose: Pose,
+    ray: crate::assets::step::PickRay,
+}
 
-    if runtime(editor)
-        || !editor.editable()
-        || !editor.has_current_occurrence()
-        || address.scope != editor.occurrence
-        || editor.construction.placing.is_some()
-        || !editor.canvas.contains(cursor)
-    {
-        return Err("Choose geometry on the visible editable CAD Solid.".into());
+impl StockSelection {
+    pub(crate) fn capture(
+        editor: &Editor,
+        address: &crate::assembly::Address,
+        cursor: bevy_egui::egui::Pos2,
+        miss_hint: &str,
+    ) -> Result<Self, String> {
+        Self::capture_ray(editor, address, cursor, false, miss_hint)
     }
-    let displayed = local_authoring_body(editor, address)?;
-    let Geometry::Cad(cad) = &displayed.geometry else {
-        return Err("Choose geometry on a Solid with CAD history.".into());
-    };
-    let key = displayed
-        .asset
-        .as_ref()
-        .ok_or("The selected Solid's exact geometry is unavailable.")?;
-    let asset = editor
-        .assets
-        .ready
-        .get(key)
-        .ok_or("Wait for the selected Solid's exact geometry to finish rebuilding.")?;
-    let owner = editor
-        .active
-        .as_deref()
-        .ok_or("Open the Solid's Component.")?;
-    let root = editor
-        .resolved
-        .as_ref()
-        .ok_or("Component geometry is unresolved.")?;
-    let hit = surface(editor, cursor)
-        .filter(|hit| &hit.body == address)
-        .ok_or("Click the selected Solid in the viewport.")?;
-    let (ray, range) = surface_ray(editor, cursor).ok_or("The viewport ray is unavailable.")?;
-    let tolerance = pick_tolerance(editor, cursor, &ray, hit.position)
-        .ok_or("The viewport scale is unavailable.")?;
-    let origin = DVec3::from_array(ray.origin.to_array());
-    let direction = DVec3::from_array(ray.dir.to_array());
-    let inverse = DQuat::from_array(displayed.pose.rotation).conjugate();
-    let local_ray = PickRay {
-        kind,
-        origin: (inverse * (origin - DVec3::from_array(displayed.pose.position))).to_array(),
-        direction: (inverse * direction).to_array(),
-        range,
-        tolerance,
-    };
-    let pick = prepare(root, owner, cad, key, asset, local_ray)?;
-    Ok((pick, displayed.pose))
+
+    pub(crate) fn capture_feature(
+        editor: &Editor,
+        address: &crate::assembly::Address,
+        cursor: bevy_egui::egui::Pos2,
+    ) -> Result<Self, String> {
+        Self::capture_ray(
+            editor,
+            address,
+            cursor,
+            true,
+            "Click the selected Solid in the viewport.",
+        )
+    }
+
+    fn capture_ray(
+        editor: &Editor,
+        address: &crate::assembly::Address,
+        cursor: bevy_egui::egui::Pos2,
+        allow_through: bool,
+        miss_hint: &str,
+    ) -> Result<Self, String> {
+        use crate::assets::step::{PickKind, PickRay};
+        use bevy::math::{DQuat, DVec3};
+
+        if runtime(editor)
+            || !editor.editable()
+            || !editor.has_current_occurrence()
+            || address.scope != editor.occurrence
+            || editor.construction.placing.is_some()
+            || !editor.canvas.contains(cursor)
+        {
+            return Err("Choose geometry on the visible editable CAD Solid.".into());
+        }
+        let displayed = local_authoring_body(editor, address)?;
+        if !matches!(displayed.geometry, Geometry::Cad(_)) {
+            return Err("Choose geometry on a Solid with CAD history.".into());
+        }
+        let key = displayed
+            .asset
+            .ok_or("The selected Solid's exact geometry is unavailable.")?;
+        let owner = editor.active.clone().ok_or("Open the Solid's Component.")?;
+        let point = match surface(editor, cursor) {
+            Some(hit) if &hit.body == address => hit.position,
+            None if allow_through => displayed.pose.position,
+            _ => return Err(miss_hint.into()),
+        };
+        let (ray, range) = surface_ray(editor, cursor).ok_or("The viewport ray is unavailable.")?;
+        let tolerance = pick_tolerance(editor, cursor, &ray, point)
+            .ok_or("The viewport scale is unavailable.")?;
+        let origin = DVec3::from_array(ray.origin.to_array());
+        let direction = DVec3::from_array(ray.dir.to_array());
+        let inverse = DQuat::from_array(displayed.pose.rotation).conjugate();
+        Ok(Self {
+            address: address.clone(),
+            owner,
+            key,
+            pose: displayed.pose,
+            ray: PickRay {
+                kind: PickKind::StockFace,
+                origin: (inverse * (origin - DVec3::from_array(displayed.pose.position)))
+                    .to_array(),
+                direction: (inverse * direction).to_array(),
+                range,
+                tolerance,
+            },
+        })
+    }
+
+    pub(crate) fn edge(
+        &self,
+        editor: &Editor,
+    ) -> Result<
+        (
+            crate::assets::StockPick<Option<crate::assets::StockEdgeHit>>,
+            Pose,
+        ),
+        String,
+    > {
+        self.prepare(
+            editor,
+            crate::assets::step::PickKind::Edge,
+            crate::assets::prepare_stock_edge,
+        )
+    }
+
+    pub(crate) fn face(
+        &self,
+        editor: &Editor,
+    ) -> Result<
+        (
+            crate::assets::StockPick<crate::assets::step::StockFaceReport>,
+            Pose,
+        ),
+        String,
+    > {
+        self.prepare(
+            editor,
+            crate::assets::step::PickKind::StockFace,
+            crate::assets::prepare_stock_face,
+        )
+    }
+
+    pub(crate) fn repeat_source(
+        &self,
+        editor: &Editor,
+    ) -> Result<crate::preparation::Job<Option<ObjectId>>, String> {
+        self.prepare(
+            editor,
+            crate::assets::step::PickKind::Face,
+            crate::assets::prepare_repeat_source,
+        )
+        .map(|(pick, _)| pick.job)
+    }
+
+    fn current_body(&self, editor: &Editor) -> Result<Body, String> {
+        if editor.active.as_ref() != Some(&self.owner) || self.address.scope != editor.occurrence {
+            return Err("Choose geometry on the active Component.".into());
+        }
+        let displayed = local_authoring_body(editor, &self.address)?;
+        if displayed.asset.as_ref() != Some(&self.key) || displayed.pose != self.pose {
+            return Err("Geometry changed. Choose the reference again in the viewport.".into());
+        }
+        Ok(displayed)
+    }
+
+    fn prepare<T>(
+        &self,
+        editor: &Editor,
+        kind: crate::assets::step::PickKind,
+        prepare: impl FnOnce(
+            &crate::resolution::ResolvedRoot,
+            &std::path::Path,
+            &crate::source::CadGeometry,
+            &crate::assets::Key,
+            &crate::imported::Asset,
+            crate::assets::step::PickRay,
+        ) -> Result<crate::assets::StockPick<T>, String>,
+    ) -> Result<(crate::assets::StockPick<T>, Pose), String> {
+        let displayed = self.current_body(editor)?;
+        let Geometry::Cad(cad) = &displayed.geometry else {
+            return Err("Choose geometry on a Solid with CAD history.".into());
+        };
+        let asset = editor
+            .assets
+            .ready
+            .get(&self.key)
+            .ok_or("Wait for the selected Solid's exact geometry to finish rebuilding.")?;
+        let root = editor
+            .resolved
+            .as_ref()
+            .ok_or("Component geometry is unresolved.")?;
+        let ray = crate::assets::step::PickRay { kind, ..self.ray };
+        let pick = prepare(root, &self.owner, cad, &self.key, asset, ray)?;
+        Ok((pick, self.pose))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -2284,6 +2620,46 @@ impl PlanarFacePick {
                 &cancel,
             )
         })
+    }
+
+    pub(crate) fn section(
+        self,
+        editor: &Editor,
+        cursor: bevy_egui::egui::Pos2,
+        plane: Pose,
+        target: crate::assets::step::SectionTarget,
+    ) -> Result<crate::preparation::Job<crate::assets::step::SketchSection>, String> {
+        use crate::assets::step::{PickKind, PickRay, SectionTarget};
+        let tolerance = if target == SectionTarget::Edge {
+            let point = match &self.target {
+                PlanarTarget::Solid(_) => surface(editor, cursor).map(|hit| hit.position),
+                PlanarTarget::Reference(_) => reference_hit(editor, &self.ray, self.range)
+                    .map(|(depth, _)| self.ray.point_at(depth).to_array()),
+            };
+            point
+                .and_then(|point| pick_tolerance(editor, cursor, &self.ray, point))
+                .ok_or("The viewport scale is unavailable.")?
+        } else {
+            0.
+        };
+        let ray = PickRay {
+            kind: PickKind::Face,
+            origin: self.ray.origin.to_array(),
+            direction: self.ray.dir.to_array(),
+            range: self.range,
+            tolerance,
+        };
+        Ok(crate::preparation::Job::spawn(move |cancel| {
+            crate::assets::sketch_section(
+                &self.geometry,
+                self.prepared.as_deref(),
+                self.pose,
+                plane,
+                target,
+                ray,
+                &cancel,
+            )
+        }))
     }
 
     pub(crate) fn same_sample(&self, other: &Self) -> bool {
@@ -2367,7 +2743,7 @@ pub(crate) fn capture_planar_face(
         return Err("The selected Solid's exact CAD geometry is unavailable.".into());
     }
     if !crate::assets::SolidExport::supports(&geometry) {
-        return Err("Choose a CAD Solid, STEP model or primitive to start the Sketch.".into());
+        return Err("Choose an exact CAD Solid, STEP model or primitive.".into());
     }
     Ok(PlanarFacePick {
         revision: editor.authoring_digest()?,
@@ -2532,16 +2908,16 @@ pub fn pick(editor: &Editor, position: bevy_egui::egui::Pos2) -> Option<ObjectId
 
 /// Conservative screen bounds of the same authored/captured geometry used by picking and rendering.
 pub(crate) fn projected_bounds(editor: &Editor, body: &Body) -> Option<bevy_egui::egui::Rect> {
+    projected_pose_bounds(editor, body.pose, body_bounds(editor, body)?)
+}
+
+/// Project local bounds through a pose in the authored occurrence coordinate system.
+pub(crate) fn projected_pose_bounds(
+    editor: &Editor,
+    pose: Pose,
+    (low, high): ([f64; 3], [f64; 3]),
+) -> Option<bevy_egui::egui::Rect> {
     use bevy_egui::egui::Rect;
-    let (low, high) = if body.geometry.requires_preparation() {
-        body.asset
-            .as_ref()
-            .and_then(|key| asset(editor, key))?
-            .bounds
-    } else {
-        let half = extent(&body.geometry).map(|value| value * 0.5);
-        (half.map(|value| -value), half)
-    };
     let mut bounds = Rect::NOTHING;
     for corner in 0..8 {
         let local = std::array::from_fn(|axis| {
@@ -2553,7 +2929,7 @@ pub(crate) fn projected_bounds(editor: &Editor, body: &Body) -> Option<bevy_egui
         });
         if let Some(point) = crate::workbench::spatial::project(
             editor,
-            bevy::math::DVec3::from_array(crate::mechanics::point(body.pose, local)),
+            bevy::math::DVec3::from_array(crate::mechanics::point(pose, local)),
         ) {
             bounds.extend_with(point);
         }
@@ -2606,7 +2982,7 @@ fn live_asset_keys(editor: &Editor) -> BTreeSet<[u8; 32]> {
         )
         .map(|asset| asset.cache_key)
         .collect();
-    if let Some(preview) = cad_preview(editor) {
+    for preview in cad_previews(editor) {
         keys.insert(preview.geometry.asset.cache_key);
         if let Some(FeaturePreview::Added(asset) | FeaturePreview::Removed(asset)) =
             &preview.geometry.feature
@@ -3182,6 +3558,61 @@ mod qualification {
         assert!(editor.view == panned);
     }
     #[test]
+    fn resizing_reflows_the_last_fit_and_preserves_a_manual_camera() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("component.xml");
+        std::fs::write(&path, r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae"><solid id="plate" geometry="box" size="0.08 0.05 0.006"/><primary body="plate"/></component>"#).unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
+        editor.select(ObjectId::new("plate").unwrap());
+        let compact = egui::Rect::from_min_max(egui::pos2(240., 146.), egui::pos2(1280., 474.));
+        let expanded = egui::Rect::from_min_max(compact.min, egui::pos2(1780., 800.));
+        let beside_inspector =
+            egui::Rect::from_min_max(egui::pos2(903., compact.top()), compact.max);
+        let body = bodies(&editor).pop().unwrap();
+        for orthographic in [false, true] {
+            for target in [FrameTarget::Selection, FrameTarget::All] {
+                editor.view.orthographic = orthographic;
+                editor.canvas = compact;
+                frame_in(&mut editor, target, beside_inspector);
+                let expected_orientation = (editor.view.yaw, editor.view.pitch);
+                let request = editor.frame_request;
+                assert!(beside_inspector.contains_rect(projected_bounds(&editor, &body).unwrap()));
+
+                editor.revision = editor.revision.wrapping_add(1);
+                editor.canvas = expanded;
+                assert!(!expanded.contains_rect(projected_bounds(&editor, &body).unwrap()));
+                resize_fitted_view(&mut editor, compact);
+                assert!(expanded.contains_rect(projected_bounds(&editor, &body).unwrap()));
+
+                editor.canvas = compact;
+                resize_fitted_view(&mut editor, expanded);
+                assert!(compact.contains_rect(projected_bounds(&editor, &body).unwrap()));
+                assert_eq!(editor.view.orthographic, orthographic);
+                assert_eq!((editor.view.yaw, editor.view.pitch), expected_orientation);
+                assert_eq!(editor.frame_request, request);
+
+                editor.view.pan(egui::vec2(80., 30.), compact.height());
+                let manual = editor.view.clone();
+                editor.canvas = expanded;
+                resize_fitted_view(&mut editor, compact);
+                assert!(editor.view == manual);
+                assert!(editor.resize_frame.is_none());
+            }
+
+            editor.canvas = compact;
+            fit(&mut editor);
+            assert!(editor.resize_frame.is_some());
+            let fitted = editor.view.clone();
+            editor.select(ObjectId::new("other").unwrap());
+            editor.canvas = expanded;
+            resize_fitted_view(&mut editor, compact);
+            assert!(editor.view == fitted);
+            assert!(editor.resize_frame.is_none());
+            editor.select(ObjectId::new("plate").unwrap());
+        }
+    }
+
+    #[test]
     fn framing_a_pair_ignores_other_bodies() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("component.xml");
@@ -3497,6 +3928,98 @@ mod qualification {
         refresh(&mut editor);
         assert!(editor.pending_frame.is_none());
         assert!(editor.view == adjusted);
+    }
+
+    #[test]
+    fn camera_presets_keep_the_deferred_fit_until_the_user_moves_the_camera() {
+        use crate::ui_qualification::{click, context, frame};
+
+        let (_temp, scene) = imported_scene();
+        let source = scene.with_file_name("component.xml");
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(source).unwrap());
+        let (ready, errors) = crate::assets::prepare(
+            crate::assets::requests(editor.resolved.as_ref().unwrap()),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let context = context();
+        let initial_view = editor.view.clone();
+        let wait_for_geometry = |editor: &mut Editor| {
+            editor.assets = Default::default();
+            editor.view = initial_view.clone();
+            editor.view.distance = 100.;
+            fit_all(editor);
+            assert!(model_frame_awaits_geometry(editor));
+        };
+        let load_geometry = |editor: &mut Editor| {
+            editor.assets.ready.clone_from(&ready);
+            let revision = editor.revision;
+            editor.revision += 1;
+            resume_pending_frame(editor, revision);
+            assert!(editor.pending_frame.is_none());
+        };
+        for (command, axis, sign) in [
+            ("Front view (+X)", 0, 1.),
+            ("Rear view (-X)", 0, -1.),
+            ("Left view (+Y)", 1, 1.),
+            ("Right view (-Y)", 1, -1.),
+            ("Top view (+Z)", 2, 1.),
+            ("Bottom view (-Z)", 2, -1.),
+        ] {
+            wait_for_geometry(&mut editor);
+
+            let mut snapped = editor.view.clone();
+            snapped.axis(axis, sign);
+            click(&context, &mut editor, command);
+            assert!(editor.view == snapped, "{command} did not snap the camera");
+
+            load_geometry(&mut editor);
+            assert!(
+                editor.view.distance < snapped.distance,
+                "{command} stayed zoomed out"
+            );
+            assert_eq!(editor.view.yaw, snapped.yaw);
+            assert_eq!(editor.view.pitch, snapped.pitch);
+            assert!(editor.view.orthographic);
+        }
+
+        wait_for_geometry(&mut editor);
+        click(&context, &mut editor, "Bottom view (-Z)");
+        click(
+            &context,
+            &mut editor,
+            "Toggle perspective and orthographic projection",
+        );
+        assert!(model_frame_awaits_geometry(&editor));
+        load_geometry(&mut editor);
+        assert!(!editor.view.orthographic);
+        assert_eq!(editor.view.pitch, -std::f32::consts::FRAC_PI_2);
+        assert!(editor.view.distance < 10.);
+
+        wait_for_geometry(&mut editor);
+        frame(&context, &mut editor, vec![]);
+        let cursor = editor.canvas.center();
+        frame(
+            &context,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(cursor),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    phase: egui::TouchPhase::Move,
+                    delta: egui::vec2(0., 4.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_ne!(editor.view.distance, 100.);
+        assert!(!model_frame_awaits_geometry(&editor));
+        click(&context, &mut editor, "Bottom view (-Z)");
+        assert!(!model_frame_awaits_geometry(&editor));
+        let authored_view = editor.view.clone();
+        load_geometry(&mut editor);
+        assert!(editor.view == authored_view);
     }
 
     #[test]

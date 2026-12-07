@@ -1,7 +1,7 @@
 //! Containment and separation of exact line and circular-arc boundaries.
 use super::Curve;
-use glam::DVec2;
-use phoxal_tooling::source::{CadLength, CadProfile, SketchProfile};
+use super::Point2;
+use crate::source::{CadLength, CadProfile, SketchProfile};
 
 pub struct Boundary(Vec<Curve>);
 
@@ -62,7 +62,7 @@ impl Boundary {
         true
     }
 
-    fn contains_point(&self, point: DVec2) -> bool {
+    fn contains_point(&self, point: Point2) -> bool {
         self.0
             .iter()
             .map(|curve| ray_crossings(*curve, point))
@@ -73,8 +73,8 @@ impl Boundary {
 }
 
 pub fn profile_curves(profile: &CadProfile) -> Option<Vec<Curve>> {
-    let metres = |point: &[CadLength; 2]| DVec2::from(point.each_ref().map(CadLength::metres));
-    let edges = |points: &[DVec2]| {
+    let metres = |point: &[CadLength; 2]| Point2::from(point.each_ref().map(CadLength::metres));
+    let edges = |points: &[Point2]| {
         points
             .iter()
             .zip(points.iter().cycle().skip(1))
@@ -87,9 +87,9 @@ pub fn profile_curves(profile: &CadProfile) -> Option<Vec<Curve>> {
             let half = metres(size) * 0.5;
             edges(&[
                 center - half,
-                center + DVec2::new(half.x, -half.y),
+                center + Point2::new(half.x, -half.y),
                 center + half,
-                center + DVec2::new(-half.x, half.y),
+                center + Point2::new(-half.x, half.y),
             ])
         }
         CadProfile::Circle { center, diameter } => {
@@ -102,19 +102,19 @@ pub fn profile_curves(profile: &CadProfile) -> Option<Vec<Curve>> {
                 .iter()
                 .zip(evaluated.iter().cycle().skip(1))
                 .map(|(&(start, through), &(end, _))| {
-                    Curve::segment(start.into(), through.map(DVec2::from), end.into())
+                    Curve::segment(start.into(), through.map(Point2::from), end.into())
                 })
                 .collect()
         }
     }
 }
 
-fn ray_crossings(curve: Curve, point: DVec2) -> usize {
+fn ray_crossings(curve: Curve, point: Point2) -> usize {
     // Split arcs at Y extrema to count half-open crossings without double-counting vertices.
     let mut breaks = [0., 1., 1., 1.];
     if let Curve::Circular { center, radius, .. } = curve {
         for (slot, y) in breaks[1..3].iter_mut().zip([-radius, radius]) {
-            *slot = curve.fraction_at(center + DVec2::new(0., y)).unwrap_or(1.);
+            *slot = curve.fraction_at(center + Point2::new(0., y)).unwrap_or(1.);
         }
         breaks.sort_by(f64::total_cmp);
     }

@@ -270,8 +270,34 @@ impl Selection {
         painter.circle_stroke(point, 7., egui::Stroke::new(1.5, color));
     }
 
-    /// Return true if the user cancels this alignment.
-    pub(super) fn toolbar(&self, ui: &mut egui::Ui, editor: &mut Editor, stamp: &Stamp) -> bool {
+    pub(super) fn show_picker(&mut self, ui: &mut egui::Ui, editor: &mut Editor, stamp: &Stamp) {
+        use crate::construction::cad_task::selection;
+
+        let value = self.fixed.as_ref().map_or_else(
+            || "Select a planar face".into(),
+            |face| part_label(editor, &face.id),
+        );
+        if selection(
+            ui,
+            "Fixed face",
+            &value,
+            self.pending.is_none(),
+            self.fixed.is_none(),
+        ) {
+            *self = Self::default();
+        }
+        if self.fixed.is_some() {
+            if selection(
+                ui,
+                "Moving points",
+                "Select a surface point",
+                self.pending.is_none(),
+                true,
+            ) {
+                self.error = None;
+            }
+            self.show_moving_points(ui, editor);
+        }
         let instruction = if self.fixed.is_none() {
             "Pick the fixed planar face".into()
         } else {
@@ -309,40 +335,28 @@ impl Selection {
                 },
             }
         };
-        let (_, cancelled) = egui::containers::Sides::new()
-            .height(32.)
-            .spacing(10.)
-            .shrink_left()
-            .truncate()
-            .show(
-                ui,
-                |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(guidance.as_ref()).color(color.color()),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(guidance.as_ref());
-                },
-                |ui| {
-                    if widgets::button::toolbar_icon(
-                        ui,
-                        crate::ui::icons::Icon::Focus,
-                        "Frame all parts",
-                        "Fit the assembly in view without clearing the alignment references.",
-                        None,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        crate::viewport::fit_all(editor);
-                    }
-                    widgets::action(ui, "Cancel Alignment", widgets::Action::Ordinary, true)
-                        .clicked()
-                },
-            );
-        cancelled
+        ui.colored_label(color.color(), guidance.as_ref());
+        if widgets::button::icon_action(
+            ui,
+            crate::ui::icons::Icon::Focus,
+            "Frame all parts",
+            widgets::Action::Ordinary,
+            true,
+        )
+        .on_hover_text("Fit the assembly in view without clearing the alignment references.")
+        .clicked()
+        {
+            crate::viewport::fit_all(editor);
+        }
+    }
+
+    pub(super) fn show_moving_points(&self, ui: &mut egui::Ui, editor: &Editor) {
+        for point in &self.points {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("Moving point");
+                ui.label(part_label(editor, &point.id));
+            });
+        }
     }
 
     pub(super) fn indicators(&self, ui: &egui::Ui, editor: &Editor, preview: Option<&Graph>) {
@@ -526,10 +540,9 @@ mod tests {
         assert!(super::super::picking(&editor));
         click(&mut editor, moving);
         let labels = ui::frame(&ctx, &mut editor, vec![]);
-        assert!(labels.contains_key("Preview Alignment"));
+        assert!(labels.contains_key("Apply Alignment"));
         assert!(!super::super::picking(&editor));
-        assert_eq!(editor.document().unwrap().digest(), original);
-        ui::click(&ctx, &mut editor, "Preview Alignment");
+        assert!(editor.spatial.alignment.as_ref().unwrap().graph().is_some());
         assert_eq!(editor.document().unwrap().digest(), original);
         ui::click(&ctx, &mut editor, "Apply Alignment");
         assert_ne!(editor.document().unwrap().digest(), original);
@@ -630,10 +643,7 @@ mod tests {
             mode: picked,
             offset: 0.008,
             fields: Default::default(),
-            review: Some(super::super::Review {
-                graph: review,
-                movement,
-            }),
+            review: None,
             notice: None,
         });
         let ctx = crate::ui_qualification::context();
@@ -641,18 +651,23 @@ mod tests {
         crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
         let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
         assert!(editor.canvas.width() > 900.);
-        let inspector = crate::ui::panels::object_rect(&ctx).unwrap();
-        assert!(editor.canvas.contains_rect(inspector));
+        let panel = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(egui::Id::new(
+                    crate::construction::cad_task::PANEL_RECT,
+                ))
+            })
+            .unwrap();
+        assert!(editor.canvas.contains_rect(panel));
+        assert!(editor.spatial.alignment.as_ref().unwrap().graph().is_some());
+        assert_eq!(editor.document().unwrap().digest(), source);
         for label in [
             "Offset",
             "Movement along the face normal",
             "Apply Alignment",
         ] {
             let point = labels[label];
-            assert!(
-                inspector.contains(point),
-                "{label} {point:?} outside {inspector:?}"
-            );
+            assert!(panel.contains(point), "{label} {point:?} outside {panel:?}");
         }
         crate::ui_qualification::click(&ctx, &mut editor, "Apply Alignment");
         assert!(editor.session.as_mut().unwrap().undo().unwrap());

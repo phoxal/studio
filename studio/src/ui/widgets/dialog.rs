@@ -197,13 +197,7 @@ pub(crate) fn compact_body_with_footer<R>(
     footer_height: f32,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    body_reserving_footer(
-        ui,
-        id,
-        footer_height.max(48.) + 22.,
-        footer_height,
-        contents,
-    )
+    body_reserving_footer(ui, id, footer_height.max(48.), footer_height, contents)
 }
 
 fn body_reserving_footer<R>(
@@ -213,6 +207,9 @@ fn body_reserving_footer<R>(
     footer_height: f32,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    if crate::ui::panels::has_fitted_body(ui) {
+        return crate::ui::panels::fitted_body(ui, id, viewport_reserve, contents);
+    }
     if let Some(height) = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(egui::Id::new("object-editor-body-height")))
@@ -263,16 +260,34 @@ pub fn footer(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     crate::ui::modal::footer(ui, contents);
 }
 
+pub(crate) fn uses_compact_footer(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::new("compact-object-editor")))
+        .unwrap_or(false)
+}
+
 /// A task identifies its subject and owner in the same order in native and viewport panels.
 pub fn header(ui: &mut egui::Ui, icon: Icon, title: &str, context: &str) {
+    header_with_icon(ui, title, context, |painter, center, color| {
+        crate::ui::icons::paint(painter, center, icon, color);
+    });
+}
+
+pub(crate) fn header_with_icon(
+    ui: &mut egui::Ui,
+    title: &str,
+    context: &str,
+    paint: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
+) {
     ui.horizontal(|ui| {
-        identity_icon(ui, icon, 36.);
+        identity_icon_with(ui, 36., paint);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.;
             ui.add(egui::Label::new(egui::RichText::new(title).size(17.).strong()).truncate())
                 .on_hover_text(title);
-            ui.add(egui::Label::new(egui::RichText::new(context).small().weak()).truncate())
-                .on_hover_text(context);
+            if !context.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(context).small().weak()).truncate())
+                    .on_hover_text(context);
+            }
         });
     });
     ui.add_space(theme::GAP);
@@ -281,10 +296,20 @@ pub fn header(ui: &mut egui::Ui, icon: Icon, title: &str, context: &str) {
 }
 
 pub(crate) fn identity_icon(ui: &mut egui::Ui, icon: Icon, size: f32) {
+    identity_icon_with(ui, size, |painter, center, color| {
+        crate::ui::icons::paint(painter, center, icon, color);
+    });
+}
+
+fn identity_icon_with(
+    ui: &mut egui::Ui,
+    size: f32,
+    paint: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
+) {
     let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
     ui.painter()
         .rect_filled(slot, 8., theme::TREE_SELECTION.color());
-    crate::ui::icons::paint(ui.painter(), slot.center(), icon, theme::ACCENT.color());
+    paint(ui.painter(), slot.center(), theme::ACCENT.color());
 }
 
 pub fn section(ui: &mut egui::Ui, title: &str) {
@@ -575,7 +600,11 @@ fn disclosure_impl<R>(
             .scroll_to_me(Some(egui::Align::Min));
     }
     if response.header_response.clicked() || reveal {
-        refit(ui.ctx());
+        if crate::ui::panels::has_fitted_body(ui) {
+            ui.ctx().request_repaint();
+        } else {
+            refit(ui.ctx());
+        }
     }
     response
 }

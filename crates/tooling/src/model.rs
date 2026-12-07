@@ -41,6 +41,15 @@ impl Axis {
             Self::NegativeZ => [0., 0., -1.],
         }
     }
+
+    /// Coordinate indices in the perpendicular plane, in XYZ order.
+    pub fn plane_indices(self) -> [usize; 2] {
+        match self {
+            Self::PositiveX | Self::NegativeX => [1, 2],
+            Self::PositiveY | Self::NegativeY => [0, 2],
+            Self::PositiveZ | Self::NegativeZ => [0, 1],
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GltfSettings {

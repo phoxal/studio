@@ -3,7 +3,8 @@
 use super::{component, feature_length, parameter_values, solid_target};
 use crate::source::{
     Assembly, CadAngle, CadAxis, CadBooleanMode, CadFeatureLength, CadLength, CadSketchBinding,
-    CadSweep, CadSweepOperation, ComponentSketch, Edit, Pose, SourceDocument,
+    CadSweep, CadSweepOperation, ComponentSketch, Edit, Pose, SketchPath, SketchSegmentRef,
+    SourceDocument,
 };
 use phoxal::model::identity::ObjectId;
 use schemars::JsonSchema;
@@ -60,6 +61,29 @@ enum Operation {
         #[schemars(range(min = 0, max = 360))]
         angle_deg: f64,
     },
+    RevolveAboutLine {
+        /// A straight entity in the selected Sketch.
+        line: String,
+        /// Another Component Sketch that contains the axis line.
+        axis_sketch: Option<String>,
+        /// One-based segment index. Omit for a construction line or the first segment.
+        edge: Option<usize>,
+        /// Project the line onto the profile plane. Defaults to true.
+        project_axis: Option<bool>,
+        #[schemars(range(min = 0, max = 360))]
+        angle_deg: f64,
+    },
+    RevolveAboutSolidGeometry {
+        /// Solid from which the axis was captured.
+        solid: String,
+        /// Use edge for a straight edge or cylinder for a cylindrical face.
+        geometry: String,
+        point_m: [f64; 3],
+        direction: [f64; 3],
+        project_axis: Option<bool>,
+        #[schemars(range(min = 0, max = 360))]
+        angle_deg: f64,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -95,8 +119,8 @@ impl NewSolid {
             .map(|parameter| (parameter.name.clone(), parameter.value.metres()))
             .collect();
         let operation = self.operation.authored(&values)?;
-        let (sketch, binding) = binding(component, self.sketch, self.profile, Pose::default())?;
-        let sweep = CadSweep::linked(binding, sketch, operation)?;
+        let (_, binding) = binding(component, self.sketch, self.profile, Pose::default())?;
+        let sweep = CadSweep::linked(binding, &component.sketches, operation)?;
         Ok(crate::construction::new_cad_sweep_edits(
             component,
             solid,
@@ -174,6 +198,54 @@ impl Operation {
                 angle: CadAngle::literal_degrees(angle_deg)
                     .ok_or("Use a revolution angle greater than 0 and at most 360 degrees.")?,
             },
+            Self::RevolveAboutLine {
+                line,
+                axis_sketch,
+                edge,
+                project_axis,
+                angle_deg,
+            } => CadSweepOperation::RevolveAboutLine {
+                line: crate::source::CadRevolutionReference::Sketch(
+                    crate::source::CadRevolutionLine {
+                        sketch: axis_sketch.map(object_id).transpose()?,
+                        segment: SketchSegmentRef {
+                            owner: object_id(line)?,
+                            edge: edge
+                                .unwrap_or(1)
+                                .checked_sub(1)
+                                .filter(|edge| *edge < SketchPath::MAX_SEGMENTS)
+                                .ok_or("Choose a valid one-based Sketch segment.")?,
+                        },
+                    },
+                ),
+                project_axis: project_axis.unwrap_or(true),
+                angle: CadAngle::literal_degrees(angle_deg)
+                    .ok_or("Use a revolution angle greater than 0 and at most 360 degrees.")?,
+            },
+            Self::RevolveAboutSolidGeometry {
+                solid,
+                geometry,
+                point_m,
+                direction,
+                project_axis,
+                angle_deg,
+            } => {
+                let kind = crate::source::CadRevolutionSolidGeometry::parse(&geometry)
+                    .ok_or("Use edge or cylinder for the axis geometry.")?;
+                let axis = crate::source::CadRevolutionSolidAxis {
+                    solid: object_id(solid)?,
+                    kind,
+                    point: point_m,
+                    direction: crate::source::CadDirection::new(direction)
+                        .ok_or("Use a nonzero axis direction.")?,
+                };
+                CadSweepOperation::RevolveAboutLine {
+                    line: crate::source::CadRevolutionReference::Solid(Box::new(axis)),
+                    project_axis: project_axis.unwrap_or(true),
+                    angle: CadAngle::literal_degrees(angle_deg)
+                        .ok_or("Use a revolution angle greater than 0 and at most 360 degrees.")?,
+                }
+            }
         })
     }
 }

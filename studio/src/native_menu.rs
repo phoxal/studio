@@ -512,7 +512,10 @@ pub fn events(
                 let visible = !editor.view.grid_visible(ground);
                 editor.view.set_grid_visible(ground, visible);
             }
-            "orthographic" => editor.view.orthographic = !editor.view.orthographic,
+            "orthographic" => {
+                let orthographic = !editor.view.orthographic;
+                crate::viewport::set_camera_projection(&mut editor, orthographic);
+            }
             "frame" => crate::viewport::fit(&mut editor),
             "frame-all" => crate::viewport::fit_all(&mut editor),
             id => {

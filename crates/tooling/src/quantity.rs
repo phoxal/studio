@@ -1,5 +1,7 @@
 //! Small bounded arithmetic grammar for authored quantities.
 use std::collections::BTreeMap;
+
+type ParameterLookup<'a> = dyn FnMut(&str) -> Result<f64, String> + 'a;
 #[derive(Clone, Copy)]
 struct Value {
     number: f64,
@@ -11,7 +13,7 @@ struct Parser<'a> {
     unit: &'a str,
     nodes: usize,
     used_units: bool,
-    parameters: Option<&'a BTreeMap<String, f64>>,
+    parameters: Option<&'a mut ParameterLookup<'a>>,
 }
 impl Parser<'_> {
     fn space(&mut self) {
@@ -124,7 +126,7 @@ impl Parser<'_> {
     fn number(&mut self) -> Result<Value, String> {
         self.space();
         let start = self.position;
-        let mut value = if let Some(parameters) = self.parameters
+        let mut value = if let Some(parameters) = self.parameters.as_deref_mut()
             && self
                 .text
                 .as_bytes()
@@ -144,9 +146,7 @@ impl Parser<'_> {
                 "pi" => std::f64::consts::PI,
                 "tau" => std::f64::consts::TAU,
                 _ => {
-                    let number = *parameters
-                        .get(name)
-                        .ok_or_else(|| format!("Unknown local parameter {name:?}"))?;
+                    let number = parameters(name)?;
                     self.used_units = true;
                     return Ok(Value {
                         number,
@@ -236,6 +236,18 @@ pub(crate) fn evaluate_length(
     text: &str,
     parameters: &BTreeMap<String, f64>,
 ) -> Result<(f64, bool), String> {
+    evaluate_length_with_lookup(text, &mut |name| {
+        parameters
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("Unknown local parameter {name:?}"))
+    })
+}
+
+pub(crate) fn evaluate_length_with_lookup(
+    text: &str,
+    parameters: &mut ParameterLookup<'_>,
+) -> Result<(f64, bool), String> {
     evaluate(text.trim(), "m", Some(parameters)).map(|value| (value.number, value.dimension == 1))
 }
 
@@ -256,10 +268,10 @@ pub(crate) fn is_length_literal(text: &str) -> bool {
     parser.number().is_ok() && parser.position == atom.len()
 }
 
-fn evaluate(
-    text: &str,
-    unit: &str,
-    parameters: Option<&BTreeMap<String, f64>>,
+fn evaluate<'a>(
+    text: &'a str,
+    unit: &'a str,
+    parameters: Option<&'a mut ParameterLookup<'a>>,
 ) -> Result<Value, String> {
     if text.len() > 256 {
         return Err("Keep expressions within 256 characters".into());

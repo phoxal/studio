@@ -225,8 +225,9 @@ impl PointDraft {
                             spec.hard_range = Some(-coordinate_limit..=coordinate_limit)
                         })
                     });
-                    if enabled {
+                    if enabled && edit.inner != *value {
                         *value = edit.inner;
+                        self.expressions[axis] = None;
                     }
                 }
             });
@@ -243,6 +244,7 @@ impl PointDraft {
         let (unit, _) = quantity::preferred(ui.ctx(), "m", 1.);
         let precision = super::sketch_length_precision(unit);
         ui.push_id(self.id, |ui| {
+            let coordinate_input = ui.id().with("coordinate-expression");
             ui.columns(2, |columns| {
                 for (axis, column) in columns.iter_mut().enumerate() {
                     if let Some(driver) = linked_from[axis] {
@@ -263,12 +265,19 @@ impl PointDraft {
                         ),
                         error: None,
                     });
-                    if widgets::text_field::labeled(column, labels[axis], &mut draft.text).changed()
+                    if widgets::text_field::labeled_with(
+                        column,
+                        labels[axis],
+                        &mut draft.text,
+                        |edit| edit.id(coordinate_input.with(axis)),
+                    )
+                    .changed()
                     {
                         match CadLength::parse_expression(&draft.text, parameters) {
                             Ok(length) => {
                                 self.position[axis] = length.metres();
                                 self.original[axis] = Some(length);
+                                self.fields[axis] = Fields::default();
                                 draft.error = None;
                             }
                             Err(error) => draft.error = Some(error),

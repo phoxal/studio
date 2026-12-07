@@ -441,9 +441,13 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
         }
     });
 }
+pub(super) fn open_frame(editor: &mut Editor) {
+    crate::scene_ui::frame::open(editor, None);
+}
+
 fn frame_add(ui: &mut egui::Ui, editor: &mut Editor) {
     if ui.button("Add Frame…").clicked() {
-        crate::scene_ui::frame::open(editor, None);
+        open_frame(editor);
         ui.close();
     }
 }

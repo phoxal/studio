@@ -68,12 +68,8 @@ fn properties_route(editor: &Editor) -> Option<&'static str> {
         || crate::construction::feature_task_active(editor)
     {
         None
-    } else if let Some(route) = spatial::alignment_properties_route(editor) {
-        Some(route)
     } else if spatial::editing_exact(editor) {
         Some("transform-editor")
-    } else if crate::construction::connecting(editor) {
-        Some("connect-editor")
     } else if crate::construction::editing(editor).is_some() {
         Some("solid-editor")
     } else if crate::assembly_ui::tentative_active(editor)
@@ -268,8 +264,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     editor.viewport_hover = None;
     design_setting_geometry::reconcile(editor);
     spatial::poll_alignment(editor);
-    if let Some(route) = spatial::alignment_properties_route(editor) {
-        restore_work_area_for_panel(editor, route);
+    if spatial::alignment_active(editor) || crate::construction::connecting(editor) {
+        restore_work_area(editor);
     }
     crate::cache_ui::reset_layout_context(ctx, editor);
     ui::annotations::begin(ctx);
@@ -369,6 +365,15 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     let maximized = work_area_maximized(editor);
     ui::panels::suppress_docked_properties(ctx, maximized);
     let model_visible = activity.has_model(editor);
+    let design_overlays =
+        activity == activity::Activity::Design && model_visible && !setting_geometry;
+    if design_overlays
+        && editor.pending.is_none()
+        && editor.recovery.is_none()
+        && editor.error.is_none()
+    {
+        crate::construction::sketch::advance(ctx, editor);
+    }
     if model_visible
         && !setting_geometry
         && !crate::construction::sketch::active(editor)
@@ -381,8 +386,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         && !crate::construction::sketch::picking_plane(editor);
     let active_properties = properties_route(editor)
         .filter(|route| *route != "scene-editor" || !ui::panels::layout(ctx, route).detached);
-    let design_overlays =
-        activity == activity::Activity::Design && model_visible && !setting_geometry;
     let scene_overlays = !design_overlays && model_visible && scene::active(editor) && !hardware;
     let inspector = if maximized {
         None
@@ -419,10 +422,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             test_tray::show(&mut root, editor);
         }
     }
-    if activity == activity::Activity::Design && model_visible && !setting_geometry {
-        if editor.pending.is_none() && editor.recovery.is_none() && editor.error.is_none() {
-            crate::construction::sketch::advance(ctx, editor);
-        }
+    if design_overlays {
         crate::construction::cad_timeline::show(&mut root, editor);
     }
     let previous_canvas = editor.canvas;
@@ -464,7 +464,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             let docked_properties = active_properties.filter(|route| Some(*route) != inspector);
             let model = ui::panels::reserve_properties(ui, docked_properties, |ui| {
                 if has_model_viewport(editor) && !setting_geometry {
-                    if activity == activity::Activity::Design && system::active(editor) {
+                    if activity == activity::Activity::Design
+                        && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind() == Kind::Scene))
+                    {
                         system::design_toolbar(ui, editor);
                     } else if viewport_tools::task_active(editor) {
                         viewport_tools::show(ui, editor);
@@ -511,20 +513,27 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             {
                 let mut overlays = [egui::Rect::NOTHING; 2];
                 if canvas_overlays {
+                    let mut look_at_sketch = false;
                     let feature_task = crate::construction::feature_task_active(editor)
                         && editor.pending.is_none() && editor.recovery.is_none() && editor.error.is_none();
                     let sketch_panels = crate::construction::sketch::panels(editor);
+                    let beside_orientation = matches!(
+                        inspector,
+                        Some(component_properties::ROUTE | "solid-editor")
+                    );
                     let overlay = &mut editor.activity.design_overlay;
-                    overlay.requested = design_overlay::Panels {
-                        browser: structure_visible,
-                        palette: (inspector.is_some() && !overlay.inspector_folded)
-                            || (sketch_overlays && sketch_panels.palette)
-                            || feature_task,
+                    overlay.requested = if sketch_overlays {
+                        sketch_panels
+                    } else {
+                        design_overlay::Panels {
+                            browser: structure_visible,
+                            palette: (inspector.is_some() && !overlay.inspector_folded) || feature_task,
+                        }
                     };
                     let inspector_panel = if inspector == Some("scene-editor") {
                         ui::panels::WorkspacePanel::SceneInspector
                     } else {
-                        ui::panels::WorkspacePanel::Inspector
+                        ui::panels::WorkspacePanel::FitInspector { beside_orientation }
                     };
                     overlay.shown = if sketch_overlays || feature_task {
                         overlay.requested
@@ -532,9 +541,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         overlay.requested.arrange_in(ctx, editor.canvas, overlay.priority, inspector_panel)
                     };
                     let panels = overlay.shown;
-                    if let Some(route) = inspector {
+                    if !sketch_overlays && let Some(route) = inspector {
                         overlays[1] = ui::panels::anchor_workspace_properties(
-                            ctx, route, editor.canvas, panels.palette,
+                            ctx, route, inspector_panel, editor.canvas, panels.palette,
                         ).unwrap_or(egui::Rect::NOTHING);
                     }
                     if panels.browser {
@@ -549,21 +558,32 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         ui::annotations::protect(ctx, overlays[0]);
                     }
                     if feature_task {
-                        overlays[1] = ui::panels::WorkspacePanel::Inspector.bounds(ctx, editor.canvas);
-                        crate::construction::feature_task(ui, editor);
+                        overlays[1] = crate::construction::feature_task(ui, editor);
                     } else if sketch_overlays && panels.palette {
-                        let (rect, ()) = ui::panels::WorkspacePanel::Inspector.show(
-                            ctx, editor.canvas, egui::Id::new("sketch-palette-overlay"), ui.is_enabled(),
+                        let task = crate::construction::sketch::command_panel_title(editor);
+                        let panel = ui::panels::WorkspacePanel::SketchPalette { command: task.is_some() };
+                        let (rect, look_at) = panel.show(
+                            ctx, editor.canvas, egui::Id::new(task.unwrap_or("sketch-palette-overlay")), ui.is_enabled(),
                             |ui| crate::construction::sketch::palette(ui, editor),
                         );
                         overlays[1] = rect;
+                        look_at_sketch = look_at;
                     }
                     if overlays[1].is_positive() {
                         ui::annotations::protect(ctx, overlays[1]);
                     }
                     editor.activity.design_overlay.rects = overlays;
+                    if feature_task {
+                        crate::construction::frame_edited_feature(editor, overlays[1]);
+                    }
+                    if look_at_sketch {
+                        crate::construction::sketch::frame_editing(editor);
+                    }
                 }
                 let shown = editor.activity.design_overlay.shown;
+                if design_overlays && !crate::construction::sketch::active(editor) {
+                    crate::viewport::resize_fitted_view(editor, previous_canvas);
+                }
                 if scene_overlays
                     && (shown != previous_panels
                         || design_overlay::clear_frame(editor.canvas, overlays).width() < previous_frame.width())
@@ -617,7 +637,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     editor.viewport_hover = None;
                 } else if setting_geometry {
                     design_setting_geometry::frame(editor);
-                    let blocked = widgets::orientation::show(ui, &mut editor.view, editor.canvas);
+                    let blocked = widgets::orientation::show(ui, &mut editor.view, editor.canvas).blocks_pointer;
                     navigation::viewport_scroll(ui, editor, !blocked && !popup_owned_input);
                     if !blocked
                         && !popup_owned_input
@@ -674,8 +694,13 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     let measuring = crate::viewport::measurement::active(editor);
                     let sectioning = crate::viewport::section::active(editor);
                     let aligning = spatial::alignment_picking(editor);
-                    let selecting_cad_geometry = crate::construction::cad_selection_label(editor).is_some();
-                    let capturing = measuring || sectioning || aligning || selecting_cad_geometry;
+                    let selecting_cad_geometry = crate::construction::cad_selection_label(editor).is_some()
+                        || spatial::move_task_active(editor);
+                    let picking_parent = crate::assembly_ui::placement_contact::task_active(editor);
+                    let attaching_bodies = crate::assembly_ui::current_attachment::active(editor);
+                    let attaching_surfaces = crate::assembly_ui::surface_attachment::active(editor);
+                    let connecting_mounts = crate::assembly_ui::mount_connection::active(editor);
+                    let capturing = measuring || sectioning || aligning || selecting_cad_geometry || picking_parent || attaching_bodies || attaching_surfaces || connecting_mounts;
                     let controls_blocked =
                         (workspace(editor) && viewport_tools::canvas_controls(ui, editor)) || over_panel;
                     let section_handle = sectioning && crate::viewport::section::handle(
@@ -692,8 +717,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         );
                     if workspace(editor)
                         && !capturing
-                        && !controls_blocked
-                        && !markers_blocked
+                        && ((!controls_blocked && !markers_blocked) || response.context_menu_opened())
                         && ui.is_enabled()
                         && !view_menu_owned_input
                         && !viewport_tools::view_menu_open(ctx)
@@ -739,9 +763,21 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     let camera_allowed = !controls_blocked && !section_handle && camera_popup_clear;
                     navigation::viewport_scroll(ui, editor, camera_allowed);
                     navigation::viewport_drag(ui, editor, &response, camera_allowed && !markers_blocked);
-                    crate::construction::cad_reference_input(ui, editor, &response, input_allowed);
+                    let cad_pick = crate::construction::cad_reference_input(ui, editor, &response, input_allowed);
                     if aligning {
                         spatial::alignment_input(ui, editor, &response, input_allowed);
+                    }
+                    if picking_parent {
+                        crate::assembly_ui::placement_contact::viewport_input(editor, &response, input_allowed);
+                    }
+                    if attaching_bodies {
+                        crate::assembly_ui::current_attachment::viewport_input(editor, &response, input_allowed);
+                    }
+                    if attaching_surfaces {
+                        crate::assembly_ui::surface_attachment::viewport_input(editor, &response, input_allowed);
+                    }
+                    if connecting_mounts {
+                        crate::assembly_ui::mount_connection::viewport_input(ui, editor, &response, input_allowed);
                     }
                     let joint_editing = crate::construction::joint_reference::canvas(ui, editor, &response, input_allowed)
                         || crate::construction::joint_motion::canvas(ui, editor, input_allowed);
@@ -758,6 +794,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         let grab = capturing || spatial || crate::run_ui::canvas(editor, &response, ctx);
                         let assembly = grab || crate::assembly_ui::canvas(editor, &response, ctx);
                         let construction = assembly
+                            || cad_pick
                             || profile_pick
                             || crate::construction::canvas(editor, &response, ctx);
                         editor.viewport_hover = crate::viewport::selection::pointer(
@@ -774,7 +811,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                             if let Some(session) = &mut editor.session {
                                 session.selection = None;
                             }
-                            editor.construction.additional.clear();
+                            editor.construction.clear_selection();
                             if crate::run_ui::scene_visible(editor) {
                                 editor.run.inspector.selection = None;
                             }
@@ -785,9 +822,13 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                             && response.clicked()
                             && (!mods.alt || scene::active(editor))
                             && let Some(position) = response.interact_pointer_pos()
-                            && let Some(id) = crate::viewport::pick(editor, position)
+                            && let Some(hit) = crate::viewport::surface(editor, position)
                         {
+                            let id = hit.id.clone();
                             let click_mods = crate::ui::click_modifiers(ctx, &response);
+                            let viewport_selection = (!click_mods.alt && !response.double_clicked())
+                                .then(|| crate::construction::capture_viewport_selection(editor, hit, (!click_mods.shift).then_some(position)))
+                                .flatten();
                             crate::construction::select(editor, id.clone(), click_mods.shift);
                             object_editor::selection_clicked(editor);
                             crate::run_ui::select_at(editor, position, click_mods.alt);
@@ -807,6 +848,11 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                                 spatial::open_exact(editor);
                             }
                             follow_selection(ctx, editor);
+                            if let Some(selection) = viewport_selection
+                                && crate::construction::selected(editor, &id)
+                            {
+                                editor.construction.remember_viewport_selection(selection);
+                            }
                         }
                     }
                     if workspace(editor) && scene::active(editor) {
@@ -815,9 +861,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                 }
             }
         });
-    if crate::construction::connecting(editor) {
-        restore_work_area_for_panel(editor, "connect-editor");
-    }
     if crate::assembly_ui::reviewing_attachment(editor) {
         restore_work_area_for_panel(editor, "assembly-editor");
     }
@@ -868,6 +911,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             focused_surface_owns_keyboard,
         );
     }
+    crate::construction::sketch::history::record_frame(ctx, editor);
     ui::annotations::finish(ctx);
 }
 fn command_bar(root: &mut egui::Ui, editor: &mut Editor, activity: activity::Activity) {
@@ -915,7 +959,9 @@ fn command_bar(root: &mut egui::Ui, editor: &mut Editor, activity: activity::Act
 pub(crate) fn history_available(editor: &Editor, redo: bool) -> bool {
     editor.editable()
         && !crate::scenario_ui::visual_active(editor)
-        && if editor.has_active_editor_draft() {
+        && if let Some(available) = crate::construction::sketch::history::available(editor, redo) {
+            available
+        } else if editor.has_active_editor_draft() {
             !redo
         } else {
             editor.session.as_ref().is_some_and(|session| {
@@ -930,6 +976,12 @@ pub(crate) fn history_available(editor: &Editor, redo: bool) -> bool {
 fn history(editor: &mut Editor, redo: bool) {
     if crate::scenario_ui::visual_active(editor) {
         editor.fail("Return to setup before undoing authored source changes".into());
+        return;
+    }
+    if let Some(available) = crate::construction::sketch::history::available(editor, redo) {
+        if available && editor.editable() {
+            crate::construction::sketch::history::step(editor, redo);
+        }
         return;
     }
     if editor.has_active_editor_draft() {
@@ -1194,10 +1246,10 @@ pub(crate) fn native_dialogs(
 pub(crate) fn cancel_native_dialog(editor: &mut Editor, id: &str) {
     match id {
         "cache-manager" => crate::cache_ui::cancel(editor),
-        "transform-editor" | spatial::ALIGNMENT_ROUTE => {
+        "transform-editor" => {
             spatial::cancel(editor);
         }
-        "solid-editor" | "connect-editor" => {
+        "solid-editor" => {
             crate::construction::cancel(editor);
         }
         crate::construction::SOLID_EXPORT_ROUTE => crate::construction::cancel_solid_export(editor),
@@ -1876,10 +1928,20 @@ fn keyboard(
             history(editor, false);
         }
     }
-    if editor.construction.placing.is_some()
-        || text_owned_keyboard
-        || ctx.egui_wants_keyboard_input()
-    {
+    if editor.construction.placing.is_some() {
+        return;
+    }
+    if text_owned_keyboard || ctx.egui_wants_keyboard_input() {
+        // A focused toolbar button still leaves the Design camera shortcuts available.
+        if activity::design_active(editor)
+            && has_model_viewport(editor)
+            && !crate::construction::sketch::active(editor)
+            && !ctx.text_edit_focused()
+            && !egui::Popup::is_any_open(ctx)
+            && !ui::modal::blocks_owner(editor)
+        {
+            camera_shortcuts(ctx, editor);
+        }
         return;
     }
     if crate::construction::sketch::active(editor) {
@@ -1888,6 +1950,17 @@ fn keyboard(
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             crate::construction::sketch::escape(editor);
+        } else if crate::construction::sketch::drawing_active(editor)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D))
+        {
+            crate::construction::sketch::dimension_shortcut(ctx, editor);
+        } else if crate::construction::sketch::can_finish_into_sweep(editor)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::E))
+        {
+            crate::construction::sketch::finish_into_sweep(
+                editor,
+                crate::construction::sketch::SweepKind::Extrusion,
+            );
         } else if crate::construction::sketch::operation_active(editor)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F))
         {
@@ -1901,6 +1974,8 @@ fn keyboard(
                 || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
         }) {
             crate::construction::sketch::remove_picked_geometry(editor);
+        } else {
+            crate::construction::sketch::complete_sketch_tool(ctx, editor);
         }
         return;
     }
@@ -1911,7 +1986,9 @@ fn keyboard(
         }
         return;
     }
-    if crate::construction::cad_selection_label(editor).is_some() {
+    if crate::construction::cad_selection_label(editor).is_some()
+        || crate::construction::component_parameters_active(editor)
+    {
         camera_shortcuts(ctx, editor);
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             crate::construction::cancel(editor);
@@ -1997,7 +2074,7 @@ fn keyboard(
             if let Some(session) = &mut editor.session {
                 session.selection = None;
             }
-            editor.construction.additional.clear();
+            editor.construction.clear_selection();
             editor.revision = editor.revision.wrapping_add(1);
         } else if editor.design_draft.is_none() {
             editor.back();
@@ -2275,6 +2352,7 @@ mod selection_qualification {
                 |root| {
                     rectangles.push(system::object_row(root, &mut editor, &a.id, Icon::Solid).rect);
                     rectangles.push(system::object_row(root, &mut editor, &b.id, Icon::Solid).rect);
+                    follow_selection(root.ctx(), &mut editor);
                 },
             );
             output.textures_delta.clear();
@@ -2310,6 +2388,7 @@ mod selection_qualification {
             editor.construction.additional,
             std::collections::BTreeSet::from([a.id.clone()])
         );
+        assert!(crate::construction::editing(&editor).is_none());
         assert!(!editor.dirty(), "selection must not change authored source");
     }
 }

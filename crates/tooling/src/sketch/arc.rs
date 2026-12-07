@@ -1,5 +1,5 @@
 //! Analytic arc through three authored Sketch points.
-use glam::DVec2;
+use super::Point2;
 use std::f64::consts::TAU;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -10,7 +10,7 @@ pub enum ArcError {
 }
 
 pub struct Arc {
-    pub center: DVec2,
+    pub center: Point2,
     pub radius: f64,
     pub start_angle: f64,
     pub sweep: f64,
@@ -26,7 +26,7 @@ impl Arc {
         if start == through || through == end || start == end {
             return Err(ArcError::Repeated);
         }
-        let [start, through, end] = [start, through, end].map(DVec2::from_array);
+        let [start, through, end] = [start, through, end].map(Point2::from_array);
         let through_offset = through - start;
         let end_offset = end - start;
         let span = through_offset.length().max(end_offset.length());
@@ -45,7 +45,7 @@ impl Arc {
         let center = start
             + (b.perp() * c.length_squared() - c.perp() * b.length_squared())
                 * (span / (2. * cross));
-        let angle = |point: DVec2| {
+        let angle = |point: Point2| {
             let offset = point - center;
             offset.y.atan2(offset.x)
         };
@@ -70,7 +70,7 @@ impl Arc {
 
     pub fn point(&self, fraction: f64) -> [f64; 2] {
         let angle = self.start_angle + fraction * self.sweep;
-        (self.center + self.radius * DVec2::new(angle.cos(), angle.sin())).to_array()
+        (self.center + self.radius * Point2::new(angle.cos(), angle.sin())).to_array()
     }
 
     pub fn outline(&self, start: [f64; 2], end: [f64; 2]) -> Vec<[f64; 2]> {

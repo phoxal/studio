@@ -5,11 +5,13 @@ use std::{collections::BTreeMap, path::Path};
 use phoxal::model::identity::{ObjectId, SourceDigest};
 
 use super::cad_edit::{LengthDisplayUnit, LengthInput};
-use super::{Editor, cad_edge_treatment, cad_edit, cad_timeline, egui, theme, widgets};
+use super::{
+    Editor, cad_edge_treatment, cad_edit, cad_repetition, cad_timeline, egui, theme, widgets,
+};
 use crate::{
     model::Axis,
     source::{
-        CadBase, CadEdge, CadFeatureLength, CadGeometry, CadLength, CadOperation,
+        CadBase, CadEdge, CadFeature, CadFeatureLength, CadGeometry, CadLength, CadOperation,
         CadSweepOperation, Edit,
     },
 };
@@ -18,22 +20,50 @@ pub(super) struct Task {
     features: Vec<Feature>,
     selected: usize,
     reveal_selected: bool,
-    previous_history_height: Option<f32>,
     parameters: BTreeMap<String, f64>,
     unit: LengthDisplayUnit,
     review: cad_edit::Review,
+    preview: cad_edit::Preview<Vec<FeatureDimensions>>,
+    feedback: Option<cad_edit::PreviewError>,
+}
+
+#[derive(PartialEq)]
+struct FeatureDimensions {
+    feature: ObjectId,
+    lengths: Vec<(CadFeatureLength, String)>,
 }
 
 struct Feature {
     id: ObjectId,
     operation: String,
+    heading: String,
     base: bool,
     suppressed: bool,
     linked_profile: Option<(ObjectId, ObjectId)>,
-    edit_edges_label: Option<&'static str>,
+    edit_label: Option<&'static str>,
     repeated_source: Option<ObjectId>,
     lengths: Vec<Dimension>,
     references: Option<BaseReferences>,
+}
+
+impl Feature {
+    fn heading(&self, failed: Option<&ObjectId>) -> String {
+        let suppressed = if self.suppressed {
+            " · Suppressed"
+        } else {
+            ""
+        };
+        let draft = if failed == Some(&self.id) {
+            " · Rebuild failed"
+        } else if self.lengths.iter().any(|field| field.evaluated.is_err()) {
+            " · Invalid dimensions"
+        } else if self.lengths.iter().any(Dimension::changed) {
+            " · Draft"
+        } else {
+            ""
+        };
+        format!("{}{suppressed}{draft}", self.heading)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -86,7 +116,7 @@ impl Dependencies<'_> {
             };
             ui.add_enabled(
                 enabled,
-                egui::Link::new(format!("{} · {}{status}", feature.operation, feature.id)),
+                egui::Link::new(format!("{}{status}", feature.heading)),
             )
             .clicked()
             .then(|| feature.id.clone())
@@ -147,24 +177,18 @@ impl BaseReferences {
                     "Selected Edges"
                 });
                 ui.weak(format!("Base · {base}"));
-                egui::ScrollArea::vertical()
-                    .id_salt("base_edges")
-                    .max_height(90.)
-                    .show(ui, |ui| {
-                        for edge in edges {
-                            let planes = cad_edge_treatment::planes_label(edge.planes);
-                            ui.label(match edge.at {
-                                Some(at) => {
-                                    let axis = ["X", "Y", "Z"]
-                                        [cad_edge_treatment::remaining_axis(edge.planes)];
-                                    let position =
-                                        crate::ui::quantity::display_length(ui.ctx(), at);
-                                    format!("{planes} · Local {axis} {position}")
-                                }
-                                None => planes,
-                            });
+                for edge in edges {
+                    let planes = cad_edge_treatment::planes_label(edge.planes);
+                    ui.label(match edge.at {
+                        Some(at) => {
+                            let axis =
+                                ["X", "Y", "Z"][cad_edge_treatment::remaining_axis(edge.planes)];
+                            let position = crate::ui::quantity::display_length(ui.ctx(), at);
+                            format!("{planes} · Local {axis} {position}")
                         }
+                        None => planes,
                     });
+                }
             }
             Self::Openings { base, sides } => {
                 ui.strong(if sides.len() == 1 {
@@ -186,7 +210,11 @@ pub(super) enum Action {
     Back,
     EditSketch(ObjectId),
     EditSweep(ObjectId),
-    EditEdges(ObjectId),
+    EditFeature(ObjectId),
+}
+
+pub(super) fn edit_label(feature: &CadFeature) -> Option<&'static str> {
+    cad_edge_treatment::edit_label(feature).or_else(|| cad_repetition::edit_label(feature))
 }
 
 struct Dimension {
@@ -217,9 +245,23 @@ impl Dimension {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, parameters: &BTreeMap<String, f64>) -> bool {
-        let changed = self
-            .input
-            .edit(ui, self.field.label(), widgets::text_field::labeled);
+        let label = self.field.label();
+        let caption = format!("{label} ({})", self.input.unit().as_str());
+        let caption_width = ui
+            .painter()
+            .layout_no_wrap(
+                caption,
+                egui::TextStyle::Body.resolve(ui.style()),
+                theme::TEXT.color(),
+            )
+            .size()
+            .x;
+        let field = if ui.available_width() - caption_width - ui.spacing().item_spacing.x >= 120. {
+            widgets::text_field::inline
+        } else {
+            widgets::text_field::labeled
+        };
+        let changed = self.input.edit(ui, label, field);
         if changed {
             self.evaluated = self.input.parse(parameters).and_then(|value| {
                 if self.field.valid_metres(value.metres()) {
@@ -248,23 +290,32 @@ impl Task {
     pub(super) fn new(
         cad: &CadGeometry,
         parameters: BTreeMap<String, f64>,
+        labels: BTreeMap<&str, &str>,
         unit: LengthDisplayUnit,
     ) -> Self {
+        let heading = |id: &ObjectId, operation: &str| match labels.get(id.as_str()) {
+            Some(label) => format!("{operation} · {label}"),
+            None if operation.eq_ignore_ascii_case(id.as_str()) => operation.to_owned(),
+            None => format!("{operation} · {id}"),
+        };
+        let base_operation = match &cad.base {
+            CadBase::Box { .. } => "Base box",
+            CadBase::Step { .. } => "STEP base",
+            CadBase::Sweep { sweep, .. } => match sweep.operation {
+                CadSweepOperation::Extrude { .. } => "Base extrusion",
+                CadSweepOperation::Revolve { .. } | CadSweepOperation::RevolveAboutLine { .. } => {
+                    "Base revolution"
+                }
+            },
+        };
         let base = Feature {
             id: cad.base.id().clone(),
-            operation: match &cad.base {
-                CadBase::Box { .. } => "Base box",
-                CadBase::Step { .. } => "STEP base",
-                CadBase::Sweep { sweep, .. } => match sweep.operation {
-                    CadSweepOperation::Extrude { .. } => "Base extrusion",
-                    CadSweepOperation::Revolve { .. } => "Base revolution",
-                },
-            }
-            .into(),
+            heading: heading(cad.base.id(), base_operation),
+            operation: base_operation.into(),
             base: true,
             suppressed: false,
             linked_profile: linked_profile(cad, cad.base.id()),
-            edit_edges_label: None,
+            edit_label: None,
             repeated_source: None,
             lengths: Vec::new(),
             references: None,
@@ -272,13 +323,15 @@ impl Task {
         Self {
             features: std::iter::once(base)
                 .chain(cad.features.iter().map(|feature| {
+                    let operation = cad_timeline::feature_kind(&feature.operation);
                     Feature {
                         id: feature.id.clone(),
-                        operation: cad_timeline::feature_kind(&feature.operation),
+                        heading: heading(feature.id(), &operation),
+                        operation,
                         base: false,
                         suppressed: feature.suppressed,
                         linked_profile: linked_profile(cad, feature.id()),
-                        edit_edges_label: cad_edge_treatment::edit_label(feature),
+                        edit_label: edit_label(feature),
                         repeated_source: feature.operation.repeated_source().cloned(),
                         lengths: feature
                             .operation
@@ -292,10 +345,11 @@ impl Task {
                 .collect(),
             selected: 0,
             reveal_selected: false,
-            previous_history_height: None,
             parameters,
             unit,
             review: cad_edit::Review::default(),
+            preview: cad_edit::Preview::default(),
+            feedback: None,
         }
     }
 
@@ -307,12 +361,29 @@ impl Task {
     }
 
     pub(super) fn failed_feature(&self, solid: &ObjectId) -> Option<&ObjectId> {
-        let failed = self.review.error.as_ref()?.feature.as_ref()?;
+        let failed = self.build_failure()?.feature.as_ref()?;
         (&failed.solid == solid).then_some(&failed.feature)
     }
 
-    pub(super) fn refresh(&mut self, cad: &CadGeometry, parameters: BTreeMap<String, f64>) {
-        let mut rebuilt = Self::new(cad, parameters, self.unit);
+    fn build_failure(&self) -> Option<&cad_edit::BuildFailure> {
+        if let Some(cad_edit::PreviewError::Build(failure)) = &self.feedback {
+            Some(failure)
+        } else {
+            self.review.error.as_ref()
+        }
+    }
+
+    pub(super) fn prepared(&self) -> Option<&cad_edit::Prepared> {
+        self.preview.prepared()
+    }
+
+    pub(super) fn refresh(
+        &mut self,
+        cad: &CadGeometry,
+        parameters: BTreeMap<String, f64>,
+        labels: BTreeMap<&str, &str>,
+    ) {
+        let mut rebuilt = Self::new(cad, parameters, labels, self.unit);
         rebuilt.selected = self.selected.min(rebuilt.features.len() - 1);
         if let Some(id) = self.selection() {
             rebuilt.select(id);
@@ -374,9 +445,27 @@ impl Task {
         solid: &ObjectId,
         source_current: bool,
     ) -> Action {
-        ui.heading("CAD Features");
+        let heading = ui.heading("CAD Features");
         let failed = self.failed_feature(solid).cloned();
-        if self.review.error.is_some() {
+        if !self.review.busy() {
+            let selected = self.selected;
+            let current = self.features[selected].heading(failed.as_ref());
+            ui.add_enabled_ui(source_current, |ui| {
+                if self.features.len() == 1 {
+                    ui.add(egui::Label::new(&current).wrap());
+                } else {
+                    widgets::form::wrapping_combo(ui, "cad-feature", &current, |ui| {
+                        for (index, feature) in self.features.iter().enumerate() {
+                            let name = feature.heading(failed.as_ref());
+                            widgets::form::menu_choice(ui, &mut self.selected, index, &name);
+                        }
+                    })
+                    .labelled_by(heading.id);
+                }
+            });
+            self.reveal_selected |= self.selected != selected;
+        }
+        if self.build_failure().is_some() {
             let operation = failed
                 .as_ref()
                 .and_then(|id| self.features.iter().find(|row| &row.id == id));
@@ -388,13 +477,27 @@ impl Task {
         }
         let action =
             widgets::dialog::compact_body_with_footer(ui, "cad-feature-inspector", 48., |ui| {
-                self.show_details(ui, editor, source_current, failed.as_ref())
+                self.show_details(ui, editor, source_current)
             });
         if !matches!(action, Action::Wait) {
             return action;
         }
-        let selected = self.features.get(self.selected);
         let (changed, valid) = self.dimension_state();
+        let candidate = (source_current && valid && changed && !self.review.busy())
+            .then(|| self.dimension_updates());
+        self.preview
+            .update(ui, candidate, &mut self.feedback, |updates| {
+                let edits = updates
+                    .iter()
+                    .map(|update| Edit::SetCadFeatureLengths {
+                        solid: solid.clone(),
+                        feature: update.feature.clone(),
+                        lengths: update.lengths.clone(),
+                    })
+                    .collect();
+                cad_edit::prepare_solid(editor, owner, solid, None, edits)
+            });
+        let selected = self.features.get(self.selected);
         let dependencies =
             selected.map_or_else(Dependencies::default, |feature| self.dependencies(feature));
         let compact = ui.available_width() < 350.;
@@ -415,7 +518,7 @@ impl Task {
             });
         let actions = widgets::dialog::Footer {
             accept: if available.is_some() && changed { "Apply Dimensions" } else { "" },
-            enabled: enabled && !(changed && failed.is_some()),
+            enabled: enabled && self.preview.ready(),
             dismiss: if self.review.busy() || changed {
                 "Cancel"
             } else {
@@ -432,20 +535,16 @@ impl Task {
             }),
         }
         .show_with_secondary(ui, secondary);
-        if let Some(feature) =
-            selected.filter(|_| actions.accept || actions.secondary || actions.remove)
-        {
-            let edits = if changed {
-                self.dimension_edits(solid)
+        if actions.accept {
+            self.preview.apply();
+        } else if let Some(feature) = selected.filter(|_| actions.secondary || actions.remove) {
+            let change = if actions.remove {
+                HistoryChange::Remove
             } else {
-                let change = if actions.remove {
-                    HistoryChange::Remove
-                } else {
-                    HistoryChange::ToggleSuppression
-                };
-                vec![change.edit(solid, feature)]
+                HistoryChange::ToggleSuppression
             };
-            self.review.start(editor, owner, solid, edits);
+            self.review
+                .start(editor, owner, solid, vec![change.edit(solid, feature)]);
         }
         if actions.dismiss {
             Action::Back
@@ -462,89 +561,20 @@ impl Task {
         )
     }
 
-    fn show_details(
-        &mut self,
-        ui: &mut egui::Ui,
-        editor: &Editor,
-        source_current: bool,
-        failed: Option<&ObjectId>,
-    ) -> Action {
-        let linked = self.features.get(self.selected).is_some_and(|feature| {
-            feature.linked_profile.is_some()
-                || feature.repeated_source.is_some()
-                || self
-                    .features
-                    .iter()
-                    .any(|candidate| candidate.repeated_source.as_ref() == Some(&feature.id))
-        });
-        let history_height = if linked {
-            // Keep the linked Sketch action within reach in a short inspector.
-            (ui.clip_rect().bottom() - ui.cursor().min.y - 100.).clamp(86., 180.)
-        } else {
-            180.
-        };
-        let resized = self
-            .previous_history_height
-            .replace(history_height)
-            .is_some_and(|previous| (previous - history_height).abs() > 1.);
-        let reveal_selected = std::mem::take(&mut self.reveal_selected) || resized;
+    fn show_details(&mut self, ui: &mut egui::Ui, editor: &Editor, source_current: bool) -> Action {
+        if std::mem::take(&mut self.reveal_selected) {
+            ui.scroll_to_cursor(Some(egui::Align::Min));
+        }
         if self.review.busy() {
             self.review.progress(ui);
         } else {
             ui.add_enabled_ui(source_current, |ui| {
-                let scroll_history = self.features.len() > 4;
-                let mut rows = |ui: &mut egui::Ui| {
-                    for (index, feature) in self.features.iter().enumerate() {
-                        let status = if feature.suppressed {
-                            " · Suppressed"
-                        } else {
-                            ""
-                        };
-                        let rebuild_failed = failed == Some(&feature.id);
-                        let draft = if rebuild_failed {
-                            " · Rebuild failed"
-                        } else if feature.lengths.iter().any(|field| field.evaluated.is_err()) {
-                            " · Invalid dimensions"
-                        } else if feature.lengths.iter().any(Dimension::changed) {
-                            " · Draft"
-                        } else {
-                            ""
-                        };
-                        let label = if feature.operation.eq_ignore_ascii_case(feature.id.as_str()) {
-                            format!("{}{status}{draft}", feature.operation)
-                        } else {
-                            format!("{} · {}{status}{draft}", feature.operation, feature.id)
-                        };
-                        let label = if rebuild_failed {
-                            egui::RichText::new(label).color(theme::ERROR.color())
-                        } else {
-                            egui::RichText::new(label)
-                        };
-                        let response = ui.add(
-                            egui::Button::selectable(self.selected == index, label).truncate(),
-                        );
-                        if scroll_history && reveal_selected && self.selected == index {
-                            response.scroll_to_me(Some(egui::Align::Center));
-                        }
-                        if response.clicked() {
-                            self.selected = index;
-                        }
-                    }
-                };
-                if scroll_history {
-                    egui::ScrollArea::vertical()
-                        .max_height(history_height)
-                        .auto_shrink([false, true])
-                        .show(ui, rows);
-                } else {
-                    rows(ui);
-                }
                 if let Some(feature) = self.features.get_mut(self.selected) {
-                    ui.add_space(4.);
                     ui.push_id(feature.id.as_str(), |ui| {
                         for length in &mut feature.lengths {
                             if length.show(ui, &self.parameters) {
                                 self.review.error = None;
+                                self.feedback = None;
                             }
                         }
                         if let Some(references) = &feature.references {
@@ -560,7 +590,11 @@ impl Task {
                 "Source changed. Reopen the Solid to edit its feature history.",
             );
         }
-        if let Some(error) = &self.review.error {
+        self.preview.progress(ui);
+        if let Some(cad_edit::PreviewError::Action(error)) = &self.feedback {
+            ui.colored_label(theme::ERROR.color(), error);
+        }
+        if let Some(error) = self.build_failure() {
             if let Some(reason) = error
                 .feature
                 .as_ref()
@@ -630,7 +664,7 @@ impl Task {
             }
         }
         if let Some(feature) = selected
-            && let Some(label) = feature.edit_edges_label
+            && let Some(label) = feature.edit_label
             && widgets::button::action(
                 ui,
                 label,
@@ -639,12 +673,12 @@ impl Task {
             )
             .clicked()
         {
-            return Action::EditEdges(feature.id.clone());
+            return Action::EditFeature(feature.id.clone());
         }
         Action::Wait
     }
 
-    fn dimension_edits(&self, solid: &ObjectId) -> Vec<Edit> {
+    fn dimension_updates(&self) -> Vec<FeatureDimensions> {
         self.features
             .iter()
             .filter_map(|feature| {
@@ -657,8 +691,7 @@ impl Task {
                         Some((length.field, value.expression().to_owned()))
                     })
                     .collect::<Vec<_>>();
-                (!lengths.is_empty()).then(|| Edit::SetCadFeatureLengths {
-                    solid: solid.clone(),
+                (!lengths.is_empty()).then(|| FeatureDimensions {
                     feature: feature.id.clone(),
                     lengths,
                 })
@@ -673,7 +706,16 @@ impl Task {
         solid: &ObjectId,
         revision: SourceDigest,
     ) -> bool {
-        self.review.poll(editor, owner, solid, revision)
+        if self.review.poll(editor, owner, solid, revision) {
+            return true;
+        }
+        match self.preview.poll(editor, owner, revision) {
+            Ok(applied) => applied,
+            Err(error) => {
+                self.feedback = Some(error);
+                false
+            }
+        }
     }
 }
 

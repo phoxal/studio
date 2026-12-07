@@ -9,8 +9,8 @@ use phoxal_geometry::assembly::{Address, Graph};
 use phoxal_tooling::{
     resolution::{DefinitionSource, ResolvedRoot},
     source::{
-        CadBase, CadEdgeTreatment, CadGeometry, CadLength, CadOperation, CadProfile, CadRepetition,
-        CadSketchPlane, CadSweepOperation, Definition, Geometry, Kind, Pose,
+        CadBase, CadEdgeTreatment, CadGeometry, CadHoleCenter, CadLength, CadOperation, CadProfile,
+        CadRepetition, CadSketchPlane, CadSweepOperation, Definition, Geometry, Kind, Pose,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -112,7 +112,7 @@ enum Shape {
         up: String,
         forward: String,
     },
-    Cad(History),
+    Cad(Box<History>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -217,6 +217,10 @@ struct Feature {
     #[serde(skip_serializing_if = "Option::is_none")]
     profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    point: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    center_m: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reference_feature: Option<String>,
@@ -250,6 +254,25 @@ enum Sweep {
         angle_expression: String,
         angle_deg: f64,
     },
+    RevolveAboutLine {
+        line: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        axis_sketch: Option<String>,
+        edge: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project_axis: Option<bool>,
+        angle_expression: String,
+        angle_deg: f64,
+    },
+    RevolveAboutSolidGeometry {
+        solid: String,
+        geometry: String,
+        point_m: [f64; 3],
+        direction: [f64; 3],
+        project_axis: bool,
+        angle_expression: String,
+        angle_deg: f64,
+    },
 }
 
 impl From<&CadSweepOperation> for Sweep {
@@ -265,6 +288,31 @@ impl From<&CadSweepOperation> for Sweep {
             } => Self::Revolve {
                 axis: axis.name().into(),
                 axis_offset: offset.into(),
+                angle_expression: angle.expression().into(),
+                angle_deg: angle.radians().to_degrees(),
+            },
+            CadSweepOperation::RevolveAboutLine {
+                line: crate::source::CadRevolutionReference::Sketch(line),
+                project_axis,
+                angle,
+            } => Self::RevolveAboutLine {
+                line: line.segment.owner.to_string(),
+                axis_sketch: line.sketch.as_ref().map(ToString::to_string),
+                edge: line.segment.edge + 1,
+                project_axis: (!project_axis).then_some(false),
+                angle_expression: angle.expression().into(),
+                angle_deg: angle.radians().to_degrees(),
+            },
+            CadSweepOperation::RevolveAboutLine {
+                line: crate::source::CadRevolutionReference::Solid(axis),
+                project_axis,
+                angle,
+            } => Self::RevolveAboutSolidGeometry {
+                solid: axis.solid.to_string(),
+                geometry: axis.kind.name().into(),
+                point_m: axis.point,
+                direction: axis.direction.vector(),
+                project_axis: *project_axis,
                 angle_expression: angle.expression().into(),
                 angle_deg: angle.radians().to_degrees(),
             },
@@ -293,18 +341,20 @@ enum Finish {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum RepetitionPlacement {
     Mirror {
-        plane: String,
+        plane: RepetitionDirection,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plane_distance_m: Option<f64>,
         offset: Length,
     },
     LinearPattern {
-        axis: String,
+        axis: RepetitionDirection,
         count: u8,
         spacing: Length,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         second: Option<LinearDirection>,
     },
     CircularPattern {
-        axis: String,
+        axis: RepetitionDirection,
         count: u8,
         center_m: [f64; 3],
         sweep_deg: f64,
@@ -313,29 +363,57 @@ enum RepetitionPlacement {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct LinearDirection {
-    axis: String,
+    axis: RepetitionDirection,
     count: u8,
     spacing: Length,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum RepetitionDirection {
+    Principal(String),
+    Vector([f64; 3]),
+}
+
+impl From<crate::source::CadPatternAxis> for RepetitionDirection {
+    fn from(axis: crate::source::CadPatternAxis) -> Self {
+        match axis {
+            crate::source::CadPatternAxis::Principal(axis) => Self::Principal(axis.name().into()),
+            crate::source::CadPatternAxis::Custom(direction) => Self::Vector(direction.vector()),
+        }
+    }
 }
 
 impl From<&CadRepetition> for RepetitionPlacement {
     fn from(placement: &CadRepetition) -> Self {
         match placement {
-            CadRepetition::Mirror { plane, offset } => Self::Mirror {
-                plane: plane.name().into(),
-                offset: offset.into(),
-            },
+            CadRepetition::Mirror { plane, offset } => {
+                let (plane, plane_distance_m) = match plane {
+                    crate::source::CadMirrorPlane::Principal(plane) => {
+                        (RepetitionDirection::Principal(plane.name().into()), None)
+                    }
+                    crate::source::CadMirrorPlane::Face { normal, distance_m } => (
+                        RepetitionDirection::Vector(normal.vector()),
+                        Some(*distance_m),
+                    ),
+                };
+                Self::Mirror {
+                    plane,
+                    plane_distance_m,
+                    offset: offset.into(),
+                }
+            }
             CadRepetition::Linear {
                 axis,
                 count,
                 spacing,
                 second,
             } => Self::LinearPattern {
-                axis: axis.name().into(),
+                axis: (*axis).into(),
                 count: *count,
                 spacing: spacing.into(),
                 second: second.as_ref().map(|direction| LinearDirection {
-                    axis: direction.axis.name().into(),
+                    axis: direction.axis.into(),
                     count: direction.count,
                     spacing: (&direction.spacing).into(),
                 }),
@@ -346,7 +424,7 @@ impl From<&CadRepetition> for RepetitionPlacement {
                 center,
                 angle,
             } => Self::CircularPattern {
-                axis: axis.name().into(),
+                axis: (*axis).into(),
                 count: *count,
                 center_m: *center,
                 sweep_deg: angle.radians().to_degrees(),
@@ -523,7 +601,7 @@ impl From<&Geometry> for Shape {
                 up: up.name().into(),
                 forward: forward.name().into(),
             },
-            Geometry::Cad(cad) => Self::Cad(cad.as_ref().into()),
+            Geometry::Cad(cad) => Self::Cad(Box::new(cad.as_ref().into())),
         }
     }
 }
@@ -619,12 +697,26 @@ impl From<&CadGeometry> for History {
                         ),
                         CadOperation::Hole { .. } => (None, None, None, None, None),
                     };
+                    let (center_m, point_binding) = match &feature.operation {
+                        CadOperation::Hole { center, .. } => (
+                            Some(center.metres()),
+                            match center {
+                                CadHoleCenter::SketchPoint { binding, .. } => Some(binding),
+                                CadHoleCenter::Coordinates(_) => None,
+                            },
+                        ),
+                        _ => (None, None),
+                    };
                     Feature {
                         id: feature.id.to_string(),
                         kind: feature.operation.name().into(),
                         suppressed: feature.suppressed,
-                        sketch: binding.map(|value| value.sketch.to_string()),
+                        sketch: binding
+                            .map(|value| value.sketch.to_string())
+                            .or_else(|| point_binding.map(|value| value.sketch.to_string())),
                         profile: binding.map(|value| value.profile.to_string()),
+                        point: point_binding.map(|value| value.point.to_string()),
+                        center_m,
                         mode,
                         reference_feature,
                         placement,

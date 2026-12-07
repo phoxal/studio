@@ -138,7 +138,7 @@ pub(in crate::workbench) const SAVE: Action = Action {
 
 pub(in crate::workbench) const UNDO: Action = Action {
     label: "Undo",
-    detail: "Undo the last authored change.",
+    detail: "Undo the last change in the current editor.",
     icon: Icon::Undo,
     shortcut: Some(egui::KeyboardShortcut::new(
         egui::Modifiers::COMMAND,

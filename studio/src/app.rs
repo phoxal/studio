@@ -385,6 +385,7 @@ pub struct Editor {
     pub canvas: egui::Rect,
     pub(crate) viewport_hover: Option<egui::Pos2>,
     pub pending_frame: Option<crate::viewport::PendingFrame>,
+    pub(crate) resize_frame: Option<crate::viewport::ResizeFrame>,
     pub(crate) system_follow: Option<crate::viewport::system_camera::Follow>,
     /// Deliberate framing requests are distinct from free camera gestures for floating tasks.
     pub frame_request: u64,
@@ -497,6 +498,7 @@ impl Editor {
             canvas: egui::Rect::NOTHING,
             viewport_hover: None,
             pending_frame: None,
+            resize_frame: None,
             system_follow: None,
             frame_request: 0,
             revision: 0,
@@ -755,6 +757,13 @@ impl Editor {
             })
     }
     pub fn authoring_digest(&self) -> Result<phoxal::model::identity::SourceDigest, String> {
+        self.authoring_digest_with_assets(self.assets.ready.values().map(|asset| asset.cache_key))
+    }
+
+    pub(crate) fn authoring_digest_with_assets(
+        &self,
+        cache_keys: impl IntoIterator<Item = [u8; 32]>,
+    ) -> Result<phoxal::model::identity::SourceDigest, String> {
         use sha2::{Digest, Sha256};
         let root = self.resolved.as_ref().ok_or("Source is unresolved")?;
         let mut hash = Sha256::new();
@@ -764,8 +773,8 @@ impl Editor {
             hash.update(path.as_bytes());
             hash.update(source.document.digest().as_bytes());
         }
-        for asset in self.assets.ready.values() {
-            hash.update(asset.cache_key);
+        for key in cache_keys {
+            hash.update(key);
         }
         Ok(phoxal::model::identity::SourceDigest::capture(
             &hash.finalize(),
@@ -2098,7 +2107,7 @@ impl Editor {
         crate::assembly_ui::cancel(self);
         crate::scene_ui::cancel(self);
         crate::workbench::spatial::cancel(self);
-        self.construction.additional.clear();
+        self.construction.clear_selection();
         visit.view = self.view.clone();
         self.history.push(visit);
         self.active = Some(source);
@@ -2165,7 +2174,10 @@ impl Editor {
         }
     }
     pub fn select(&mut self, id: ObjectId) {
-        self.construction.additional.clear();
+        self.construction.clear_selection();
+        self.select_primary(id);
+    }
+    pub(crate) fn select_primary(&mut self, id: ObjectId) {
         self.construction.sketch_profile = None;
         if let (Some(path), Some(session)) = (&self.active, &mut self.session) {
             session.selection = Some(Selection {
@@ -2773,7 +2785,7 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
         )
         .add_systems(
             PreUpdate,
-            crate::ui::theme::follow_system_appearance
+            crate::ui::theme::apply_appearance
                 .after(bevy_egui::EguiInputSet::WriteEguiEvents)
                 .before(bevy_egui::EguiPreUpdateSet::BeginPass),
         )

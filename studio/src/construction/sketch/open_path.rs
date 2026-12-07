@@ -57,11 +57,14 @@ impl Draft {
         self.vertices.iter().copied()
     }
 
-    pub(super) fn snap_targets(&self) -> impl Iterator<Item = snap::Target> + '_ {
+    pub(super) fn snap_targets(&self) -> impl Iterator<Item = snap::Target<'_>> + '_ {
         self.vertices
             .windows(2)
             .zip(self.through.iter().copied())
-            .flat_map(|(edge, through)| snap::segment(edge[0], through, edge[1]))
+            .enumerate()
+            .flat_map(|(index, (edge, through))| {
+                snap::segment(edge[0], through, edge[1], Some((self.id(), index)))
+            })
     }
 
     pub(super) fn through_points(&self) -> impl Iterator<Item = (usize, Point)> + '_ {
@@ -97,6 +100,10 @@ impl Draft {
         }
     }
 
+    pub(super) fn replace_vertex(&mut self, index: usize, position: Point) -> Point {
+        std::mem::replace(&mut self.vertices[index], position)
+    }
+
     pub(super) fn length_unavailable(&self, segment: usize) -> Option<String> {
         if self.line_points(segment).is_none() {
             Some("Edit the through point to change this arc.".into())
@@ -113,6 +120,20 @@ impl Draft {
 
     pub(super) fn endpoints(&self) -> [Point; 2] {
         [self.vertices[0], self.vertices[self.vertices.len() - 1]]
+    }
+
+    pub(super) fn endpoint_tangent(
+        &self,
+        at_start: bool,
+    ) -> Option<phoxal_geometry::sketch::Point2> {
+        use phoxal_geometry::sketch::Curve;
+        let edge = if at_start { 0 } else { self.through.len() - 1 };
+        let curve = Curve::segment(
+            self.vertices[edge].into(),
+            self.through[edge].map(Into::into),
+            self.vertices[edge + 1].into(),
+        )?;
+        Some(curve.outward_tangent(at_start))
     }
 
     pub(super) fn outlines(&self) -> impl Iterator<Item = Vec<Point>> + '_ {
@@ -296,7 +317,7 @@ pub(super) fn source_outlines(path: &SketchPath) -> impl Iterator<Item = Vec<Poi
     })
 }
 
-fn outline(start: Point, through: Option<Point>, end: Point) -> Vec<Point> {
+pub(super) fn outline(start: Point, through: Option<Point>, end: Point) -> Vec<Point> {
     through
         .and_then(|point| arc_outline(start, point, end).ok())
         .unwrap_or_else(|| vec![start, end])

@@ -107,7 +107,10 @@ pub(super) fn paint(painter: &egui::Painter, points: [egui::Pos2; 2], stroke: eg
     }
 }
 
-fn clip_segment([start, end]: [egui::Pos2; 2], rect: egui::Rect) -> Option<[egui::Pos2; 2]> {
+pub(super) fn clip_segment(
+    [start, end]: [egui::Pos2; 2],
+    rect: egui::Rect,
+) -> Option<[egui::Pos2; 2]> {
     if !start.is_finite() || !end.is_finite() {
         return None;
     }

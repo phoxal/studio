@@ -138,10 +138,12 @@ pub(in crate::studio_session::document_edit) fn interested(edits: &[Edit]) -> bo
                     | Edit::SetCadParameter { .. }
                     | Edit::AddCadHole { .. }
                     | Edit::AddCadRepetition { .. }
+                    | Edit::SetCadRepetition { .. }
                     | Edit::AddCadEdgeTreatment { .. }
                     | Edit::AddCadShell { .. }
                     | Edit::AddCadBooleanSweep { .. }
                     | Edit::SetCadSweepOperation { .. }
+                    | Edit::SetCadSweepProfile { .. }
                     | Edit::SetCadFeatureSuppressed { .. }
                     | Edit::RemoveCadFeature { .. }
                     | Edit::SetCadFeatureLengths { .. }

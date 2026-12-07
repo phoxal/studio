@@ -446,26 +446,53 @@ fn attach_at_current_positions(same_position: bool) {
     };
     let before_poses = poses(&editor);
     let ctx = context();
+    if same_position {
+        for (index, occurrence) in ["left", "right"].into_iter().enumerate() {
+            let body = editor
+                .graph
+                .as_ref()
+                .unwrap()
+                .bodies
+                .keys()
+                .find(|address| {
+                    address.scope[0].as_str() == occurrence && address.object.as_str() == "body"
+                })
+                .unwrap()
+                .clone();
+            let hit = crate::viewport::SurfaceHit {
+                id: id(occurrence),
+                position: before_poses[&body].position,
+                body,
+                normal: [0., 0., 1.],
+            };
+            let selection =
+                crate::construction::capture_viewport_selection(&editor, hit, None).unwrap();
+            crate::construction::select(&mut editor, id(occurrence), index != 0);
+            editor.construction.remember_viewport_selection(selection);
+        }
+    }
     click(&ctx, &mut editor, "Add to Connections");
     click(&ctx, &mut editor, "Attach at current positions…");
     let chooser = draw(&ctx, &mut editor);
     assert!(chooser.contains_key("Parent body"));
     assert!(chooser.contains_key("Attached body"));
+    assert!(chooser.contains_key("Assembly Browser"));
     assert!(
         !chooser
             .keys()
             .any(|label| label.starts_with("Apply or cancel this draft"))
     );
-    assert!(chooser["Review attachment"].is_disabled());
-    click(&ctx, &mut editor, "Choose parent body…");
-    click(&ctx, &mut editor, "left / body");
-    click(&ctx, &mut editor, "Choose attached body…");
-    click(&ctx, &mut editor, "left / flange");
-    let same_occurrence = draw(&ctx, &mut editor);
-    assert!(same_occurrence["Review attachment"].is_disabled());
-    assert!(same_occurrence.contains_key("Choose bodies on different Component occurrences."));
-    click(&ctx, &mut editor, "left / flange");
-    click(&ctx, &mut editor, "right / body");
+    if same_position {
+        assert!(chooser.contains_key("left / body"));
+        assert!(chooser.contains_key("right / body"));
+    } else {
+        assert!(chooser.get("Apply attachment").unwrap().is_disabled());
+        click(&ctx, &mut editor, "Choose parent from list");
+        click(&ctx, &mut editor, "left / body");
+        click(&ctx, &mut editor, "Choose attached body from list");
+        assert!(!draw(&ctx, &mut editor).contains_key("left / flange"));
+        click(&ctx, &mut editor, "right / body");
+    }
     let corrected = draw(&ctx, &mut editor);
     assert!(!corrected.contains_key("Choose bodies on different Component occurrences."));
     assert!(
@@ -474,7 +501,6 @@ fn attach_at_current_positions(same_position: bool) {
             .any(|label| label.starts_with("Apply or cancel this draft"))
     );
     assert_eq!(editor.document().unwrap().digest(), before.digest());
-    click(&ctx, &mut editor, "Review attachment");
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let review = loop {
@@ -488,7 +514,8 @@ fn attach_at_current_positions(same_position: bool) {
         assert!(std::time::Instant::now() < deadline, "{nodes:?}");
         std::thread::yield_now();
     };
-    assert!(review.contains_key("The attachment keeps both parts in their current positions."));
+    assert!(review.contains_key("Attach in place"));
+    assert!(review.contains_key("Assembly Browser"));
     assert!(!review.contains_key("Flip facing direction"));
     assert_eq!(
         review.contains_key("Review collision-shape overlap."),
@@ -899,7 +926,7 @@ fn linked_component_keeps_read_only_visible_in_compact_design() {
         )
     });
     let nodes = draw(&ctx, &mut editor);
-    let mode = nodes["Mechanics"].bounds().unwrap();
+    let mode = nodes["Assemble"].bounds().unwrap();
     let status = nodes["Read-only definition"].bounds().unwrap();
     assert!(status.y1 < mode.y0 && mode.x1 <= 1024.);
     assert!(!nodes.contains_key("Open Simulation"));

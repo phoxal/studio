@@ -246,6 +246,8 @@ pub(crate) fn transport_response(
     response.on_hover_text(help).on_disabled_hover_text(help)
 }
 
+pub(crate) const TOOLBAR_ICON_SIZE: f32 = 30.;
+
 /// Compact desktop tool target with shared paint, naming and focus treatment.
 pub fn toolbar_icon(
     ui: &mut egui::Ui,
@@ -261,7 +263,7 @@ pub fn toolbar_icon(
         help,
         selected,
         enabled,
-        egui::vec2(30., 30.),
+        egui::Vec2::splat(TOOLBAR_ICON_SIZE),
         |painter, center, color| icons::paint(painter, center, icon, color),
     )
 }

@@ -6,6 +6,7 @@ pub struct Spec<'a> {
     pub unit: &'a str,
     pub show_unit: bool,
     pub step: f64,
+    pub scrub_points_per_step: f64,
     pub precision: usize,
     pub trim_trailing_zeros: bool,
     pub(crate) round_coordinate: bool,
@@ -20,6 +21,7 @@ impl<'a> Spec<'a> {
             unit,
             show_unit: false,
             step,
+            scrub_points_per_step: 1.,
             precision: 2,
             trim_trailing_zeros: false,
             round_coordinate: false,
@@ -111,7 +113,94 @@ impl Edit {
 struct Scrub {
     original: String,
     delta: f64,
+    last_x: f32,
+    moved: bool,
 }
+
+fn scrub_handle(
+    ui: &mut egui::Ui,
+    response: &egui::Response,
+    key: egui::Id,
+    text: &mut String,
+    spec: &Spec<'_>,
+    edit: &mut Edit,
+) {
+    let (press, pointer, down, fine, escape) = ui.input(|input| {
+        // A quick drag can deliver the press, motion and release in the same frame.
+        let press = input.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        });
+        (
+            press,
+            input.pointer.interact_pos(),
+            input.pointer.primary_down(),
+            input.modifiers.shift && !spec.integer,
+            input.key_pressed(egui::Key::Escape) || !input.focused,
+        )
+    });
+    let start = press.filter(|point| {
+        response.enabled()
+            && response.interact_rect.contains(*point)
+            && ui.ctx().layer_id_at(*point) == Some(response.layer_id)
+    });
+    let scrub = ui.ctx().data_mut(|data| data.remove_temp::<Scrub>(key));
+    let Some(mut scrub) = start
+        .map(|point| Scrub {
+            original: text.clone(),
+            last_x: point.x,
+            ..Default::default()
+        })
+        .or(scrub)
+    else {
+        return;
+    };
+    if escape || !response.enabled() {
+        if scrub.moved {
+            *text = scrub.original;
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            edit.cancel = true;
+        }
+        return;
+    }
+    if let Some(point) = pointer {
+        let delta = point.x - scrub.last_x;
+        if delta != 0. && (scrub.moved || delta.abs() >= 3.) {
+            edit.started = !scrub.moved;
+            edit.drag_started = !scrub.moved;
+            scrub.moved = true;
+            scrub.last_x = point.x;
+            let sensitivity = if fine { 0.1 } else { 1. };
+            scrub.delta += f64::from(delta) * spec.step * sensitivity / spec.scrub_points_per_step;
+            if let Ok(initial) = spec.parse(&scrub.original) {
+                let mut value = initial + scrub.delta;
+                if spec.integer {
+                    value = value.round();
+                }
+                if let Some(range) = &spec.hard_range {
+                    value = value.clamp(*range.start(), *range.end());
+                }
+                if value.is_finite() {
+                    *text = value.to_string();
+                    edit.changed = true;
+                }
+            }
+        }
+    }
+    if down {
+        edit.dragging = scrub.moved;
+        ui.ctx().data_mut(|data| data.insert_temp(key, scrub));
+    } else {
+        edit.drag_stopped = scrub.moved;
+        edit.apply = scrub.moved;
+    }
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -140,34 +229,7 @@ pub fn show(
             }
             let drag=drag.on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(format!("Drag {label} horizontally to adjust. Hold Shift for fine control. Click the number for exact entry or expressions."));
             drag.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,ui.is_enabled(),format!("Scrub {label}")));
-            let key=id.with("scrub");
-            if drag.drag_started() {
-                ui.ctx().data_mut(|data|data.insert_temp(key,Scrub{original:text.clone(),delta:0.}));
-                edit.started=true;edit.drag_started=true;
-                ui.ctx().data_mut(|data|data.insert_temp(egui::Id::new("numeric-scrubbing"),true));
-            }
-            if drag.dragged() && let Some(mut scrub)=ui.ctx().data(|data|data.get_temp::<Scrub>(key)) {
-                let fine=if !spec.integer && ui.input(|input|input.modifiers.shift) {0.1}else{1.};
-                scrub.delta+=f64::from(ui.input(|input|input.pointer.delta().x))*spec.step*fine;
-                if let Ok(initial)=spec.parse(&scrub.original) {
-                    let mut value=initial+scrub.delta;
-                    if spec.integer {value=value.round();}
-                    if let Some(range)=&spec.hard_range {value=value.clamp(*range.start(),*range.end());}
-                    if value.is_finite() {*text=value.to_string();edit.changed=true;}
-                }
-                ui.ctx().data_mut(|data|data.insert_temp(key,scrub));edit.dragging=true;
-            }
-            let escape=ui.input(|input|input.key_pressed(egui::Key::Escape) || !input.focused);
-            if escape && ui.ctx().data(|data|data.get_temp::<Scrub>(key)).is_some() {
-                if let Some(scrub)=ui.ctx().data_mut(|data|data.remove_temp::<Scrub>(key)){*text=scrub.original;}
-                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                edit.cancel=true;edit.apply=false;edit.dragging=false;
-                ui.ctx().data_mut(|data|data.insert_temp(egui::Id::new("numeric-scrubbing"),false));
-            }else if drag.drag_stopped() {
-                ui.ctx().data_mut(|data|data.insert_temp(egui::Id::new("numeric-scrubbing"),false));
-                edit.drag_stopped=true;
-                edit.apply=ui.ctx().data_mut(|data|data.remove_temp::<Scrub>(key)).is_some();
-            }
+            scrub_handle(ui, &drag, id.with("scrub"), text, spec, &mut edit);
             original.clone_from(text);
             let focused=ui.memory(|memory|memory.has_focus(id));
             let plain=text.trim().parse::<f64>().ok().filter(|value|value.is_finite());
@@ -230,7 +292,7 @@ pub fn show(
                     key,
                     Scrub {
                         original: original.clone(),
-                        delta: 0.,
+                        ..Default::default()
                     },
                 );
                 data.insert_temp(egui::Id::new("numeric-scrubbing"), true);

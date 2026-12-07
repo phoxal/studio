@@ -568,7 +568,12 @@ mod tests {
             (parent, true, None, "Supply Pack / Main pack"),
             (scene, true, Some("No local supply"), "No battery"),
         ] {
-            let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
+            let case = tempfile::tempdir().unwrap();
+            for entry in ["chassis.xml", "pack.xml", "system.xml", "scene.xml"] {
+                std::fs::copy(dir.path().join(entry), case.path().join(entry)).unwrap();
+            }
+            let entry = case.path().join(path.file_name().unwrap());
+            let mut editor = Editor::testing(DocumentSession::open(entry).unwrap());
             if nested {
                 editor.enter(&child_scope).unwrap();
             }
