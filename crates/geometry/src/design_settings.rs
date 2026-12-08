@@ -39,15 +39,19 @@ pub fn resolve(
         }
         DesignSetting::CylinderRadius { solid, region } => {
             let body = included_solid(graph, scope, solid)?;
-            let radius = match (region, &body.solid.geometry) {
-                (Some(name), _) => collision_cylinder(body, name)?.radius,
-                (None, Geometry::Cylinder { radius, .. }) => *radius,
-                _ => {
-                    return Err(format!(
-                        "Choose a primitive cylinder or a named collision cylinder on {}.",
-                        body.address
-                    ));
-                }
+            let radius = if let Some(name) = region {
+                collision_cylinder(body, name)?.radius
+            } else {
+                body.solid
+                    .geometry
+                    .solid_cylinder()
+                    .map(|(radius, _)| radius)
+                    .ok_or_else(|| {
+                        format!(
+                            "Choose a solid cylinder or a named collision cylinder on {}.",
+                            body.address
+                        )
+                    })?
             };
             if !radius.is_finite() || radius <= 0. {
                 return Err(format!(

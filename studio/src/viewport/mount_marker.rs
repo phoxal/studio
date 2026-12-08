@@ -138,6 +138,21 @@ pub(super) fn draw(
         for marker in connection_frames(editor, bodies, cache, task) {
             draw_frame(overlay, marker.pose, scale, marker.emphasis);
         }
+    } else if crate::assembly_ui::mount::active(editor) && !runtime(editor) {
+        let draft =
+            crate::assembly_ui::mount::displayed_reference(editor).and_then(|(address, frame)| {
+                let frame = frame?;
+                let body = bodies.iter().find(|body| body.address == address)?;
+                body_ready(editor, body).then(|| mechanics::compose(body.pose, frame))
+            });
+        for frame in export_frames(editor, bodies) {
+            if Some(frame) != draft {
+                draw_frame(overlay, frame, scale, Emphasis::Candidate);
+            }
+        }
+        if let Some(frame) = draft {
+            draw_frame(overlay, frame, scale, Emphasis::Selected);
+        }
     } else {
         let selected = selected_frame(editor, bodies, cache);
         for frame in accessible_frames(editor, bodies, cache) {
@@ -153,6 +168,21 @@ pub(super) fn draw(
             }
         }
     }
+}
+
+fn export_frames(editor: &Editor, bodies: &[Body]) -> Vec<Pose> {
+    let Some(graph) = &editor.graph else {
+        return Vec::new();
+    };
+    crate::assembly_ui::mount::export_candidates(editor)
+        .filter_map(|endpoint| {
+            let interface = graph.endpoint(&editor.occurrence, &endpoint).ok()?;
+            let body = bodies
+                .iter()
+                .find(|body| body.address == interface.body && body_ready(editor, body))?;
+            Some(connection_frame(&interface, body, Pose::default()))
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,7 +331,7 @@ fn connection_frame(interface: &Interface, body: &Body, offset: Pose) -> Pose {
     mechanics::compose(body.pose, mechanics::compose(interface.frame, offset))
 }
 
-pub(crate) fn connection_candidates<'a>(
+fn connection_candidates<'a>(
     editor: &Editor,
     choices: impl Iterator<Item = (usize, &'a Endpoint)>,
 ) -> Vec<(usize, bevy_egui::egui::Pos2)> {
@@ -324,6 +354,39 @@ pub(crate) fn connection_candidates<'a>(
             editor.canvas.contains(screen).then_some((index, screen))
         })
         .collect()
+}
+
+pub(crate) fn pick_marker<'a, 'label>(
+    ui: &bevy_egui::egui::Ui,
+    editor: &Editor,
+    response: &bevy_egui::egui::Response,
+    pointer: bevy_egui::egui::Pos2,
+    choices: impl Iterator<Item = (usize, &'a Endpoint)>,
+    label: impl Fn(usize) -> &'label str,
+) -> Result<Option<usize>, ()> {
+    use bevy_egui::egui;
+    let mut hits: Vec<_> = connection_candidates(editor, choices)
+        .into_iter()
+        .map(|(index, screen)| (index, screen, pointer.distance(screen)))
+        .filter(|(_, _, distance)| *distance <= 12.)
+        .collect();
+    hits.sort_by(|a, b| a.2.total_cmp(&b.2));
+    if matches!(hits.as_slice(), [first, second, ..] if second.2 - first.2 <= 3.) {
+        return Err(());
+    }
+    let Some((index, screen, _)) = hits.first().copied() else {
+        return Ok(None);
+    };
+    response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    ui.painter().circle_stroke(
+        screen,
+        8.,
+        egui::Stroke::new(1.75, crate::ui::theme::ACCENT.color()),
+    );
+    egui::Tooltip::for_enabled(response)
+        .at_pointer()
+        .show(|ui| ui.label(label(index)));
+    Ok(Some(index))
 }
 
 fn accessible_mounts(editor: &Editor, graph: &Graph) -> Vec<Interface> {

@@ -104,6 +104,18 @@ pub enum Geometry {
 }
 
 impl Geometry {
+    /// Dimensions of a solid cylinder, including CAD stock without active cuts.
+    pub fn solid_cylinder(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::Cylinder { radius, length } => Some((*radius, *length)),
+            Self::Cad(cad) if cad.active_features().next().is_none() => match &cad.base {
+                CadBase::Cylinder { radius, length, .. } => Some((*radius, *length)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn requires_preparation(&self) -> bool {
         matches!(self, Self::Imported { .. } | Self::Cad(_))
     }
@@ -191,15 +203,32 @@ impl CadGeometry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CadBase {
-    Box { id: ObjectId, size: [f64; 3] },
-    Step { id: ObjectId, asset: String },
-    Sweep { id: ObjectId, sweep: CadSweep },
+    Box {
+        id: ObjectId,
+        size: [f64; 3],
+    },
+    Cylinder {
+        id: ObjectId,
+        radius: f64,
+        length: f64,
+    },
+    Step {
+        id: ObjectId,
+        asset: String,
+    },
+    Sweep {
+        id: ObjectId,
+        sweep: CadSweep,
+    },
 }
 
 impl CadBase {
     pub fn id(&self) -> &ObjectId {
         match self {
-            Self::Box { id, .. } | Self::Step { id, .. } | Self::Sweep { id, .. } => id,
+            Self::Box { id, .. }
+            | Self::Cylinder { id, .. }
+            | Self::Step { id, .. }
+            | Self::Sweep { id, .. } => id,
         }
     }
 }

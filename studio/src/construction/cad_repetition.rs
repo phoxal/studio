@@ -1406,7 +1406,7 @@ mod tests {
         let ctx = context();
         let [left, right] = ["Extrusion · cut · round", "Extrusion · cut · slot"].map(|source| {
             click(&ctx, &mut editor, source);
-            click(&ctx, &mut editor, "Create");
+            click(&ctx, &mut editor, "Modify");
             click(&ctx, &mut editor, "Pattern");
             let labels = frame(&ctx, &mut editor, vec![]);
             let handle = labels["Drag spacing"];
@@ -1482,7 +1482,7 @@ mod tests {
         let ctx = context();
 
         click(&ctx, &mut editor, "Base box · stock");
-        click(&ctx, &mut editor, "Create");
+        click(&ctx, &mut editor, "Modify");
         click(&ctx, &mut editor, "Pattern");
         let labels =
             crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 720.));
@@ -1512,7 +1512,7 @@ mod tests {
         for finish in ["Cancel", "Add Pattern"] {
             click(&ctx, &mut editor, "Hole · mount");
             assert!(!editor.has_unapplied_editor_draft());
-            click(&ctx, &mut editor, "Create");
+            click(&ctx, &mut editor, "Modify");
             click(&ctx, &mut editor, "Pattern");
             let form = editor.construction.solid.as_ref().unwrap();
             let Some(super::super::CadPanel::Repetition(task)) = &form.cad_panel else {

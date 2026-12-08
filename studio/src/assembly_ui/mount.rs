@@ -5,6 +5,7 @@ mod placement;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use bevy_egui::egui;
@@ -12,15 +13,18 @@ use phoxal::model::identity::{DefinitionUid, InstanceId, ObjectId, SourceDigest}
 
 use crate::{
     app::Editor,
-    construction,
+    assembly::Address,
+    construction::{self, cad_task},
     preparation::Job,
     resolution::{Occurrence, ResolvedMount, ResolvedRoot},
     source::{
         Assembly, CadBase, Definition, Edit, Endpoint, Geometry, Kind, Mount, MountExport,
         MountPlacement, Pose, SourceDocument,
     },
-    ui::{theme, widgets},
+    ui::{icons::Icon, theme, widgets},
 };
+
+const FACE_CHECK_DELAY: Duration = Duration::from_millis(120);
 
 pub(super) struct Draft {
     pub(super) id: ObjectId,
@@ -31,7 +35,9 @@ pub(super) struct Draft {
     original_name: String,
     value: Value,
     error: Option<String>,
-    checking: Option<FaceCheck>,
+    face_check: Option<FaceCheck>,
+    last_frame: Option<(ObjectId, Pose)>,
+    picking: bool,
 }
 
 enum Value {
@@ -57,7 +63,13 @@ struct SolidChoice {
 struct FaceCheck {
     mount: Mount,
     geometry: Geometry,
-    job: Job<Pose>,
+    state: FaceState,
+}
+
+enum FaceState {
+    Waiting(Instant),
+    Checking(Job<Pose>),
+    Complete(Result<Pose, String>),
 }
 
 struct Target {
@@ -134,7 +146,9 @@ fn install(editor: &mut Editor, draft: Draft) {
     crate::scene_ui::cancel(editor);
     super::cancel(editor);
     crate::workbench::spatial::cancel(editor);
-    crate::workbench::restore_work_area_for_panel(editor, "assembly-editor");
+    if !crate::workbench::activity::design_active(editor) {
+        crate::workbench::restore_work_area_for_panel(editor, "assembly-editor");
+    }
     if !draft.value.new_record() {
         crate::workbench::object_editor::select_for_task(editor, draft.id.clone());
     }
@@ -294,6 +308,10 @@ impl Draft {
             },
             |id| document.object_name(id),
         );
+        let picking = match &value {
+            Value::Frame { body, .. } => body.is_none(),
+            Value::Export { selected, .. } => selected.is_none(),
+        };
         Some(Self {
             id: id.cloned().unwrap_or_else(|| construction::id("mount")),
             source,
@@ -303,7 +321,9 @@ impl Draft {
             name,
             value,
             error: None,
-            checking: None,
+            face_check: None,
+            last_frame: None,
+            picking,
         })
     }
 
@@ -340,7 +360,7 @@ impl Draft {
     }
 
     pub(super) fn status(&self) -> Option<&'static str> {
-        if self.checking.is_some() {
+        if self.face_pending() {
             Some("Checking exact CAD face · source unchanged")
         } else if self.dirty() && !self.value.valid() {
             Some("Mount draft incomplete · source unchanged")
@@ -349,39 +369,78 @@ impl Draft {
         }
     }
 
-    fn check_face(&self, editor: &Editor) -> Result<Option<FaceCheck>, String> {
-        let Some(mount) = self.value.authored_mount(&self.id)? else {
-            return Ok(None);
-        };
-        if !matches!(mount.placement, MountPlacement::StockFace { .. }) {
-            return Ok(None);
-        }
-        if !self.current(editor) {
-            return Err("The owning Component changed. Close and reopen the Mount.".into());
-        }
-        editor.verify_write_owner()?;
-        let document = editor
-            .document()
-            .ok_or("The owning Component is unavailable.")?;
-        let geometry = mount_geometry(&document, &mount)
-            .ok_or("The owning Solid is unavailable.")?
-            .clone();
-        let candidate = mount.clone();
-        let job = Job::spawn(move |cancel| {
-            crate::assets::mount_frames::validate_document_mount(&document, &candidate, &cancel)
-        });
-        Ok(Some(FaceCheck {
-            mount,
-            geometry,
-            job,
-        }))
+    fn face_pending(&self) -> bool {
+        self.face_check
+            .as_ref()
+            .is_some_and(|check| !matches!(check.state, FaceState::Complete(_)))
     }
 
-    fn apply(
-        &self,
-        editor: &mut Editor,
-        checked: Option<&FaceCheck>,
-    ) -> Result<Option<String>, String> {
+    fn update_frame(&mut self, editor: &Editor, ctx: &egui::Context, valid: bool) {
+        let mount = valid
+            .then(|| self.value.authored_mount(&self.id).ok().flatten())
+            .flatten();
+        let Some(mount) = mount else {
+            self.face_check = None;
+            return;
+        };
+        if let MountPlacement::Local(frame) = mount.placement {
+            self.face_check = None;
+            self.last_frame = Some((mount.body, frame));
+            return;
+        }
+        let Some(document) = editor.document() else {
+            return;
+        };
+        let Some(geometry) = mount_geometry(&document, &mount) else {
+            return;
+        };
+        if self
+            .face_check
+            .as_ref()
+            .is_none_or(|check| check.mount != mount)
+        {
+            let saved = match &self.value {
+                Value::Frame { original, .. } if original.as_ref() == Some(&mount) => {
+                    self.saved_face(editor).and_then(Result::ok)
+                }
+                _ => None,
+            };
+            self.face_check = Some(FaceCheck {
+                mount,
+                geometry: geometry.clone(),
+                state: saved.map_or_else(
+                    || FaceState::Waiting(Instant::now() + FACE_CHECK_DELAY),
+                    |pose| FaceState::Complete(Ok(pose)),
+                ),
+            });
+        }
+        let check = self.face_check.as_mut().expect("linked face check");
+        match &mut check.state {
+            FaceState::Waiting(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let candidate = check.mount.clone();
+                    check.state = FaceState::Checking(Job::spawn(move |cancel| {
+                        crate::assets::mount_frames::validate_document_mount(
+                            &document, &candidate, &cancel,
+                        )
+                    }));
+                }
+                ctx.request_repaint_after(remaining);
+            }
+            FaceState::Checking(job) => {
+                if let Some(result) = job.poll() {
+                    check.state = FaceState::Complete(result);
+                }
+            }
+            FaceState::Complete(_) => {}
+        }
+        if let FaceState::Complete(Ok(frame)) = check.state {
+            self.last_frame = Some((check.mount.body.clone(), frame));
+        }
+    }
+
+    fn apply(&self, editor: &mut Editor) -> Result<Option<String>, String> {
         if !self.current(editor) {
             return Err("The owning Component changed. Close and reopen the Mount.".into());
         }
@@ -406,8 +465,9 @@ impl Draft {
                     .authored_mount(&self.id)?
                     .ok_or("The authored Mount frame is unavailable.")?;
                 if matches!(mount.placement, MountPlacement::StockFace { .. })
-                    && checked.is_none_or(|checked| {
-                        checked.mount != mount
+                    && self.face_check.as_ref().is_none_or(|checked| {
+                        !matches!(checked.state, FaceState::Complete(Ok(_)))
+                            || checked.mount != mount
                             || mount_geometry(&owner.document, &mount) != Some(&checked.geometry)
                     })
                 {
@@ -530,32 +590,75 @@ impl Value {
         }
     }
 
-    fn fields(&mut self, ui: &mut egui::Ui, editor: &Editor, saved: Option<&Result<Pose, String>>) {
+    fn fields(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor: &Editor,
+        picking: &mut bool,
+        viewport: bool,
+        frame: Option<&(ObjectId, Pose)>,
+    ) {
         match self {
             Self::Frame {
-                original,
                 body,
                 placement,
                 solids,
+                ..
             } => {
-                let current = current_solid(solids, body.as_ref())
-                    .map_or("Choose a Solid", |solid| solid.label.as_str());
-                widgets::form::stacked_choice(ui, "mount-solid", "Owning Solid", current, |ui| {
-                    for solid in solids.iter() {
-                        widgets::form::menu_choice(ui, body, Some(solid.id.clone()), &solid.label);
+                if viewport {
+                    let choices: Vec<_> = solids
+                        .iter()
+                        .map(|solid| (solid.label.clone(), &solid.id))
+                        .collect();
+                    let selected = solids
+                        .iter()
+                        .position(|solid| Some(&solid.id) == body.as_ref());
+                    let (pick, choice) = super::placement_contact::reference_picker(
+                        ui,
+                        [
+                            "Owning Solid",
+                            "Select Solid",
+                            "Choose owning Solid from list",
+                        ],
+                        Icon::Solid,
+                        &choices,
+                        selected.unwrap_or(usize::MAX),
+                        *picking,
+                    );
+                    if let Some(choice) = choice {
+                        *body = Some(solids[choice].id.clone());
+                        *picking = false;
+                    } else if pick {
+                        *picking = !*picking;
                     }
-                });
+                } else {
+                    let current = current_solid(solids, body.as_ref())
+                        .map_or("Choose a Solid", |solid| solid.label.as_str());
+                    widgets::form::stacked_choice(
+                        ui,
+                        "mount-solid",
+                        "Owning Solid",
+                        current,
+                        |ui| {
+                            for solid in solids.iter() {
+                                widgets::form::menu_choice(
+                                    ui,
+                                    body,
+                                    Some(solid.id.clone()),
+                                    &solid.label,
+                                );
+                            }
+                        },
+                    );
+                }
                 let box_base =
                     current_solid(solids, body.as_ref()).and_then(|solid| solid.box_base.as_ref());
-                let resolved = original
-                    .as_ref()
-                    .filter(|mount| {
-                        Some(&mount.body) == body.as_ref() && mount.placement == placement.placement
-                    })
-                    .and(saved)
-                    .and_then(|value| value.as_ref().ok())
-                    .copied();
-                placement.show(ui, editor, box_base, resolved);
+                if body.is_some() {
+                    let resolved = frame
+                        .filter(|(owner, _)| Some(owner) == body.as_ref())
+                        .map(|(_, frame)| *frame);
+                    placement.show(ui, editor, box_base, resolved);
+                }
             }
             Self::Export {
                 original, targets, ..
@@ -573,6 +676,31 @@ impl Value {
                 selected,
                 targets,
             } => {
+                if viewport {
+                    let choices: Vec<_> = targets
+                        .iter()
+                        .map(|target| (target.name.clone(), ()))
+                        .collect();
+                    let (pick, choice) = super::placement_contact::reference_picker(
+                        ui,
+                        [
+                            "Child Mount",
+                            "Select child Mount",
+                            "Choose child Mount from list",
+                        ],
+                        Icon::Focus,
+                        &choices,
+                        selected.unwrap_or(usize::MAX),
+                        *picking,
+                    );
+                    if let Some(choice) = choice {
+                        *selected = Some(choice);
+                        *picking = false;
+                    } else if pick {
+                        *picking = !*picking;
+                    }
+                    return;
+                }
                 let unavailable = original
                     .as_ref()
                     .map(|export| format!("{} / {} (unavailable)", export.child, export.mount));
@@ -755,120 +883,281 @@ fn duplicate_names<'a>(names: impl Iterator<Item = &'a str>) -> BTreeSet<String>
         .collect()
 }
 
-pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
+pub(crate) fn active(editor: &Editor) -> bool {
+    crate::workbench::activity::design_active(editor) && editor.assembly.mount.is_some()
+}
+
+pub(crate) fn viewport_input(ui: &egui::Ui, editor: &mut Editor, response: &egui::Response) {
+    let Some(draft) = editor
+        .assembly
+        .mount
+        .as_ref()
+        .filter(|draft| draft.picking && draft.current(editor) && editor.editable())
+    else {
+        return;
+    };
+    if response.dragged() || crate::ui::click_modifiers(&response.ctx, response).alt {
+        return;
+    }
+    let Some(pointer) = response.hover_pos().or(response.interact_pointer_pos()) else {
+        return;
+    };
+    let mut solid = None;
+    let mut child = None;
+    let mut feedback = "Pick a Solid in this Component.";
+    match &draft.value {
+        Value::Frame { solids, .. } => {
+            solid = crate::viewport::surface(editor, pointer)
+                .filter(|hit| {
+                    hit.body.scope == draft.scope
+                        && current_solid(solids, Some(&hit.body.object)).is_some()
+                })
+                .map(|hit| hit.body.object);
+            if solid.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
+        Value::Export { targets, .. } => {
+            let endpoints = targets
+                .iter()
+                .map(|target| Endpoint::Mount {
+                    child: target.child.clone(),
+                    mount: target.id.clone(),
+                })
+                .collect::<Vec<_>>();
+            match crate::viewport::mount_marker::pick_marker(
+                ui,
+                editor,
+                response,
+                pointer,
+                endpoints.iter().enumerate(),
+                |index| &targets[index].name,
+            ) {
+                Ok(hit) => child = hit,
+                Err(()) => {
+                    feedback = "Mount markers overlap. Choose from the list or change the view."
+                }
+            }
+            if child.is_none() && feedback == "Pick a Solid in this Component." {
+                feedback = "Pick a child Mount marker or choose one from the list.";
+            }
+        }
+    }
+    if response.clicked() {
+        let draft = editor.assembly.mount.as_mut().expect("active Mount draft");
+        match (&mut draft.value, solid, child) {
+            (Value::Frame { body, .. }, Some(solid), _) => *body = Some(solid),
+            (Value::Export { selected, .. }, _, Some(index)) => *selected = Some(index),
+            _ => {
+                draft.error = Some(feedback.into());
+                return;
+            }
+        }
+        draft.picking = false;
+        draft.error = None;
+        editor.revision = editor.revision.wrapping_add(1);
+    }
+}
+
+pub(crate) fn export_candidates(editor: &Editor) -> impl Iterator<Item = Endpoint> + '_ {
+    let targets = match editor.assembly.mount.as_ref() {
+        Some(Draft {
+            picking: true,
+            value: Value::Export { targets, .. },
+            ..
+        }) => targets.as_slice(),
+        _ => &[],
+    };
+    targets.iter().map(|target| Endpoint::Mount {
+        child: target.child.clone(),
+        mount: target.id.clone(),
+    })
+}
+
+pub(crate) fn displayed_reference(editor: &Editor) -> Option<(Address, Option<Pose>)> {
+    let draft = editor
+        .assembly
+        .mount
+        .as_ref()
+        .filter(|draft| draft.current(editor))?;
+    match &draft.value {
+        Value::Frame {
+            body: Some(body), ..
+        } => {
+            let address = Address {
+                scope: draft.scope.clone(),
+                object: body.clone(),
+            };
+            let frame = draft
+                .last_frame
+                .as_ref()
+                .filter(|(owner, _)| owner == body)
+                .map(|(_, frame)| *frame);
+            Some((address, frame))
+        }
+        Value::Export {
+            selected, targets, ..
+        } => {
+            let target = targets.get((*selected)?)?;
+            let endpoint = Endpoint::Mount {
+                child: target.child.clone(),
+                mount: target.id.clone(),
+            };
+            let resolved = editor
+                .graph
+                .as_ref()?
+                .endpoint(&draft.scope, &endpoint)
+                .ok()?;
+            Some((resolved.body, Some(resolved.frame)))
+        }
+        Value::Frame { .. } => None,
+    }
+}
+
+pub(crate) fn task(root: &mut egui::Ui, editor: &mut Editor) {
     let Some(mut draft) = editor.assembly.mount.take() else {
         return;
     };
-    let current = draft.current(editor);
-    let editable = current && editor.editable();
-    if !editable {
-        draft.checking = None;
+    let result = cad_task::panel(
+        root,
+        draft.value.title(),
+        cad_task::Context::None,
+        "Mount",
+        |ui| form(ui, editor, &mut draft, true),
+    );
+    let escape =
+        root.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if escape && draft.picking && displayed_choice(&draft.value) {
+        draft.picking = false;
+        draft.error = None;
+        editor.assembly.mount = Some(draft);
+    } else if !escape {
+        finish(editor, draft, result);
     }
-    let checking = draft.checking.is_some();
-    let saved = current.then(|| draft.saved_face(editor)).flatten();
+}
+
+fn displayed_choice(value: &Value) -> bool {
+    match value {
+        Value::Frame { body, .. } => body.is_some(),
+        Value::Export { selected, .. } => selected.is_some(),
+    }
+}
+
+pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
+    if active(editor) {
+        return;
+    }
+    let Some(mut draft) = editor.assembly.mount.take() else {
+        return;
+    };
     let mut open = true;
-    let mut apply = false;
-    let mut dismiss = false;
-    let mut remove = false;
+    let mut result = widgets::dialog::FooterResponse::default();
     widgets::dialog::object_editor(ctx, draft.value.title())
         .route("assembly-editor")
         .id(egui::Id::new(("mount-editor", &draft.source, &draft.id)))
         .open(&mut open)
-        .show(ctx, |ui| {
-            widgets::dialog::body_with_footer(ui, "mount-fields", 48., |ui| {
-                if let Some(saved) = &saved {
-                    match saved {
-                        Ok(_) => {
-                            ui.colored_label(theme::SUCCESS.color(), "Saved CAD face resolved");
-                        }
-                        Err(_) if editor.assets.mounts_loading() => {
-                            ui.weak("Preparing the saved CAD face…");
-                        }
-                        Err(error) => {
-                            ui.colored_label(theme::WARNING.color(), "Saved CAD face unresolved");
-                            ui.label(error);
-                        }
-                    }
-                }
-                ui.add_enabled_ui(editable && !checking, |ui| {
-                    widgets::text_field::labeled(ui, "Name", &mut draft.name);
-                    draft.value.fields(ui, editor, saved.as_ref());
-                });
-                if !current {
-                    ui.colored_label(
-                        theme::WARNING.color(),
-                        "The owning Component changed. Close and reopen the Mount.",
-                    );
-                } else if !editable {
-                    ui.weak("This Component source is read-only.");
-                }
-                if let Some(error) = &draft.error {
+        .show(ctx, |ui| result = form(ui, editor, &mut draft, false));
+    if open {
+        finish(editor, draft, result);
+    }
+}
+
+fn form(
+    ui: &mut egui::Ui,
+    editor: &Editor,
+    draft: &mut Draft,
+    viewport: bool,
+) -> widgets::dialog::FooterResponse {
+    let current = draft.current(editor);
+    let editable = current && editor.editable();
+    let mut fields = |ui: &mut egui::Ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            widgets::text_field::labeled(ui, "Name", &mut draft.name);
+            draft.value.fields(
+                ui,
+                editor,
+                &mut draft.picking,
+                viewport,
+                draft.last_frame.as_ref(),
+            );
+        });
+        let valid = editable && draft.value.valid() && widgets::numeric::form_valid(ui.ctx());
+        draft.update_frame(editor, ui.ctx(), valid);
+        if !current {
+            ui.colored_label(
+                theme::WARNING.color(),
+                "The owning Component changed. Close and reopen the Mount.",
+            );
+        } else if !editable {
+            ui.weak("This Component source is read-only.");
+        }
+        if let Some(error) = &draft.error {
+            ui.colored_label(theme::ERROR.color(), error);
+        } else if let Some(check) = &draft.face_check {
+            match &check.state {
+                FaceState::Complete(Ok(_)) => {}
+                FaceState::Complete(Err(error)) => {
                     ui.colored_label(theme::ERROR.color(), error);
                 }
-                if checking {
+                _ => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Checking exact CAD face…");
+                        ui.weak("Checking CAD face…");
                     });
                 }
-            });
-            let dirty = draft.dirty();
-            let actions = widgets::dialog::Footer {
-                accept: if dirty && !checking { "Apply" } else { "" },
-                enabled: editable
-                    && !checking
-                    && dirty
-                    && !draft.name.trim().is_empty()
-                    && draft.value.valid()
-                    && widgets::numeric::form_valid(ctx),
-                dismiss: if dirty || checking { "Cancel" } else { "Done" },
-                remove: (!draft.value.new_record()).then_some(widgets::dialog::Removal {
-                    label: "Remove",
-                    enabled: editable && !dirty && !checking,
-                    help: "Remove this Mount from its owning Component. Undo restores it.",
-                }),
             }
-            .show(ui);
-            apply = actions.accept;
-            dismiss = actions.dismiss;
-            remove = actions.remove;
-        });
-    if !open || dismiss {
+        }
+    };
+    if viewport {
+        cad_task::body(ui, &mut fields);
+    } else {
+        widgets::dialog::body_with_footer(ui, "mount-fields", 48., fields);
+    }
+    let dirty = draft.dirty();
+    let face_ready = draft.value.authored_mount(&draft.id).is_ok_and(|mount| {
+        mount.is_none_or(|mount| {
+            matches!(mount.placement, MountPlacement::Local(_))
+                || draft
+                    .face_check
+                    .as_ref()
+                    .is_some_and(|check| matches!(check.state, FaceState::Complete(Ok(_))))
+        })
+    });
+    widgets::dialog::Footer {
+        accept: if dirty { "Apply" } else { "" },
+        enabled: editable
+            && dirty
+            && !draft.name.trim().is_empty()
+            && draft.value.valid()
+            && face_ready
+            && widgets::numeric::form_valid(ui.ctx()),
+        dismiss: if dirty { "Cancel" } else { "Done" },
+        remove: (!draft.value.new_record()).then_some(widgets::dialog::Removal {
+            label: "Remove",
+            enabled: editable && !dirty,
+            help: "Remove this Mount from its owning Component. Undo restores it.",
+        }),
+    }
+    .show(ui)
+}
+
+fn finish(editor: &mut Editor, mut draft: Draft, actions: widgets::dialog::FooterResponse) {
+    if actions.dismiss {
         return;
     }
-    if remove {
-        if let Err(error) = super::remove(editor, draft.id.clone()) {
-            draft.error = Some(error);
-        } else {
-            return;
-        }
-    } else if apply {
-        draft.error = None;
-        match draft.check_face(editor) {
-            Ok(Some(check)) => draft.checking = Some(check),
-            Ok(None) => {
-                if commit(editor, &mut draft, None) {
-                    return;
-                }
-            }
+    if actions.remove {
+        match super::remove(editor, draft.id.clone()) {
+            Ok(()) => return,
             Err(error) => draft.error = Some(error),
         }
-    } else if let Some(result) = draft.checking.as_mut().and_then(|check| check.job.poll()) {
-        let checked = draft.checking.take();
-        match result {
-            Ok(_) => {
-                if commit(editor, &mut draft, checked.as_ref()) {
-                    return;
-                }
-            }
-            Err(error) => draft.error = Some(error),
-        }
+    } else if actions.accept && commit(editor, &mut draft) {
+        return;
     }
     editor.assembly.mount = Some(draft);
 }
 
-fn commit(editor: &mut Editor, draft: &mut Draft, checked: Option<&FaceCheck>) -> bool {
-    match draft.apply(editor, checked) {
+fn commit(editor: &mut Editor, draft: &mut Draft) -> bool {
+    match draft.apply(editor) {
         Ok(warning) => {
             crate::workbench::object_editor::select_for_task(editor, draft.id.clone());
             if let Some(warning) = warning {

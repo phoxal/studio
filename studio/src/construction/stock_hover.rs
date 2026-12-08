@@ -315,6 +315,9 @@ mod tests {
             );
             let camera = editor.view.clone();
             let frame_request = editor.frame_request;
+            if matches!(action, "Chamfer" | "Shell") {
+                ui::click(&ctx, &mut editor, "Modify");
+            }
             ui::click(&ctx, &mut editor, action);
             for _ in 0..4 {
                 ui::frame(&ctx, &mut editor, Vec::new());
@@ -414,6 +417,12 @@ mod tests {
                     click_canvas(&mut editor, point);
                     assert_eq!(editor.selected(), Some(&id));
                     editor.view.yaw += 0.15;
+                }
+                if matches!(
+                    command,
+                    construction::CadCommand::Chamfer | construction::CadCommand::Shell
+                ) {
+                    ui::click(&ctx, &mut editor, "Modify");
                 }
                 ui::click(&ctx, &mut editor, command.label());
                 if !selection_first {

@@ -143,11 +143,7 @@ fn undoing_scene_placement_while_removal_is_open_returns_to_scene() {
     assert!(editor.occurrence.is_empty());
     assert!(editor.object_editor.removal.is_none());
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(
-        labels
-            .iter()
-            .any(|node| node.label() == Some("Add to Scene"))
-    );
+    assert!(labels.iter().any(|node| node.label() == Some("Add")));
     assert!(editor.error.is_none());
 }
 #[test]

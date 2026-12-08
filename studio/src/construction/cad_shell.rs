@@ -376,6 +376,7 @@ mod tests {
         editor.select(ObjectId::new("tray").unwrap());
         let original = editor.document().unwrap().digest();
         let ctx = context();
+        click(&ctx, &mut editor, "Modify");
         click(&ctx, &mut editor, "Shell");
         assert!(!editor.has_unapplied_editor_draft());
         click(&ctx, &mut editor, "Select by Side");

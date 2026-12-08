@@ -359,7 +359,7 @@ fn empty_component_entry_yields_to_placement_and_has_no_dead_back_action() {
         !nodes.iter().any(|(_, n)| n.label() == Some("Back")),
         "an independent root has no fake back destination"
     );
-    click(&ctx, &mut editor, button(&nodes, "Primitive").0);
+    click(&ctx, &mut editor, button(&nodes, "Solid").0);
     let nodes = frame(&ctx, &mut editor, vec![]);
     click(&ctx, &mut editor, button(&nodes, "Box").0);
     let nodes = frame(&ctx, &mut editor, vec![]);

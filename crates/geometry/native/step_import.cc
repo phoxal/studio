@@ -945,6 +945,11 @@ bool stock_feature_id(const std::string& id) {
     });
 }
 
+TopoDS_Shape centered_cylinder(double radius, double height) {
+    const gp_Ax2 axis(gp_Pnt(0., 0., -height / 2.), gp_Dir(0., 0., 1.));
+    return BRepPrimAPI_MakeCylinder(axis, radius, height).Shape();
+}
+
 EvaluatedCad build_cad(const char* path, const char* base_path,
                        StockTracking tracking = StockTracking::Features,
                        const char* preview = nullptr) {
@@ -973,6 +978,10 @@ EvaluatedCad build_cad(const char* path, const char* base_path,
             shape = phoxal::cad::sweep_shape(phoxal::cad::read_sweep(input, operation), tolerance);
             require(!single_closed_solid(shape).IsNull() && BRepCheck_Analyzer(shape).IsValid(),
                     "the sketch base must contain one valid closed solid");
+        } else if (operation == "cylinder" && !base_path) {
+            require(bool(input >> x >> z) && cad_length(x) && cad_length(z) && cad_length(2. * x),
+                    "Expected CAD cylinder radius and length in millimetres");
+            shape = centered_cylinder(x, z);
         } else {
             require(analytic_box && bool(input >> x >> y >> z) &&
                     cad_length(x) && cad_length(y) && cad_length(z), "Expected a CAD base in millimetres");
@@ -1135,12 +1144,11 @@ TopoDS_Shape export_shape(std::istream& input, const fs::path& directory, std::s
     if (barrel == 0.) {
         return BRepPrimAPI_MakeSphere(radius).Shape();
     }
-    const gp_Pnt bottom(0., 0., -barrel / 2.);
-    const gp_Ax2 axis(bottom, gp_Dir(0., 0., 1.));
-    const auto cylinder = BRepPrimAPI_MakeCylinder(axis, radius, barrel).Shape();
+    const auto cylinder = centered_cylinder(radius, barrel);
     if (kind == "cylinder") {
         return cylinder;
     }
+    const gp_Pnt bottom(0., 0., -barrel / 2.);
     const gp_Pnt top(0., 0., barrel / 2.);
     BRepAlgoAPI_Fuse lower(cylinder, BRepPrimAPI_MakeSphere(bottom, radius).Shape());
     require(lower.IsDone() && !lower.HasErrors(), "Could not join the lower capsule cap");

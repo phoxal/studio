@@ -44,6 +44,10 @@ pub fn point(p: Pose, local: [f64; 3]) -> [f64; 3] {
         .to_array()
 }
 pub fn primitive(g: &Geometry) -> Result<(SharedShape, RigidPose), String> {
+    let cylinder = g
+        .solid_cylinder()
+        .map(|(radius, length)| Geometry::Cylinder { radius, length });
+    let g = cylinder.as_ref().unwrap_or(g);
     let dimensions = match g {
         Geometry::Box(s) => s.to_vec(),
         Geometry::Sphere(r) => vec![*r],
@@ -135,7 +139,7 @@ pub fn mass(
             "Manual override",
         )),
         MassProperties::Derived => {
-            if s.geometry.requires_preparation() {
+            if s.geometry.requires_preparation() && s.geometry.solid_cylinder().is_none() {
                 let asset = asset.ok_or("Imported geometry is still unprepared")?;
                 return imported_mass(s, materials, asset);
             }
@@ -395,7 +399,9 @@ pub fn collision_parts(
             "Continuous fixed triangle mesh",
         ));
     }
-    let (shape, pose, label) = if !s.geometry.requires_preparation() {
+    let (shape, pose, label) = if !s.geometry.requires_preparation()
+        || s.geometry.solid_cylinder().is_some()
+    {
         let (shape, pose) = primitive(&s.geometry)?;
         (shape, pose, "Exact analytic primitive")
     } else {

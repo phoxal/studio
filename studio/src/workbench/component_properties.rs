@@ -244,11 +244,24 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
     };
     let mut open = true;
     let mut adjustment = None;
+    let mut parameters = false;
     widgets::dialog::object_editor(ctx, format!("{} · Properties", document.header().name))
         .route(ROUTE)
         .open(&mut open)
         .show(ctx, |ui| {
             crate::ui::panels::fitted_body(ui, "component-physics", 0., |ui| {
+                if !document.is_composite_component() {
+                    parameters = widgets::button::icon_action(
+                        ui,
+                        Icon::FileCode,
+                        "CAD Parameters",
+                        widgets::Action::Ordinary,
+                        editor.editable() && !editor.edit_in_progress(),
+                    )
+                    .on_hover_text("Edit the named dimensions shared by this Component.")
+                    .clicked();
+                    ui.separator();
+                }
                 super::system::collision_policy(ui, editor, component.self_collision);
                 ui.separator();
                 ui.strong("Mass properties");
@@ -322,8 +335,11 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
     {
         editor.fail(error);
     }
-    if !open {
+    if !open || parameters {
         editor.activity.component_properties = None;
+    }
+    if parameters {
+        crate::construction::open_component_parameters(editor);
     }
 }
 
@@ -404,7 +420,7 @@ mod tests {
             .memory(|memory| memory.area_rect(egui::Id::new("design-browser-overlay")))
             .unwrap();
         assert!(browser.contains(at));
-        assert!(controls["Configure"].y < at.y);
+        assert!(controls["Physical"].y < at.y);
         assert!(!controls.contains_key("Self-collision"));
         for pressed in [true, false] {
             frame_size(

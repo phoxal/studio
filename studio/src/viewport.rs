@@ -1,5 +1,5 @@
 //! Presentation-only geometry and camera. This module owns no simulation world or clock.
-use crate::source::{Geometry, Pose};
+use crate::source::{CadBase, Geometry, Pose};
 use crate::{app::Editor, assets::FeaturePreview, camera};
 use bevy::{
     camera::{ScalingMode, Viewport},
@@ -499,6 +499,17 @@ fn mesh(geometry: &Geometry) -> Option<Mesh> {
         }
         _ => return None,
     })
+}
+fn unmodified_cad_stock(geometry: &Geometry) -> Option<Geometry> {
+    let Geometry::Cad(cad) = geometry else {
+        return None;
+    };
+    match &cad.base {
+        CadBase::Box { size, .. } if cad.features.is_empty() => Some(Geometry::Box(*size)),
+        _ => geometry
+            .solid_cylinder()
+            .map(|(radius, length)| Geometry::Cylinder { radius, length }),
+    }
 }
 pub fn extent(geometry: &Geometry) -> [f64; 3] {
     match geometry {
@@ -1206,7 +1217,10 @@ fn geometry_bounds(
     prepared: Option<&crate::imported::Asset>,
 ) -> Option<([f64; 3], [f64; 3])> {
     if geometry.requires_preparation() {
-        return prepared.map(|asset| asset.bounds);
+        if let Some(asset) = prepared {
+            return Some(asset.bounds);
+        }
+        return unmodified_cad_stock(geometry).and_then(|stock| geometry_bounds(&stock, None));
     }
     let size = extent(geometry);
     Some((
@@ -1583,8 +1597,15 @@ pub fn project(
             .as_ref()
             .and_then(|colors| colors.get(&body.address.scope))
             .map(|&[r, g, b, _]| [r, g, b, body.color[3]]);
-        let Some(mesh) = mesh(&body.geometry) else {
-            let Some(asset) = body.asset.as_ref().and_then(|k| asset(editor.as_ref(), k)) else {
+        let prepared = body.asset.as_ref().and_then(|k| asset(editor.as_ref(), k));
+        // Keep new analytic stock visible until the CAD worker prepares topology.
+        let fallback = prepared
+            .is_none()
+            .then(|| unmodified_cad_stock(&body.geometry))
+            .flatten();
+        let geometry = fallback.as_ref().unwrap_or(&body.geometry);
+        let Some(mesh) = mesh(geometry) else {
+            let Some(asset) = prepared else {
                 continue;
             };
             let gpu = cache
@@ -1681,7 +1702,7 @@ pub fn project(
             );
             continue;
         };
-        let span = extent(&body.geometry).into_iter().fold(0., f64::max);
+        let span = extent(geometry).into_iter().fold(0., f64::max);
         let mut cut = section_projection.map(|plane| plane.cut(transform, span));
         let mesh = match cut.as_mut().map(|cut| cut.clip(&mesh)) {
             None | Some(section::Surface::Whole) => mesh,
@@ -1699,7 +1720,7 @@ pub fn project(
             MeshMaterial3d(material),
             transform,
         ));
-        if let Some(outline) = cad_edges::Outline::primitive(&body.geometry)
+        if let Some(outline) = cad_edges::Outline::primitive(geometry)
             .and_then(|outline| outline.sectioned(cut.as_ref()))
         {
             surface.insert(outline);
@@ -2890,6 +2911,12 @@ fn cast_surface(
 ) -> Option<RayIntersection> {
     let pose = crate::mechanics::rigid(pose);
     if let Ok((shape, local)) = crate::mechanics::primitive(geometry) {
+        return shape.cast_ray_and_get_normal(&(pose * local), ray, range, false);
+    }
+    if prepared.is_none()
+        && let Some(stock) = unmodified_cad_stock(geometry)
+        && let Ok((shape, local)) = crate::mechanics::primitive(&stock)
+    {
         return shape.cast_ray_and_get_normal(&(pose * local), ray, range, false);
     }
     let prepared = prepared?;

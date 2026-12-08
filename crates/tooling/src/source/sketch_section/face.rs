@@ -62,6 +62,10 @@ impl SketchProjectedFace {
                     let axis = Vector3::from(side.vector()).abs().iamax();
                     Some(stock_side(side, size[axis] / 2.))
                 }
+                (
+                    CadBase::Cylinder { length, .. },
+                    Self::Side(side @ (Axis::PositiveZ | Axis::NegativeZ)),
+                ) => Some(stock_side(side, length / 2.)),
                 (CadBase::Sweep { sweep, .. }, Self::ExtrusionStart | Self::ExtrusionEnd) => {
                     let (frame, depth) = extrude_frame(sweep)?;
                     let normal = rotation(frame) * Vector3::z();

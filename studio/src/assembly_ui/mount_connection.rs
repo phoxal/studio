@@ -148,34 +148,26 @@ pub(crate) fn viewport_input(
         .enumerate()
         .filter(|(_, (_, endpoint))| eligible(form, mounts, role, endpoint))
         .map(|(index, (_, endpoint))| (index, endpoint));
-    let mut hits: Vec<_> = crate::viewport::mount_marker::connection_candidates(editor, options)
-        .into_iter()
-        .map(|(index, screen)| (index, screen, pointer.distance(screen)))
-        .filter(|(_, _, distance)| *distance <= 12.)
-        .collect();
-    hits.sort_by(|a, b| a.2.total_cmp(&b.2));
-    let ambiguous = matches!(hits.as_slice(), [first, second, ..] if second.2 - first.2 <= 3.);
-    let hit = hits.first().filter(|_| !ambiguous);
-    if let Some((index, screen, _)) = hit {
-        response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-        ui.painter()
-            .circle_stroke(*screen, 8., egui::Stroke::new(1.75, theme::ACCENT.color()));
-        egui::Tooltip::for_enabled(response)
-            .at_pointer()
-            .show(|ui| ui.label(&mounts.choices[*index].0));
-    }
+    let hit = crate::viewport::mount_marker::pick_marker(
+        ui,
+        editor,
+        response,
+        pointer,
+        options,
+        |index| &mounts.choices[index].0,
+    );
     if response.clicked() {
         let mut form = editor
             .assembly
             .named
             .take()
             .expect("active Mount selection");
-        form.error = if let Some((index, _, _)) = hit {
-            choose(editor, &mut form, role, *index).err()
-        } else if ambiguous {
-            Some("Mount markers overlap. Choose from the list or change the view.".into())
-        } else {
-            Some("Pick an available Mount marker or choose one from the list.".into())
+        form.error = match hit {
+            Ok(Some(index)) => choose(editor, &mut form, role, index).err(),
+            Err(()) => {
+                Some("Mount markers overlap. Choose from the list or change the view.".into())
+            }
+            Ok(None) => Some("Pick an available Mount marker or choose one from the list.".into()),
         };
         editor.assembly.named = Some(form);
         editor.revision = editor.revision.wrapping_add(1);

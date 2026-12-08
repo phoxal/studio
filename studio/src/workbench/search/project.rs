@@ -260,6 +260,7 @@ fn add_document(
             };
             let base = match &cad.base {
                 CadBase::Box { .. } => "Box base",
+                CadBase::Cylinder { .. } => "Cylinder base",
                 CadBase::Step { .. } => "STEP base",
                 CadBase::Sweep { sweep, .. } => sweep.operation.name(),
             };

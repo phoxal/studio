@@ -20,7 +20,7 @@ impl Filter {
     pub(super) fn accepts(self, solid: &Solid) -> bool {
         match self {
             Self::Solid => true,
-            Self::Cylinder => matches!(solid.geometry, Geometry::Cylinder { .. }),
+            Self::Cylinder => solid.geometry.solid_cylinder().is_some(),
             Self::CollisionCylinder => solid.collision_cylinders().next().is_some(),
             Self::Parameter => {
                 matches!(&solid.geometry, Geometry::Cad(cad) if !cad.parameters.is_empty())

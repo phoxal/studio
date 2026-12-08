@@ -26,14 +26,13 @@ enum Tool {
     Extrude,
     Revolve,
     Hole,
-    Primitive,
+    Solid,
     Pattern,
     Mirror,
     Fillet,
     Chamfer,
     Shell,
     Move,
-    Parameters,
     PhysicalMaterial,
     Component,
     SceneParticipant,
@@ -51,35 +50,43 @@ enum Tool {
 
 use Tool::*;
 
-const CATEGORIES: [(&str, &[Tool], usize); 7] = [
-    (
-        "Create",
-        &[Sketch, Extrude, Revolve, Hole, Primitive, Pattern, Mirror],
-        5,
-    ),
+type Category = (&'static str, &'static [Tool], usize);
+
+const COMPONENT_CATEGORIES: &[Category] = &[
+    ("Create", &[Solid, Sketch, Extrude, Revolve, Import], 3),
     (
         "Modify",
-        &[Fillet, Chamfer, Shell, Move, PhysicalMaterial, Parameters],
-        4,
-    ),
-    (
-        "Assemble",
-        &[
-            Component,
-            SceneParticipant,
-            Joint,
-            Attach,
-            Align,
-            Detach,
-            Mount,
-        ],
+        &[Hole, Fillet, Chamfer, Shell, Pattern, Mirror, Move],
         2,
     ),
-    ("Construct", &[SceneFrame], 1),
+    ("Assemble", &[Joint, Mount, Align], 2),
+    ("Physical", &[Capability, PhysicalMaterial], 2),
     ("Inspect", &[Measure, Section], 1),
-    ("Insert", &[Import], 1),
-    ("Configure", &[Capability], 1),
 ];
+
+const ASSEMBLY_CATEGORIES: &[Category] = &[
+    (
+        "Assemble",
+        &[Component, Attach, Move, Align, Mount, Detach],
+        4,
+    ),
+    ("Inspect", &[Measure, Section], 1),
+];
+
+const SCENE_CATEGORIES: &[Category] = &[
+    ("Scene", &[SceneParticipant, Move, SceneFrame], 3),
+    ("Inspect", &[Measure, Section], 1),
+];
+
+fn categories(editor: &Editor) -> &[Category] {
+    match editor.document().as_deref() {
+        Some(doc) if doc.kind() == Kind::Component && !doc.is_composite_component() => {
+            COMPONENT_CATEGORIES
+        }
+        Some(doc) if doc.kind() == Kind::Scene => SCENE_CATEGORIES,
+        _ => ASSEMBLY_CATEGORIES,
+    }
+}
 
 impl Tool {
     fn presentation(self) -> (&'static str, Mark, &'static str) {
@@ -101,9 +108,9 @@ impl Tool {
                 Mark::Ring,
                 "Place and preview a hole on a flat face.",
             ),
-            Primitive => (
-                "Primitive",
-                Glyph(Icon::Box),
+            Solid => (
+                "Solid",
+                Glyph(Icon::Solid),
                 "Place a box, sphere or cylinder.",
             ),
             Pattern => (
@@ -128,11 +135,6 @@ impl Tool {
                 Glyph(Icon::Move),
                 "Change an object's position and rotation.",
             ),
-            Parameters => (
-                "CAD Parameters",
-                Glyph(Icon::Settings),
-                "Define named lengths and expressions shared by this Component's Sketches and Solids.",
-            ),
             PhysicalMaterial => (
                 construction::material_assignment::TITLE,
                 Glyph(Icon::Solid),
@@ -144,12 +146,12 @@ impl Tool {
                 "Design a new Component or place an existing one.",
             ),
             SceneParticipant => (
-                "Add to Scene",
+                "Add",
                 Glyph(Icon::Plus),
                 "Place a System, Component, or test object.",
             ),
             SceneFrame => (
-                "Add Frame…",
+                "Frame",
                 Glyph(Icon::Transform),
                 "Define a named frame in the Scene.",
             ),
@@ -185,7 +187,7 @@ impl Tool {
                 "Inspect the inside of this definition with a movable cutting plane.",
             ),
             Import => (
-                "Import",
+                "Import Geometry…",
                 Glyph(Icon::Folder),
                 "Import a GLB mesh, a single STEP body for CAD, or a STEP assembly as rigid geometry.",
             ),
@@ -220,10 +222,11 @@ impl Tool {
 
     fn visible(self, editor: &Editor, integrated: bool) -> bool {
         match self {
-            Sketch | Extrude | Revolve | Hole | Primitive | Pattern | Mirror | Fillet | Chamfer
-            | Shell | Joint | Mount | Import | Capability | Parameters | PhysicalMaterial => {
-                integrated
-            }
+            Sketch | Extrude | Revolve | Hole | Solid | Pattern | Mirror | Fillet | Chamfer
+            | Shell | Joint | Import | Capability | PhysicalMaterial => integrated,
+            Mount => editor
+                .document()
+                .is_some_and(|doc| doc.kind() == Kind::Component),
             Component => editor
                 .document()
                 .is_some_and(|doc| doc.kind() != Kind::Scene && doc.can_include_components()),
@@ -247,7 +250,7 @@ impl Tool {
                 construction::cad_command_available(editor, self.command().unwrap())
             }
             _ if editing => false,
-            Sketch | Primitive | Import => construction::can_begin_sketch(editor),
+            Sketch | Solid | Import => construction::can_begin_sketch(editor),
             PhysicalMaterial => construction::material_assignment::available(editor),
             SceneParticipant | SceneFrame => !crate::scene_ui::has_draft(editor),
             Joint => spatial::connect_available(editor),
@@ -269,21 +272,14 @@ impl Tool {
     fn is_menu(self) -> bool {
         matches!(
             self,
-            Primitive
-                | Component
-                | SceneParticipant
-                | Attach
-                | Align
-                | Mount
-                | Measure
-                | Capability
+            Solid | Component | SceneParticipant | Attach | Align | Mount | Measure | Capability
         )
     }
 
     fn menu(self, ui: &mut egui::Ui, editor: &mut Editor) {
         use widgets::submenu;
         match self {
-            Primitive => construction::primitive_menu(ui, editor),
+            Solid => construction::add_menu(ui, editor),
             Component => super::system::composition_menu(ui, editor),
             SceneParticipant => super::scene::system_add(ui, editor),
             Attach => {
@@ -372,7 +368,6 @@ impl Tool {
                     }
                 }
                 Import => construction::begin_import(editor),
-                Parameters => construction::open_component_parameters(editor),
                 PhysicalMaterial => construction::material_assignment::begin(editor),
                 Joint => construction::begin_connect(editor),
                 Detach => {
@@ -435,8 +430,13 @@ fn tool_width(ui: &egui::Ui, label: &str, menu: bool) -> f32 {
 }
 
 pub(crate) fn feature_mark(command: &str) -> Mark {
-    CATEGORIES
+    if command == "CAD Parameters" {
+        return Mark::Icon(Icon::FileCode);
+    }
+    COMPONENT_CATEGORIES
         .iter()
+        .chain(ASSEMBLY_CATEGORIES)
+        .chain(SCENE_CATEGORIES)
         .flat_map(|(_, tools, _)| tools.iter())
         .find_map(|tool| {
             let (label, mark, _) = tool.presentation();
@@ -454,36 +454,39 @@ pub(super) fn toolbar(
     let integrated = editor
         .document()
         .is_some_and(|doc| doc.kind() == Kind::Component && !doc.is_composite_component());
-    let base_widths = CATEGORIES.map(|(label, _, _)| category_width(ui, label));
-    let mut widths = base_widths;
-    let mut counts = [0; CATEGORIES.len()];
-    let visible = CATEGORIES.map(|(_, tools, _)| {
-        tools
-            .iter()
-            .copied()
-            .filter(|tool| tool.visible(editor, integrated))
-            .collect::<Vec<_>>()
-    });
+    let groups: Vec<_> = categories(editor)
+        .iter()
+        .filter_map(|(label, tools, promoted)| {
+            let tools: Vec<_> = tools
+                .iter()
+                .copied()
+                .filter(|tool| tool.visible(editor, integrated))
+                .collect();
+            (!tools.is_empty()).then_some((*label, tools, *promoted))
+        })
+        .collect();
+    let base_widths: Vec<_> = groups
+        .iter()
+        .map(|(label, _, _)| category_width(ui, label))
+        .collect();
+    let mut widths = base_widths.clone();
+    let mut counts = vec![0; groups.len()];
     let mut remaining = ui.available_width()
         - base_widths.iter().sum::<f32>()
-        - CATEGORY_SPACING * (CATEGORIES.len() - 1) as f32;
-    // Keep categories in place as space changes. Allocate common tools in rounds so
-    // widening the window does not give all available room to the first category.
-    for index in 0..5 {
-        for (group, (_, _, promoted)) in CATEGORIES.iter().enumerate() {
-            if index >= *promoted || counts[group] != index {
+        - CATEGORY_SPACING * groups.len().saturating_sub(1) as f32;
+    // Give each group its first tool before promoting a second one.
+    for index in 0..groups.iter().map(|(_, _, count)| *count).max().unwrap_or(0) {
+        for (group, (_, tools, promoted)) in groups.iter().enumerate() {
+            if index >= *promoted || counts[group] != index || index >= tools.len() {
                 continue;
             }
-            let Some(&tool) = visible[group].get(index) else {
-                continue;
-            };
-            let width = visible[group][..=index]
+            let width = tools[..=index]
                 .iter()
                 .map(|tool| tool_width(ui, tool.presentation().0, tool.is_menu()))
                 .sum::<f32>()
                 + TOOL_SPACING * index as f32;
             let increase = width.max(base_widths[group]) - widths[group];
-            if remaining >= increase || (index == 0 && tool == Sketch && increase <= 1.) {
+            if remaining >= increase {
                 remaining -= increase;
                 widths[group] += increase;
                 counts[group] += 1;
@@ -496,7 +499,7 @@ pub(super) fn toolbar(
         .then(|| construction::active_feature_title(editor))
         .flatten();
     ui.spacing_mut().item_spacing.x = CATEGORY_SPACING;
-    for (group, (label, _, _)) in CATEGORIES.iter().enumerate() {
+    for (group, (label, tools, _)) in groups.iter().enumerate() {
         let size = egui::vec2(widths[group], TOOLBAR_HEIGHT);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         if group > 0 {
@@ -517,17 +520,17 @@ pub(super) fn toolbar(
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         tools_ui.spacing_mut().item_spacing.x = TOOL_SPACING;
-        let tools = &visible[group][..counts[group]];
-        let tools_width = tools
+        let promoted = &tools[..counts[group]];
+        let tools_width = promoted
             .iter()
             .map(|tool| tool_width(&tools_ui, tool.presentation().0, tool.is_menu()))
             .sum::<f32>()
-            + TOOL_SPACING * tools.len().saturating_sub(1) as f32;
+            + TOOL_SPACING * promoted.len().saturating_sub(1) as f32;
         let inset = (size.x - tools_width) / 2. - TOOL_SPACING;
         if inset > 0. {
             tools_ui.add_space(inset);
         }
-        for &tool in tools {
+        for &tool in promoted {
             let (label, mark, help) = tool.presentation();
             let active = sketch_active && tool == Sketch
                 || active_feature == Some(label)
@@ -568,7 +571,7 @@ pub(super) fn toolbar(
             |painter, center, color| {
                 let text_size = text.size();
                 let origin = center - egui::vec2(text_size.x / 2. + 5., text_size.y / 2.);
-                let color = if enabled && !visible[group].is_empty() {
+                let color = if enabled {
                     color
                 } else {
                     theme::SECONDARY.color()
@@ -582,14 +585,8 @@ pub(super) fn toolbar(
             },
         );
         widgets::submenu::popup(&button, |ui| {
-            if visible[group].is_empty() {
-                ui.weak("No tools in this scope.");
-            }
-            for &tool in &visible[group] {
+            for &tool in tools {
                 tool.dropdown(ui, editor, sketch_active);
-            }
-            if *label == "Assemble" && super::scene::active(editor) {
-                super::scene::assembly_command(ui, editor);
             }
         });
     }
@@ -836,7 +833,7 @@ mod tests {
             let row = controls["Create"].y;
             assert!(controls["Search"].y < row);
             assert!(controls["Sketch"].y < row);
-            for (label, _, _) in CATEGORIES {
+            for &(label, _, _) in COMPONENT_CATEGORIES {
                 assert!(
                     (controls[label].y - row).abs() <= 1.,
                     "{label}: {controls:?}"
@@ -846,16 +843,16 @@ mod tests {
             assert!(controls["View"].y > editor.canvas.center().y);
             click(&mut editor, size, controls["Create"]);
             let menu = draw(&mut editor, size);
-            for label in [
-                "Sketch",
-                "Extrude",
-                "Revolve",
-                "Hole",
-                "Primitive",
-                "Pattern",
-                "Mirror",
-            ] {
-                assert!(menu.contains_key(label), "missing {label}");
+            for label in ["Revolve", "Import Geometry…"] {
+                assert!(menu.contains_key(label), "missing {label} from Create");
+            }
+            assert!(!menu.contains_key("Pattern"));
+            assert!(controls["Solid"].x < controls["Sketch"].x);
+            click(&mut editor, size, controls["Create"]);
+            click(&mut editor, size, controls["Modify"]);
+            let menu = draw(&mut editor, size);
+            for label in ["Chamfer", "Shell", "Pattern", "Mirror"] {
+                assert!(menu.contains_key(label), "missing {label} from Modify");
             }
             click(&mut editor, size, menu["Pattern"]);
             assert!(construction::picking_cad_target(&editor));
@@ -868,7 +865,7 @@ mod tests {
 
         editor.select(ObjectId::new("plate").unwrap());
         let controls = draw(&mut editor, compact);
-        click(&mut editor, compact, controls["Create"]);
+        click(&mut editor, compact, controls["Modify"]);
         let menu = draw(&mut editor, compact);
         click(&mut editor, compact, menu["Pattern"]);
         let task = draw(&mut editor, compact);

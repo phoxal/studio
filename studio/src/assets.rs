@@ -190,7 +190,7 @@ pub(crate) fn source_key(source: &Path, g: &Geometry) -> Option<Key> {
 }
 fn cad_key(source: &Path, cad: &CadGeometry, model: &str) -> Option<Key> {
     let base = match &cad.base {
-        CadBase::Box { .. } | CadBase::Sweep { .. } => None,
+        CadBase::Box { .. } | CadBase::Cylinder { .. } | CadBase::Sweep { .. } => None,
         CadBase::Step { asset, .. } => Some(source.parent()?.join(asset).canonicalize().ok()?),
     };
     Some(cad_key_for_base(source, cad, model, base))
@@ -226,6 +226,14 @@ fn cad_model(cad: &CadGeometry) -> String {
         CadBase::Box { id, size } => {
             let [x, y, z] = size.map(|length| length * 1000.);
             writeln!(report, "box {id} {x} {y} {z}")
+        }
+        CadBase::Cylinder { id, radius, length } => {
+            writeln!(
+                report,
+                "cylinder {id} {} {}",
+                radius * 1000.,
+                length * 1000.
+            )
         }
         CadBase::Step { id, .. } => writeln!(report, "step {id}"),
         CadBase::Sweep { id, sweep } => {

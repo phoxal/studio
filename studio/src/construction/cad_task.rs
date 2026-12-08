@@ -29,6 +29,7 @@ pub(crate) fn panel<R>(
         ("Pattern" | "Mirror" | "CAD Parameters" | "Joint", false) => 300.,
         ("Extrude" | "Revolve", false) => 264.,
         ("Move", false) => 272.,
+        ("Mount", _) => 284.,
         ("Attach", _) if title == "Connect Mounts" => 268.,
         ("Attach", _) => 248.,
         _ => 232.,

@@ -862,7 +862,7 @@ impl<'a> Reader<'a> {
             return Err(self.error(
                 i,
                 None,
-                "CAD requires a box, STEP, extrusion or revolution base",
+                "CAD requires a box, cylinder, STEP, extrusion or revolution base",
             ));
         };
         let id = self.id(base, "id")?;
@@ -892,6 +892,24 @@ impl<'a> Reader<'a> {
                 }
                 CadBase::Box { id, size }
             }
+            "cylinder" => {
+                let dimension = |name, max| {
+                    let value = self.number(base, name, None)?;
+                    if !(1e-6..=max).contains(&value) {
+                        return Err(self.error(
+                            base,
+                            Some(name),
+                            &format!("Cylinder {name} must be between 0.000001 and {max} metres"),
+                        ));
+                    }
+                    Ok(value)
+                };
+                CadBase::Cylinder {
+                    id,
+                    radius: dimension("radius", 500.)?,
+                    length: dimension("length", 1000.)?,
+                }
+            }
             "step" => {
                 use crate::model::GeometryFormat;
                 let asset = self.req(base, "asset")?;
@@ -917,7 +935,7 @@ impl<'a> Reader<'a> {
                 return Err(self.error(
                     base,
                     None,
-                    "After parameters, use a box, STEP, extrusion or revolution without a mode as the base",
+                    "After parameters, use a box, cylinder, STEP, extrusion or revolution without a mode as the base",
                 ));
             }
         };

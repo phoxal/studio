@@ -229,6 +229,8 @@ pub(crate) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                                         let (kind, mark, details) = match &cad.base {
                                             CadBase::Box { size, .. } => ("Base box", Mark::Icon(Icon::Box),
                                                 size.map(|length| quantity::display_length(ui.ctx(), length)).join(" × ")),
+                                            CadBase::Cylinder { radius, length, .. } => ("Base cylinder", Mark::Icon(Icon::Cylinder),
+                                                format!("Radius {} · Length {}", quantity::display_length(ui.ctx(), *radius), quantity::display_length(ui.ctx(), *length))),
                                             CadBase::Step { asset, .. } => ("STEP base", Mark::Icon(Icon::Folder), asset.clone()),
                                             CadBase::Sweep { sweep, .. } => match &sweep.operation {
                                                 CadSweepOperation::Extrude { .. } => ("Base extrusion", Mark::Extrude, sweep_parameters(ui.ctx(), &sweep.operation)),

@@ -131,10 +131,6 @@ impl Projection {
         self.reselect();
     }
 
-    pub(super) fn is_intersect(&self) -> bool {
-        matches!(self.tool, Tool::Intersect(_))
-    }
-
     pub(super) fn pending(&self) -> bool {
         matches!(self.state, State::Checking(..))
     }
@@ -687,6 +683,7 @@ mod tests {
         let before = editor.document().unwrap().digest();
         let sketch = ObjectId::new("layout").unwrap();
         crate::construction::open_sketch(&mut editor, &sketch);
+        ui::click(&ctx, &mut editor, "Reference");
         ui::click(&ctx, &mut editor, "Intersect");
         ui::click(&ctx, &mut editor, "Face");
         pick_section(
@@ -743,6 +740,7 @@ mod tests {
             Some([0, 0, 0, 1])
         );
 
+        ui::click(&ctx, &mut editor, "Reference");
         ui::click(&ctx, &mut editor, "Intersect");
         ui::click(&ctx, &mut editor, "Face");
         ui::click(&ctx, &mut editor, "3D View");
@@ -811,6 +809,7 @@ mod tests {
         crate::construction::open_sketch(&mut editor, &sketch);
         // The Browser shows the same Solid names as the active selection field.
         ui::click(&ctx, &mut editor, "Hide Component Browser");
+        ui::click(&ctx, &mut editor, "Reference");
         ui::click(&ctx, &mut editor, "Intersect");
         assert!(ui::frame(&ctx, &mut editor, vec![]).contains_key("Select Solid"));
         pick_section(
@@ -830,6 +829,7 @@ mod tests {
         pick_section(&ctx, &mut editor, DVec3::new(0., 0., 0.01), "Crossing pin");
         ui::click(&ctx, &mut editor, "Cancel");
         assert_eq!(super::super::draft_counts(&editor, &sketch), Some([0; 4]));
+        ui::click(&ctx, &mut editor, "Reference");
         ui::click(&ctx, &mut editor, "Intersect");
         pick_section(&ctx, &mut editor, DVec3::new(0., 0., 0.01), "Crossing pin");
         ui::click(&ctx, &mut editor, "Link to Solid");
@@ -889,6 +889,7 @@ mod tests {
         let pin = ObjectId::new("pin").unwrap();
         crate::construction::open_sketch(&mut editor, &sketch);
         ui::click(&ctx, &mut editor, "Hide Component Browser");
+        ui::click(&ctx, &mut editor, "Reference");
         ui::click(&ctx, &mut editor, "Intersect");
         pick_section(&ctx, &mut editor, DVec3::new(0., 0., 0.01), "Crossing pin");
         ui::click(&ctx, &mut editor, "Add Intersection");
@@ -956,6 +957,7 @@ mod tests {
         let before = editor.document().unwrap().digest();
         let sketch = ObjectId::new("layout").unwrap();
         crate::construction::open_sketch(&mut editor, &sketch);
+        ui::click(&ctx, &mut editor, "Reference");
         ui::click(&ctx, &mut editor, "Project Face");
         let labels = ui::frame(&ctx, &mut editor, vec![]);
         assert!(labels.contains_key("Select planar face"));

@@ -733,6 +733,12 @@ fn solid(s: &Solid) -> String {
             CadBase::Box { id, size } => {
                 write!(content, "<box id=\"{id}\" size=\"{}\"/>", vector(size))
             }
+            CadBase::Cylinder { id, radius, length } => {
+                write!(
+                    content,
+                    "<cylinder id=\"{id}\" radius=\"{radius}\" length=\"{length}\"/>"
+                )
+            }
             CadBase::Step { id, asset } => {
                 write!(content, "<step id=\"{id}\" asset=\"{}\"/>", escape(asset))
             }

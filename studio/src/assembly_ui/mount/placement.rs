@@ -113,7 +113,6 @@ impl Draft {
         self.fields.valid = true;
         match &mut self.placement {
             MountPlacement::Local(pose) => {
-                ui.weak("Position and rotation are relative to the owning Solid.");
                 crate::mechanism_edit::pose(ui, editor, &mut self.fields, "mount", pose);
             }
             MountPlacement::StockFace {

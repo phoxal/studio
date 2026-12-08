@@ -4,7 +4,7 @@ use nalgebra::{Unit, UnitQuaternion, Vector3};
 
 use super::{
     ANGLE_EPSILON, Boundary, CadContour, CadContourSegment, CadLength, CadProfile, LENGTH_EPSILON,
-    SolidSection, box_section, circle, coordinate, offset_frame, polygon, rotation,
+    SolidSection, box_section, circle, coordinate, offset_frame, polygon, rotation, round_section,
 };
 use crate::{
     sketch::CutoutFit,
@@ -35,6 +35,20 @@ pub(super) fn section(
                 [-size[axis] / 2., size[axis] / 2.],
             )
         }
+        CadBase::Cylinder { radius, length, .. } => (
+            SolidSection {
+                exterior: round_section(
+                    *radius,
+                    length / 2.,
+                    false,
+                    normal,
+                    normal.dot(&origin),
+                    &to_sketch,
+                )?,
+                cutouts: vec![],
+            },
+            [-length / 2., length / 2.],
+        ),
         CadBase::Sweep { sweep, .. } => extrusion(sweep, origin, normal, &to_sketch)?,
         CadBase::Step { .. } => return Err(STOCK),
     };

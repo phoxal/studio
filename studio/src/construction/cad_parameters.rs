@@ -359,7 +359,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modify_creates_shared_parameters_before_the_first_solid() {
+    fn component_properties_open_shared_parameters_before_the_first_solid() {
         use crate::ui_qualification::{click, context, frame};
         use std::time::{Duration, Instant};
 
@@ -372,7 +372,7 @@ mod tests {
         .unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(source).unwrap());
         let ctx = context();
-        click(&ctx, &mut editor, "Modify");
+        click(&ctx, &mut editor, "Component properties");
         click(&ctx, &mut editor, TITLE);
         let before = editor.document().unwrap().digest();
         assert!(super::super::feature_task_active(&editor));
@@ -506,7 +506,7 @@ mod tests {
             }
             assert_eq!(editor.document().unwrap().digest(), before);
         };
-        click(&ctx, &mut editor, "Modify");
+        click(&ctx, &mut editor, "Component properties");
         click(&ctx, &mut editor, TITLE);
         change(&mut editor, "12 mm", 0.012);
         change(&mut editor, "15 mm", 0.015);
@@ -537,7 +537,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(editor.document().unwrap().digest(), before);
-        click(&ctx, &mut editor, "Modify");
+        click(&ctx, &mut editor, "Component properties");
         click(&ctx, &mut editor, TITLE);
         change(&mut editor, "15 mm", 0.015);
         click(&ctx, &mut editor, "Apply");

@@ -9,7 +9,7 @@ use crate::{
     construction::cad_task,
     mechanics,
     preparation::Job,
-    source::{Attachment, AttachmentMethod, Collider, Edit, Endpoint, Geometry, Pose},
+    source::{Attachment, AttachmentMethod, Collider, Edit, Endpoint, Pose},
     ui::{icons::Icon, theme, widgets},
 };
 use bevy::math::DVec3;
@@ -103,8 +103,7 @@ fn attachment_method(
     assets: &Prepared,
 ) -> Option<AttachmentMethod> {
     for (shaft, bore) in [(a, b), (b, a)] {
-        if matches!(shaft.solid.geometry, Geometry::Cylinder { .. })
-            && bore.solid.collider == Collider::Compound
+        if bore.solid.collider == Collider::Compound
             && let Some(asset) = crate::assets::key(&bore.source, &bore.solid.geometry)
                 .and_then(|key| assets.get(&key))
             && contact::shaft_fits_bore(shaft, bore, asset)
@@ -269,11 +268,11 @@ pub(super) fn body_picker(
     )
 }
 
-pub(super) fn reference_picker(
+pub(super) fn reference_picker<T>(
     ui: &mut egui::Ui,
     [label, placeholder, menu]: [&str; 3],
     icon: Icon,
-    choices: &[(String, Endpoint)],
+    choices: &[(String, T)],
     index: usize,
     picking: bool,
 ) -> (bool, Option<usize>) {
@@ -303,13 +302,7 @@ pub(super) fn reference_picker(
             let mut selected = None;
             widgets::submenu::popup_above(&list, |ui| {
                 for (choice, (name, _)) in choices.iter().enumerate() {
-                    if widgets::submenu::choice(
-                        ui,
-                        icon,
-                        name,
-                        choice == index,
-                        "Use this reference for the attachment.",
-                    ) {
+                    if widgets::submenu::choice(ui, icon, name, choice == index, "") {
                         selected = Some(choice);
                         ui.close();
                     }

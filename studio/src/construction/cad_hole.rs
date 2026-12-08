@@ -630,13 +630,34 @@ mod tests {
     #[test]
     #[ignore = "requires the Open Cascade worker"]
     fn hole_preview_preserves_the_picked_center_and_applies_one_feature() {
+        for (stock, entry_z) in [
+            (
+                r#"<sketch id="blank" plane="xy"><profile id="outline"><rectangle width="72 mm" height="40 mm"/></profile></sketch>
+<solid id="deck" geometry="cad"><cad><extrude id="stock" sketch="blank" profile="outline" depth="8 mm"/></cad></solid>"#,
+                0.008,
+            ),
+            (
+                r#"<solid id="deck" geometry="cad"><cad><cylinder id="stock" radius="0.02" length="0.008"/></cad></solid>"#,
+                0.004,
+            ),
+        ] {
+            check_hole_preview(stock, entry_z);
+        }
+    }
+
+    fn check_hole_preview(stock: &str, entry_z: f64) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
-        std::fs::write(&path, r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Chassis">
- <sketch id="blank" plane="xy"><profile id="outline"><rectangle width="72 mm" height="40 mm"/></profile></sketch>
- <solid id="deck" geometry="cad"><cad><extrude id="stock" sketch="blank" profile="outline" depth="8 mm"/></cad></solid>
+        std::fs::write(
+            &path,
+            format!(
+                r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Chassis">
+ {stock}
  <primary body="deck"/>
-</component>"#).unwrap();
+</component>"#
+            ),
+        )
+        .unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
         editor.select(ObjectId::new("deck").unwrap());
         let original = editor.document().unwrap();
@@ -715,7 +736,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let (point, normal, radius) = super::super::cad_hole_outline(&editor).unwrap();
-        assert!((point[2] - 0.008).abs() < 1e-12);
+        assert!((point[2] - entry_z).abs() < 1e-12);
         assert_eq!(normal, Axis::PositiveZ.vector());
         assert_eq!(radius, 0.003);
 
@@ -741,6 +762,7 @@ mod tests {
             panic!("expected CAD")
         };
         assert_eq!(cad.features.len(), 1);
+        assert!(component.solids[0].geometry.solid_cylinder().is_none());
         let CadOperation::Hole {
             side,
             center,
@@ -756,5 +778,8 @@ mod tests {
         assert_eq!(diameter.metres(), 0.006);
         assert!(matches!(depth, CadHoleDepth::Through));
         assert!(editor.session.as_ref().unwrap().has_undo());
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(editor.document().unwrap().digest(), revision);
     }
 }

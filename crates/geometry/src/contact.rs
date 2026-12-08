@@ -18,10 +18,12 @@ use rapier3d::{
 pub fn shaft_fits_bore(shaft: &Body, bore: &Body, asset: &Asset) -> bool {
     use rapier3d::parry::query::Ray;
 
-    let Geometry::Cylinder { radius, length } = shaft.solid.geometry else {
+    let Some((radius, length)) = shaft.solid.geometry.solid_cylinder() else {
         return false;
     };
-    if shaft.solid.collider != Collider::Exact
+    let exact =
+        shaft.solid.collider == Collider::Exact || matches!(shaft.solid.geometry, Geometry::Cad(_));
+    if !exact
         || bore.solid.collider != Collider::Compound
         || !matches!(bore.solid.geometry, Geometry::Imported { .. })
         || asset.source_format() != GeometryFormat::Glb
@@ -195,10 +197,13 @@ fn faces(body: &Body) -> Vec<Face> {
                 )
             })
             .collect(),
-        Geometry::Cylinder { radius, length } => {
-            pair(2, length * 0.5, Footprint::Disk(radius)).into()
-        }
-        _ => Vec::new(),
+        _ => body
+            .solid
+            .geometry
+            .solid_cylinder()
+            .map_or_else(Vec::new, |(radius, length)| {
+                pair(2, length * 0.5, Footprint::Disk(radius)).into()
+            }),
     }
 }
 

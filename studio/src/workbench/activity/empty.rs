@@ -65,7 +65,7 @@ mod tests {
         click(&ctx, &mut editor, "Design");
         let design = frame(&ctx, &mut editor, vec![]);
         assert!(design.contains_key("Scene · Only Scene"));
-        assert!(design.contains_key("Add to Scene"));
+        assert!(design.contains_key("Add"));
         assert!(design.contains_key("Simulate"));
         assert!(!design.contains_key(OPEN_RESOURCES));
 

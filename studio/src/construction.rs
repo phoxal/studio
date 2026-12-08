@@ -1366,7 +1366,7 @@ pub(crate) fn add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     if widgets::submenu::command(
         ui,
         Icon::Folder,
-        "Import GLB or STEP…",
+        "Import Geometry…",
         "",
         can_begin_sketch(editor),
         "Open a GLB mesh, a single STEP body for CAD, or a STEP assembly as rigid geometry.",
@@ -1385,17 +1385,17 @@ pub(crate) fn primitive_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             Geometry::Box([size; 3]),
         ),
         (
-            "Sphere",
-            crate::ui::icons::Icon::Sphere,
-            Geometry::Sphere(size / 2.),
-        ),
-        (
             "Cylinder",
             crate::ui::icons::Icon::Cylinder,
             Geometry::Cylinder {
                 radius: size / 2.,
                 length: size,
             },
+        ),
+        (
+            "Sphere",
+            crate::ui::icons::Icon::Sphere,
+            Geometry::Sphere(size / 2.),
         ),
     ] {
         if widgets::submenu::command(
@@ -2795,7 +2795,7 @@ pub(crate) fn start_joint(
     });
     let cylindrical = [&a, &b]
         .into_iter()
-        .find(|solid| matches!(solid.geometry, Geometry::Cylinder { .. }));
+        .find(|solid| solid.geometry.solid_cylinder().is_some());
     let (p, axis) = if let Some(solid) = cylindrical {
         let axis = DQuat::from_array(solid.pose.rotation) * DVec3::Z;
         let origin = DVec3::from_array(solid.pose.position);
@@ -3271,6 +3271,7 @@ pub(crate) fn feature_task_active(editor: &Editor) -> bool {
         || crate::assembly_ui::current_attachment::active(editor)
         || crate::assembly_ui::surface_attachment::active(editor)
         || crate::assembly_ui::mount_connection::active(editor)
+        || crate::assembly_ui::mount::active(editor)
         || local_joint_picker(editor)
         || connecting(editor)
         || picking_cad_target(editor)
@@ -3309,6 +3310,9 @@ pub(crate) fn active_feature_title(editor: &Editor) -> Option<&'static str> {
     }
     if local_joint_picker(editor) || connecting(editor) {
         return Some("Joint");
+    }
+    if crate::assembly_ui::mount::active(editor) {
+        return Some("Mount");
     }
     if component_parameters_active(editor) {
         return Some(cad_parameters::TITLE);
@@ -3366,6 +3370,10 @@ fn show_feature_task(root: &mut egui::Ui, editor: &mut Editor) {
     }
     if crate::assembly_ui::mount_connection::active(editor) {
         crate::assembly_ui::mount_connection::task(root, editor);
+        return;
+    }
+    if crate::assembly_ui::mount::active(editor) {
+        crate::assembly_ui::mount::task(root, editor);
         return;
     }
     if local_joint_picker(editor) {
@@ -3745,6 +3753,18 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
                     let has_room = cad.features.len() < CadGeometry::MAX_FEATURES;
                     let can_add = can_edit_cad && has_room;
                     let can_repeat = cad.active_features().any(|feature| feature.operation.can_repeat());
+                    if !has_features {
+                        match &mut cad.base {
+                            CadBase::Box { size, .. } => {
+                                *size = form.fields.vector(ui, "size", "Dimensions", *size, (unit, factor), true);
+                            }
+                            CadBase::Cylinder { radius, length, .. } => {
+                                *radius = form.fields.number(ui, "radius", "Radius", *radius, (unit, factor), true);
+                                *length = form.fields.number(ui, "length", "Length", *length, (unit, factor), true);
+                            }
+                            _ => {}
+                        }
+                    }
                     if let Some(kind) = sketch::edit_kind(cad) {
                         let base = cad.base.id().clone();
                         if ui

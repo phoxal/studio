@@ -300,6 +300,7 @@ impl Task {
         };
         let base_operation = match &cad.base {
             CadBase::Box { .. } => "Base box",
+            CadBase::Cylinder { .. } => "Base cylinder",
             CadBase::Step { .. } => "STEP base",
             CadBase::Sweep { sweep, .. } => match sweep.operation {
                 CadSweepOperation::Extrude { .. } => "Base extrusion",

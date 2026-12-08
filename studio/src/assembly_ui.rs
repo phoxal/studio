@@ -1677,6 +1677,9 @@ pub(crate) fn attachment_review_highlight(
     if mount_connection::active(editor) {
         return mount_connection::highlight(editor, address);
     }
+    if mount::active(editor) {
+        return Some(mount::displayed_reference(editor).is_some_and(|(body, _)| &body == address));
+    }
     let attach = editor.assembly.attach.as_ref()?;
     if attach.repick.is_some() {
         return None;

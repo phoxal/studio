@@ -1,6 +1,7 @@
 //! Direct primitive placement on the construction plane or a visible Solid face.
 
 use super::{DQuat, DVec3, Editor, Geometry, Pose, Solid, egui, theme, widgets};
+use crate::source::{CadBase, CadGeometry, Collider};
 use crate::{camera, viewport, workbench::spatial};
 
 const MIN_LENGTH: f64 = 1e-6;
@@ -57,6 +58,14 @@ impl Task {
 }
 
 impl Kind {
+    fn maximum(self, index: usize) -> f64 {
+        if matches!(self, Self::Cylinder) && index == 0 {
+            MAX_LENGTH / 2.
+        } else {
+            MAX_LENGTH
+        }
+    }
+
     fn labels(self) -> &'static [&'static str] {
         match self {
             Self::Box => &["Width", "Depth", "Height"],
@@ -240,7 +249,10 @@ pub(crate) fn canvas(
         let (unit, factor) = super::length_display(editor);
         let mut spec = widgets::numeric::Spec::for_geometry(&ctx, unit, 0.1);
         spec.show_unit = true;
-        spec.hard_range = Some(MIN_LENGTH / factor..=MAX_LENGTH / factor);
+        let spec = |index| widgets::numeric::Spec {
+            hard_range: Some(MIN_LENGTH / factor..=task.kind.maximum(index) / factor),
+            ..spec.clone()
+        };
         let controls = task.kind.controls(editor, &solid, anchor, dimensions);
         if let Some(tip) = spatial::project(editor, DVec3::from_array(solid.pose.position))
             .or_else(|| spatial::project(editor, anchor.point))
@@ -255,7 +267,7 @@ pub(crate) fn canvas(
                         id: canvas.id.with(("primitive-handle", index)),
                         label,
                         value: dimensions[index],
-                        range: MIN_LENGTH..=MAX_LENGTH,
+                        range: MIN_LENGTH..=task.kind.maximum(index),
                         enabled,
                     },
                 );
@@ -299,7 +311,7 @@ pub(crate) fn canvas(
                                             label,
                                             None,
                                             &mut task.fields[index],
-                                            &spec,
+                                            &spec(index),
                                             104.,
                                         );
                                         apply |= edit.apply && !edit.drag_stopped;
@@ -316,12 +328,14 @@ pub(crate) fn canvas(
                                 }
                                 task.focused_dimension =
                                     super::cad_canvas::lock_dimension_focus(ui, ids);
-                                let error =
-                                    labels.iter().zip(&task.fields).find_map(|(label, field)| {
-                                        spec.parse(field)
+                                let error = labels.iter().zip(&task.fields).enumerate().find_map(
+                                    |(index, (label, field))| {
+                                        spec(index)
+                                            .parse(field)
                                             .err()
                                             .map(|error| format!("{label} · {error}"))
-                                    });
+                                    },
+                                );
                                 if let Some(error) = &error {
                                     ui.colored_label(theme::ERROR.color(), error);
                                 }
@@ -344,7 +358,7 @@ pub(crate) fn canvas(
         }
         let mut next = dimensions;
         for (index, field) in task.fields[..labels.len()].iter().enumerate() {
-            match spec.parse(field) {
+            match spec(index).parse(field) {
                 Ok(value) => next[index] = value * factor,
                 Err(_) => accept = false,
             }
@@ -390,6 +404,26 @@ pub(crate) fn canvas(
     if cancel {
         super::cancel_placement(editor);
     } else {
+        if accept {
+            let id = || super::ObjectId::new("stock").expect("valid CAD base identifier");
+            let base = match solid.geometry {
+                Geometry::Box(size) => Some(CadBase::Box { id: id(), size }),
+                Geometry::Cylinder { radius, length } => Some(CadBase::Cylinder {
+                    id: id(),
+                    radius,
+                    length,
+                }),
+                _ => None,
+            };
+            if let Some(base) = base {
+                solid.geometry = Geometry::Cad(Box::new(CadGeometry {
+                    parameters: Vec::new(),
+                    base,
+                    features: Vec::new(),
+                }));
+                solid.collider = Collider::Convex;
+            }
+        }
         if editor.construction.placing.as_ref() != Some(&solid) {
             editor.construction.placing = Some(solid);
             editor.revision = editor.revision.wrapping_add(1);
@@ -665,7 +699,7 @@ mod tests {
         .unwrap();
         let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
         let ctx = ui::context();
-        ui::click(&ctx, &mut editor, "Primitive");
+        ui::click(&ctx, &mut editor, "Solid");
         ui::click(&ctx, &mut editor, "Cylinder");
         let frame = |editor: &mut Editor, events| {
             ui::frame_size(&ctx, editor, events, egui::vec2(1280., 720.))
@@ -731,10 +765,19 @@ mod tests {
                 Geometry::Box([0.024, 0.018, 0.005]),
                 0.0025,
             ),
+            (
+                "Cylinder",
+                &["4 mm", "19 mm"][..],
+                Geometry::Cylinder {
+                    radius: 0.004,
+                    length: 0.019,
+                },
+                0.0095,
+            ),
             ("Sphere", &["3 mm"][..], Geometry::Sphere(0.003), 0.003),
         ] {
             super::super::cancel(&mut editor);
-            ui::click(&ctx, &mut editor, "Primitive");
+            ui::click(&ctx, &mut editor, "Solid");
             ui::click(&ctx, &mut editor, label);
             assert!(editor.construction.primitive.is_some());
             ui::frame(&ctx, &mut editor, vec![]);
@@ -779,8 +822,34 @@ mod tests {
             };
             assert_eq!(component.solids.len(), 1);
             assert_eq!(document.object_name(&component.solids[0].id), "Solid 1");
+            let solid = &component.solids[0];
+            let geometry = match (&expected, &solid.geometry) {
+                (Geometry::Box(_), Geometry::Cad(cad)) => {
+                    let CadBase::Box { id, size } = &cad.base else {
+                        panic!("direct Box should have a CAD Box base");
+                    };
+                    assert_eq!(id.as_str(), "stock");
+                    assert!(cad.features.is_empty());
+                    assert_eq!(solid.collider, Collider::Convex);
+                    Geometry::Box(*size)
+                }
+                (Geometry::Cylinder { .. }, Geometry::Cad(cad)) => {
+                    let CadBase::Cylinder { id, radius, length } = &cad.base else {
+                        panic!("direct Cylinder should have a CAD Cylinder base");
+                    };
+                    assert_eq!(id.as_str(), "stock");
+                    assert!(cad.features.is_empty());
+                    assert_eq!(solid.collider, Collider::Convex);
+                    Geometry::Cylinder {
+                        radius: *radius,
+                        length: *length,
+                    }
+                }
+                (Geometry::Sphere(_), Geometry::Sphere(radius)) => Geometry::Sphere(*radius),
+                _ => panic!("unexpected direct Solid geometry"),
+            };
             let kind = Task::new(&expected).unwrap().kind;
-            let dimensions = kind.dimensions(&component.solids[0].geometry).unwrap();
+            let dimensions = kind.dimensions(&geometry).unwrap();
             for (actual, expected) in dimensions
                 .into_iter()
                 .zip(kind.dimensions(&expected).unwrap())

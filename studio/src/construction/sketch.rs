@@ -1833,17 +1833,12 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 draft.cancel_dimension();
             }
 
-            for tool in [
-                if construction {
-                    DrawingTool::ConstructionLine
-                } else {
-                    DrawingTool::Line
-                },
-                DrawingTool::Rectangle,
-                DrawingTool::Circle,
-                DrawingTool::Arc,
-                DrawingTool::Point,
-            ] {
+            let point_active = task.drawing_tool == Some(DrawingTool::Point);
+            let trim_active = matches!(&task.curve_edit, Some(CurveEdit::Intersection(edit)) if edit.tool == trim::Tool::Trim);
+            let extend_active = matches!(&task.curve_edit, Some(CurveEdit::Intersection(edit)) if edit.tool == trim::Tool::Extend);
+            let can_extend = can_draw && !task.drawing.unfinished()
+                && (extend_active || draft.can_edit_curve(trim::Tool::Extend));
+            let mut draw = |ui: &mut egui::Ui, tool: DrawingTool, menu: bool| {
                 let tool = task.drawing_tool.filter(|active| active.same_group(tool)).unwrap_or(tool);
                 let available = (!construction || matches!(tool, DrawingTool::ConstructionLine | DrawingTool::Point))
                     && tool.available(draft);
@@ -1860,17 +1855,18 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 } else {
                     "Draw on the active sketch plane."
                 };
-                if sketch_tool(
-                    ui,
-                    tool.label(),
-                    help,
-                    can_draw && available,
-                    Some(task.drawing_tool.is_some_and(|active| tool.same_group(active))),
-                    false,
-                    |painter, center, color| tool.paint_icon(painter, center, color),
-                )
-                .clicked()
-                {
+                let glyph = |painter: &egui::Painter, center, color| tool.paint_icon(painter, center, color);
+                let active = task.drawing_tool.is_some_and(|active| tool.same_group(active));
+                let chosen = if menu {
+                    widgets::submenu::command_with_glyph(
+                        ui, tool.label(), "", can_draw && available, help, glyph,
+                    )
+                } else {
+                    sketch_tool(
+                        ui, tool.label(), help, can_draw && available, Some(active), false, glyph,
+                    ).clicked()
+                };
+                if chosen {
                     draft.region_notice = None;
                     task.reference_line = None;
                     task.face_projection = None;
@@ -1878,55 +1874,59 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                     task.profile_join = None;
                     task.coincident = None;
                     task.drawing_tool = Some(tool);
+                    if menu {
+                        ui.close();
+                    }
                 }
-            }
-
-            ui.separator();
-            for (tool, icon, help, unavailable) in [
-                (
-                    trim::Tool::Trim,
-                    Icon::Trim,
-                    "Remove a span between sketch intersections.",
-                    "Draw valid sketch geometry before trimming.",
-                ),
-                (
-                    trim::Tool::Extend,
-                    Icon::Extend,
-                    "Extend an open line or arc to the next sketch intersection.",
-                    "Draw an open line or arc before extending.",
-                ),
+            };
+            for tool in [
+                if construction { DrawingTool::ConstructionLine } else { DrawingTool::Line },
+                DrawingTool::Rectangle,
+                DrawingTool::Circle,
+                DrawingTool::Arc,
             ] {
-                let active = matches!(&task.curve_edit, Some(CurveEdit::Intersection(edit)) if edit.tool == tool);
-                let available = draft.can_edit_curve(tool);
-                let help = if active {
-                    "Press Return or Escape to return to Select."
-                } else if available {
-                    help
-                } else {
-                    unavailable
-                };
-                if sketch_tool(
-                    ui,
-                    tool.label(),
-                    help,
-                    can_draw && !task.drawing.unfinished() && (active || available),
-                    Some(active),
-                    false,
-                    |painter, center, color| {
-                        icons::paint_sized(painter, center, icon, color, CAD_ICON_SIZE)
-                    },
-                )
-                .clicked()
-                {
-                    task.drawing_tool = None;
-                    task.drawing.cancel();
-                    task.reference_line = None;
-                    task.face_projection = None;
-                    task.profile_join = None;
-                    task.coincident = None;
-                    task.error = None;
-                    task.curve_edit = (!active).then(|| start_curve_edit(draft, component, tool));
+                draw(ui, tool, false);
+            }
+            let more = sketch_tool(
+                ui,
+                "More tools",
+                "Place a Sketch point or extend a curve.",
+                can_draw,
+                Some(point_active || extend_active),
+                true,
+                |painter, center, color| icons::paint_sized(painter, center, Icon::More, color, CAD_ICON_SIZE),
+            );
+            let mut extend = false;
+            widgets::submenu::popup(&more, |ui| {
+                draw(ui, DrawingTool::Point, true);
+                extend = widgets::submenu::command(
+                    ui, Icon::Extend, trim::Tool::Extend.label(), "", can_extend,
+                    "Extend an open line or arc to the next sketch intersection.",
+                );
+                if extend {
+                    ui.close();
                 }
+            });
+            ui.separator();
+            let trim = sketch_tool(
+                ui,
+                trim::Tool::Trim.label(),
+                "Remove a span between sketch intersections.",
+                can_draw && !task.drawing.unfinished() && (trim_active || draft.can_edit_curve(trim::Tool::Trim)),
+                Some(trim_active),
+                false,
+                |painter, center, color| icons::paint_sized(painter, center, Icon::Trim, color, CAD_ICON_SIZE),
+            ).clicked();
+            if trim || extend {
+                let (tool, active) = if trim { (trim::Tool::Trim, trim_active) } else { (trim::Tool::Extend, extend_active) };
+                task.drawing_tool = None;
+                task.drawing.cancel();
+                task.reference_line = None;
+                task.face_projection = None;
+                task.profile_join = None;
+                task.coincident = None;
+                task.error = None;
+                task.curve_edit = (!active).then(|| start_curve_edit(draft, component, tool));
             }
             let offset_active = matches!(task.curve_edit, Some(CurveEdit::Offset(_)));
             if sketch_tool(
@@ -1954,49 +1954,6 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 if !offset_active {
                     task.collapse_palette = false;
                     task.panel_priority = Side::Palette;
-                }
-            }
-            if has_section_source {
-                for (projection, mark, capacity, help) in [
-                    (
-                        face_projection::Projection::default(),
-                        Mark::ProjectFace,
-                        draft.can_add(),
-                        "Project the exact outline of a parallel face onto this Sketch.",
-                    ),
-                    (
-                        face_projection::Projection::intersect(),
-                        Mark::Intersect,
-                        draft.section_capacity().iter().any(|capacity| *capacity != 0),
-                        "Add geometry where a Solid, face, or edge meets the Sketch plane.",
-                    ),
-                ] {
-                    let active = task.face_projection.as_ref().is_some_and(|current| {
-                        current.is_intersect() == projection.is_intersect()
-                    });
-                    if sketch_tool(
-                        ui,
-                        projection.title(),
-                        help,
-                        can_draw && !task.drawing.unfinished() && capacity,
-                        Some(active),
-                        false,
-                        |painter, center, color| mark.paint_sized(painter, center, color, CAD_ICON_SIZE),
-                    )
-                    .clicked()
-                    {
-                        task.drawing_tool = None;
-                        task.drawing.cancel();
-                        task.reference_line = None;
-                        task.profile_join = None;
-                        task.coincident = None;
-                        task.curve_edit = None;
-                        task.error = None;
-                        task.face_projection = Some(projection);
-                        task.collapse_palette = false;
-                        task.panel_priority = Side::Palette;
-                        draft.cancel_dimension();
-                    }
                 }
             }
             if sketch_tool(
@@ -2179,6 +2136,48 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                     ui.close();
                 }
             });
+            if has_section_source {
+                let reference = sketch_tool(
+                    ui, "Reference", "Project or intersect geometry on this Sketch plane.",
+                    can_draw && !task.drawing.unfinished(),
+                    Some(task.face_projection.is_some()), true,
+                    |painter, center, color| Mark::ProjectFace.paint_sized(painter, center, color, CAD_ICON_SIZE),
+                );
+                widgets::submenu::popup(&reference, |ui| {
+                    for (projection, mark, capacity, help) in [
+                        (
+                            face_projection::Projection::default(),
+                            Mark::ProjectFace,
+                            draft.can_add(),
+                            "Project the exact outline of a parallel face onto this Sketch.",
+                        ),
+                        (
+                            face_projection::Projection::intersect(),
+                            Mark::Intersect,
+                            draft.section_capacity().iter().any(|capacity| *capacity != 0),
+                            "Add geometry where a Solid, face, or edge meets the Sketch plane.",
+                        ),
+                    ] {
+                        if widgets::submenu::command_with_glyph(
+                            ui, projection.title(), "", capacity, help,
+                            |painter, center, color| mark.paint_sized(painter, center, color, 16.),
+                        ) {
+                            task.drawing_tool = None;
+                            task.drawing.cancel();
+                            task.reference_line = None;
+                            task.profile_join = None;
+                            task.coincident = None;
+                            task.curve_edit = None;
+                            task.error = None;
+                            task.face_projection = Some(projection);
+                            task.collapse_palette = false;
+                            task.panel_priority = Side::Palette;
+                            draft.cancel_dimension();
+                            ui.close();
+                        }
+                    }
+                });
+            }
 
         });
     }
@@ -3773,6 +3772,7 @@ mod qualification {
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(source).unwrap());
         begin_existing(&mut editor, &ObjectId::new("layout").unwrap());
         let ctx = context();
+        click(&ctx, &mut editor, "More tools");
         click(&ctx, &mut editor, "Point");
         let size = egui::vec2(1280., 720.);
         frame_size(&ctx, &mut editor, vec![], size);
@@ -4521,6 +4521,7 @@ mod qualification {
         assert!(!crate::workbench::history_available(&editor, false));
         click(&ctx, &mut editor, "Redo");
         assert_eq!(paths(&editor), before_trim);
+        click(&ctx, &mut editor, "More tools");
         click(&ctx, &mut editor, "Extend");
         pick(&mut editor, [-0.022, 0.006]);
         let extended = paths(&editor);
@@ -4611,6 +4612,7 @@ mod qualification {
             );
         };
 
+        click(&ctx, &mut editor, "More tools");
         click(&ctx, &mut editor, "Point");
         click_at(&mut editor, [0., 0.012], egui::vec2(3., -2.));
         assert_eq!(sketch(&editor).points[0].metres(), [0., 0.012]);
@@ -5378,6 +5380,7 @@ mod qualification {
         let original = editor.document().unwrap();
         assert!(original.is_valid(), "{:?}", original.issues());
         let sketch = &sketch_owner(&original).unwrap().sketches[0];
+        click(&ctx, &mut editor, "Create");
         click(&ctx, &mut editor, "Revolve");
         click(&ctx, &mut editor, "X axis");
         let point = |editor: &mut Editor, local| {
@@ -5532,6 +5535,7 @@ mod qualification {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
+        click(&ctx, &mut editor, "Create");
         click(&ctx, &mut editor, "Revolve");
         let Some(Task {
             mode: Mode::Operation(operation),
@@ -5640,6 +5644,7 @@ mod qualification {
 </component>"#).unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(source).unwrap());
         let ctx = context();
+        click(&ctx, &mut editor, "Create");
         click(&ctx, &mut editor, "Revolve");
         let Some(Task {
             mode: Mode::Operation(operation),
@@ -5823,6 +5828,7 @@ mod qualification {
 </component>"#).unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(source).unwrap());
         let ctx = context();
+        click(&ctx, &mut editor, "Create");
         click(&ctx, &mut editor, "Revolve");
         let Some(Task {
             mode: Mode::Operation(operation),

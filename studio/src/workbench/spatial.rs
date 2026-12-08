@@ -3441,6 +3441,7 @@ mod tests {
         let original = editor.document().unwrap().digest();
         let ctx = crate::ui_qualification::context();
 
+        click_workbench_label(&ctx, &mut editor, "Modify");
         click_workbench_label(&ctx, &mut editor, "Move");
         assert!(crate::construction::picking_cad_target(&editor));
         let position = project(&editor, DVec3::new(0.2, 0., 0.)).unwrap();
@@ -3499,6 +3500,7 @@ mod tests {
         let a = ObjectId::new("a").unwrap();
         let b = ObjectId::new("b").unwrap();
 
+        click_workbench_label(&ctx, &mut editor, "Modify");
         click_workbench_label(&ctx, &mut editor, "Move");
         let labels = ui::frame_size(&ctx, &mut editor, vec![], size);
         click(&mut editor, labels["Position Z mm"]);

@@ -610,6 +610,7 @@ impl From<&CadGeometry> for History {
     fn from(cad: &CadGeometry) -> Self {
         let (kind, base_sweep, asset) = match &cad.base {
             CadBase::Box { .. } => ("box", None, None),
+            CadBase::Cylinder { .. } => ("cylinder", None, None),
             CadBase::Step { asset, .. } => ("step", None, Some(asset.clone())),
             CadBase::Sweep { sweep, .. } => (sweep.operation.name(), Some(sweep), None),
         };

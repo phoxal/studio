@@ -109,6 +109,7 @@ pub(super) fn rule(
         "material_region" => (&["solid"], &["material", "physical_material"]),
         "cad" => (&["solid"], &[]),
         "box" => (&["cad"], &["id", "label", "size"]),
+        "cylinder" => (&["cad"], &["id", "label", "radius", "length"]),
         "step" => (&["cad"], &["id", "label", "asset"]),
         "hole" => (
             &["cad"],

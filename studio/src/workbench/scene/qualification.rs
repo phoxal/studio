@@ -1082,7 +1082,7 @@ fn scene_design_round_trip_restarts_from_an_unsaved_component() {
         assert!(!crate::viewport::runtime(&editor));
 
         editor.view.yaw = 0.94;
-        click(&ctx, &mut editor, size, "Add to Scene");
+        click(&ctx, &mut editor, size, "Add");
         click(&ctx, &mut editor, size, "Design a Component");
         let source = editor.active.clone().unwrap();
         assert_ne!(source, scene);
