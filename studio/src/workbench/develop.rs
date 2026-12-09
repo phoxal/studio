@@ -381,14 +381,37 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     };
     let maximized = super::work_area_maximized(editor);
-    let panels = [
-        !maximized && !state.browser_collapsed,
-        !maximized && !state.inspector_collapsed,
-    ];
+    if !maximized && !state.browser_collapsed {
+        egui::Panel::left("development-browser")
+            .default_size(204.)
+            .size_range(164.0..=300.)
+            .resizable(true)
+            .frame(
+                widgets::surface::Surface::Structure
+                    .frame()
+                    .inner_margin(egui::Margin::symmetric(10, 8)),
+            )
+            .show(ui, |ui| browser::show(ui, editor, &composition, &mut state));
+    }
+    let inspector_visible = !maximized && !state.inspector_collapsed;
     if state.table {
-        table_workspace(ui, editor, &doc, &composition, &mut state, panels);
+        table_workspace(
+            ui,
+            editor,
+            &doc,
+            &composition,
+            &mut state,
+            inspector_visible,
+        );
     } else {
-        graph_workspace(ui, editor, &doc, &composition, &mut state, panels);
+        graph_workspace(
+            ui,
+            editor,
+            &doc,
+            &composition,
+            &mut state,
+            inspector_visible,
+        );
     }
     editor.activity.develop = state;
 }
@@ -399,20 +422,8 @@ fn table_workspace(
     doc: &SourceDocument,
     composition: &Composition,
     state: &mut State,
-    [browser_visible, inspector_visible]: [bool; 2],
+    inspector_visible: bool,
 ) {
-    if browser_visible {
-        egui::Panel::left("development-browser")
-            .default_size(204.)
-            .size_range(164.0..=300.)
-            .resizable(true)
-            .frame(
-                widgets::surface::Surface::Structure
-                    .frame()
-                    .inner_margin(egui::Margin::symmetric(10, 8)),
-            )
-            .show(ui, |ui| browser::show(ui, editor, composition, state));
-    }
     if inspector_visible {
         egui::Panel::right("development-inspector")
             .default_size(270.)
@@ -446,7 +457,7 @@ fn graph_workspace(
     doc: &SourceDocument,
     composition: &Composition,
     state: &mut State,
-    panels: [bool; 2],
+    inspector_visible: bool,
 ) {
     let mut filtered_composition;
     let filtered = state.filters.active();
@@ -467,23 +478,14 @@ fn graph_workspace(
                 Some(&state.selection),
                 filtered,
                 editor.editable() && !editor.edit_in_progress(),
-                panels,
+                inspector_visible,
             )
         })
         .inner;
     let canvas = graph_state
         .viewport
         .expect("the graph allocated its canvas");
-    if panels[0] {
-        WorkspacePanel::Browser.show(
-            ui.ctx(),
-            canvas,
-            egui::Id::new("development-browser"),
-            ui.is_enabled(),
-            |ui| browser::show(ui, editor, composition, state),
-        );
-    }
-    if panels[1] {
+    if inspector_visible {
         WorkspacePanel::Inspector.show(
             ui.ctx(),
             canvas,

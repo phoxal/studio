@@ -34,41 +34,61 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
         )
         .show(root, |ui| {
             ui.horizontal(|ui| {
-                let navigation_allowed = super::hardware_navigation_allowed(editor).is_ok();
+                crate::ui::wordmark(ui);
+                ui.add_space(theme::GAP * 2.);
+                let navigation_block = editor.tab_navigation_allowed().err();
+                let navigation_allowed = navigation_block.is_none();
                 let home = ui.add_enabled(
                     navigation_allowed,
                     egui::Button::selectable(editor.session.is_none(), "Home")
                         .min_size(egui::vec2(60., 28.)),
                 );
+                let home =
+                    home.on_disabled_hover_text(navigation_block.as_deref().unwrap_or_default());
                 theme::focus(ui, &home);
                 if home.clicked() {
                     editor.home_tab();
                 }
                 ui.separator();
-                ui.add_enabled_ui(navigation_allowed, |ui| {
-                    let add = widgets::button::dropdown_action(
+                if labels.len() > 1 {
+                    widgets::button::toolbar_menu(
                         ui,
-                        Icon::Plus,
-                        "New Document",
-                        widgets::Action::Toolbar,
-                        true,
+                        Icon::List,
+                        "Open documents",
+                        "Find an open document.",
+                        navigation_allowed,
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(340.)
+                                .show(ui, |ui| {
+                                    for tab in &labels {
+                                        let status =
+                                            tab.run_status.map_or_else(String::new, |value| {
+                                                format!(" · {value}")
+                                            });
+                                        let title = format!(
+                                            "{}{status}{}",
+                                            tab.name,
+                                            if tab.dirty { " · Unsaved" } else { "" }
+                                        );
+                                        ui.push_id(&tab.path, |ui| {
+                                            if widgets::submenu::command(
+                                                ui,
+                                                Icon::definition(tab.kind),
+                                                &title,
+                                                "",
+                                                true,
+                                                &tab.path.display().to_string(),
+                                            ) {
+                                                editor.request(Intent::Open(tab.path.clone()));
+                                                ui.close();
+                                            }
+                                        });
+                                    }
+                                });
+                        },
                     );
-                    widgets::submenu::popup(&add, |ui| {
-                        for kind in FileAction::STANDALONE {
-                            if widgets::button::menu_item(
-                                ui,
-                                Icon::definition(kind),
-                                kind.label(),
-                                "",
-                            )
-                            .clicked()
-                            {
-                                editor.new_document(kind);
-                                ui.close();
-                            }
-                        }
-                    });
-                });
+                }
                 let current = labels.iter().find(|tab| tab.active).map(|tab| &tab.path);
                 let active_key = ui.id().with("visible-document-tab");
                 let reveal_active = ui.data_mut(|data| {
@@ -90,6 +110,18 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
                                     let response = document_tab(ui, &tab, navigation_allowed);
                                     if response.clicked() {
                                         editor.request(Intent::Open(tab.path.clone()));
+                                    }
+                                    if !tab.active {
+                                        response.context_menu(|ui| {
+                                            if widgets::submenu::command(
+                                                ui, Icon::Close, "Close document", "",
+                                                navigation_allowed && !tab.dirty,
+                                                if tab.dirty { "Open the document to review unsaved changes." } else { "Close this tab and keep the current document open." },
+                                            ) {
+                                                editor.close_clean_parked_tab(&tab.path);
+                                                ui.close();
+                                            }
+                                        });
                                     }
                                     if tab.active && reveal_active {
                                         response.scroll_to_me(Some(egui::Align::Center));
@@ -119,18 +151,24 @@ fn document_tab(ui: &mut egui::Ui, tab: &crate::app::TabLabel, enabled: bool) ->
     let glyph = ui.id().with("document-icon");
     let dirty = ui.id().with("document-dirty");
     let font = ui::typography::semibold(13.);
-    let title_width = ui
+    let status = ui.id().with("document-run-status");
+    let text = egui::RichText::new(&tab.name).font(font.clone());
+    let width = (ui
         .painter()
-        .layout_no_wrap(tab.name.clone(), font.clone(), theme::TEXT.color())
+        .layout_no_wrap(tab.name.clone(), font, theme::TEXT.color())
         .size()
-        .x;
-    let width = (title_width + if tab.dirty { 61. } else { 50. }).clamp(82., 208.);
-    let text = egui::RichText::new(&tab.name).font(font);
+        .x
+        + if tab.dirty { 61. } else { 50. }
+        + if tab.run_status.is_some() { 19. } else { 0. })
+    .clamp(82., 300.);
     let icon = egui::Atom::custom(glyph, egui::vec2(16., 16.));
-    let atoms = if tab.dirty {
-        egui::Atoms::new((icon, text, egui::Atom::custom(dirty, egui::vec2(7., 8.))))
-    } else {
-        egui::Atoms::new((icon, text))
+    let dirty_marker = egui::Atom::custom(dirty, egui::vec2(7., 8.));
+    let run_marker = egui::Atom::custom(status, egui::vec2(15., 15.));
+    let atoms = match (tab.dirty, tab.run_status.is_some()) {
+        (true, true) => egui::Atoms::new((icon, run_marker, text, dirty_marker)),
+        (false, true) => egui::Atoms::new((icon, run_marker, text)),
+        (true, false) => egui::Atoms::new((icon, text, dirty_marker)),
+        (false, false) => egui::Atoms::new((icon, text)),
     };
     let button = egui::Button::new(atoms)
         .selected(tab.active)
@@ -161,11 +199,30 @@ fn document_tab(ui: &mut egui::Ui, tab: &crate::app::TabLabel, enabled: bool) ->
         ui.painter()
             .circle_filled(rect.center(), 2.5, theme::ACCENT.color());
     }
+    if let Some(rect) = output.rect(status) {
+        let (glyph, color) = match tab.run_status {
+            Some("Paused") => (Icon::Pause, theme::WARNING),
+            Some("Preparing") => (Icon::Settings, theme::SECONDARY),
+            _ => (Icon::Play, theme::SUCCESS),
+        };
+        ui::icons::paint_sized(ui.painter(), rect.center(), glyph, color.color(), 13.);
+    }
     let response = output.response;
+    if tab.active {
+        ui.painter().hline(
+            response.rect.x_range().shrink(4.),
+            response.rect.bottom() - 1.,
+            egui::Stroke::new(2., theme::ACCENT.color()),
+        );
+    }
+    let title = tab.run_status.map_or_else(
+        || tab.name.clone(),
+        |status| format!("{} · {status}", tab.name),
+    );
     let name = if tab.dirty {
-        format!("{}, unsaved", tab.name)
+        format!("{title}, unsaved")
     } else {
-        tab.name.clone()
+        title.clone()
     };
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -179,7 +236,7 @@ fn document_tab(ui: &mut egui::Ui, tab: &crate::app::TabLabel, enabled: bool) ->
     response.on_hover_text(format!(
         "{} · {}\n{}",
         tab.kind.label(),
-        tab.name,
+        title,
         tab.path.display()
     ))
 }
@@ -345,7 +402,7 @@ fn save(ui: &mut egui::Ui, editor: &mut Editor) {
 
 pub(super) fn work_area_control(ui: &mut egui::Ui, editor: &mut Editor) {
     let maximized = work_area_maximized(editor);
-    let enabled = maximized || !editor.has_active_editor_draft();
+    let enabled = crate::workbench::can_toggle_work_area(editor);
     let (label, help) = if maximized {
         (
             "Restore Work Area",

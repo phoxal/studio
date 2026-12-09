@@ -312,7 +312,7 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                             && crate::scene_ui::placement_available(editor)
                             && !crate::scene_ui::spatial_task_open(editor)
                         {
-                            ui.indent(id.as_str(), |ui| placement_summary(ui, editor, &id, child));
+                            ui.indent(id.as_str(), |ui| placement_summary(ui, editor, &id));
                         }
                     }
                 },
@@ -401,7 +401,10 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                                     false,
                                 )
                                 .response;
-                                if row.clicked() {
+                                if row.clicked()
+                                    && !crate::construction::move_browser_pick(editor, &object)
+                                {
+                                    editor.cancel_viewport_command();
                                     editor.select(object.clone());
                                 }
                                 if row.double_clicked() {
@@ -411,13 +414,7 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                                     && crate::scene_ui::can_edit_placement(editor)
                                 {
                                     ui.indent("template-placement", |ui| {
-                                        if let Some(local) = local {
-                                            placement_summary(ui, editor, &object, local);
-                                            return;
-                                        }
-                                        if ui.button("Edit Initial Placement…").clicked() {
-                                            crate::scene_ui::open_placement(editor, &object);
-                                        }
+                                        placement_summary(ui, editor, &object);
                                     });
                                 }
                             });
@@ -490,7 +487,7 @@ fn environment_row(
     editor: &mut Editor,
     document: &crate::source::SourceDocument,
 ) {
-    let can_edit = authoring_setup(editor) && editor.editable() && !editor.has_editor_draft();
+    let can_edit = authoring_setup(editor) && editor.editable() && !editor.navigation_has_edit();
     let Definition::Scenario(scenario) = document.definition() else {
         let row = widgets::tree::TreeRow {
             label: "Environment",
@@ -504,6 +501,7 @@ fn environment_row(
             .inner
             .clicked()
         {
+            editor.cancel_viewport_command();
             crate::scene_ui::open_environment(editor);
         }
         return;
@@ -557,6 +555,9 @@ fn environment_row(
             .on_disabled_hover_text(
                 "Finish the current edit or stop the simulation to change this Scene.",
             );
+            if change.clicked() {
+                editor.cancel_viewport_command();
+            }
             widgets::submenu::popup(&change, |ui| {
                 if linked.is_some()
                     && widgets::submenu::command(
@@ -568,6 +569,7 @@ fn environment_row(
                         "Inspect gravity, lighting, and the ground used in this setup.",
                     )
                 {
+                    editor.cancel_viewport_command();
                     crate::scene_ui::open_environment(editor);
                     ui.close();
                 }
@@ -647,7 +649,11 @@ pub(super) fn object_row(
         super::object_editor::name_field(ui, editor, id, name_rect);
         return;
     }
+    if response.clicked() && crate::construction::move_browser_pick(editor, id) {
+        return;
+    }
     if response.clicked() {
+        editor.cancel_viewport_command();
         crate::construction::select(
             editor,
             id.clone(),
@@ -909,18 +915,16 @@ pub(super) fn labels(ui: &mut egui::Ui, editor: &mut Editor) {
     names::show(ui, editor);
 }
 
-fn placement_summary(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    id: &ObjectId,
-    child: &crate::source::Include,
-) {
+fn placement_summary(ui: &mut egui::Ui, editor: &mut Editor, id: &ObjectId) {
+    let Some(position) = crate::scene_ui::participant(editor, id).map(|p| p.pose.position) else {
+        return;
+    };
     ui.add_space(4.);
     let (unit, factor) = crate::construction::length_display(editor);
     ui.strong(format!("Initial position ({unit})"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.;
-        for (axis, position) in ["X", "Y", "Z"].into_iter().zip(child.pose.position) {
+        for (axis, position) in ["X", "Y", "Z"].into_iter().zip(position) {
             let value = crate::ui::quantity::compact_trimmed(position / factor, 3);
             ui.add(
                 egui::Label::new(egui::RichText::new(format!("{axis} {value}")).weak()).extend(),
@@ -931,7 +935,7 @@ fn placement_summary(
         ui.weak("Read-only placement");
         return;
     }
-    let ready = !editor.has_editor_draft();
+    let ready = !editor.navigation_has_edit();
     let offset = crate::scene_ui::ground_offset(editor).unwrap_or(0.);
     if offset > 1e-6 {
         ui.colored_label(theme::WARNING.color(), "Geometry intersects Ground");
@@ -941,15 +945,18 @@ fn placement_summary(
         if widgets::button::action(ui, "Edit placement…", widgets::Action::Ordinary, ready)
             .clicked()
         {
+            editor.cancel_viewport_command();
             crate::scene_ui::open_placement(editor, id);
         }
         if offset.abs() > 1e-6
             && widgets::button::action(ui, "Place on Ground", widgets::Action::Ordinary, ready)
                 .on_hover_text("Move this occurrence vertically until it rests on Ground.")
                 .clicked()
-            && let Err(error) = crate::scene_ui::place_on_ground(editor)
         {
-            editor.fail(error);
+            editor.cancel_viewport_command();
+            if let Err(error) = crate::scene_ui::place_on_ground(editor) {
+                editor.fail(error);
+            }
         }
     });
 }

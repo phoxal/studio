@@ -20,34 +20,23 @@ pub(crate) fn viewport_navigation_fits(bounds: egui::Rect) -> bool {
     bounds.width() >= COMPACT_VIEWPORT_NAVIGATION_WIDTH && bounds.height() >= 100.
 }
 
-pub(crate) fn viewport_clear_frame(canvas: egui::Rect, panels: [egui::Rect; 2]) -> egui::Rect {
-    let clear = viewport_clear_strip(canvas, panels);
+pub(crate) fn viewport_clear_frame(canvas: egui::Rect, panel: egui::Rect) -> egui::Rect {
+    let blocked = panel.intersect(canvas);
+    if !blocked.is_positive() || !canvas.is_finite() {
+        return canvas;
+    }
+    let left = canvas.with_max_x(blocked.left() - PANEL_GAP);
+    let right = canvas.with_min_x(blocked.right() + PANEL_GAP);
+    let clear = if left.width() >= right.width() {
+        left
+    } else {
+        right
+    };
     if clear.width() >= MIN_FIT_DRAWING_WIDTH {
         clear
     } else {
         canvas
     }
-}
-
-pub(crate) fn viewport_clear_strip(canvas: egui::Rect, panels: [egui::Rect; 2]) -> egui::Rect {
-    if !canvas.is_positive() || !canvas.is_finite() {
-        return canvas;
-    }
-    let mut panels = panels.map(|panel| panel.intersect(canvas));
-    panels.sort_by(|first, second| first.left().total_cmp(&second.left()));
-    let mut cursor = canvas.left();
-    let mut widest = egui::Rangef::new(cursor, cursor);
-    for panel in panels.into_iter().filter(egui::Rect::is_positive) {
-        let next = panel.left() - PANEL_GAP;
-        if next - cursor > widest.span() {
-            widest = egui::Rangef::new(cursor, next);
-        }
-        cursor = cursor.max((panel.right() + PANEL_GAP).min(canvas.right()));
-    }
-    if canvas.right() - cursor > widest.span() {
-        widest = egui::Rangef::new(cursor, canvas.right());
-    }
-    egui::Rect::from_x_y_ranges(widest, canvas.y_range())
 }
 
 #[derive(Clone, Copy)]
@@ -257,8 +246,7 @@ fn surface<R>(
 
 #[derive(Clone, Copy)]
 pub(crate) enum WorkspacePanel {
-    Browser,
-    SketchPalette { command: bool },
+    SketchPalette,
     Inspector,
     SceneInspector,
     FitInspector { beside_orientation: bool },
@@ -278,6 +266,7 @@ pub(crate) fn reset_cad_task(ctx: &egui::Context) {
     ctx.data_mut(|data| {
         data.remove::<egui::Vec2>(egui::Id::new((CAD_TASK, "offset")));
         data.remove::<PanelDrag>(egui::Id::new((CAD_TASK, "panel-drag")));
+        data.remove::<f32>(egui::Id::new((CAD_TASK, "width")));
     });
 }
 
@@ -311,8 +300,7 @@ impl WorkspacePanel {
 
     fn preference(self) -> &'static str {
         match self {
-            Self::Browser => "design-browser-overlay",
-            Self::SketchPalette { .. } => "sketch-palette-overlay",
+            Self::SketchPalette => "sketch-palette-overlay",
             Self::Inspector => "design-inspector",
             Self::SceneInspector => "scene-environment-overlay",
             Self::FitInspector { .. } => "design-inspector-fit",
@@ -326,7 +314,7 @@ impl WorkspacePanel {
             Self::SceneInspector
                 | Self::FitInspector { .. }
                 | Self::CadTask(_)
-                | Self::SketchPalette { .. }
+                | Self::SketchPalette
         )
     }
 
@@ -343,8 +331,7 @@ impl WorkspacePanel {
 
     fn anchor(self, area: egui::Rect, size: egui::Vec2) -> egui::Pos2 {
         match self {
-            Self::Browser => area.min,
-            Self::SketchPalette { .. } | Self::SceneInspector | Self::FitInspector { .. } => {
+            Self::SketchPalette | Self::SceneInspector | Self::FitInspector { .. } => {
                 egui::pos2(area.right() - size.x, area.top())
             }
             Self::Inspector | Self::CadTask(_) => area.max - size,
@@ -353,8 +340,7 @@ impl WorkspacePanel {
 
     fn resize_direction(self) -> egui::Vec2 {
         match self {
-            Self::Browser => egui::vec2(1., 1.),
-            Self::SketchPalette { .. } | Self::SceneInspector | Self::FitInspector { .. } => {
+            Self::SketchPalette | Self::SceneInspector | Self::FitInspector { .. } => {
                 egui::vec2(-1., 1.)
             }
             Self::Inspector | Self::CadTask(_) => egui::vec2(-1., -1.),
@@ -367,7 +353,10 @@ impl WorkspacePanel {
             if !area.is_positive() {
                 return canvas;
             }
-            let width = width.min(area.width());
+            let width = ctx
+                .data(|d| d.get_temp::<f32>(egui::Id::new((CAD_TASK, "width"))))
+                .unwrap_or(width)
+                .min(area.width());
             let offset = ctx
                 .data(|data| data.get_temp::<egui::Vec2>(egui::Id::new((CAD_TASK, "offset"))))
                 .unwrap_or_default();
@@ -381,13 +370,7 @@ impl WorkspacePanel {
         }
         let placement = layout(ctx, self.preference());
         let default_size = match self {
-            Self::Browser => egui::vec2(
-                (canvas.width() * 0.235).clamp(224., 248.),
-                (canvas.height() * 0.76).clamp(240., 560.),
-            ),
-            Self::SketchPalette { .. } => {
-                egui::vec2(Self::sketch_palette_width(canvas), area.height())
-            }
+            Self::SketchPalette => egui::vec2(Self::sketch_palette_width(canvas), area.height()),
             Self::Inspector => {
                 let width = (canvas.width() * 0.31).clamp(304., 360.);
                 let height_limit =
@@ -416,15 +399,14 @@ impl WorkspacePanel {
             let beside = egui::pos2(orientation.left() - PANEL_GAP - size.x, area.top());
             let position = if placement.position.is_some() {
                 origin + offset
-            } else if matches!(self, Self::SketchPalette { .. }) {
+            } else if matches!(self, Self::SketchPalette) {
                 origin
             } else if matches!(
                 self,
                 Self::FitInspector {
                     beside_orientation: true
                 } | Self::SceneInspector
-            ) && beside.x - Self::Browser.bounds(ctx, canvas).right()
-                >= self.minimum_drawing_width() + 2. * PANEL_GAP
+            ) && beside.x - area.left() >= self.minimum_drawing_width() + 2. * PANEL_GAP
             {
                 beside
             } else {
@@ -532,13 +514,6 @@ impl WorkspacePanel {
                     ui.close();
                 }
             });
-            if matches!(
-                self,
-                Self::CadTask(_) | Self::SketchPalette { command: true }
-            ) {
-                self.drag(ui, canvas, actual, header.rect, egui::Rect::NOTHING);
-                return result;
-            }
             let direction = self.resize_direction();
             let corner = actual.center() + direction * actual.size() * 0.5;
             let cursor = if self.fits_content() {
@@ -656,6 +631,9 @@ impl WorkspacePanel {
             if matches!(self, Self::CadTask(_)) {
                 ctx.data_mut(|data| {
                     data.insert_temp(egui::Id::new((CAD_TASK, "offset")), min - anchor);
+                    if drag.resize {
+                        data.insert_temp(egui::Id::new((CAD_TASK, "width")), size.x);
+                    }
                 });
             } else {
                 update(ctx, preference, |layout| {

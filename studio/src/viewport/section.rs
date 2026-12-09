@@ -217,7 +217,7 @@ impl State {
 }
 
 pub(crate) fn available(editor: &Editor) -> bool {
-    !editor.edit_in_progress()
+    !editor.navigation_has_edit()
         && !editor.view.collision_only
         && super::measurement::available(editor)
 }
@@ -225,6 +225,7 @@ pub(crate) fn available(editor: &Editor) -> bool {
 pub(crate) fn active(editor: &Editor) -> bool {
     editor.section.as_ref().is_some_and(|state| {
         available(editor)
+            && !editor.edit_in_progress()
             && editor
                 .resolved
                 .as_ref()
@@ -241,6 +242,7 @@ pub(crate) fn begin(editor: &mut Editor) {
 
 fn open(editor: &mut Editor, datum: Datum, offset: f64, flipped: bool) -> bool {
     if available(editor)
+        && !editor.edit_in_progress()
         && let (Some(root), Some(owner)) = (&editor.resolved, &editor.active)
     {
         editor.section = Some(State {

@@ -97,7 +97,7 @@ pub(super) fn active(editor: &Editor) -> bool {
 fn can_open(editor: &Editor) -> bool {
     editor.session.is_some()
         && editor.design_draft.is_none()
-        && !editor.edit_in_progress_except_occurrence_inspection()
+        && !editor.navigation_has_edit()
         && !super::develop::has_cable_draft(editor)
         && !crate::scenario_ui::has_draft(editor)
         && !crate::ui::modal::task_owns_input(editor)
@@ -106,6 +106,7 @@ fn can_open(editor: &Editor) -> bool {
 }
 
 fn open(editor: &mut Editor, mode: Mode) {
+    editor.cancel_viewport_command();
     if let Some(search) = &mut editor.activity.search {
         search.switch(mode);
     } else {

@@ -406,7 +406,7 @@ impl NativeMenu {
                     !blocked && workbench::search::native_available(editor, id == "search-project")
                 }
                 "work-area" => {
-                    !blocked && workbench && (maximized || !editor.has_active_editor_draft())
+                    !blocked && workbench && crate::workbench::can_toggle_work_area(editor)
                 }
                 "frame" | "frame-all" => !blocked && viewport,
                 _ => !blocked,

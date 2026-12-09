@@ -91,9 +91,10 @@ pub(crate) fn available(editor: &Editor) -> bool {
     !super::runtime(editor)
         && crate::workbench::activity::design_active(editor)
         && editor.has_current_occurrence()
-        && editor
-            .document()
-            .is_some_and(|doc| doc.kind().is_assembly())
+        && editor.document().is_some_and(|doc| {
+            doc.kind().is_assembly()
+                || (doc.kind().is_world() && crate::workbench::scene_authoring_setup(editor))
+        })
 }
 
 pub(crate) fn active(editor: &Editor) -> bool {

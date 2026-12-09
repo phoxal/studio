@@ -93,9 +93,7 @@ fn set_test_width(ctx: &egui::Context, width: f32) {
     });
 }
 fn sidebar_bounds(ctx: &egui::Context) -> egui::Rect {
-    let panel = egui::AreaState::load(ctx, egui::Id::new("design-browser-overlay"))
-        .unwrap()
-        .rect();
+    let panel = crate::ui_qualification::structure_rect(ctx);
     assert!(
         (223.5..=248.5).contains(&panel.width()),
         "Expected an anchored Browser; got {panel:?}"
@@ -153,11 +151,11 @@ fn design_overlays_keep_selection_and_frame_it_in_the_clear_canvas() {
         let browser = sidebar_bounds(&ctx);
         let inspector = ui::panels::object_rect(&ctx).unwrap();
         let visible = crate::workbench::design_overlay::frame_rect(&editor);
-        assert!(editor.canvas.contains_rect(browser));
+        assert!(browser.right() <= editor.canvas.left() + 1.);
         assert!(editor.canvas.contains_rect(inspector));
-        assert!(browser.height() < editor.canvas.height());
+        assert!(browser.height() >= editor.canvas.height());
         assert!(inspector.height() < editor.canvas.height());
-        assert!(visible.left() > browser.right());
+        assert!(visible.left() >= browser.right() - 1.);
         assert!(visible.right() < inspector.left());
         assert!(nodes.contains_key("Hide Inspector"));
         crate::viewport::fit(&mut editor);
@@ -179,7 +177,7 @@ fn design_overlays_keep_selection_and_frame_it_in_the_clear_canvas() {
     set_test_width(&ctx, 900.);
     frame(&ctx, &mut editor, vec![]);
     let panels = editor.activity.design_overlay.shown;
-    assert!(!panels.browser && panels.palette);
+    assert!(panels.browser && panels.palette);
     set_test_width(&ctx, 1440.);
     frame(&ctx, &mut editor, vec![]);
 

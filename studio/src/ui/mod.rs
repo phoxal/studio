@@ -68,25 +68,11 @@ pub fn brand(ui: &mut egui::Ui) {
     });
 }
 pub(crate) fn brand_symbol(ui: &mut egui::Ui, size: f32) {
-    let id = egui::Id::new("phoxal-brand-symbol");
-    let texture = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
-        .unwrap_or_else(|| {
-            let image = image::load_from_memory(include_bytes!("../../assets/phoxal-icon.png"))
-                .expect("embedded Phoxal symbol")
-                .to_rgba8();
-            let texture = ui.ctx().load_texture(
-                "Phoxal symbol",
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width() as usize, image.height() as usize],
-                    image.as_raw(),
-                ),
-                egui::TextureOptions::LINEAR,
-            );
-            ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
-            texture
-        });
+    let texture = brand_texture(
+        ui.ctx(),
+        "Phoxal symbol",
+        include_bytes!("../../assets/phoxal-icon.png"),
+    );
     ui.add(
         egui::Image::new(&texture)
             .uv(egui::Rect::from_min_max(
@@ -95,4 +81,43 @@ pub(crate) fn brand_symbol(ui: &mut egui::Ui, size: f32) {
             ))
             .fit_to_exact_size(egui::Vec2::splat(size)),
     );
+}
+
+pub(crate) fn wordmark(ui: &mut egui::Ui) {
+    let texture = brand_texture(
+        ui.ctx(),
+        "Phoxal wordmark",
+        include_bytes!("../../assets/phoxal-wordmark-transparent.png"),
+    );
+    let tint = if theme::is_dark() {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_gray(76)
+    };
+    ui.add(
+        egui::Image::new(&texture)
+            .max_width(88.)
+            .tint(tint)
+            .alt_text("Phoxal"),
+    );
+}
+
+fn brand_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
+    let id = egui::Id::new(name);
+    ctx.data(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let image = image::load_from_memory(bytes)
+                .expect("embedded Phoxal branding")
+                .to_rgba8();
+            let texture = ctx.load_texture(
+                name,
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                ),
+                egui::TextureOptions::LINEAR,
+            );
+            ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+            texture
+        })
 }

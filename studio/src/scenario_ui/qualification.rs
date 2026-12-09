@@ -1676,15 +1676,13 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
             "Test context or viewport commands grew: {context:?}, {:?}",
             editor.canvas
         );
-        let structure = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
-            .unwrap()
-            .rect();
+        let structure = crate::ui_qualification::structure_rect(&ctx);
         let clear = crate::workbench::design_overlay::frame_rect(&editor);
-        assert!(editor.canvas.contains_rect(structure));
+        assert!(structure.right() <= editor.canvas.left() + 1.);
         assert!(structure.contains(labels["Hide Live simulation"]));
         assert!(structure.contains(labels["Cube"]));
         assert!(!labels.contains_key("cube"));
-        assert!(clear.left() > structure.right());
+        assert!(clear.left() >= structure.right() - 1.);
         for label in [
             "Return to setup",
             "Read-only capture",
@@ -2474,13 +2472,15 @@ fn scenario_subject_and_peer_placement_edits_preserve_the_linked_scene() {
     assert_eq!(editor.document().unwrap().digest(), original_system);
     assert!(editor.back());
     editor
-        .apply(&[Edit::SetPose {
-            id: ObjectId::new(cube.as_str()).unwrap(),
-            pose: Pose {
+        .apply(&[crate::scene_ui::participant_pose_edit(
+            &editor,
+            &ObjectId::new(cube.as_str()).unwrap(),
+            Pose {
                 position: pose,
                 ..Pose::default()
             },
-        }])
+        )
+        .unwrap()])
         .unwrap();
     assert!(editor.session.as_mut().unwrap().undo().unwrap());
     editor.refresh().unwrap();
@@ -2496,14 +2496,24 @@ fn scenario_subject_and_peer_placement_edits_preserve_the_linked_scene() {
     editor
         .apply(&[Edit::SetPlacementOverride(PlacementOverride {
             occurrence: peer.id.clone(),
-            pose: Some(Pose {
-                position: [1., 0., 0.6],
-                ..Pose::default()
-            }),
-            placement: None,
+            pose: None,
+            placement: Some(peer.placement.clone()),
             parameters: Default::default(),
         })])
         .unwrap();
+    let moved = crate::scene_ui::participant_pose_edit(
+        &editor,
+        &ObjectId::new(peer.id.as_str()).unwrap(),
+        Pose {
+            position: [1., 0., 0.6],
+            ..Pose::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(&moved, Edit::SetPlacementOverride(value) if value.placement.as_ref() == Some(&peer.placement))
+    );
+    editor.apply(&[moved]).unwrap();
     let authored = editor.document().unwrap();
     let Definition::Scenario(definition) = authored.definition() else {
         panic!()

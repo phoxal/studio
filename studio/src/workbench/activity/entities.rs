@@ -41,13 +41,11 @@ pub(in crate::workbench) fn navigation_blocker(editor: &Editor) -> Option<&'stat
         Some("Stop the hardware test before switching entities.")
     } else if editor.design_draft.is_some() {
         Some(crate::app::DESIGN_DRAFT_FINISH)
-    } else if crate::construction::sketch::active(editor) {
-        Some("Finish or cancel the current sketch.")
     } else if crate::construction::import_active(editor) {
         Some("Finish or cancel the geometry import.")
     } else if crate::try_system::owns_session(editor) || editor.has_scene_return() {
         Some("Return to the owning definition before opening another entity.")
-    } else if editor.edit_in_progress_except_occurrence_inspection()
+    } else if editor.navigation_has_edit()
         || super::super::develop::has_cable_draft(editor)
         || crate::scenario_ui::has_draft(editor)
         || editor.recovery.is_some()
@@ -118,6 +116,10 @@ impl Phase {
     }
 
     pub(in crate::workbench) fn select(self, editor: &mut Editor) {
+        if navigation_blocker(editor).is_some() {
+            return;
+        }
+        editor.cancel_viewport_command();
         if self == Self::Simulate && current_kind(editor).is_some_and(Kind::is_assembly) {
             editor.new_scenario_from_active();
             return;
@@ -484,6 +486,7 @@ pub(in crate::workbench) fn move_history(editor: &mut Editor, forward: bool) {
     }
     let history = &editor.activity.entity_navigation;
     if !forward && !editor.history.is_empty() && !history.has_context_visit(editor) {
+        editor.cancel_viewport_command();
         editor.back();
     } else if history.can_move(forward)
         && let Err(error) = navigation::navigate_entity_history(editor, forward)

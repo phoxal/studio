@@ -37,7 +37,7 @@ use crate::{
         theme, widgets,
     },
     viewport::modeling_context,
-    workbench::design_overlay::{Panels, Side},
+    workbench::design_overlay::Panels,
 };
 use bevy::math::{DQuat, DVec3, EulerRot};
 use bevy_egui::egui;
@@ -80,7 +80,6 @@ pub(super) struct Task {
     collapse_browser: Option<bool>,
     collapse_palette: bool,
     slice: bool,
-    panel_priority: Side,
     reference_line: Option<reference_line::Capture>,
     plane_choice: plane_picker::State,
     face_label: Option<String>,
@@ -1094,7 +1093,6 @@ pub(crate) fn palette(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                     task.face_projection =
                         Some(face_projection::Projection::replace(profile, face));
                     task.error = None;
-                    task.panel_priority = Side::Palette;
                 }
                 independent::SectionLinkAction::Detach => {
                     task.record_history();
@@ -1628,9 +1626,6 @@ pub(crate) fn editing_controls(ui: &mut egui::Ui, editor: &mut Editor, compact: 
     .clicked()
     {
         task.collapse_palette = displayed.palette;
-        if !displayed.palette {
-            task.panel_priority = Side::Palette;
-        }
         ui.ctx().request_repaint();
     }
     let browser_action = if displayed.browser {
@@ -1649,9 +1644,6 @@ pub(crate) fn editing_controls(ui: &mut egui::Ui, editor: &mut Editor, compact: 
     .clicked()
     {
         task.collapse_browser = Some(displayed.browser);
-        if !displayed.browser {
-            task.panel_priority = Side::Browser;
-        }
         ui.ctx().request_repaint();
     }
     let toggle_reference = assembly_reference.is_some_and(|visible| {
@@ -1754,7 +1746,6 @@ pub(crate) fn dimension_shortcut(ctx: &egui::Context, editor: &mut Editor) {
         task.drawing_tool = None;
         if activate_dimension(ctx, draft) {
             task.collapse_palette = false;
-            task.panel_priority = Side::Palette;
         }
     }
 }
@@ -1953,7 +1944,6 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                 task.curve_edit = (!offset_active).then(|| CurveEdit::Offset(draft.start_offset()));
                 if !offset_active {
                     task.collapse_palette = false;
-                    task.panel_priority = Side::Palette;
                 }
             }
             if sketch_tool(
@@ -1985,7 +1975,6 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                     task.drawing_tool = None;
                     if activate_dimension(ui.ctx(), draft) {
                         task.collapse_palette = false;
-                        task.panel_priority = Side::Palette;
                     }
                 }
             }
@@ -2105,7 +2094,6 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                         task.error = None;
                         task.review.error = None;
                         task.collapse_palette = false;
-                        task.panel_priority = Side::Palette;
                         ui.close();
                     }
                 }
@@ -2171,7 +2159,6 @@ pub(crate) fn canvas_tools(ui: &mut egui::Ui, editor: &mut Editor) {
                             task.error = None;
                             task.face_projection = Some(projection);
                             task.collapse_palette = false;
-                            task.panel_priority = Side::Palette;
                             draft.cancel_dimension();
                             ui.close();
                         }
@@ -2859,7 +2846,6 @@ impl Task {
             collapse_browser: None,
             collapse_palette: false,
             slice: false,
-            panel_priority: Side::Palette,
             reference_line: None,
             plane_choice: plane_picker::State::Ready,
             face_label: None,
@@ -3093,7 +3079,6 @@ impl Task {
             }),
             palette: !self.collapse_palette,
         }
-        .arrange(editor.canvas, self.panel_priority)
     }
 
     fn frame_profile(&self, editor: &mut Editor, plane: Pose, fit: egui::Rect) {
@@ -4134,21 +4119,19 @@ mod qualification {
             );
         }
         output.drop_without_applying_deltas();
-        let browser = ctx
-            .memory(|memory| memory.area_rect("design-browser-overlay"))
-            .unwrap();
+        let browser = crate::ui_qualification::structure_rect(&ctx);
         let palette = ctx
             .memory(|memory| memory.area_rect("sketch-palette-overlay"))
             .unwrap();
         assert!(
-            editor.canvas.contains_rect(browser) && editor.canvas.contains_rect(palette),
+            browser.right() <= editor.canvas.left() + 1. && editor.canvas.contains_rect(palette),
             "Viewport {:?}, Browser {browser:?}, Palette {palette:?}",
             editor.canvas,
         );
-        assert!((palette.top() - browser.top()).abs() <= 1.);
+        assert!(browser.top() <= palette.top());
         assert!(palette.left() > browser.right());
-        assert!(editor.canvas.width() > 900.);
-        assert!(browser.height() < editor.canvas.height() * 0.8);
+        assert!(editor.canvas.width() > 600.);
+        assert!(browser.height() >= editor.canvas.height());
 
         let click_at = |editor: &mut Editor, pos, size| {
             for pressed in [true, false] {
@@ -4189,18 +4172,17 @@ mod qualification {
         frame_size(&ctx, &mut editor, vec![], narrow);
         let labels = frame_size(&ctx, &mut editor, vec![], narrow);
         assert!(labels.contains_key("Hide Sketch Palette"));
-        assert!(labels.contains_key("Show Component Browser"));
+        assert!(labels.contains_key("Hide Component Browser"));
         assert!(labels.contains_key("Sketch Palette"));
-        assert!(!labels.contains_key("Component Browser"));
+        click_at(&mut editor, labels["Hide Component Browser"], narrow);
+        let labels = frame_size(&ctx, &mut editor, vec![], narrow);
+        assert!(labels.contains_key("Show Component Browser"));
         assert!(!panels(&editor).browser && panels(&editor).palette);
         click_at(&mut editor, labels["Show Component Browser"], narrow);
-        let labels = frame_size(&ctx, &mut editor, vec![], narrow);
-        assert!(labels.contains_key("Component Browser"));
-        assert!(!labels.contains_key("Sketch Palette"));
-        assert!(panels(&editor).browser && !panels(&editor).palette);
+        frame_size(&ctx, &mut editor, vec![], narrow);
 
         frame_editing(&mut editor);
-        let fit = panels(&editor).fit_rect(editor.canvas);
+        let fit = crate::workbench::design_overlay::sketch_frame_rect(&editor);
         let plane = editor
             .construction
             .sketch

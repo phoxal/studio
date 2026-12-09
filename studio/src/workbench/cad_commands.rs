@@ -242,26 +242,31 @@ impl Tool {
 
     fn available(self, editor: &Editor) -> bool {
         let authoring = viewport_tools::authoring(editor) && editor.editable();
-        let editing = editor.edit_in_progress_except_occurrence_inspection();
+        let editing = editor.navigation_has_edit();
         match self {
             Measure => !editing && measurement::available(editor),
             Section => !editing && crate::viewport::section::available(editor),
             _ if !authoring => false,
             _ if self.command().is_some() => {
-                construction::cad_command_available(editor, self.command().unwrap())
+                !editing
+                    && (editor.viewport_command_active()
+                        || construction::cad_command_available(editor, self.command().unwrap()))
             }
             _ if editing => false,
-            Sketch | Solid | Import => construction::can_begin_sketch(editor),
-            PhysicalMaterial => construction::material_assignment::available(editor),
+            Sketch | Solid | Import => true,
+            PhysicalMaterial => construction::material_assignment::has_solids(editor),
             SceneParticipant | SceneFrame => !crate::scene_ui::has_draft(editor),
-            Joint => spatial::connect_available(editor),
+            Joint => spatial::connect_targets_available(editor),
             Attach => {
-                spatial::connect_available(editor)
+                spatial::connect_targets_available(editor)
                     || assembly_ui::can_connect_mounts(editor)
                     || assembly_ui::can_attach_at_current_positions(editor)
             }
             Detach => selected_attachment(editor).is_some(),
-            Align => construction::cad_command_available(editor, CadCommand::AlignPlane),
+            Align => {
+                editor.viewport_command_active()
+                    || construction::cad_command_available(editor, CadCommand::AlignPlane)
+            }
             Mount => editor
                 .graph
                 .as_ref()
@@ -512,8 +517,7 @@ pub(super) fn toolbar(
         }
         let tools_rect = rect.with_max_y(rect.top() + TOOL_HEIGHT);
         let category_rect = rect.with_min_y(tools_rect.bottom());
-        let enabled =
-            !feature_active && (!sketch_active || (*label == "Create" && can_continue_sketch));
+        let enabled = !sketch_active || (*label == "Create" && can_continue_sketch);
         let mut tools_ui = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt((label, "tools"))
@@ -538,7 +542,7 @@ pub(super) fn toolbar(
                 || tool
                     .command()
                     .is_some_and(|command| construction::cad_target_is(editor, command));
-            let available = !feature_active && tool.available_in(editor, sketch_active);
+            let available = tool.available_in(editor, sketch_active);
             let response = labeled_tool(
                 &mut tools_ui,
                 label,
@@ -548,6 +552,12 @@ pub(super) fn toolbar(
                 tool.is_menu(),
                 |painter, center, color| mark.paint_sized(painter, center, color, CAD_ICON_SIZE),
             );
+            if response.clicked() && !sketch_active {
+                editor.cancel_viewport_command();
+                if active {
+                    continue;
+                }
+            }
             if tool.is_menu() {
                 widgets::submenu::popup(&response, |ui| tool.menu(ui, editor));
             } else if available && response.clicked() {
@@ -585,6 +595,9 @@ pub(super) fn toolbar(
                 );
             },
         );
+        if button.clicked() && !sketch_active {
+            editor.cancel_viewport_command();
+        }
         widgets::submenu::popup(&button, |ui| {
             for &tool in tools {
                 tool.dropdown(ui, editor, sketch_active);

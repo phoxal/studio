@@ -4,6 +4,12 @@ use crate::{app::Editor, run::qualification_support::sync_editor};
 use bevy_egui::egui;
 use std::collections::BTreeMap;
 
+pub(crate) fn structure_rect(ctx: &egui::Context) -> egui::Rect {
+    egui::containers::panel::PanelState::load(ctx, egui::Id::new("structure"))
+        .expect("Structure has been laid out")
+        .outer_rect
+}
+
 pub(crate) fn context() -> egui::Context {
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);

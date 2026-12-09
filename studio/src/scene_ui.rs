@@ -75,7 +75,6 @@ fn form_footer(ui: &mut egui::Ui, changed: bool, valid: bool) -> (bool, bool) {
 }
 /// Explicit placement edit, never an implicit simulation correction.
 pub(crate) fn ground_offset(editor: &Editor) -> Result<f64, String> {
-    let doc = editor.document().ok_or("Open a Scene or Scenario")?;
     let world = editor
         .resolved
         .as_ref()
@@ -85,15 +84,12 @@ pub(crate) fn ground_offset(editor: &Editor) -> Result<f64, String> {
         return Err("Enable Ground in the Environment first".into());
     }
     let id = editor.selected().ok_or("Select a Scene occurrence")?;
-    let child = doc
-        .definition()
-        .children()
-        .iter()
-        .find(|c| c.id.as_str() == id.as_str())
-        .ok_or("Select a Scene occurrence")?;
-    let scope = crate::assembly::child_scope(&editor.occurrence, &child.id);
+    let scope = &participant(editor, id)
+        .ok_or("Select a Scene participant")?
+        .path
+        .instances;
     let graph = editor.graph.as_ref().ok_or("Resolve the Scene first")?;
-    prepared_ground_offset(graph, &editor.assets.ready, &scope)
+    prepared_ground_offset(graph, &editor.assets.ready, scope)
 }
 
 pub(crate) fn prepared_ground_offset(
@@ -197,6 +193,50 @@ pub(crate) fn can_edit_placement(editor: &Editor) -> bool {
     editor.editable() && placement_available(editor)
 }
 
+pub(crate) fn participant<'a>(
+    editor: &'a Editor,
+    id: &ObjectId,
+) -> Option<&'a crate::resolution::Occurrence> {
+    editor.resolved.as_ref()?.occurrences.iter().find(
+        |item| matches!(item.path.instances.as_slice(), [part] if part.as_str() == id.as_str()),
+    )
+}
+
+pub(crate) fn participant_pose_edit(
+    editor: &Editor,
+    id: &ObjectId,
+    pose: Pose,
+) -> Result<Edit, String> {
+    let item = participant(editor, id).ok_or("Select a placed participant.")?;
+    let (owner, child) = item
+        .declaration
+        .as_ref()
+        .ok_or("Participant has no source.")?;
+    let document = editor.document().ok_or("Open a Scene or Scenario.")?;
+    if let Definition::Scenario(scenario) = document.definition() {
+        let existing = scenario
+            .overrides
+            .iter()
+            .find(|value| &value.occurrence == child);
+        if editor.active.as_ref() != Some(owner)
+            || existing.is_some_and(|value| value.pose.is_some())
+        {
+            let mut value = existing.cloned().unwrap_or_else(|| PlacementOverride {
+                occurrence: child.clone(),
+                pose: None,
+                placement: None,
+                parameters: Default::default(),
+            });
+            value.pose = Some(pose);
+            return Ok(Edit::SetPlacementOverride(value));
+        }
+    }
+    Ok(Edit::SetPose {
+        id: id.clone(),
+        pose,
+    })
+}
+
 pub(crate) fn place_on_ground(editor: &mut Editor) -> Result<(), String> {
     if !can_edit_placement(editor) {
         return Err(
@@ -208,16 +248,11 @@ pub(crate) fn place_on_ground(editor: &mut Editor) -> Result<(), String> {
         .selected()
         .ok_or("Select a Scene occurrence")?
         .clone();
-    let doc = editor.document().ok_or("Open a Scene or Scenario")?;
-    let child = doc
-        .definition()
-        .children()
-        .iter()
-        .find(|c| c.id.as_str() == id.as_str())
-        .ok_or("Select a Scene occurrence")?;
-    let mut pose = child.pose;
+    let mut pose = participant(editor, &id)
+        .ok_or("Select a Scene participant")?
+        .pose;
     pose.position[2] += offset;
-    editor.apply(&[Edit::SetPose { id, pose }])
+    editor.apply(&[participant_pose_edit(editor, &id, pose)?])
 }
 
 pub(crate) fn open_placement(editor: &mut Editor, id: &ObjectId) {
@@ -235,9 +270,9 @@ pub(crate) fn open_placement(editor: &mut Editor, id: &ObjectId) {
         return;
     }
     let Some(root) = &editor.resolved else { return };
-    let Some(resolved) = root.occurrences.iter().find(|occurrence| {
-        matches!(occurrence.path.instances.as_slice(), [part] if part.as_str() == id.as_str())
-    }) else { return };
+    let Some(resolved) = participant(editor, id) else {
+        return;
+    };
     let Some((owner, _)) = &resolved.declaration else {
         return;
     };

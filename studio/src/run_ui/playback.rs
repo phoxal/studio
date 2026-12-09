@@ -440,7 +440,9 @@ mod qualification {
             let transport = panel("scene-playback");
             let tray = panel("scenario-results");
             assert!((tray.top() - transport.bottom()).abs() < 1.);
-            assert!(editor.canvas.contains(labels["Scene Browser"]));
+            assert!(
+                crate::ui_qualification::structure_rect(&ctx).contains(labels["Scene Browser"])
+            );
             assert!(!transport.contains(labels["Scene Browser"]));
             assert!((editor.canvas.left() - transport.left()).abs() < 1.);
             assert!((editor.canvas.right() - transport.right()).abs() < 1.);

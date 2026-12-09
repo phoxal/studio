@@ -165,7 +165,7 @@ pub(super) fn show(
     selected: Option<&Selection>,
     filtered: bool,
     connect: bool,
-    [browser_visible, inspector_visible]: [bool; 2],
+    inspector_visible: bool,
 ) -> Option<Action> {
     let current = signature(composition);
     let layout_changed = state.signature != Some(current);
@@ -246,18 +246,11 @@ pub(super) fn show(
     let explorer_moved = previous_canvas.is_some_and(|previous| canvas.left() != previous.left());
     let frame = super::super::design_overlay::clear_frame(
         canvas,
-        [
-            if browser_visible {
-                WorkspacePanel::Browser.bounds(ui.ctx(), canvas)
-            } else {
-                Rect::NOTHING
-            },
-            if inspector_visible {
-                WorkspacePanel::Inspector.bounds(ui.ctx(), canvas)
-            } else {
-                Rect::NOTHING
-            },
-        ],
+        if inspector_visible {
+            WorkspacePanel::Inspector.bounds(ui.ctx(), canvas)
+        } else {
+            Rect::NOTHING
+        },
     );
     if !available {
         painter.text(
@@ -1227,7 +1220,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        show(ui, state, &composition, selection, false, false, [false; 2]);
+                        show(ui, state, &composition, selection, false, false, false);
                         canvas = state.viewport.unwrap();
                     });
                 },
@@ -1330,7 +1323,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        action = show(ui, state, &composition, None, false, connect, [false; 2]);
+                        action = show(ui, state, &composition, None, false, connect, false);
                         canvas = state.viewport.unwrap();
                     });
                 },

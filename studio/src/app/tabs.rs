@@ -74,6 +74,7 @@ pub(crate) struct TabLabel {
     pub active: bool,
     pub dirty: bool,
     pub kind: Kind,
+    pub run_status: Option<&'static str>,
 }
 
 impl Editor {
@@ -94,12 +95,33 @@ impl Editor {
                         .find(|tab| &tab.entry == path)
                         .and_then(|tab| tab.workspace.session.as_ref())
                 }?;
+                let run = if current {
+                    &self.run
+                } else {
+                    &self
+                        .tabs
+                        .parked
+                        .iter()
+                        .find(|tab| &tab.entry == path)?
+                        .workspace
+                        .run
+                };
+                let run_status = if run.preparing {
+                    Some("Preparing")
+                } else {
+                    match run.state.mode {
+                        crate::run::Mode::Running => Some("Running"),
+                        crate::run::Mode::Paused => Some("Paused"),
+                        _ => None,
+                    }
+                };
                 Some(TabLabel {
                     path: path.clone(),
                     name: session.root().header().name.clone(),
                     active: current,
                     dirty: state::dirty(session),
                     kind: session.root().kind(),
+                    run_status,
                 })
             })
             .collect()
@@ -141,15 +163,26 @@ impl Editor {
         }
     }
 
-    fn park_tab(&mut self) -> Result<(), String> {
+    pub(crate) fn tab_navigation_allowed(&self) -> Result<(), String> {
         crate::workbench::hardware_navigation_allowed(self)?;
+        self.require_no_design_draft()?;
+        if self.navigation_has_edit()
+            || (self.has_file_drafts() && !self.viewport_command_active())
+            || self.recovery.is_some()
+            || self.pending.is_some()
+        {
+            return Err("Finish the current edit or recovery before switching documents.".into());
+        }
+        Ok(())
+    }
+
+    fn park_tab(&mut self) -> Result<(), String> {
+        self.tab_navigation_allowed()?;
         if self.session.is_none() {
             return Ok(());
         }
-        if self.has_editor_draft() || self.recovery.is_some() || self.pending.is_some() {
-            return Err("Finish the current edit or recovery before switching documents.".into());
-        }
         crate::run_ui::release_viewport(self)?;
+        self.cancel_viewport_command();
         self.persist_recovery()?;
         self.register_active_tab();
         let entry = self.session.as_ref().unwrap().entry.clone();
@@ -184,6 +217,7 @@ impl Editor {
         self.preferences.configure_view(&mut self.view);
         if let Some(session) = &mut self.session {
             session.refresh();
+            self.preferences.opened(session.entry.clone());
         }
         if let Err(error) = self.refresh() {
             self.fail(error);
@@ -221,6 +255,24 @@ impl Editor {
         }
         self.register_active_tab();
         Ok(())
+    }
+
+    pub(crate) fn close_clean_parked_tab(&mut self, entry: &Path) {
+        if self.tab_navigation_allowed().is_err() {
+            return;
+        }
+        let Some(index) = self.tabs.parked.iter().position(|tab| {
+            tab.entry == entry
+                && tab
+                    .workspace
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| !state::dirty(session))
+        }) else {
+            return;
+        };
+        self.tabs.parked.remove(index);
+        self.tabs.order.retain(|path| path != entry);
     }
 
     pub(super) fn after_tab_closed(&mut self, path: &Path) {
@@ -295,6 +347,23 @@ mod tests {
         assert_eq!(editor.session.as_ref().unwrap().root().digest(), revision);
         assert!(editor.dirty());
         assert_eq!(editor.document_tabs().len(), 2);
+    }
+
+    #[test]
+    fn home_keeps_an_in_context_design_reachable() {
+        let directory = tempfile::tempdir().unwrap();
+        let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
+        let mut system =
+            DocumentSession::create(directory.path(), Kind::System, uid, "Rig").unwrap();
+        system.save().unwrap();
+        let mut editor = Editor::testing(system);
+        crate::assembly_ui::create_internal_component(&mut editor);
+        assert!(editor.design_draft.is_some(), "{:?}", editor.error);
+        let component = editor.active.clone();
+        editor.home_tab();
+        assert_eq!(editor.active, component);
+        assert!(editor.design_draft.is_some());
+        assert!(editor.session.is_some());
     }
 
     #[test]

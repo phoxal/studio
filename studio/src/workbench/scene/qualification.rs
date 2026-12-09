@@ -57,17 +57,15 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
     assert!(editor.frame_request > fit_before_environment);
     for size in [desktop, compact] {
         let nodes = draw(&ctx, &mut editor, size);
-        let browser = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
-            .unwrap()
-            .rect();
+        let browser = crate::ui_qualification::structure_rect(&ctx);
         let inspector = ui::panels::object_rect(&ctx).unwrap();
         let orientation = widgets::orientation::bounds(editor.canvas);
         let frame = crate::workbench::design_overlay::frame_rect(&editor);
-        assert!(editor.canvas.contains_rect(browser));
+        assert!(browser.right() <= editor.canvas.left() + 1.);
         assert!(editor.canvas.contains_rect(inspector));
         assert!(!orientation.intersects(inspector));
-        assert!(browser.height() < editor.canvas.height());
-        assert!(frame.left() > browser.right());
+        assert!(browser.height() >= editor.canvas.height());
+        assert!(frame.left() >= browser.right() - 1.);
         assert!(frame.right() < inspector.left());
         assert!(nodes.contains_key("Hide Inspector") && nodes.contains_key("Done"));
         crate::viewport::fit_all(&mut editor);
@@ -82,12 +80,10 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
 
     let narrow = egui::vec2(900., 640.);
     let nodes = draw(&ctx, &mut editor, narrow);
-    assert!(nodes.contains_key("Show Scene Browser"));
-    assert!(ui::panels::object_rect(&ctx).is_some());
+    assert!(nodes.contains_key("Hide Scene Browser") && nodes.contains_key("Hide Inspector"));
+    click(&ctx, &mut editor, narrow, "Hide Scene Browser");
+    assert!(draw(&ctx, &mut editor, narrow).contains_key("Done"));
     click(&ctx, &mut editor, narrow, "Show Scene Browser");
-    let nodes = draw(&ctx, &mut editor, narrow);
-    assert!(nodes.contains_key("Hide Scene Browser") && nodes.contains_key("Show Inspector"));
-    assert!(!nodes.contains_key("Done"));
     assert!(draw(&ctx, &mut editor, desktop).contains_key("Hide Inspector"));
 
     click(&ctx, &mut editor, desktop, "Hide Inspector");
@@ -215,10 +211,8 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
     let robot = "Select Robot in the viewport";
     let charger = "Select Charger in the viewport";
     let labels = draw(&ctx, &mut editor, size);
-    let browser = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
-        .unwrap()
-        .rect();
-    assert!(editor.canvas.contains_rect(browser));
+    let browser = crate::ui_qualification::structure_rect(&ctx);
+    assert!(browser.right() <= editor.canvas.left() + 1.);
     assert!(labels.contains_key("Hide Scene Browser"));
     assert!(
         labels.contains_key(
@@ -240,7 +234,7 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
                 .unwrap()
                 .rect()
         };
-        let browser = bounds("design-browser-overlay");
+        let browser = crate::ui_qualification::structure_rect(&ctx);
         let quick_view = bounds("run-quick-view");
         assert!(editor.canvas.contains_rect(quick_view));
         assert!(quick_view.left() > browser.right());
@@ -285,8 +279,9 @@ fn opening_run_data_keeps_a_framed_capture_clear_of_structure() {
 
     let compact = egui::vec2(948., 640.);
     let nodes = draw(&ctx, &mut editor, compact);
-    assert!(nodes.contains_key("Show Scene Browser") && nodes.contains_key("Close analysis"));
-    click(&ctx, &mut editor, compact, "Show Scene Browser");
+    assert!(nodes.contains_key("Hide Scene Browser") && nodes.contains_key("Close analysis"));
+    assert!(editor.canvas.width() >= 360.);
+    click(&ctx, &mut editor, compact, "Close analysis");
     let nodes = draw(&ctx, &mut editor, compact);
     assert!(nodes.contains_key("Hide Scene Browser") && !nodes.contains_key("Close analysis"));
     assert_eq!(editor.run.state.mode, Mode::Paused);
@@ -683,9 +678,7 @@ fn empty_scene_context_does_not_offer_actions_for_a_previously_selected_occurren
     let area = crate::workbench::design_overlay::frame_rect(&editor);
     let point = area.left_top() + egui::vec2(20., 200.);
     assert!(crate::viewport::pick(&editor, point).is_none());
-    let browser = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
-        .unwrap()
-        .rect();
+    let browser = crate::ui_qualification::structure_rect(&ctx);
     let right_click = |editor: &mut Editor, point| {
         for pressed in [true, false] {
             frame(

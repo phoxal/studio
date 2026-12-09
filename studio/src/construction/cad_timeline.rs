@@ -1214,11 +1214,9 @@ mod tests {
             let labels = frame_size(&ctx, &mut editor, vec![], size);
             let clear = crate::workbench::design_overlay::frame_rect(&editor);
             let inspector = crate::ui::panels::object_rect(&ctx).unwrap();
-            let browser = egui::AreaState::load(&ctx, egui::Id::new("design-browser-overlay"))
-                .unwrap()
-                .rect();
+            let browser = crate::ui_qualification::structure_rect(&ctx);
             assert!(editor.canvas.contains_rect(inspector));
-            assert!(clear.left() > browser.right() && clear.right() < inspector.left());
+            assert!(clear.left() >= browser.right() - 1. && clear.right() < inspector.left());
             assert!(inspector.contains(labels["Back"]));
             assert!(editor.view == camera_before);
             assert_eq!(editor.frame_request, request_before);

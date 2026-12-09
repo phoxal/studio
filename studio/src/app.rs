@@ -651,8 +651,10 @@ impl Editor {
             .or(self.session.as_ref())
     }
     fn has_non_construction_draft(&self) -> bool {
-        crate::assembly_ui::mount::has_changes(self)
-            || crate::mechanism_edit::has_draft(self)
+        crate::assembly_ui::mount::has_changes(self) || self.has_document_form_draft()
+    }
+    fn has_document_form_draft(&self) -> bool {
+        crate::mechanism_edit::has_draft(self)
             || crate::integration_ui::has_draft(self)
             || crate::scene_ui::has_draft(self)
             || crate::ui::material::has_draft(self)
@@ -695,6 +697,36 @@ impl Editor {
             || self.construction.placing.is_some()
             || self.construction.connect_pick.is_some()
     }
+    /// A viewport command owns its preview until another command or workspace takes over.
+    pub(crate) fn viewport_command_active(&self) -> bool {
+        crate::construction::feature_task_active(self)
+            || crate::construction::sketch::active(self)
+            || self.construction.placing.is_some()
+            || self.construction.connect_pick.is_some()
+            || crate::assembly_ui::tentative_active(self)
+            || crate::workbench::spatial::has_draft(self)
+            || crate::workbench::spatial::dragging(self)
+    }
+
+    pub(crate) fn cancel_viewport_command(&mut self) {
+        crate::viewport::measurement::cancel(self);
+        crate::viewport::section::close(self);
+        if self.viewport_command_active() {
+            crate::workbench::spatial::cancel(self);
+            crate::construction::cancel(self);
+            crate::assembly_ui::cancel(self);
+        }
+    }
+
+    pub(crate) fn navigation_has_edit(&self) -> bool {
+        if self.viewport_command_active() {
+            // An independent editor may still own changes alongside a viewport preview.
+            self.has_document_form_draft() || crate::assembly_ui::occurrence_has_changes(self)
+        } else {
+            self.edit_in_progress_except_occurrence_inspection()
+        }
+    }
+
     /// Undo the current unapplied task before consuming authored source history.
     pub(crate) fn discard_active_editor_draft(&mut self) -> Result<bool, String> {
         if !self.has_active_editor_draft() {
@@ -3419,13 +3451,6 @@ mod lifecycle_qualification {
         );
         assert_eq!(editor.document().unwrap().digest(), original);
         assert_eq!(editor.active, parent);
-        editor.request(Intent::Quit);
-        assert!(
-            !editor.quit && matches!(editor.pending, Some(Intent::Quit)),
-            "an unapplied editor must offer an explicit close choice without discarding it"
-        );
-        editor.pending = None;
-        editor.error = None;
         crate::workbench::spatial::cancel(&mut editor);
         crate::construction::select(&mut editor, id("base"), false);
         crate::construction::select(&mut editor, id("child"), true);
@@ -3434,6 +3459,13 @@ mod lifecycle_qualification {
         editor.enter(&child).unwrap();
         assert!(editor.construction.additional.is_empty());
         recover_draft(&mut editor, id("body"));
+        editor.request(Intent::Quit);
+        assert!(
+            !editor.quit && matches!(editor.pending, Some(Intent::Quit)),
+            "an unapplied editor must offer an explicit close choice without discarding it"
+        );
+        editor.pending = None;
+        editor.error = None;
         let inside = editor.active.clone();
         assert!(!editor.back());
         assert_eq!(editor.active, inside);

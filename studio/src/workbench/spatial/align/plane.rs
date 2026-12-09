@@ -650,7 +650,9 @@ mod tests {
         let size = egui::vec2(1024., 640.);
         crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
         let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-        assert!(editor.canvas.width() > 900.);
+        assert!(
+            editor.canvas.width() + crate::ui_qualification::structure_rect(&ctx).width() > 900.
+        );
         let panel = ctx
             .data(|data| {
                 data.get_temp::<egui::Rect>(egui::Id::new(

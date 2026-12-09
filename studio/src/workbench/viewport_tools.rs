@@ -459,9 +459,10 @@ pub(super) fn floating_navigation(ui: &egui::Ui, editor: &mut Editor) -> bool {
                     ui.spacing_mut().item_spacing.x = 2.;
                     ui.horizontal(|ui| {
                         if super::activity::design_active(editor) && authoring(editor) {
-                            let enabled = !task_active(editor)
-                                && !crate::construction::sketch::active(editor)
-                                && !editor.has_active_editor_draft();
+                            let enabled = editor.viewport_command_active()
+                                || !task_active(editor)
+                                    && !crate::construction::sketch::active(editor)
+                                    && !editor.has_active_editor_draft();
                             ui.add_enabled_ui(enabled, |ui| {
                                 if bounds.width() < FULL_VIEWPORT_NAVIGATION_WIDTH {
                                     transform_control(ui, editor, egui::RectAlign::TOP_START);
@@ -584,6 +585,7 @@ fn transform_control(ui: &mut egui::Ui, editor: &mut Editor, align: egui::RectAl
             true,
             "Select objects and open their properties.",
         ) {
+            editor.cancel_viewport_command();
             spatial::select_only(editor);
         }
         if command(
@@ -602,10 +604,7 @@ fn transform_control(ui: &mut egui::Ui, editor: &mut Editor, align: egui::RectAl
 }
 
 fn enable_transform(editor: &mut Editor) {
-    spatial::cancel(editor);
-    if spatial::connecting(editor) {
-        crate::construction::cancel(editor);
-    }
+    editor.cancel_viewport_command();
     editor.spatial.transform_enabled = true;
     object_editor::prepare_transform_selection(editor);
 }
@@ -621,6 +620,7 @@ fn authoring_tools(ui: &mut egui::Ui, editor: &mut Editor, align: egui::RectAlig
     )
     .clicked()
     {
+        editor.cancel_viewport_command();
         spatial::select_only(editor);
     }
     if widgets::button::toolbar_icon(
@@ -1130,7 +1130,7 @@ mod tests {
         assert!(view_menu_open(&ctx));
 
         let clear = crate::workbench::design_overlay::frame_rect(&editor);
-        let start = egui::pos2(clear.right() - 150., clear.center().y);
+        let start = egui::pos2(clear.left() + 55., clear.center().y);
         let before = editor.view.clone();
         camera_drag(&ctx, &mut editor, start, egui::PointerButton::Secondary);
         assert_ne!(editor.view.yaw, before.yaw, "right drag should orbit");

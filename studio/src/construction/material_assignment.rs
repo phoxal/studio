@@ -59,11 +59,13 @@ fn solids(document: &crate::source::SourceDocument) -> &[Solid] {
 }
 
 pub(crate) fn available(editor: &Editor) -> bool {
-    editor.editable()
-        && !editor.edit_in_progress()
-        && editor
-            .document()
-            .is_some_and(|doc| !solids(&doc).is_empty())
+    editor.editable() && !editor.edit_in_progress() && has_solids(editor)
+}
+
+pub(crate) fn has_solids(editor: &Editor) -> bool {
+    editor
+        .document()
+        .is_some_and(|doc| !solids(&doc).is_empty())
 }
 
 pub(crate) fn begin(editor: &mut Editor) {

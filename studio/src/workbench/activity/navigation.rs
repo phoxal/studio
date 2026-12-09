@@ -151,6 +151,7 @@ fn switch_activity(
         return Ok(());
     }
     crate::workbench::hardware_navigation_allowed(editor)?;
+    editor.cancel_viewport_command();
     if destination == Activity::Develop {
         if crate::scene_ui::has_spatial_draft(editor) {
             return Err("Apply or cancel the Scene edit before opening Develop.".into());
@@ -418,16 +419,17 @@ pub(in crate::workbench) fn open_occurrence(
     Ok(())
 }
 
-fn require_entity_navigation(editor: &Editor) -> Result<(), String> {
+fn require_entity_navigation(editor: &mut Editor) -> Result<(), String> {
     crate::workbench::hardware_navigation_allowed(editor)?;
     editor.require_no_design_draft()?;
-    if editor.edit_in_progress_except_occurrence_inspection()
+    if editor.navigation_has_edit()
         || super::super::develop::has_cable_draft(editor)
         || crate::scenario_ui::has_draft(editor)
         || editor.recovery.is_some()
     {
         return Err("Apply or cancel the current edit before opening another entity.".into());
     }
+    editor.cancel_viewport_command();
     Ok(())
 }
 

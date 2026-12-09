@@ -416,11 +416,9 @@ mod tests {
         frame_size(&ctx, &mut editor, vec![], minimum);
         let controls = frame_size(&ctx, &mut editor, vec![], minimum);
         let at = controls["Component properties"];
-        let browser = ctx
-            .memory(|memory| memory.area_rect(egui::Id::new("design-browser-overlay")))
-            .unwrap();
+        let browser = crate::ui_qualification::structure_rect(&ctx);
         assert!(browser.contains(at));
-        assert!(controls["Physical"].y < at.y);
+        assert!(controls["Physical"].x > browser.right());
         assert!(!controls.contains_key("Self-collision"));
         for pressed in [true, false] {
             frame_size(

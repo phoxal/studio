@@ -101,7 +101,6 @@ pub fn begin_rename(editor: &mut Editor, id: &ObjectId) {
     restore_work_area(editor);
     if super::activity::design_active(editor) {
         super::structure::set_collapsed(editor, false);
-        editor.activity.design_overlay.priority = super::design_overlay::Side::Browser;
     }
     cancel_clean(editor);
     editor.select(id.clone());

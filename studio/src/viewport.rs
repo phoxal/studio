@@ -771,7 +771,7 @@ pub(crate) fn keep_scene_frame_clear(
     editor: &mut Editor,
     previous_canvas: bevy_egui::egui::Rect,
     previous_frame: bevy_egui::egui::Rect,
-    panels: &[bevy_egui::egui::Rect],
+    panel: bevy_egui::egui::Rect,
 ) {
     use bevy_egui::egui::Rect;
     let canvas = editor.canvas;
@@ -794,9 +794,9 @@ pub(crate) fn keep_scene_frame_clear(
         .filter_map(|body| projected_bounds(editor, body))
         .collect();
     if bounds.iter().all(|body| previous.contains_rect(*body))
-        && bounds.iter().any(|body| {
-            !canvas.contains_rect(*body) || panels.iter().any(|panel| panel.intersects(*body))
-        })
+        && bounds
+            .iter()
+            .any(|body| !canvas.contains_rect(*body) || panel.intersects(*body))
     {
         frame(editor, FrameTarget::All);
     }

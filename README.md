@@ -10,12 +10,17 @@ Studio is currently in V1 alpha development.
 Clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Document**.
 Open `robotics/controlled-rover/system.xml` to explore a System or `getting-started/scenario-basics/scenario.xml` to run a repeatable test.
 Home keeps recent documents and opens each definition in its own tab.
-The active document offers workspaces appropriate to its definition.
+Select a tab to return to its workspace, camera, and selection.
+The left browser lists the document contents, and the toolbar above the viewport holds the tools for the current activity.
+Drag the browser divider to resize it, or collapse the browser for more drawing space.
 On macOS, use **File** to create, open, save, and close documents.
 Click a unit in the status bar to open the settings that control it.
 
 Choose **Simulate** from a Component or System, **Use in new Scenario** from a Scene, or **New Document → Scenario** from Home.
 Use **Setup** to choose an environment, place participants, and add an optional Rust test program.
+To move a participant, choose **Move**, select the participant in the browser or viewport, and drag a handle or enter an exact position.
+Choose **Apply** to keep the new starting pose.
+Choosing another tool, activity, document tab, or Home cancels an unapplied Move.
 Choose **Play** to interact with the simulation, or **Run Test** to execute the assertions in the Rust program.
 A Scenario keeps its own participant placements and overrides for its linked Scene.
 A new Scenario uses default ground until you choose a Scene.

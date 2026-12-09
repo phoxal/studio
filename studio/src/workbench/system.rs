@@ -115,10 +115,6 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     let drawing = sketch::drawing_active(editor);
     let sketch_active = picking_plane || drawing;
     let feature_active = !sketch_active && construction::feature_task_active(editor);
-    if !sketch_active && !feature_active && super::viewport_tools::task_active(editor) {
-        super::viewport_tools::show(ui, editor);
-        return;
-    }
     widgets::surface::Surface::Chrome
         .frame()
         .inner_margin(egui::Margin::symmetric(8, 2))
@@ -157,6 +153,9 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                 |ui| super::cad_commands::toolbar(ui, editor, sketch_active, feature_active),
             );
         });
+    if !sketch_active && !feature_active && super::viewport_tools::task_active(editor) {
+        super::viewport_tools::show(ui, editor);
+    }
     if sketch_active && !picking_plane {
         widgets::surface::Surface::Chrome
             .frame()
@@ -578,10 +577,9 @@ fn object_row_preview(
         super::object_editor::name_field(ui, editor, id, name_rect);
         return response;
     }
-    if spatial::move_task_active(editor) {
-        if response.clicked() {
-            crate::construction::move_browser_pick(editor, id);
-        }
+    if response.clicked() && crate::construction::move_browser_pick(editor, id)
+        || spatial::move_task_active(editor)
+    {
         super::structure::row(ui, editor, id, &response);
         return response;
     }

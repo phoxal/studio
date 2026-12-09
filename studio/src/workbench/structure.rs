@@ -146,46 +146,21 @@ pub(crate) fn heading(ui: &mut egui::Ui, editor: &mut Editor, retained: bool) {
 }
 
 pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
-    use super::design_overlay::{Panels, Side};
-
     let title = title_for_document(editor);
-    let overlay = &editor.activity.design_overlay;
-    let temporarily_hidden = overlay.requested.browser && !overlay.shown.browser;
-    let browser = Panels {
-        browser: true,
-        palette: false,
-    };
-    let needs_analysis_space = !browser
-        .arrange_in(
-            ui.ctx(),
-            editor.canvas,
-            Side::Browser,
-            ui::panels::WorkspacePanel::Inspector,
-        )
-        .browser
-        && crate::analysis_ui::beside_viewport(ui.ctx(), editor);
-    if (collapsed(editor) || temporarily_hidden)
+    if collapsed(editor)
         && !work_area_maximized(editor)
         && has_model_viewport(editor)
         && widgets::button::toolbar_icon(
             ui,
             Icon::PanelLeft,
             &format!("Show {title}"),
-            if needs_analysis_space {
-                "Show the browser and close Run data to make room."
-            } else {
-                "Show the browser."
-            },
+            "Show the browser.",
             None,
             true,
         )
         .clicked()
     {
         set_collapsed(editor, false);
-        editor.activity.design_overlay.priority = Side::Browser;
-        if needs_analysis_space {
-            crate::run_ui::close_inspection(editor);
-        }
         ui.data_mut(|data| data.insert_temp(egui::Id::new(REVEAL_ON_REOPEN), true));
         ui.ctx().request_repaint();
     }
@@ -638,8 +613,7 @@ mod qualification {
     use crate::ui_qualification::{click, context, frame, frame_size};
 
     fn browser_rect(ctx: &egui::Context) -> egui::Rect {
-        ctx.memory(|memory| memory.area_rect(egui::Id::new("design-browser-overlay")))
-            .expect("the Assembly Browser is visible")
+        crate::ui_qualification::structure_rect(ctx)
     }
 
     #[test]
@@ -910,7 +884,7 @@ mod qualification {
         assert!(!hidden.contains_key("Search Assembly Browser"));
         assert!(hidden.contains_key("Name in this assembly"));
         assert!(hidden.contains_key("Current issues"));
-        assert_eq!(editor.canvas, before);
+        assert!(editor.canvas.left() < before.left() && editor.canvas.right() == before.right());
         assert!(
             clear_before.left() - super::super::design_overlay::frame_rect(&editor).left() > 240.
         );
@@ -930,17 +904,16 @@ mod qualification {
     }
 
     #[test]
-    fn anchored_browser_resizes_with_the_viewport_and_restores_its_width() {
+    fn docked_browser_clamps_and_restores_its_preferred_width() {
         let (_folder, mut editor) = Editor::testing_rover();
-        // Spatial panels adapt to the viewport while Develop keeps its dock preference.
         editor.preferences.structure_width = 480.;
         let ctx = context();
         for _ in 0..3 {
             frame(&ctx, &mut editor, vec![]);
         }
         let rect = browser_rect(&ctx);
-        assert!((rect.width() - 248.).abs() < 1., "{rect:?}");
-        assert!(editor.canvas.contains_rect(rect));
+        assert!((rect.width() - 480.).abs() < 1., "{rect:?}");
+        assert!(rect.right() <= editor.canvas.left() + 1.);
         click(&ctx, &mut editor, "Hide Assembly Browser");
         click(&ctx, &mut editor, "Show Assembly Browser");
         frame(&ctx, &mut editor, vec![]);
@@ -949,13 +922,13 @@ mod qualification {
         click(&ctx, &mut editor, "chassis");
         let compact = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 640.));
         let compact_rect = browser_rect(&ctx);
-        let expected = (editor.canvas.width() * 0.235).clamp(224., 248.);
+        let expected = 1024. - ui::panels::DOCKED_PROPERTIES_MIN_WORKSPACE;
         assert!(
             (compact_rect.width() - expected).abs() < 1.,
             "{compact_rect:?}"
         );
-        assert!(editor.canvas.contains_rect(compact_rect));
-        assert!(super::super::design_overlay::frame_rect(&editor).width() >= 360.);
+        assert!(compact_rect.right() <= editor.canvas.left() + 1.);
+        assert!(super::super::design_overlay::frame_rect(&editor).is_positive());
         assert!(compact.contains_key("Name in this assembly"));
         assert!(!compact.contains_key("Show viewport"));
         assert!((editor.preferences.structure_width - 480.).abs() < 1.);

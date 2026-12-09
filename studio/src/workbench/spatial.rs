@@ -12,7 +12,7 @@ pub(super) use align::{
 
 #[cfg(test)]
 use crate::source::Geometry;
-use crate::source::{Definition, Edit, Kind, Pose};
+use crate::source::{Definition, Edit, Pose};
 use crate::{
     app::Editor,
     assembly::{Address, Graph},
@@ -66,6 +66,7 @@ struct Target {
     owner: Owner,
     pivot: DVec3,
     orientation: DQuat,
+    initial_pose: Pose,
 }
 struct Drag {
     target: Arc<Target>,
@@ -94,6 +95,7 @@ struct Numeric {
     fields: crate::construction::Fields,
     error: Option<String>,
     preview_error: Option<String>,
+    previewed_pose: Option<Pose>,
     attachment: Option<Bodies>,
     attach: bool,
 }
@@ -128,22 +130,12 @@ fn stamp(editor: &Editor) -> Result<Stamp, String> {
     if !editor.editable() {
         return Err("Open the linked source as a root to transform it".into());
     }
-    if editor
-        .document()
-        .is_some_and(|doc| doc.kind() == Kind::Scenario)
+    if editor.document().is_some_and(|doc| doc.kind().is_world())
+        && (editor.run.state.mode != crate::run::Mode::Stopped
+            || editor.run.preparing
+            || !super::scene::authoring_setup(editor))
     {
-        return Err(
-            "Use Edit Initial Placement for a Scenario override, or open the linked Scene.".into(),
-        );
-    }
-    if editor
-        .document()
-        .is_some_and(|d| d.definition().world().is_some())
-        && editor.run.state.mode != crate::run::Mode::Stopped
-    {
-        return Err(
-            "Stop to edit authored starting placements. Grab is a separate physical tool.".into(),
-        );
+        return Err("Stop playback to edit starting placements.".into());
     }
     let (selection, additional) = if tentative {
         let child = crate::assembly_ui::placement_child(editor)
@@ -218,6 +210,7 @@ fn target(editor: &Editor, stamp: Stamp) -> Result<Target, String> {
         return Ok(Target {
             stamp,
             owner: Owner::Tentative(pose),
+            initial_pose: pose,
             pivot: DVec3::from_array(pose.position),
             orientation: DQuat::from_array(pose.rotation),
         });
@@ -228,71 +221,46 @@ fn target(editor: &Editor, stamp: Stamp) -> Result<Target, String> {
         .as_ref()
         .ok_or("Resolve the mechanical assembly first")?;
     let visible = visible_bodies(graph, &stamp.scope);
-    let child = doc
-        .definition()
-        .children()
-        .iter()
-        .find(|c| c.id.as_str() == stamp.selection.as_str());
-    let mut seeds = if let Some(child) = child {
-        occurrence_bodies(&visible, &stamp.scope, &child.id)
-    } else if matches!(doc.definition(),Definition::Assembly(c) if c.solids.iter().any(|s|s.id==stamp.selection))
-    {
-        BTreeSet::from([Address {
-            scope: stamp.scope.clone(),
-            object: stamp.selection.clone(),
-        }])
-    } else {
-        return Err("Select a Solid or System. Edit a Joint or Attachment through its own frames and initial pose.".into());
-    };
-    for second in &stamp.additional {
-        if let Some(child) = doc
-            .definition()
-            .children()
-            .iter()
-            .find(|c| c.id.as_str() == second.as_str())
-        {
-            seeds.extend(occurrence_bodies(&visible, &stamp.scope, &child.id));
-        } else if matches!(doc.definition(),Definition::Assembly(c) if c.solids.iter().any(|s|&s.id==second))
-        {
-            seeds.insert(Address {
-                scope: stamp.scope.clone(),
-                object: second.clone(),
-            });
+    let mut seeds = BTreeSet::new();
+    let mut placements = Vec::new();
+    let mut initial_pose = Pose::default();
+    for id in std::iter::once(&stamp.selection).chain(&stamp.additional) {
+        let pose = if doc.kind().is_world() {
+            let participant =
+                crate::scene_ui::participant(editor, id).ok_or("Select a Scene participant.")?;
+            let (_, child) = participant
+                .declaration
+                .as_ref()
+                .ok_or("Select a placed participant.")?;
+            seeds.extend(occurrence_bodies(&visible, &stamp.scope, child));
+            placements.push((id.clone(), participant.pose));
+            participant.pose
         } else {
-            return Err("Select physical objects in the same authoring scope".into());
+            let pose = selected_pose(doc.definition(), id)
+                .ok_or("Choose an editable Solid or occurrence.")?;
+            if let Some(child) = doc
+                .definition()
+                .children()
+                .iter()
+                .find(|child| child.id.as_str() == id.as_str())
+            {
+                seeds.extend(occurrence_bodies(&visible, &stamp.scope, &child.id));
+            } else {
+                seeds.insert(Address {
+                    scope: stamp.scope.clone(),
+                    object: id.clone(),
+                });
+            }
+            pose
+        };
+        if id == &stamp.selection {
+            initial_pose = pose;
         }
     }
-    let orientation = child
-        .map(|c| DQuat::from_array(c.pose.rotation))
-        .or_else(|| {
-            if let Definition::Assembly(c) = doc.definition() {
-                c.solids
-                    .iter()
-                    .find(|s| s.id == stamp.selection)
-                    .map(|s| DQuat::from_array(s.pose.rotation))
-            } else {
-                None
-            }
-        })
-        .unwrap_or(DQuat::IDENTITY);
     if seeds.is_empty() {
         return Err("The selection has no prepared physical geometry".into());
     }
-    let (owner, nodes) = if doc.definition().world().is_some() {
-        child.ok_or("Select a placed System")?;
-        let placements = doc
-            .definition()
-            .children()
-            .iter()
-            .filter(|c| {
-                c.id.as_str() == stamp.selection.as_str()
-                    || stamp
-                        .additional
-                        .iter()
-                        .any(|id| id.as_str() == c.id.as_str())
-            })
-            .map(|c| (ObjectId::new(c.id.as_str()).unwrap(), c.pose))
-            .collect();
+    let (owner, nodes) = if doc.kind().is_world() {
         (Owner::Placements(placements), seeds)
     } else {
         let nodes = connected_bodies(graph, &visible, &seeds);
@@ -338,7 +306,8 @@ fn target(editor: &Editor, stamp: Stamp) -> Result<Target, String> {
         stamp,
         owner,
         pivot: (lo + hi) * 0.5,
-        orientation,
+        orientation: DQuat::from_array(initial_pose.rotation),
+        initial_pose,
     })
 }
 fn affected_objects(editor: &Editor, target: &Target) -> String {
@@ -403,13 +372,12 @@ fn edits(editor: &Editor, target: &Target, delta: Pose) -> Result<Vec<Edit>, Str
 }
 fn owner_edits(editor: &Editor, target: &Target, delta: Pose) -> Result<Vec<Edit>, String> {
     match &target.owner {
-        Owner::Placements(placements) => Ok(placements
+        Owner::Placements(placements) => placements
             .iter()
-            .map(|(id, pose)| Edit::SetPose {
-                id: id.clone(),
-                pose: mechanics::compose(delta, *pose),
+            .map(|(id, pose)| {
+                crate::scene_ui::participant_pose_edit(editor, id, mechanics::compose(delta, *pose))
             })
-            .collect()),
+            .collect(),
         Owner::Assembly(nodes) => {
             let graph = editor.graph.as_ref().ok_or("Unresolved assembly")?;
             assembly_edits(
@@ -736,6 +704,9 @@ pub fn connect_available(editor: &Editor) -> bool {
     {
         return false;
     }
+    connect_targets_available(editor)
+}
+pub(super) fn connect_targets_available(editor: &Editor) -> bool {
     let Some(graph) = &editor.graph else {
         return false;
     };
@@ -928,10 +899,18 @@ fn transform_settings_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 pub fn has_draft(editor: &Editor) -> bool {
-    editor.spatial.alignment.is_some() || has_unapplied_changes(editor)
+    editor.spatial.alignment.is_some()
+        || editor.spatial.numeric.is_some()
+        || has_unapplied_changes(editor)
 }
 pub(crate) fn has_unapplied_changes(editor: &Editor) -> bool {
-    editor.spatial.numeric.is_some() || editor.spatial.precision.is_some() || placing(editor)
+    editor
+        .spatial
+        .numeric
+        .as_ref()
+        .is_some_and(|form| form.pose != form.target.initial_pose || form.fields.has_changes())
+        || editor.spatial.precision.is_some()
+        || placing(editor)
 }
 pub fn draft_status(editor: &Editor) -> Option<&'static str> {
     if editor.spatial.alignment.is_some() {
@@ -946,10 +925,12 @@ pub fn draft_status(editor: &Editor) -> Option<&'static str> {
     editor.spatial.numeric.as_ref().map(|f| {
         if !f.fields.all_valid() {
             "Transform draft invalid · source unchanged"
+        } else if !f.attach && f.pose == f.target.initial_pose && !f.fields.has_changes() {
+            "Move · Drag a handle or enter a position or rotation"
         } else if f.attach {
             "Placement draft · Place checks for a parent"
         } else {
-            "Transform draft · Apply saves the placement"
+            "Move preview · Apply to keep this placement"
         }
     })
 }
@@ -973,9 +954,7 @@ pub fn open_exact(editor: &mut Editor) {
 }
 
 fn set_numeric_target(editor: &mut Editor, target: Target) {
-    let document = editor.document().expect("resolved transform target");
-    let pose = selected_pose(document.definition(), &target.stamp.selection)
-        .expect("authored transform target");
+    let pose = target.initial_pose;
     let fields = crate::construction::Fields::load_with_prefix(
         editor,
         &target.stamp.selection,
@@ -988,6 +967,7 @@ fn set_numeric_target(editor: &mut Editor, target: Target) {
         fields,
         error: None,
         preview_error: None,
+        previewed_pose: None,
         attach: attachment.is_some(),
         attachment,
     });
@@ -1000,13 +980,6 @@ pub(crate) fn replace_move_target(editor: &mut Editor, id: ObjectId) -> Result<(
     }
     if id == form.target.stamp.selection {
         return Ok(());
-    }
-    if editor
-        .document()
-        .and_then(|document| selected_pose(document.definition(), &id))
-        .is_none()
-    {
-        return Err("Choose an editable Solid or occurrence.".into());
     }
     if super::solid_visibility::hidden(editor, &id) {
         return Err("Show this Solid before moving it.".into());
@@ -1062,12 +1035,11 @@ fn exact_edits(editor: &Editor, form: &Numeric) -> Result<Vec<Edit>, String> {
     if !exact_current(editor, form) {
         return Err("Source changed. Cancel and reopen Position & Rotation.".into());
     }
-    let original = selected_pose(
-        editor.document().ok_or("Source closed")?.definition(),
-        &form.target.stamp.selection,
+    owner_edits(
+        editor,
+        &form.target,
+        exact_delta(form.target.initial_pose, form.pose),
     )
-    .ok_or("Selection changed")?;
-    owner_edits(editor, &form.target, exact_delta(original, form.pose))
 }
 
 fn exact_delta(original: Pose, requested: Pose) -> Pose {
@@ -1201,7 +1173,10 @@ fn numeric_editor(ctx: &egui::Context, root: Option<&mut egui::Ui>, editor: &mut
         let valid = form.fields.valid
             && form.fields.all_valid()
             && crate::ui::widgets::numeric::form_valid(ctx);
-        let changed = form.fields.has_changes() || !valid || form.attach;
+        let changed = form.pose != form.target.initial_pose
+            || form.fields.has_changes()
+            || !valid
+            || form.attach;
         let label = if form.attach { "Place" } else { "Apply" };
         let enabled = current && changed && valid && form.preview_error.is_none();
         (label, enabled, changed)
@@ -1273,7 +1248,17 @@ fn numeric_editor(ctx: &egui::Context, root: Option<&mut egui::Ui>, editor: &mut
         editor.revision = editor.revision.wrapping_add(1);
         return;
     }
-    if form.fields.all_valid() {
+    let changed = form.pose != form.target.initial_pose || form.fields.has_changes();
+    if current && form.fields.all_valid() {
+        if !apply
+            && (form.previewed_pose == Some(form.pose)
+                || (!changed && form.previewed_pose.is_none()))
+        {
+            form.fields.persist(editor, &source, &id);
+            editor.spatial.numeric = Some(form);
+            return;
+        }
+        form.previewed_pose = Some(form.pose);
         match exact_edits(editor, &form)
             .and_then(|edits| preview(editor, &edits).map(|graph| (edits, graph)))
         {
@@ -1294,8 +1279,8 @@ fn numeric_editor(ctx: &egui::Context, root: Option<&mut egui::Ui>, editor: &mut
                         }
                         Err(error) => form.error = Some(error),
                     }
-                } else if form.fields.has_changes() {
-                    editor.spatial.preview = Some(graph);
+                } else {
+                    editor.spatial.preview = changed.then_some(graph);
                     editor.revision = editor.revision.wrapping_add(1);
                 }
             }
@@ -1305,6 +1290,7 @@ fn numeric_editor(ctx: &egui::Context, root: Option<&mut egui::Ui>, editor: &mut
             }
         }
     } else {
+        form.previewed_pose = None;
         form.preview_error = None;
         editor.spatial.preview = None;
     }
@@ -1541,10 +1527,16 @@ fn seat_placement(
 fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed: bool) -> bool {
     let tentative = crate::assembly_ui::tentative_active(editor);
     if connecting(editor)
-        || state.numeric.is_some()
+        || state
+            .numeric
+            .as_ref()
+            .is_some_and(|form| !exact_current(editor, form) || !form.fields.all_valid())
         || state.alignment.is_some()
         || (tentative && crate::assembly_ui::tentative_tool(editor).is_none())
-        || (!state.transform_enabled && !tentative && state.placement.is_none())
+        || (!state.transform_enabled
+            && !tentative
+            && state.placement.is_none()
+            && state.numeric.is_none())
     {
         return false;
     }
@@ -1561,9 +1553,12 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
         || editor.recovery.is_some();
     if state.precision.is_none()
         && (interrupted || !input_allowed)
-        && (state.drag.take().is_some() || state.preview.take().is_some())
+        && (state.drag.take().is_some() || (state.numeric.is_none() && state.preview.is_some()))
     {
         state.preview = None;
+        if let Some(form) = &mut state.numeric {
+            form.previewed_pose = None;
+        }
         state.message = None;
         editor.revision = editor.revision.wrapping_add(1);
     }
@@ -1577,6 +1572,9 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
         state.drag = None;
         state.preview = None;
         state.cached = None;
+        if let Some(form) = &mut state.numeric {
+            form.previewed_pose = None;
+        }
         state.message = None;
         editor.revision = editor.revision.wrapping_add(1);
         return true;
@@ -1610,6 +1608,9 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
     {
         state.drag = None;
         state.preview = None;
+        if let Some(form) = &mut state.numeric {
+            form.previewed_pose = None;
+        }
         state.message = None;
         editor.revision = editor.revision.wrapping_add(1);
     }
@@ -1635,7 +1636,14 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
     let staged = state
         .placement
         .as_ref()
-        .map_or(Pose::default(), |p| p.delta);
+        .map(|p| p.delta)
+        .or_else(|| {
+            state
+                .numeric
+                .as_ref()
+                .map(|form| exact_delta(form.target.initial_pose, form.pose))
+        })
+        .unwrap_or_default();
     let base_pivot = DVec3::from_array(mechanics::point(staged, target.pivot.to_array()));
     let frame = if let Some(draft) = &state.precision {
         draft.frame()
@@ -1816,7 +1824,8 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
         state.preview = graph;
         return true;
     }
-    let exact = !placing
+    let exact = state.numeric.is_none()
+        && !placing
         && !tentative
         && interactive
         && (state.drag.is_some()
@@ -1897,7 +1906,7 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
                 rotation: rotation.to_array(),
             };
             let delta = mechanics::compose(delta, staged);
-            let release = if placing || tentative {
+            let release = if placing || tentative || state.numeric.is_some() {
                 "release stages"
             } else {
                 "release applies"
@@ -1964,7 +1973,17 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
                     state.message = crate::assembly_ui::set_tentative_pose(editor, pose).err();
                 }
             } else if moved && !drag.edits.is_empty() {
-                if let Some(placement) = &mut state.placement {
+                if let Some(form) = &mut state.numeric {
+                    form.pose = mechanics::compose(drag.delta, form.target.initial_pose);
+                    clear_exact(
+                        editor,
+                        &form.target.stamp.source,
+                        &form.target.stamp.selection,
+                    );
+                    form.fields = Default::default();
+                    form.previewed_pose = None;
+                    state.message = None;
+                } else if let Some(placement) = &mut state.placement {
                     if let Some(graph) = state.preview.take() {
                         if let Some((delta, edits, graph, parent)) =
                             seat_placement(editor, &placement.bodies, &graph, &drag, frame)
@@ -2024,7 +2043,7 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
                 crate::ui::quantity::symbol(unit)
             )
         } else {
-            let exact = if placing || tentative {
+            let exact = if placing || tentative || state.numeric.is_some() {
                 ""
             } else {
                 " · Tab for exact entry"
@@ -2139,6 +2158,69 @@ mod tests {
                 modifiers,
             })
             .collect()
+    }
+
+    #[test]
+    fn scenario_move_stages_pointer_edits_and_releases_navigation() {
+        use crate::ui_qualification::{click, context, frame};
+
+        let folder = crate::scenario::qualification::fixture();
+        let path = folder.path().join("scenario.xml");
+        let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
+        crate::workbench::activity::show_design(&mut editor);
+        let id = ObjectId::new("cube").unwrap();
+        editor.select(id.clone());
+        let ctx = context();
+        frame(&ctx, &mut editor, vec![]);
+        crate::viewport::fit(&mut editor);
+        let before = editor.document().unwrap().digest();
+        click(&ctx, &mut editor, "Move");
+        let target = editor.spatial.numeric.as_ref().unwrap().target.clone();
+        editor.view.pivot = target.pivot.to_array();
+        editor.view.distance = 1.;
+        frame(&ctx, &mut editor, vec![]);
+        let start = handle_points(
+            &editor,
+            DQuat::IDENTITY,
+            target.pivot,
+            gizmo_radius(&editor, target.pivot),
+            2,
+        )[1];
+        let end = start - egui::vec2(0., 32.);
+        frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(start)]);
+        frame(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::PointerMoved(start), pointer(start, true)],
+        );
+        assert!(dragging(&editor));
+        frame(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::PointerMoved(end), pointer(end, false)],
+        );
+        let moved = editor.spatial.numeric.as_ref().unwrap().pose;
+        assert_ne!(moved, target.initial_pose);
+        assert_eq!(editor.document().unwrap().digest(), before);
+        click(&ctx, &mut editor, "Apply");
+        assert_eq!(
+            crate::scene_ui::participant(&editor, &id).unwrap().pose,
+            moved
+        );
+        let applied = editor.document().unwrap().digest();
+        click(&ctx, &mut editor, "Move");
+        click(&ctx, &mut editor, "Measure");
+        click(&ctx, &mut editor, "Point Distance");
+        assert!(crate::viewport::measurement::active(&editor));
+        click(&ctx, &mut editor, "Move");
+        assert!(move_task_active(&editor));
+        click(&ctx, &mut editor, "Home");
+        assert!(editor.session.is_none());
+        editor.request(crate::app::Intent::Open(path));
+        assert_eq!(editor.document().unwrap().digest(), applied);
+        assert!(!editor.viewport_command_active());
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        assert_eq!(editor.document().unwrap().digest(), before);
     }
 
     #[test]
@@ -3638,6 +3720,8 @@ mod tests {
         crate::ui::install(&ctx);
         let (a, b) = (ObjectId::new("a").unwrap(), ObjectId::new("b").unwrap());
         workbench_frame(&ctx, &mut editor, vec![]);
+        workbench_frame(&ctx, &mut editor, vec![]);
+        crate::viewport::fit_all(&mut editor);
         workbench_frame(&ctx, &mut editor, vec![]);
         let before = editor.document().unwrap().digest();
         let view = editor.view.clone();

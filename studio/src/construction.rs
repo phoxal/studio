@@ -479,13 +479,18 @@ pub(crate) fn move_pick_feedback(editor: &Editor) -> Option<&str> {
     })
 }
 
-pub(crate) fn move_browser_pick(editor: &mut Editor, id: &ObjectId) {
+pub(crate) fn move_browser_pick(editor: &mut Editor, id: &ObjectId) -> bool {
     if cad_target_is(editor, CadCommand::Move) {
         accept_cad_target(editor, id.clone());
+        return true;
     }
+    false
 }
 
 fn cad_target_guidance(editor: &Editor, command: CadCommand) -> &'static str {
+    if command == CadCommand::Move && editor.document().is_some_and(|doc| doc.kind().is_world()) {
+        return "Select a participant in the viewport or the browser.";
+    }
     let has_target = if command.uses_object_placement() {
         editor
             .graph
