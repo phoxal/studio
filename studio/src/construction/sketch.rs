@@ -4069,7 +4069,7 @@ mod qualification {
         begin_existing(&mut editor, &id);
         let ctx = context();
         click(&ctx, &mut editor, "Circle");
-        let size = egui::vec2(1024., 640.);
+        let size = egui::vec2(1280., 720.);
         frame_size(&ctx, &mut editor, vec![], size);
         let labels = frame_size(&ctx, &mut editor, vec![], size);
         let context = labels

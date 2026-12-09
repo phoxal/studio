@@ -221,7 +221,7 @@ fn manual_build_keeps_working_when_the_project_switches_to_scene() {
         std::thread::sleep(Duration::from_millis(5));
     }
     click(&context, &mut editor, scene);
-    click(&context, &mut editor, "Simulate");
+    click(&context, &mut editor, "Preview Scene");
     assert!(crate::workbench::activity::test_active(&editor));
     assert_eq!(
         editor.session.as_ref().unwrap().recovery_key(),

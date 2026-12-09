@@ -29,7 +29,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-pub(crate) use tabs::TabLabel;
+pub(crate) use tabs::{SimulationTarget, TabLabel};
 
 #[derive(Clone, Copy)]
 pub enum UiAction {
@@ -169,6 +169,8 @@ pub(crate) enum FirstSaveAction {
     OpenCode { owner: PathBuf, manifest: PathBuf },
     CreateBehavior { name: String, open_code: bool },
     CreateScenario,
+    Simulate,
+    FinishPending(Intent),
 }
 pub struct NewRoot {
     pub project: bool,
@@ -775,14 +777,15 @@ impl Editor {
             Recovery::discard(session.recovery_key())?;
         }
         let opening = intent.open_path().cloned();
-        if let Err(error) = self.execute(intent) {
+        self.pending = None;
+        if let Err(error) = self.execute(intent.clone()) {
+            self.pending = Some(intent);
             if let Some(path) = opening {
                 self.fail_open(path, error);
                 return Ok(());
             }
             return Err(error);
         }
-        self.pending = None;
         self.new_root = None;
         self.error = None;
         Ok(())
@@ -907,6 +910,13 @@ impl Editor {
         }
         // Closing must remain possible even when an unfinished task cannot be applied.
         if matches!(intent, Intent::Quit | Intent::Close) {
+            if matches!(intent, Intent::Close) && !self.has_unapplied_editor_draft() {
+                self.cancel_viewport_command();
+                if let Err(error) = self.focus_scenario_for_close() {
+                    self.fail(error);
+                    return;
+                }
+            }
             if self.dirty() || self.has_unapplied_editor_draft() || self.welcome.busy() {
                 self.pending = Some(intent);
                 self.error = None;
@@ -972,13 +982,15 @@ impl Editor {
     pub fn execute(&mut self, intent: Intent) -> Result<(), String> {
         crate::workbench::hardware_navigation_allowed(self)?;
         self.require_no_design_draft()?;
-        if crate::scenario_ui::visual_active(self) && !matches!(intent, Intent::Quit) {
+        if crate::scenario_ui::visual_active(self)
+            && !matches!(intent, Intent::Quit | Intent::Close)
+        {
             return Err("Return to setup before navigating authored source".into());
         }
         match intent {
             Intent::Open(path) => self.open(path)?,
             Intent::Untitled(kind) => self.open_untitled(kind)?,
-            Intent::ScenarioSetup(origin) => self.open_scenario_setup(origin)?,
+            Intent::ScenarioSetup(origin) => self.open_scenario_setup(origin, false)?,
             Intent::ReturnScenarioOrigin => self.return_from_scenario()?,
             Intent::OpenSimulationPreview => crate::try_system::begin(self)?,
             Intent::FreeSimulation(scene) => {
@@ -1553,6 +1565,10 @@ impl Editor {
     }
 
     fn adopt_open(&mut self, document: OpenDocument, retain_run: bool) {
+        self.adopt_definition(document, retain_run, true);
+    }
+
+    fn adopt_definition(&mut self, document: OpenDocument, retain_run: bool, record_recent: bool) {
         let OpenDocument {
             session,
             resolved,
@@ -1614,7 +1630,7 @@ impl Editor {
         self.properties = false;
         self.adopt_resolution(resolved);
         crate::viewport::fit(self);
-        if track_open {
+        if track_open && record_recent {
             self.preferences
                 .opened(self.session.as_ref().unwrap().entry.clone());
             if let Err(error) = self.preferences.save() {
@@ -1910,6 +1926,7 @@ impl Editor {
     pub(crate) fn can_save_work(&self) -> bool {
         self.design_draft.is_none()
             && self.editable()
+            && !self.quick_simulation()
             && !crate::scenario_ui::visual_active(self)
             && (!crate::try_system::active(self) || !self.has_editor_draft())
     }
@@ -1929,6 +1946,9 @@ impl Editor {
     }
 
     pub(crate) fn scenario_directory(&self) -> Option<PathBuf> {
+        if let Some(parent) = self.simulation_parent() {
+            return Some(parent.with_file_name("scenarios"));
+        }
         let kind = self.document()?.kind();
         let source = self.active.as_ref()?;
         (kind.is_assembly() && !self.untitled() && !crate::try_system::active(self))
@@ -1971,7 +1991,11 @@ impl Editor {
         }
     }
 
-    fn open_scenario_setup(&mut self, origin: Option<ScenarioOrigin>) -> Result<(), String> {
+    fn open_scenario_setup(
+        &mut self,
+        origin: Option<ScenarioOrigin>,
+        quick: bool,
+    ) -> Result<(), String> {
         use crate::source::{SceneReference, SourceLink};
 
         let id = uuid::Uuid::new_v4();
@@ -2018,7 +2042,12 @@ impl Editor {
             session.apply(&session.entry.clone(), &[edit])?;
         }
         session.save_with_new_files(new_files)?;
-        self.open_with_owner(session.entry, Some(&owner))?;
+        if quick {
+            let document = self.prepare_open(&session.entry, Some(&owner))?;
+            self.adopt_definition(document, false, false);
+        } else {
+            self.open_with_owner(session.entry, Some(&owner))?;
+        }
         self.scenario_save_parent = origin.and_then(|origin| origin.save_parent);
         crate::workbench::activity::show_design(self);
         Ok(())

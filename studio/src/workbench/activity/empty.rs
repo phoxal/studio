@@ -66,11 +66,11 @@ mod tests {
         let design = frame(&ctx, &mut editor, vec![]);
         assert!(design.contains_key("Scene · Only Scene"));
         assert!(design.contains_key("Add"));
-        assert!(design.contains_key("Simulate"));
+        assert!(design.contains_key("Preview Scene"));
         assert!(!design.contains_key(OPEN_RESOURCES));
 
         assert!(!design.contains_key("Develop"));
-        click(&ctx, &mut editor, "Simulate");
+        click(&ctx, &mut editor, "Preview Scene");
         let simulation = frame(&ctx, &mut editor, vec![]);
         assert!(simulation.contains_key("Play"));
         assert!(!simulation.contains_key("Hardware"));

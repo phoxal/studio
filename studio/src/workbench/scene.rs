@@ -30,7 +30,7 @@ pub(super) fn linked_scene(editor: &Editor) -> Option<(std::path::PathBuf, Strin
 }
 
 pub(super) fn open_linked_scene(editor: &mut Editor, path: std::path::PathBuf) {
-    if super::activity::project_manifest(editor).is_some() {
+    if editor.simulation_parent().is_none() && super::activity::project_manifest(editor).is_some() {
         editor.request(Intent::OpenSource(path));
     } else {
         editor.request(Intent::Open(path));

@@ -698,8 +698,9 @@ fn desktop_minimum_shows_the_full_system_name_beside_retained_preview_actions() 
     let design = labels["Design"];
     let save = labels["Save"];
     let simulation = labels["Return to simulation · Stopped"];
-    assert!(definition.x < design.x && design.x < save.x);
-    assert!(simulation.y > save.y);
+    assert!(design.x < definition.x && definition.x < save.x);
+    assert!(definition.y < save.y);
+    assert!((simulation.y - save.y).abs() <= 1.);
     assert!(save.x + 15. < size.x);
 }
 
@@ -917,7 +918,7 @@ fn linked_component_keeps_read_only_visible_in_compact_design() {
     let nodes = draw(&ctx, &mut editor);
     let mode = nodes["Assemble"].bounds().unwrap();
     let status = nodes["Read-only definition"].bounds().unwrap();
-    assert!(status.y1 < mode.y0 && mode.x1 <= 1024.);
+    assert!(mode.y1 < status.y0 && mode.x1 <= 1024.);
     assert!(!nodes.contains_key("Open Simulation"));
     assert!(nodes["Save"].is_disabled());
 }

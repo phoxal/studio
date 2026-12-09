@@ -350,29 +350,15 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     if ui::panels::take_docked_properties_request(ctx) {
         restore_work_area(editor);
     }
-    header::show(&mut root, editor);
     status::show(&mut root, editor);
-    // Reserve application chrome before the Explorer and workspace divide the remaining area.
     if console_visible(editor) {
         console::show(&mut root, editor);
     }
-    activity::explorer::show(&mut root, editor);
+    activity::activity_rail(&mut root, editor);
     let activity = activity::Activity::current(editor);
     let hardware = activity::hardware_active(editor);
     let setting_geometry = design_setting_geometry::active(editor);
     crate::run_ui::input_lifecycle(ctx, editor);
-    if setting_geometry {
-        design_setting_geometry::toolbar(&mut root, editor);
-    } else if !activity.needs_project_target(editor)
-        && !develop::active(editor, activity)
-        && !hardware
-        && (activity != activity::Activity::Design
-            || (!system::active(editor) && !scene::active(editor))
-            || (editor.design_draft.is_some()
-                && !crate::construction::sketch::drawing_active(editor)))
-    {
-        command_bar(&mut root, editor, activity);
-    }
     let maximized = work_area_maximized(editor);
     ui::panels::suppress_docked_properties(ctx, maximized);
     let model_visible = activity.has_model(editor);
@@ -422,6 +408,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         && !setting_geometry
         && !maximized
         && !crate::construction::sketch::browser_hidden(editor);
+    activity::explorer::show(&mut root, editor);
     let test_workspace = activity == activity::Activity::Test && !hardware;
     let transport_docked = test_workspace && model_visible;
     if test_workspace && !maximized {
@@ -432,6 +419,14 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     }
     if structure_visible {
         structure::sidebar(&mut root, editor);
+    }
+    header::simulation_context(&mut root, editor);
+    let design_toolbar = activity == activity::Activity::Design
+        && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind().is_world()));
+    if setting_geometry {
+        design_setting_geometry::toolbar(&mut root, editor);
+    } else if !design_toolbar || editor.design_draft.is_some() {
+        command_bar(&mut root, editor, activity, hardware);
     }
     if test_workspace {
         if transport_docked && root.available_height() >= 44. {
@@ -919,48 +914,41 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     crate::construction::sketch::history::record_frame(ctx, editor);
     ui::annotations::finish(ctx);
 }
-fn command_bar(root: &mut egui::Ui, editor: &mut Editor, activity: activity::Activity) {
+fn command_bar(
+    root: &mut egui::Ui,
+    editor: &mut Editor,
+    activity: activity::Activity,
+    hardware: bool,
+) {
+    let capture = activity == activity::Activity::Test && crate::scenario_ui::visual_active(editor);
+    let model_tools = !hardware
+        && activity != activity::Activity::Develop
+        && !activity.needs_project_target(editor)
+        && workspace(editor);
     egui::Panel::top("workbench-command-bar")
         .frame(
             widgets::surface::Surface::Chrome
                 .frame()
-                .inner_margin(egui::Margin::symmetric(8, 0)),
+                .inner_margin(egui::Margin::symmetric(8, if capture { 0 } else { 5 })),
         )
         .show(root, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            if activity == activity::Activity::Test && crate::scenario_ui::visual_active(editor) {
+            if capture {
                 crate::scenario_ui::header(ui, editor);
-            } else if activity == activity::Activity::Design && system::active(editor) {
-                if editor.design_draft.is_some()
-                    && !crate::construction::sketch::drawing_active(editor)
-                {
-                    system::draft_bar(ui, editor);
-                }
-            } else if activity != activity::Activity::Develop && workspace(editor) {
+            } else if activity == activity::Activity::Design && editor.design_draft.is_some() {
+                system::draft_bar(ui, editor);
+            } else if model_tools {
                 system::header(ui, editor);
             } else {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 56.),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        if !editor.history.is_empty()
-                            && widgets::button::icon_action(
-                                ui,
-                                Icon::Back,
-                                "Back",
-                                widgets::Action::Ordinary,
-                                true,
-                            )
-                            .clicked()
-                        {
-                            editor.back();
-                        }
-                        source_conflict(ui, editor);
-                    },
-                );
+                ui.horizontal(|ui| {
+                    source_conflict(ui, editor);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        header::workspace_actions(ui, editor);
+                    });
+                });
             }
         });
 }
+
 pub(crate) fn history_available(editor: &Editor, redo: bool) -> bool {
     editor.editable()
         && !crate::scenario_ui::visual_active(editor)
@@ -1432,6 +1420,8 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
             let actions = widgets::dialog::Footer {
                 accept: if draft {
                     "Save Source"
+                } else if editor.quick_simulation() {
+                    "Save as Scenario…"
                 } else if editor.untitled() {
                     "Keep Draft"
                 } else {
@@ -1448,7 +1438,12 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                     enabled: true,
                 }),
             );
-            if actions.accept || actions.secondary {
+            if actions.accept && editor.quick_simulation() && !draft {
+                if let Some(intent) = editor.pending.take() {
+                    editor
+                        .begin_first_save(Some(crate::app::FirstSaveAction::FinishPending(intent)));
+                }
+            } else if actions.accept || actions.secondary {
                 if let Err(error) = editor.continue_pending(actions.accept) {
                     editor.fail(error);
                     widgets::dialog::refit(ui.ctx());
@@ -1482,6 +1477,12 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                     }
                     Some(crate::app::FirstSaveAction::CreateScenario) => {
                         "Save this definition to a permanent location before creating its Scenario"
+                    }
+                    Some(crate::app::FirstSaveAction::Simulate) => {
+                        "Save this definition to a permanent location before opening Simulate"
+                    }
+                    Some(crate::app::FirstSaveAction::FinishPending(_)) => {
+                        "Choose a permanent location for this Scenario"
                     }
                     Some(crate::app::FirstSaveAction::CreateBehavior { .. }) => {
                         "Save the System to a permanent location before creating its Behavior"
@@ -1689,6 +1690,12 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                         match resume {
                             Some(crate::app::FirstSaveAction::CreateScenario) => {
                                 editor.new_scenario_from_active();
+                            }
+                            Some(crate::app::FirstSaveAction::Simulate) => {
+                                editor.switch_tab_simulation(crate::app::SimulationTarget::Resume);
+                            }
+                            Some(crate::app::FirstSaveAction::FinishPending(intent)) => {
+                                editor.request(intent);
                             }
                             Some(crate::app::FirstSaveAction::CreateBehavior {
                                 name,

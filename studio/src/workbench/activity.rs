@@ -9,8 +9,8 @@ pub(crate) use explorer::{
 pub(super) mod explorer;
 mod navigation;
 pub(super) use entities::{
-    Phase, activity_tabs, activity_tabs_width, can_browse, definition_identity, history_shortcut,
-    move_history, navigation_blocker,
+    Phase, activity_rail, can_browse, history_shortcut, move_history, navigation_blocker,
+    related_entities, scoped_history, simulation_phases,
 };
 pub(crate) use navigation::DESIGN_KINDS;
 pub(super) use navigation::{
@@ -211,7 +211,17 @@ impl Activity {
             if current == Self::Develop && crate::assembly_ui::dismiss_clean_occurrence(editor) {
                 object_editor::selection_clicked(editor);
             }
+            let previous_revision = editor.revision;
             editor.revision = editor.revision.wrapping_add(1);
+            if matches!(
+                (previous, current),
+                (Self::Design, Self::Test) | (Self::Test, Self::Design)
+            ) && editor.document().is_some_and(|doc| doc.kind().is_world())
+            {
+                // Setup and Play use the same world. Keep an outstanding fit while
+                // its imported geometry is still preparing.
+                crate::viewport::resume_pending_frame(editor, previous_revision);
+            }
         }
     }
 

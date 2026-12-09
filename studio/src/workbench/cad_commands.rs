@@ -571,38 +571,56 @@ pub(super) fn toolbar(
                 .max_rect(category_rect)
                 .layout(egui::Layout::top_down(egui::Align::Center)),
         );
+        category_ui.spacing_mut().interact_size.y = CATEGORY_HEIGHT;
+        category_ui.spacing_mut().button_padding.y = 0.;
         let text = command_text(&category_ui, label, theme::SECONDARY.color());
-        let button = widgets::button::toolbar_glyph(
-            &mut category_ui,
-            label,
-            &format!("Open {label} tools."),
-            None,
-            enabled,
-            egui::vec2(size.x, CATEGORY_HEIGHT),
-            |painter, center, color| {
-                let text_size = text.size();
-                let origin = center - egui::vec2(text_size.x / 2. + 5., text_size.y / 2.);
-                let color = if enabled {
-                    color
-                } else {
-                    theme::SECONDARY.color()
-                };
-                painter.galley_with_override_text_color(origin, text, color);
-                chevron(
-                    painter,
-                    center + egui::vec2(text_size.x / 2. + 3., 0.),
-                    color,
-                );
-            },
-        );
-        if button.clicked() && !sketch_active {
-            editor.cancel_viewport_command();
-        }
-        widgets::submenu::popup(&button, |ui| {
-            for &tool in tools {
-                tool.dropdown(ui, editor, sketch_active);
+        let overflow = &tools[counts[group]..];
+        if overflow.is_empty() {
+            let response = category_ui.interact(
+                category_rect,
+                category_ui.id().with("label"),
+                egui::Sense::hover(),
+            );
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, *label));
+            category_ui.painter().galley(
+                category_rect.center() - text.size() / 2.,
+                text,
+                theme::SECONDARY.color(),
+            );
+        } else {
+            let button = widgets::button::toolbar_glyph(
+                &mut category_ui,
+                label,
+                &format!("Open more {label} tools."),
+                None,
+                enabled,
+                egui::vec2(size.x, CATEGORY_HEIGHT),
+                |painter, center, color| {
+                    let text_size = text.size();
+                    let origin = center - egui::vec2(text_size.x / 2. + 5., text_size.y / 2.);
+                    let color = if enabled {
+                        color
+                    } else {
+                        theme::SECONDARY.color()
+                    };
+                    painter.galley_with_override_text_color(origin, text, color);
+                    chevron(
+                        painter,
+                        center + egui::vec2(text_size.x / 2. + 3., 0.),
+                        color,
+                    );
+                },
+            );
+            if button.clicked() && !sketch_active {
+                editor.cancel_viewport_command();
             }
-        });
+            widgets::submenu::popup(&button, |ui| {
+                for &tool in overflow {
+                    tool.dropdown(ui, editor, sketch_active);
+                }
+            });
+        }
     }
 }
 

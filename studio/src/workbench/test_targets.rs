@@ -31,26 +31,40 @@ struct Target {
 
 pub(super) struct LocalScenarios(LocalScenarioLoad);
 
-enum LocalScenarioLoad {
-    Loading(Job<Vec<Target>>),
-    Ready(Result<Vec<Target>, String>),
+struct LocalScenario {
+    path: PathBuf,
+    name: String,
+    problem: Option<String>,
 }
 
-pub(super) fn local_scenarios(ui: &mut egui::Ui, editor: &mut Editor) {
+enum LocalScenarioLoad {
+    Loading(Job<Vec<LocalScenario>>),
+    Ready(Result<Vec<LocalScenario>, String>),
+}
+
+pub(super) fn scenario_picker(button: &egui::Response, editor: &mut Editor) {
+    use crate::app::SimulationTarget;
     let Some(directory) = editor.scenario_directory() else {
         return;
     };
-    let button = widgets::button::dropdown_action(
-        ui,
-        Icon::Experiment,
-        "Scenarios",
-        widgets::Action::Toolbar,
-        super::activity::navigation_blocker(editor).is_none(),
-    );
     if button.clicked() {
         editor.activity.local_scenarios = None;
     }
-    widgets::submenu::popup(&button, |ui| {
+    widgets::submenu::popup(button, |ui| {
+        if widgets::submenu::choice(
+            ui,
+            Icon::Play,
+            "Quick simulation",
+            editor.quick_simulation(),
+            "Use the temporary setup for this document.",
+        ) {
+            editor.switch_tab_simulation(SimulationTarget::Quick);
+            ui.close();
+            return;
+        }
+        let retained = editor.saved_simulation_entries();
+        let current = editor.session.as_ref().map(|session| session.entry.clone());
+        widgets::submenu::separator(ui);
         let scenarios = &mut editor
             .activity
             .local_scenarios
@@ -74,43 +88,80 @@ pub(super) fn local_scenarios(ui: &mut egui::Ui, editor: &mut Editor) {
         let LocalScenarioLoad::Ready(result) = scenarios else {
             return;
         };
-        match result {
-            Ok(items) if items.is_empty() => {
-                ui.weak("No Scenarios saved here.");
-            }
-            Ok(items) => {
-                let selected = egui::ScrollArea::vertical()
-                    .max_height(SCROLLED_HEIGHT)
-                    .show(ui, |ui| {
-                        items.iter().find_map(|target| {
-                            ui.push_id(&target.path, |ui| {
-                                widgets::submenu::command(
-                                    ui,
-                                    Icon::Experiment,
-                                    &target.name,
-                                    "",
-                                    true,
-                                    &target.path.display().to_string(),
-                                )
-                            })
-                            .inner
-                            .then(|| target.path.clone())
-                        })
-                    })
-                    .inner;
-                if let Some(path) = selected {
-                    editor.request(Intent::Open(path));
-                    ui.close();
-                }
-            }
+        let items = match result {
+            Ok(items) => items,
             Err(error) => {
                 ui.colored_label(theme::ERROR.color(), error);
+                return;
             }
+        };
+        let mut choices: BTreeMap<_, _> = items
+            .iter()
+            .map(|target| {
+                (
+                    target.path.clone(),
+                    (target.name.clone(), target.problem.clone()),
+                )
+            })
+            .collect();
+        choices.extend(
+            retained
+                .into_iter()
+                .map(|(path, name)| (path, (name, None))),
+        );
+        if choices.is_empty() {
+            ui.weak("No saved Scenarios");
+            return;
+        }
+        let mut choices: Vec<_> = choices.into_iter().collect();
+        choices.sort_by(|(a, (name_a, _)), (b, (name_b, _))| (name_a, a).cmp(&(name_b, b)));
+        let selected = egui::ScrollArea::vertical()
+            .max_height(SCROLLED_HEIGHT)
+            .show(ui, |ui| {
+                choices.into_iter().find_map(|(path, (name, problem))| {
+                    let chosen = ui
+                        .push_id(&path, |ui| {
+                            if let Some(problem) = &problem {
+                                widgets::submenu::command(
+                                    ui,
+                                    Icon::Folder,
+                                    &format!("{name} · Cannot read"),
+                                    "",
+                                    true,
+                                    problem,
+                                )
+                            } else {
+                                widgets::submenu::choice(
+                                    ui,
+                                    Icon::Experiment,
+                                    &name,
+                                    current.as_ref() == Some(&path),
+                                    &path.display().to_string(),
+                                )
+                            }
+                        })
+                        .inner;
+                    chosen.then_some((path, problem.is_some()))
+                })
+            })
+            .inner;
+        if let Some((path, reveal)) = selected {
+            if reveal {
+                if let Err(error) = super::header::reveal(&path) {
+                    editor.fail(error.to_string());
+                }
+            } else {
+                editor.switch_tab_simulation(SimulationTarget::Saved(path));
+            }
+            ui.close();
         }
     });
 }
 
-fn read_local_scenarios(directory: &Path, cancel: &AtomicBool) -> Result<Vec<Target>, String> {
+fn read_local_scenarios(
+    directory: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<LocalScenario>, String> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -129,14 +180,25 @@ fn read_local_scenarios(directory: &Path, cancel: &AtomicBool) -> Result<Vec<Tar
         if path.extension().is_none_or(|extension| extension != "xml") || !path.is_file() {
             continue;
         }
-        if let Ok(document) = crate::resolution::read_source(&path)
-            && document.kind() == Kind::Scenario
-        {
-            targets.push(Target {
+        match crate::resolution::read_source(&path) {
+            Ok(document) if document.kind() == Kind::Scenario => targets.push(LocalScenario {
                 path,
-                kind: Kind::Scenario,
                 name: document.header().name.clone(),
-            });
+                problem: None,
+            }),
+            Ok(_) => {}
+            Err(problem) => {
+                let name = path
+                    .strip_prefix(directory)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                targets.push(LocalScenario {
+                    path,
+                    name,
+                    problem: Some(problem),
+                });
+            }
         }
     }
     targets.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));

@@ -218,7 +218,7 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
         labels.contains_key(
             "Scene · A deliberately long Scene name for the compact shared workspace header"
         ),
-        "the application header keeps the Scene identity during playback"
+        "the document tab keeps the Scene identity during playback"
     );
     assert!(!labels.contains_key(robot));
     assert!(!labels.contains_key(charger));
@@ -912,17 +912,17 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
                     .unwrap()
                     .outer_rect
             };
-            let header = panel("application-header");
+            let header = panel("document-tabs");
             assert!(
-                (48. ..=49.).contains(&header.height()),
-                "the 48-point application header may include its one-point separator at {size:?}: {header:?}"
+                (50. ..=53.).contains(&header.height()),
+                "the tab strip should fit both text lines at {size:?}: {header:?}"
             );
             assert!(!nodes.contains_key("Hardware"));
             let top = header.bottom();
             let workbench_chrome = editor.canvas.top() - top;
             assert!(
-                (44. ..=46.).contains(&workbench_chrome),
-                "one toolbar should sit between the application header and the Scene at {size:?}: {workbench_chrome}"
+                (52. ..=56.).contains(&workbench_chrome),
+                "one padded toolbar should sit above the viewport at {size:?}: {workbench_chrome}"
             );
             let transport = panel("scene-playback");
             assert!(
@@ -1071,7 +1071,7 @@ fn scene_design_round_trip_restarts_from_an_unsaved_component() {
         wait(&mut editor, |e| e.run.state.mode == Mode::Paused);
         let design = draw(&ctx, &mut editor, size);
         assert!(design.contains_key("Hide Scene Browser"), "{design:?}");
-        assert!(design.contains_key("Simulate"));
+        assert!(design.contains_key("Preview Scene"));
         assert!(!design.contains_key("Play"));
         assert!(!crate::viewport::runtime(&editor));
 
@@ -1093,7 +1093,7 @@ fn scene_design_round_trip_restarts_from_an_unsaved_component() {
         assert!(editor.source_dirty());
         assert!(!source.exists());
         let modified = editor.document().unwrap().digest();
-        click(&ctx, &mut editor, size, "Simulate");
+        click(&ctx, &mut editor, size, "Preview Scene");
         assert!((editor.view.yaw - 0.63).abs() < 1e-6);
         assert!(std::sync::Arc::ptr_eq(
             &captured,
@@ -1239,7 +1239,7 @@ fn captured_nested_component_opens_in_design_and_returns_to_the_same_run() {
     editor
         .apply(&[Edit::Remove(ObjectId::new("robot").unwrap())])
         .unwrap();
-    click(&ctx, &mut editor, size, "Simulate");
+    click(&ctx, &mut editor, size, "Preview Scene");
     assert!(draw(&ctx, &mut editor, size)["Open in Design"].1);
     assert!(std::sync::Arc::ptr_eq(
         &captured,

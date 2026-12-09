@@ -281,6 +281,16 @@ impl EntityNavigation {
         !(if forward { &self.forward } else { &self.back }).is_empty()
     }
 
+    pub(super) fn has_entity_history(&self, editor: &Editor) -> bool {
+        let Some(session) = &editor.session else {
+            return false;
+        };
+        self.back.iter().chain(&self.forward).any(|visit| {
+            visit.location.root != session.entry
+                || visit.location.visit.occurrence != editor.occurrence
+        })
+    }
+
     pub(super) fn has_context_visit(&self, editor: &Editor) -> bool {
         self.back.last().is_some_and(|visit| {
             editor
@@ -667,7 +677,7 @@ mod tests {
     use phoxal::model::identity::InstanceId;
 
     #[test]
-    fn history_shortcuts_restore_activity_while_a_tab_has_focus() {
+    fn activity_only_navigation_does_not_expose_back_or_forward() {
         let project = crate::scenario::qualification::fixture();
         let session = DocumentSession::open(project.path().join("system.xml")).unwrap();
         let mut editor = Editor::testing(session);
@@ -675,7 +685,11 @@ mod tests {
         crate::ui_qualification::click(&ctx, &mut editor, "Develop");
         assert_eq!(Activity::current(&editor), Activity::Develop);
 
-        for (forward, activity) in [(false, Activity::Design), (true, Activity::Develop)] {
+        let labels = crate::ui_qualification::frame(&ctx, &mut editor, Vec::new());
+        assert!(!labels.contains_key("Back in navigation"));
+        assert!(!labels.contains_key("Forward in navigation"));
+
+        for forward in [false, true] {
             let shortcut = super::super::history_shortcut(forward);
             crate::ui_qualification::frame(
                 &ctx,
@@ -688,7 +702,7 @@ mod tests {
                     modifiers: shortcut.modifiers,
                 }],
             );
-            assert_eq!(Activity::current(&editor), activity);
+            assert_eq!(Activity::current(&editor), Activity::Develop);
         }
     }
 

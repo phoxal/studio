@@ -10,32 +10,6 @@ pub(super) fn current_kind(editor: &Editor) -> Option<Kind> {
     editor.document().map(|document| document.kind())
 }
 
-fn active_name(editor: &Editor) -> Option<String> {
-    if crate::try_system::active(editor) {
-        let subject = &editor.try_system.as_ref()?.subject;
-        let world = editor.document()?;
-        let root = editor.resolved.as_ref()?;
-        let occurrence = root.occurrences.iter().find(|occurrence| {
-            occurrence.path.instances.as_slice() == std::slice::from_ref(subject)
-        });
-        return Some(
-            occurrence
-                .and_then(|occurrence| root.definitions.get(&occurrence.source))
-                .map_or_else(
-                    || {
-                        world.object_name(
-                            &ObjectId::new(subject.as_str()).expect("subject identity"),
-                        )
-                    },
-                    |source| source.document.header().name.clone(),
-                ),
-        );
-    }
-    editor
-        .document()
-        .map(|document| document.header().name.clone())
-}
-
 pub(in crate::workbench) fn navigation_blocker(editor: &Editor) -> Option<&'static str> {
     if super::super::hardware_navigation_allowed(editor).is_err() {
         Some("Stop the hardware test before switching entities.")
@@ -57,7 +31,9 @@ pub(in crate::workbench) fn navigation_blocker(editor: &Editor) -> Option<&'stat
 }
 
 pub(in crate::workbench) fn can_browse(editor: &Editor) -> bool {
-    navigation_blocker(editor).is_none() && navigation::project_manifest(editor).is_some()
+    editor.simulation_parent().is_none()
+        && navigation_blocker(editor).is_none()
+        && navigation::project_manifest(editor).is_some()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +42,7 @@ pub(in crate::workbench) enum Phase {
     Develop,
     Test,
     Simulate,
+    PreviewScene,
     Configure,
     Hardware,
     Run,
@@ -78,6 +55,7 @@ impl Phase {
             Self::Develop => "Develop",
             Self::Test => "Test",
             Self::Simulate => "Simulate",
+            Self::PreviewScene => "Preview Scene",
             Self::Configure => "Setup",
             Self::Run => "Play",
             Self::Hardware => "Hardware",
@@ -89,7 +67,7 @@ impl Phase {
             Self::Design => Icon::Sketch,
             Self::Develop => Icon::FileCode,
             Self::Test => Icon::Experiment,
-            Self::Simulate | Self::Run => Icon::Play,
+            Self::Simulate | Self::PreviewScene | Self::Run => Icon::Play,
             Self::Configure => Icon::Settings,
             Self::Hardware => Icon::Hardware,
         }
@@ -103,7 +81,9 @@ impl Phase {
         match self {
             Self::Design | Self::Configure => Activity::Design,
             Self::Develop => Activity::Develop,
-            Self::Test | Self::Simulate | Self::Run | Self::Hardware => Activity::Test,
+            Self::Test | Self::Simulate | Self::PreviewScene | Self::Run | Self::Hardware => {
+                Activity::Test
+            }
         }
     }
 
@@ -111,7 +91,10 @@ impl Phase {
         navigation_blocker(editor).is_none()
             && self.enabled(editor)
             && current_kind(editor).is_some_and(|kind| {
-                phases(editor, kind).contains(&self) && active_phase(editor, kind) != self
+                let local_scenario = editor.simulation_parent().is_some()
+                    && matches!(self, Self::Configure | Self::Run);
+                (local_scenario || phases(editor, kind).contains(&self))
+                    && active_phase(editor, kind) != self
             })
     }
 
@@ -120,8 +103,14 @@ impl Phase {
             return;
         }
         editor.cancel_viewport_command();
-        if self == Self::Simulate && current_kind(editor).is_some_and(Kind::is_assembly) {
-            editor.new_scenario_from_active();
+        if self == Self::Simulate {
+            editor.switch_tab_simulation(crate::app::SimulationTarget::Resume);
+            return;
+        }
+        if matches!(self, Self::Design | Self::Develop | Self::Hardware)
+            && let Err(error) = editor.leave_tab_simulation()
+        {
+            editor.fail(error);
             return;
         }
         if self == Self::Configure
@@ -156,7 +145,7 @@ fn phases(editor: &Editor, kind: Kind) -> &'static [Phase] {
     match kind {
         Kind::System => &[Design, Develop, Simulate, Hardware],
         Kind::Component => &[Design, Develop, Simulate, Hardware],
-        Kind::Scene => &[Design, Simulate],
+        Kind::Scene => &[Design, PreviewScene],
         Kind::Scenario => &[Configure, Run],
         Kind::Behavior => &[Develop],
     }
@@ -167,7 +156,7 @@ fn active_phase(editor: &Editor, kind: Kind) -> Phase {
         return Phase::Hardware;
     }
     match (kind, Activity::current(editor)) {
-        (Kind::Scene, Activity::Test) => Phase::Simulate,
+        (Kind::Scene, Activity::Test) => Phase::PreviewScene,
         (Kind::Scenario, Activity::Test) => Phase::Run,
         (Kind::Scenario, Activity::Design) => Phase::Configure,
         (_, Activity::Design) => Phase::Design,
@@ -176,160 +165,139 @@ fn active_phase(editor: &Editor, kind: Kind) -> Phase {
     }
 }
 
-pub(in crate::workbench) fn definition_identity(ui: &mut egui::Ui, editor: &mut Editor) {
-    let Some((kind, name)) = current_kind(editor).zip(active_name(editor)) else {
+pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Editor) {
+    let Some(kind) = editor
+        .simulation_parent_kind()
+        .or_else(|| current_kind(editor))
+    else {
         return;
     };
-    nav_history(ui, editor);
-    related_entities(ui, editor);
-    ui.separator();
-    let title = format!("{} · {name}", kind.label());
-    let icon = match kind {
-        Kind::Component => Icon::Solid,
-        Kind::Scenario => Icon::Experiment,
-        _ => Icon::definition(kind),
-    };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(19., 24.), egui::Sense::hover());
-    ui::icons::paint(ui.painter(), rect.center(), icon, theme::SECONDARY.color());
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 33.),
-        egui::Layout::top_down(egui::Align::Min),
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            let label = ui.add(
-                egui::Label::new(egui::RichText::new(&name).font(ui::typography::semibold(14.)))
-                    .truncate(),
-            );
-            label
-                .ctx
-                .accesskit_node_builder(label.id, |node| node.set_label(title.as_str()));
-            label.on_hover_ui(|ui| {
-                ui.label(&title);
-                let breadcrumb = super::super::design_context::breadcrumb(editor, &name);
-                if breadcrumb != name {
-                    ui.weak(breadcrumb);
-                }
-                if let Some(path) = editor.active.as_ref()
-                    && !crate::try_system::active(editor)
-                {
-                    ui.weak(path.display().to_string());
-                }
-            });
-            scope_label(ui, editor, kind);
-        },
-    );
-}
-
-pub(in crate::workbench) fn activity_tabs_width(editor: &Editor) -> f32 {
-    current_kind(editor).map_or(0., |kind| {
-        phases(editor, kind).len() as f32 * widgets::tabs::WORKSPACE_WIDTH
-    })
-}
-
-pub(in crate::workbench) fn activity_tabs(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    header: egui::Rect,
-) {
-    let Some(kind) = current_kind(editor) else {
-        return;
-    };
-    let options = phases(editor, kind);
-    let current = active_phase(editor, kind);
-    let selected = options
-        .iter()
-        .position(|phase| *phase == current)
-        .unwrap_or(0);
-    let id = ui.make_persistent_id("contextual-workspace-tabs");
-    let blocker = navigation_blocker(editor);
-    let enabled: Vec<_> = options
-        .iter()
-        .map(|phase| *phase == current || (blocker.is_none() && phase.enabled(editor)))
-        .collect();
-    let width = header.width();
-    let rect = egui::Rect::from_center_size(
-        header.center(),
-        egui::vec2(width, widgets::tabs::WORKSPACE_HEIGHT),
-    );
-    let mut tabs = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("activity-switcher")
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    let choice = widgets::tabs::row(&mut tabs, id, selected, &enabled, |ui, index, active| {
-        let phase = options[index];
-        let label = if phase == Phase::Hardware && Activity::current(editor) == Activity::Develop {
-            "Hardware Test"
-        } else {
-            phase.label()
-        };
-        widgets::tabs::workspace(ui, phase.icon(), label, active, enabled[index])
-            .on_disabled_hover_text(
-                blocker.unwrap_or("This workspace is unavailable for the current document."),
-            )
-    });
-    if let Some(index) = choice.filter(|&index| index != selected) {
-        options[index].select(editor);
-    }
-}
-
-fn scope_label(ui: &mut egui::Ui, editor: &Editor, kind: Kind) {
-    if let Some((label, color)) = super::super::header::execution_status(editor) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(kind.label()).small().weak());
-            ui.add(egui::Label::new(egui::RichText::new(label).small().color(color)).truncate())
-                .on_hover_text("Playback uses a captured configuration.");
-        });
-        return;
-    }
-    let text = if crate::scenario_ui::visual_active(editor) {
-        "Read-only test capture".into()
-    } else if crate::try_system::active(editor) {
-        "Simulation preview · changes affect this setup".into()
-    } else if super::hardware_active(editor) {
-        "Hardware test".into()
-    } else if crate::construction::sketch::picking_plane(editor) {
-        "Select a sketch plane".into()
-    } else if let Some(sketch) = crate::construction::sketch::editing_label(editor) {
-        sketch
-    } else if editor.design_draft.is_some() {
-        "In-context Component draft".into()
-    } else if Activity::current(editor) == Activity::Test
-        && let Some(source) = crate::run_ui::other_simulation(editor)
-    {
-        format!("Simulation retained · {}", source.header().name)
-    } else if super::design_active(editor) && editor.has_unapplied_editor_draft() {
-        "Draft edits".into()
-    } else if let Some(occurrence) = selected_occurrence(editor) {
-        let owner = editor.document().expect("selected child has an owner");
-        let role = if owner.kind().is_world() {
-            "Scene participant"
-        } else {
-            "Occurrence placement"
-        };
-        let label = occurrence
-            .label
-            .as_deref()
-            .or_else(|| occurrence.path.instances.last().map(InstanceId::as_str))
-            .unwrap_or_default();
-        format!("{role} · {label}")
-    } else if !editor.editable() {
-        "Read-only definition".into()
-    } else if super::test_active(editor) && kind.is_assembly() {
-        match kind {
-            Kind::System => "System under test",
-            Kind::Component => "Component under test",
-            _ => kind.label(),
-        }
-        .into()
-    } else if !editor.occurrence.is_empty() {
-        "Definition · edits affect every reference".into()
+    let phase = if editor.simulation_parent().is_some() {
+        Phase::Simulate
     } else {
-        kind.label().into()
+        active_phase(editor, kind)
     };
-    ui.add(egui::Label::new(egui::RichText::new(&text).small().weak()).truncate())
-        .on_hover_text(text);
+    let id = egui::Id::new("activity-labels");
+    let expanded = root.data(|data| data.get_temp::<bool>(id).unwrap_or_default());
+    egui::Panel::left("document-activity-rail")
+        .exact_size(if expanded { 148. } else { 42. })
+        .frame(
+            widgets::surface::Surface::Chrome
+                .frame()
+                .inner_margin(egui::Margin::symmetric(5, 6)),
+        )
+        .show(root, |ui| {
+            let rect = ui.max_rect();
+            ui.painter().vline(
+                rect.right() + 4.,
+                rect.y_range(),
+                egui::Stroke::new(1., theme::DIVIDER.color()),
+            );
+            ui.spacing_mut().item_spacing.y = 4.;
+            if rail_button(
+                ui,
+                Icon::PanelLeft,
+                if expanded {
+                    "Hide activity labels"
+                } else {
+                    "Show activity labels"
+                },
+                if expanded { "Hide labels" } else { "" },
+                None,
+                true,
+            )
+            .clicked()
+            {
+                ui.data_mut(|data| data.insert_temp(id, !expanded));
+                ui.ctx().request_repaint();
+            }
+            ui.add_space(3.);
+            let blocker = navigation_blocker(editor);
+            for &option in phases(editor, kind) {
+                let active = option == phase;
+                let enabled = active || (blocker.is_none() && option.enabled(editor));
+                if rail_button(
+                    ui,
+                    option.icon(),
+                    if option == Phase::Hardware && phase == Phase::Develop {
+                        "Hardware Test"
+                    } else {
+                        option.label()
+                    },
+                    if expanded { option.label() } else { "" },
+                    Some(active),
+                    enabled,
+                )
+                .on_disabled_hover_text(blocker.unwrap_or("Unavailable for this document."))
+                .clicked()
+                    && !active
+                {
+                    option.select(editor);
+                }
+            }
+        });
+}
+
+fn rail_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    text: &str,
+    selected: Option<bool>,
+    enabled: bool,
+) -> egui::Response {
+    let font = ui::typography::semibold(13.);
+    let galley = (!text.is_empty()).then(|| {
+        ui.painter()
+            .layout_no_wrap(text.into(), font, theme::TEXT.color())
+    });
+    let size = egui::vec2(ui.available_width(), 34.);
+    widgets::button::toolbar_glyph(
+        ui,
+        label,
+        label,
+        selected,
+        enabled,
+        size,
+        |painter, center, color| {
+            let x = if galley.is_none() {
+                center.x
+            } else {
+                center.x - size.x / 2. + 16.
+            };
+            ui::icons::paint(painter, egui::pos2(x, center.y), icon, color);
+            if let Some(galley) = galley {
+                let y = center.y - galley.size().y / 2.;
+                painter.galley_with_override_text_color(egui::pos2(x + 15., y), galley, color);
+            }
+            if selected == Some(true) {
+                painter.vline(
+                    center.x - size.x / 2. + 1.,
+                    (center.y - 9.)..=(center.y + 9.),
+                    egui::Stroke::new(2., theme::ACCENT.color()),
+                );
+            }
+        },
+    )
+}
+
+pub(in crate::workbench) fn simulation_phases(ui: &mut egui::Ui, editor: &mut Editor) {
+    let active = active_phase(editor, Kind::Scenario);
+    for phase in [Phase::Configure, Phase::Run] {
+        let selected = active == phase;
+        if widgets::tabs::workspace(
+            ui,
+            phase.icon(),
+            phase.label(),
+            selected,
+            selected || navigation_blocker(editor).is_none(),
+        )
+        .clicked()
+            && !selected
+        {
+            phase.select(editor);
+        }
+    }
 }
 
 fn selected_occurrence(editor: &Editor) -> Option<&crate::resolution::Occurrence> {
@@ -350,8 +318,11 @@ fn selected_occurrence(editor: &Editor) -> Option<&crate::resolution::Occurrence
         })
 }
 
-fn related_entities(ui: &mut egui::Ui, editor: &mut Editor) {
-    if crate::try_system::active(editor) || crate::scenario_ui::visual_active(editor) {
+pub(in crate::workbench) fn related_entities(ui: &mut egui::Ui, editor: &mut Editor) {
+    if editor.simulation_parent().is_some()
+        || crate::try_system::active(editor)
+        || crate::scenario_ui::visual_active(editor)
+    {
         return;
     }
     let child = selected_occurrence(editor).and_then(|occurrence| {
@@ -440,7 +411,14 @@ fn kind_is_world(editor: &Editor) -> bool {
     current_kind(editor).is_some_and(Kind::is_world)
 }
 
-fn nav_history(ui: &mut egui::Ui, editor: &mut Editor) {
+fn has_scoped_history(editor: &Editor) -> bool {
+    !editor.history.is_empty() || editor.activity.entity_navigation.has_entity_history(editor)
+}
+
+pub(in crate::workbench) fn scoped_history(ui: &mut egui::Ui, editor: &mut Editor) {
+    if !has_scoped_history(editor) {
+        return;
+    }
     let enabled = navigation_blocker(editor).is_none();
     let back = ui.ctx().format_shortcut(&history_shortcut(false));
     let forward = ui.ctx().format_shortcut(&history_shortcut(true));
@@ -481,7 +459,7 @@ pub(in crate::workbench) fn history_shortcut(forward: bool) -> egui::KeyboardSho
 }
 
 pub(in crate::workbench) fn move_history(editor: &mut Editor, forward: bool) {
-    if navigation_blocker(editor).is_some() {
+    if !has_scoped_history(editor) || navigation_blocker(editor).is_some() {
         return;
     }
     let history = &editor.activity.entity_navigation;

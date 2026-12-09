@@ -3,7 +3,8 @@ use super::search::actions::{REDO, SAVE, UNDO};
 use super::*;
 use std::path::Path;
 
-const HEIGHT: f32 = 48.;
+const TAB_HEIGHT: f32 = 42.;
+const TAB_ACTION: f32 = 24.;
 
 pub(crate) fn work_name(editor: &Editor) -> Option<&str> {
     let session = editor.session.as_ref()?;
@@ -25,7 +26,7 @@ pub(crate) fn work_name_matches(editor: &Editor, name: &str) -> bool {
 pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
     let labels = editor.document_tabs();
     egui::Panel::top("document-tabs")
-        .exact_size(38.)
+        .exact_size(TAB_HEIGHT + 10.)
         .frame(
             widgets::surface::Surface::Chrome
                 .frame()
@@ -33,306 +34,280 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
                 .stroke(egui::Stroke::new(1., theme::DIVIDER.color())),
         )
         .show(root, |ui| {
-            ui.horizontal(|ui| {
-                crate::ui::wordmark(ui);
-                ui.add_space(theme::GAP * 2.);
-                let navigation_block = editor.tab_navigation_allowed().err();
-                let navigation_allowed = navigation_block.is_none();
-                let home = ui.add_enabled(
-                    navigation_allowed,
-                    egui::Button::selectable(editor.session.is_none(), "Home")
-                        .min_size(egui::vec2(60., 28.)),
-                );
-                let home =
-                    home.on_disabled_hover_text(navigation_block.as_deref().unwrap_or_default());
-                theme::focus(ui, &home);
-                if home.clicked() {
-                    editor.home_tab();
-                }
-                ui.separator();
-                if labels.len() > 1 {
-                    widgets::button::toolbar_menu(
-                        ui,
-                        Icon::List,
-                        "Open documents",
-                        "Find an open document.",
-                        navigation_allowed,
-                        |ui| {
-                            egui::ScrollArea::vertical()
-                                .max_height(340.)
-                                .show(ui, |ui| {
-                                    for tab in &labels {
-                                        let status =
-                                            tab.run_status.map_or_else(String::new, |value| {
-                                                format!(" · {value}")
-                                            });
-                                        let title = format!(
-                                            "{}{status}{}",
-                                            tab.name,
-                                            if tab.dirty { " · Unsaved" } else { "" }
-                                        );
-                                        ui.push_id(&tab.path, |ui| {
-                                            if widgets::submenu::command(
-                                                ui,
-                                                Icon::definition(tab.kind),
-                                                &title,
-                                                "",
-                                                true,
-                                                &tab.path.display().to_string(),
-                                            ) {
-                                                editor.request(Intent::Open(tab.path.clone()));
-                                                ui.close();
-                                            }
-                                        });
-                                    }
-                                });
-                        },
+            let size = egui::vec2(ui.available_width(), TAB_HEIGHT);
+            ui.allocate_ui_with_layout(
+                size,
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    crate::ui::wordmark(ui);
+                    ui.add_space(theme::GAP);
+                    let blocker = editor.tab_navigation_allowed().err();
+                    let enabled = blocker.is_none();
+                    let home = ui.add_enabled(
+                        enabled,
+                        egui::Button::selectable(editor.session.is_none(), "Home")
+                            .min_size(egui::vec2(60., 34.)),
                     );
-                }
-                let current = labels.iter().find(|tab| tab.active).map(|tab| &tab.path);
-                let active_key = ui.id().with("visible-document-tab");
-                let reveal_active = ui.data_mut(|data| {
-                    let previous = data.get_temp::<std::path::PathBuf>(active_key);
-                    if let Some(path) = current {
-                        data.insert_temp(active_key, path.clone());
-                    } else {
-                        data.remove::<std::path::PathBuf>(active_key);
+                    let home = home.on_disabled_hover_text(blocker.as_deref().unwrap_or_default());
+                    theme::focus(ui, &home);
+                    if home.clicked() {
+                        editor.home_tab();
+                        return;
                     }
-                    current != previous.as_ref()
-                });
-                egui::ScrollArea::horizontal()
-                    .id_salt("open-documents")
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for tab in labels {
-                                ui.push_id(&tab.path, |ui| {
-                                    let response = document_tab(ui, &tab, navigation_allowed);
-                                    if response.clicked() {
-                                        editor.request(Intent::Open(tab.path.clone()));
-                                    }
-                                    if !tab.active {
-                                        response.context_menu(|ui| {
-                                            if widgets::submenu::command(
-                                                ui, Icon::Close, "Close document", "",
-                                                navigation_allowed && !tab.dirty,
-                                                if tab.dirty { "Open the document to review unsaved changes." } else { "Close this tab and keep the current document open." },
-                                            ) {
-                                                editor.close_clean_parked_tab(&tab.path);
-                                                ui.close();
-                                            }
-                                        });
-                                    }
-                                    if tab.active && reveal_active {
-                                        response.scroll_to_me(Some(egui::Align::Center));
-                                    }
-                                    if tab.active
-                                        && widgets::button::toolbar_icon(
-                                            ui,
-                                            Icon::Close,
-                                            "Close document",
-                                            "Close the active document.",
-                                            None,
-                                            navigation_allowed,
-                                        )
-                                        .clicked()
-                                    {
-                                        editor.request(Intent::Close);
-                                    }
-                                });
-                            }
-                        });
+                    ui.separator();
+                    let current = labels.iter().find(|tab| tab.active).map(|tab| &tab.path);
+                    let active_key = ui.id().with("visible-document-tab");
+                    let reveal_active = ui.data_mut(|data| {
+                        let previous = data.remove_temp::<std::path::PathBuf>(active_key);
+                        if let Some(path) = current {
+                            data.insert_temp(active_key, path.clone());
+                        }
+                        current != previous.as_ref()
                     });
-            });
+                    egui::ScrollArea::horizontal()
+                        .id_salt("open-documents")
+                        .max_height(TAB_HEIGHT)
+                        .min_scrolled_height(TAB_HEIGHT)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing.x = 5.;
+                                for tab in labels {
+                                    ui.push_id(&tab.path, |ui| {
+                                        document_tab(
+                                            ui,
+                                            editor,
+                                            &tab,
+                                            blocker.as_deref(),
+                                            reveal_active,
+                                        );
+                                    });
+                                }
+                            });
+                        });
+                },
+            );
         });
 }
 
-fn document_tab(ui: &mut egui::Ui, tab: &crate::app::TabLabel, enabled: bool) -> egui::Response {
-    let glyph = ui.id().with("document-icon");
-    let dirty = ui.id().with("document-dirty");
-    let font = ui::typography::semibold(13.);
-    let status = ui.id().with("document-run-status");
-    let text = egui::RichText::new(&tab.name).font(font.clone());
-    let width = (ui
-        .painter()
-        .layout_no_wrap(tab.name.clone(), font, theme::TEXT.color())
-        .size()
-        .x
-        + if tab.dirty { 61. } else { 50. }
-        + if tab.run_status.is_some() { 19. } else { 0. })
-    .clamp(82., 300.);
-    let icon = egui::Atom::custom(glyph, egui::vec2(16., 16.));
-    let dirty_marker = egui::Atom::custom(dirty, egui::vec2(7., 8.));
-    let run_marker = egui::Atom::custom(status, egui::vec2(15., 15.));
-    let atoms = match (tab.dirty, tab.run_status.is_some()) {
-        (true, true) => egui::Atoms::new((icon, run_marker, text, dirty_marker)),
-        (false, true) => egui::Atoms::new((icon, run_marker, text)),
-        (true, false) => egui::Atoms::new((icon, text, dirty_marker)),
-        (false, false) => egui::Atoms::new((icon, text)),
+fn document_tab(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    tab: &crate::app::TabLabel,
+    blocker: Option<&str>,
+    reveal_active: bool,
+) {
+    let icon = match tab.kind {
+        Kind::Scenario => Icon::Experiment,
+        Kind::Component => Icon::Box,
+        kind => Icon::definition(kind),
     };
-    let button = egui::Button::new(atoms)
-        .selected(tab.active)
-        .min_size(egui::vec2(82., 28.))
-        .wrap_mode(egui::TextWrapMode::Truncate);
-    let output = ui
-        .allocate_ui_with_layout(
-            egui::vec2(width, 28.),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| ui.add_enabled_ui(enabled, |ui| button.atom_ui(ui)).inner,
-        )
+    let title_font = ui::typography::semibold(13.);
+    let title =
+        ui.painter()
+            .layout_no_wrap(tab.name.clone(), title_font.clone(), theme::TEXT.color());
+    let kind = ui.painter().layout_no_wrap(
+        tab.kind.label().into(),
+        egui::FontId::proportional(11.),
+        theme::SECONDARY.color(),
+    );
+    let name_width = title.size().x.max(kind.size().x).clamp(74., 245.);
+    let title = if title.size().x > name_width {
+        let mut layout = egui::text::LayoutJob::simple(
+            tab.name.clone(),
+            title_font,
+            theme::TEXT.color(),
+            name_width,
+        );
+        layout.wrap.max_rows = 1;
+        layout.wrap.break_anywhere = true;
+        ui.painter().layout_job(layout)
+    } else {
+        title
+    };
+    let run_width = if tab.run_status.is_some() { 16. } else { 0. };
+    let select_width = 39. + name_width + run_width + if tab.dirty { 11. } else { 0. };
+    let chooser = tab.active && tab.simulation;
+    let width = select_width + TAB_ACTION * if chooser { 2. } else { 1. } + 4.;
+    let (rect, group) = ui.allocate_exact_size(egui::vec2(width, TAB_HEIGHT), egui::Sense::hover());
+    if tab.active && reveal_active {
+        group.scroll_to_me(Some(egui::Align::Center));
+    }
+    let rounding = egui::CornerRadius::same(5);
+    let fill = if tab.active {
+        theme::SELECTED
+    } else {
+        theme::SURFACE
+    }
+    .color();
+    ui.painter().rect(
+        rect.shrink(0.5),
+        rounding,
+        fill,
+        egui::Stroke::new(1., theme::DIVIDER.color()),
+        egui::StrokeKind::Inside,
+    );
+    if tab.active {
+        ui.painter().hline(
+            rect.x_range().shrink(4.),
+            rect.bottom() - 1.,
+            egui::Stroke::new(2., theme::ACCENT.color()),
+        );
+    }
+
+    let select_rect = rect.with_max_x(rect.left() + select_width);
+    let label = format!(
+        "{} · {}{}",
+        tab.kind.label(),
+        tab.name,
+        if tab.dirty { ", unsaved" } else { "" },
+    );
+    let response = ui
+        .add_enabled_ui(blocker.is_none(), |ui| {
+            ui.interact(select_rect, ui.id().with("select"), egui::Sense::click())
+        })
         .inner;
-    let color = if tab.active {
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            blocker.is_none(),
+            tab.active,
+            label.as_str(),
+        )
+    });
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Tab);
+        if let Some(status) = tab.run_status {
+            node.set_description(status);
+        }
+    });
+    let painter = ui
+        .painter()
+        .with_clip_rect(select_rect.intersect(ui.clip_rect()));
+    if response.hovered() && !tab.active {
+        painter.rect_filled(select_rect.shrink(1.), rounding, theme::RAISED.color());
+    }
+    let origin = select_rect.left_top() + egui::vec2(29., 6.);
+    let title_painter = painter.with_clip_rect(
+        egui::Rect::from_min_size(origin, egui::vec2(name_width, 18.))
+            .intersect(painter.clip_rect()),
+    );
+    let accent = if tab.active {
         theme::ACCENT
     } else {
         theme::SECONDARY
     }
     .color();
-    if let Some(rect) = output.rect(glyph) {
-        let icon = match tab.kind {
-            Kind::Scenario => Icon::Experiment,
-            Kind::Component => Icon::Box,
-            kind => Icon::definition(kind),
-        };
-        ui::icons::paint(ui.painter(), rect.center(), icon, color);
-    }
-    if let Some(rect) = output.rect(dirty) {
-        ui.painter()
-            .circle_filled(rect.center(), 2.5, theme::ACCENT.color());
-    }
-    if let Some(rect) = output.rect(status) {
-        let (glyph, color) = match tab.run_status {
-            Some("Paused") => (Icon::Pause, theme::WARNING),
-            Some("Preparing") => (Icon::Settings, theme::SECONDARY),
+    ui::icons::paint(
+        &painter,
+        select_rect.left_center() + egui::vec2(15., 0.),
+        icon,
+        accent,
+    );
+    title_painter.galley(origin, title, theme::TEXT.color());
+    painter.galley(origin + egui::vec2(0., 16.), kind, theme::SECONDARY.color());
+    if let Some(status) = tab.run_status {
+        let (glyph, color) = match status {
+            "Paused" => (Icon::Pause, theme::WARNING),
+            "Preparing" => (Icon::Settings, theme::SECONDARY),
             _ => (Icon::Play, theme::SUCCESS),
         };
-        ui::icons::paint_sized(ui.painter(), rect.center(), glyph, color.color(), 13.);
-    }
-    let response = output.response;
-    if tab.active {
-        ui.painter().hline(
-            response.rect.x_range().shrink(4.),
-            response.rect.bottom() - 1.,
-            egui::Stroke::new(2., theme::ACCENT.color()),
+        let x = origin.x + name_width + 9.;
+        ui::icons::paint_sized(
+            &painter,
+            egui::pos2(x, rect.center().y),
+            glyph,
+            color.color(),
+            12.,
         );
     }
-    let title = tab.run_status.map_or_else(
-        || tab.name.clone(),
-        |status| format!("{} · {status}", tab.name),
-    );
-    let name = if tab.dirty {
-        format!("{title}, unsaved")
-    } else {
-        title.clone()
-    };
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            enabled,
-            tab.active,
-            name.as_str(),
-        )
-    });
+    if tab.dirty {
+        painter.circle_filled(
+            egui::pos2(select_rect.right() - 9., select_rect.center().y),
+            2.5,
+            theme::WARNING.color(),
+        );
+    }
     theme::focus(ui, &response);
-    response.on_hover_text(format!(
-        "{} · {}\n{}",
-        tab.kind.label(),
-        title,
-        tab.path.display()
-    ))
-}
-
-pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
-    if editor.project_presentation.is_none() {
-        return;
-    }
-    egui::Panel::top("application-header")
-        .exact_size(HEIGHT)
-        .frame(
-            widgets::surface::Surface::Chrome
-                .frame()
-                .inner_margin(egui::Margin::symmetric(10, 0)),
-        )
-        .show(root, |ui| {
-            ui.spacing_mut().interact_size.y = theme::COMPACT_CONTROL_HEIGHT;
-            ui.spacing_mut().item_spacing.x = 4.;
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), HEIGHT),
-                egui::Sense::hover(),
-            );
-            let mut actions = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("application-actions")
-                    .max_rect(rect)
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            );
-            application_actions(&mut actions, editor);
-
-            let gap = 12.;
-            let tabs_width = activity::activity_tabs_width(editor);
-            let tabs_left = (rect.center().x - tabs_width / 2.)
-                .min(actions.min_rect().left() - gap - tabs_width);
-            let identity_rect = rect.with_max_x(tabs_left - gap);
-            let mut identity_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("definition-identity")
-                    .max_rect(identity_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            identity_ui.set_clip_rect(identity_rect.intersect(ui.clip_rect()));
-            activity::explorer::toggle(&mut identity_ui, editor);
-            activity::definition_identity(&mut identity_ui, editor);
-            activity::activity_tabs(
-                ui,
-                editor,
-                egui::Rect::from_min_size(
-                    egui::pos2(tabs_left, rect.top()),
-                    egui::vec2(tabs_width, rect.height()),
-                ),
-            );
-            ui.painter().hline(
-                rect.x_range(),
-                rect.bottom() - 0.5,
-                egui::Stroke::new(1., theme::DIVIDER.color()),
-            );
-        });
-}
-
-fn application_actions(ui: &mut egui::Ui, editor: &mut Editor) {
-    #[cfg(not(target_os = "macos"))]
-    widgets::button::toolbar_menu(
-        ui,
-        Icon::Folder,
-        "File menu",
-        "Open, save and manage Studio files.",
-        true,
-        |ui| super::file_actions::portable_menu(ui, editor),
-    );
-    if editor
-        .document()
-        .is_some_and(|document| document.kind() == Kind::Scene)
-        && widgets::button::icon_action(
-            ui,
-            Icon::Experiment,
-            "Use in new Scenario",
-            widgets::Action::Ordinary,
-            activity::navigation_blocker(editor).is_none(),
-        )
-        .on_hover_text("Open a Scenario with this Scene as its environment.")
-        .clicked()
-    {
-        editor.new_scenario_from_active();
-    }
-    super::test_targets::local_scenarios(ui, editor);
-    super::search::toolbar(ui, editor);
-    if crate::construction::sketch::active(editor)
-        || crate::construction::feature_task_active(editor)
-        || crate::construction::import_active(editor)
-    {
-        ui.add_space(30.);
+    let subtitle = if tab.active && !editor.occurrence.is_empty() {
+        editor
+            .document()
+            .map(|document| super::design_context::breadcrumb(editor, &document.header().name))
+            .unwrap_or_else(|| tab.kind.label().into())
     } else {
-        save(ui, editor);
+        tab.kind.label().into()
+    };
+    if response
+        .on_hover_text(format!("{} · {subtitle}\n{}", tab.name, tab.path.display()))
+        .on_disabled_hover_text(blocker.unwrap_or_default())
+        .clicked()
+        && !tab.active
+    {
+        editor.request(Intent::Open(tab.path.clone()));
     }
-    ui.separator();
+
+    let controls = rect.with_min_x(select_rect.right());
+    let mut buttons = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("tab-controls")
+            .max_rect(controls)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let ui = &mut buttons;
+    ui.spacing_mut().item_spacing.x = 0.;
+    if chooser {
+        let name = format!("Choose Scenario for {}", tab.name);
+        let button = widgets::button::toolbar_glyph(
+            ui,
+            &name,
+            &name,
+            None,
+            blocker.is_none(),
+            egui::Vec2::splat(TAB_ACTION),
+            |painter, center, color| {
+                painter.line(
+                    vec![
+                        center + egui::vec2(-4., -2.),
+                        center + egui::vec2(0., 2.),
+                        center + egui::vec2(4., -2.),
+                    ],
+                    egui::Stroke::new(1.5, color),
+                );
+            },
+        );
+        super::test_targets::scenario_picker(&button, editor);
+    }
+    let close = format!("Close {}", tab.name);
+    if widgets::button::toolbar_glyph(
+        ui,
+        &close,
+        &close,
+        None,
+        blocker.is_none(),
+        egui::Vec2::splat(TAB_ACTION),
+        |painter, center, color| ui::icons::paint_sized(painter, center, Icon::Close, color, 14.),
+    )
+    .on_disabled_hover_text(blocker.unwrap_or_default())
+    .clicked()
+    {
+        editor.close_document_tab(&tab.path);
+    }
+}
+
+pub(super) fn document_actions(ui: &mut egui::Ui, editor: &mut Editor) {
+    // All callers use a right-to-left layout. Save sits beside the edit history.
+    if !crate::construction::sketch::active(editor)
+        && !crate::construction::feature_task_active(editor)
+        && !crate::construction::import_active(editor)
+    {
+        save(ui, editor);
+        let (divider, _) = ui.allocate_exact_size(egui::vec2(1., 20.), egui::Sense::hover());
+        ui.painter().vline(
+            divider.center().x,
+            divider.y_range(),
+            egui::Stroke::new(1., theme::DIVIDER.color()),
+        );
+    }
     for action in [REDO, UNDO] {
         let help = format!(
             "{} ({})",
@@ -352,36 +327,46 @@ fn application_actions(ui: &mut egui::Ui, editor: &mut Editor) {
             action.invoke(editor);
         }
     }
-    super::structure::restore_control(ui, editor);
+}
+
+pub(super) fn context_actions(ui: &mut egui::Ui, editor: &mut Editor) {
+    super::search::toolbar(ui, editor);
+    activity::related_entities(ui, editor);
+    activity::scoped_history(ui, editor);
+    activity::explorer::toggle(ui, editor);
+    #[cfg(not(target_os = "macos"))]
+    widgets::button::toolbar_menu(
+        ui,
+        Icon::Folder,
+        "File menu",
+        "Open, save and manage Studio files.",
+        true,
+        |ui| super::file_actions::portable_menu(ui, editor),
+    );
     if !has_model_viewport(editor) {
         work_area_control(ui, editor);
     }
 }
 
 fn save(ui: &mut egui::Ui, editor: &mut Editor) {
-    let trying = crate::try_system::active(editor);
-    let dirty = editor.source_dirty() && !trying;
-    let help = format!(
-        "{} ({})",
-        if trying {
-            "Save this preview as a reusable Scenario."
-        } else {
-            SAVE.detail
-        },
-        ui.ctx().format_shortcut(&SAVE.shortcut.unwrap()),
-    );
-    let scenario = editor
-        .document()
-        .is_some_and(|document| document.kind() == Kind::Scenario);
-    let label = FileAction::Save.label(editor);
-    let enabled = SAVE.available(editor);
-    let response = if scenario {
-        widgets::button::icon_action(ui, SAVE.icon, label, widgets::Action::Ordinary, enabled)
-            .on_hover_text(&help)
+    let quick = editor.quick_simulation();
+    let label = if quick {
+        "Save"
     } else {
-        widgets::button::toolbar_icon(ui, SAVE.icon, label, &help, None, enabled)
+        FileAction::Save.label(editor)
     };
-    if dirty && !scenario {
+    let help = if quick {
+        String::from("Use Save as Scenario to keep this setup.")
+    } else {
+        format!(
+            "{} ({})",
+            SAVE.detail,
+            ui.ctx().format_shortcut(&SAVE.shortcut.unwrap()),
+        )
+    };
+    let response =
+        widgets::button::toolbar_icon(ui, SAVE.icon, label, &help, None, SAVE.available(editor));
+    if editor.source_dirty() && !quick && !crate::try_system::active(editor) {
         let center = response.rect.right_top() + egui::vec2(-4., 5.);
         ui.painter()
             .circle_filled(center, 2.5, theme::WARNING.color());
@@ -397,6 +382,101 @@ fn save(ui: &mut egui::Ui, editor: &mut Editor) {
     }
     if response.clicked() {
         SAVE.invoke(editor);
+    }
+}
+
+pub(super) fn simulation_context(root: &mut egui::Ui, editor: &mut Editor) {
+    if editor.simulation_parent().is_none() {
+        return;
+    }
+    egui::Panel::top("tab-simulation-context")
+        .frame(
+            widgets::surface::Surface::Chrome
+                .frame()
+                .inner_margin(egui::Margin::symmetric(10, 5)),
+        )
+        .show(root, |ui| {
+            ui.horizontal(|ui| {
+                let quick = editor.quick_simulation();
+                ui.weak(if quick { "Preview" } else { "Scenario" });
+                if let Some(session) = &editor.session {
+                    let title = if quick {
+                        "Quick simulation"
+                    } else {
+                        &session.root().header().name
+                    };
+                    let width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            title.to_owned(),
+                            ui::typography::semibold(13.),
+                            theme::TEXT.color(),
+                        )
+                        .size()
+                        .x
+                        .ceil()
+                        .min(225.);
+                    ui.add_sized(
+                        [width + 4., 25.],
+                        egui::Label::new(
+                            egui::RichText::new(title).font(ui::typography::semibold(13.)),
+                        )
+                        .truncate()
+                        .halign(egui::Align::Min),
+                    )
+                    .on_hover_text(title);
+                }
+                ui.separator();
+                activity::simulation_phases(ui, editor);
+                if editor.simulation_uses_saved_design() {
+                    ui.colored_label(theme::WARNING.color(), "Using saved design")
+                        .on_hover_text(
+                            "Save the Component or System in Design to use its latest changes.",
+                        );
+                }
+            });
+        });
+}
+
+pub(super) fn workspace_actions(ui: &mut egui::Ui, editor: &mut Editor) {
+    document_actions(ui, editor);
+    context_actions(ui, editor);
+    if editor.quick_simulation()
+        && widgets::button::icon_action(
+            ui,
+            Icon::Experiment,
+            "Save as Scenario…",
+            widgets::Action::Ordinary,
+            editor.editable()
+                && !editor.has_unapplied_editor_draft()
+                && !crate::scenario_ui::visual_active(editor),
+        )
+        .clicked()
+    {
+        editor.cancel_viewport_command();
+        editor.begin_first_save(None);
+    }
+}
+
+pub(super) fn viewport_left_actions(ui: &mut egui::Ui, editor: &mut Editor) {
+    super::structure::restore_control(ui, editor);
+}
+
+pub(super) fn use_scene(ui: &mut egui::Ui, editor: &mut Editor) {
+    if editor
+        .document()
+        .is_some_and(|doc| doc.kind() == Kind::Scene)
+        && widgets::button::toolbar_icon(
+            ui,
+            Icon::Experiment,
+            "Use in new Scenario",
+            "Open a Scenario with this Scene as its environment.",
+            None,
+            activity::navigation_blocker(editor).is_none(),
+        )
+        .clicked()
+    {
+        editor.new_scenario_from_active();
     }
 }
 

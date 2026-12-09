@@ -47,6 +47,9 @@ pub(super) fn header(ui: &mut egui::Ui, editor: &mut Editor) {
             .max_rect(rect)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
+    actions.spacing_mut().item_spacing.x = 4.;
+    super::header::workspace_actions(&mut actions, editor);
+    super::header::use_scene(&mut actions, editor);
     header_actions(&mut actions, editor);
 
     let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(rect.left());
@@ -56,10 +59,19 @@ pub(super) fn header(ui: &mut egui::Ui, editor: &mut Editor) {
             .max_rect(rect.with_max_x(right))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    super::header::viewport_left_actions(&mut context, editor);
     if super::activity::test_active(editor) {
         super::activity::test_destinations(&mut context, editor);
+        if editor
+            .document()
+            .is_some_and(|doc| doc.kind().is_assembly())
+        {
+            context.weak("System under test");
+        }
     }
-    if crate::try_system::active(editor) || super::activity::test_active(editor) {
+    if editor.simulation_parent().is_none()
+        && (crate::try_system::active(editor) || super::activity::test_active(editor))
+    {
         test_context(&mut context, editor);
     }
     if super::scene::active(editor)
@@ -117,7 +129,7 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     let feature_active = !sketch_active && construction::feature_task_active(editor);
     widgets::surface::Surface::Chrome
         .frame()
-        .inner_margin(egui::Margin::symmetric(8, 2))
+        .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), super::cad_commands::TOOLBAR_HEIGHT),
@@ -130,11 +142,16 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
             actions.spacing_mut().item_spacing.x = 4.;
+            super::header::workspace_actions(&mut actions, editor);
+            if let Some(title) = sketch::editing_label(editor) {
+                actions.add(egui::Label::new(egui::RichText::new(title).weak()).truncate());
+            }
             if feature_active {
                 super::viewport_tools::feature_tools(&mut actions, editor, rect.width() < 740.);
             } else {
                 actions.add_enabled_ui(!sketch_active, |ui| {
                     if editor.design_draft.is_none() {
+                        super::header::use_scene(ui, editor);
                         header_actions(ui, editor);
                     }
                     super::design_overlay::inspector_control(ui, editor);
@@ -150,7 +167,10 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     .id_salt("design-tools")
                     .max_rect(rect.with_max_x(right))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| super::cad_commands::toolbar(ui, editor, sketch_active, feature_active),
+                |ui| {
+                    super::header::viewport_left_actions(ui, editor);
+                    super::cad_commands::toolbar(ui, editor, sketch_active, feature_active);
+                },
             );
         });
     if !sketch_active && !feature_active && super::viewport_tools::task_active(editor) {
@@ -172,14 +192,28 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
                 controls.spacing_mut().item_spacing.x = 4.;
-                sketch::editing_controls(&mut controls, editor, rect.width() < 660.);
+                sketch::editing_controls(&mut controls, editor, rect.width() < 850.);
                 let right = (controls.min_rect().left() - 8.).max(rect.left());
+                let tools = rect.with_max_x(right);
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .id_salt("sketch-tools")
-                        .max_rect(rect.with_max_x(right))
+                        .max_rect(tools)
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    |ui| sketch::canvas_tools(ui, editor),
+                    |ui| {
+                        ui.set_clip_rect(ui.clip_rect().intersect(tools));
+                        egui::ScrollArea::horizontal()
+                            .max_height(tools.height())
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                            )
+                            .show(ui, |ui| {
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| sketch::canvas_tools(ui, editor),
+                                );
+                            });
+                    },
                 );
             });
     }
@@ -2207,47 +2241,42 @@ mod tests {
     }
 
     #[test]
-    fn compact_header_reserves_space_for_actions_when_source_and_fields_are_dirty() {
+    fn compact_workspace_keeps_the_tab_rail_and_edit_controls_separate() {
         let dir = tempfile::tempdir().unwrap();
-        let path = header_system(
-            dir.path(),
-            "An intentionally long System definition for qualification",
-        );
+        let name = "An intentionally long System definition for qualification";
+        let path = header_system(dir.path(), name);
         let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
-        let path = editor.active.clone().unwrap();
-        let part = ObjectId::new("part").unwrap();
         editor
             .apply(&[Edit::Rename {
-                id: part.clone(),
+                id: ObjectId::new("part").unwrap(),
                 label: "Edited".into(),
             }])
             .unwrap();
-        editor
-            .session
-            .as_mut()
-            .unwrap()
-            .set_draft(
-                &path,
-                DraftKey {
-                    object: Some(part),
-                    field: "construction.transform.position0@m".into(),
-                },
-                "0.18".into(),
-            )
-            .unwrap();
 
         let ctx = crate::ui_qualification::context();
-        let size = egui::vec2(1024., 640.);
-        let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-        let definition =
-            labels["System · An intentionally long System definition for qualification"];
-        let design = labels["Design"];
-        let simulate = labels["Simulate"];
-        let save = labels["Save"];
-        assert!(definition.x < design.x && design.x < simulate.x && simulate.x < save.x);
-        assert!(save.x + 15. < size.x);
-        assert_eq!(design.y, save.y);
-        assert!(labels.contains_key("Draft edits"));
+        let size = egui::vec2(1280., 720.);
+        for appearance in [
+            crate::state::Appearance::Dark,
+            crate::state::Appearance::Light,
+        ] {
+            editor.preferences.appearance = appearance;
+            let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
+            let tab = labels[&format!("System · {name}, unsaved")];
+            let close = labels[&format!("Close {name}")];
+            let home = labels["Home"];
+            let design = labels["Design"];
+            let simulate = labels["Simulate"];
+            let undo = labels["Undo"];
+            let redo = labels["Redo"];
+            let save = labels["Save"];
+            assert!((tab.y - home.y).abs() <= 1. && (close.y - tab.y).abs() <= 1.);
+            assert!(home.x < tab.x && tab.x < close.x);
+            assert_eq!(design.x, simulate.x);
+            assert!(tab.y < undo.y && design.y < simulate.y);
+            assert!(undo.x < redo.x && redo.x < save.x && save.x + 15. < size.x);
+            assert!(!labels.contains_key("Open documents"));
+            assert!(!labels.contains_key("Back in navigation"));
+        }
     }
 
     #[test]

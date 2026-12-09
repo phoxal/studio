@@ -10,13 +10,21 @@ Studio is currently in V1 alpha development.
 Clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Document**.
 Open `robotics/controlled-rover/system.xml` to explore a System or `getting-started/scenario-basics/scenario.xml` to run a repeatable test.
 Home keeps recent documents and opens each definition in its own tab.
-Select a tab to return to its workspace, camera, and selection.
-The left browser lists the document contents, and the toolbar above the viewport holds the tools for the current activity.
+Home stays fixed while the document tabs scroll.
+Use the close button inside a tab to close that document.
+The left activity rail changes with the document type.
+Its first button shows or hides activity labels.
+The docked browser lists the current activity’s contents, and the tools sit above the viewport.
 Drag the browser divider to resize it, or collapse the browser for more drawing space.
-On macOS, use **File** to create, open, save, and close documents.
+Use the disk icon next to Undo and Redo, or press **Command-S** on macOS, to save the document or named Scenario on screen.
+The amber dot marks applied changes that still need to be saved.
+On macOS, the native **File** menu also offers document commands.
 Click a unit in the status bar to open the settings that control it.
 
-Choose **Simulate** from a Component or System, **Use in new Scenario** from a Scene, or **New Document → Scenario** from Home.
+Choose **Simulate** from a Component or System to open Quick simulation in its tab.
+Use the caret in the tab to choose a saved Scenario from that definition’s `scenarios/` folder or to return to Quick simulation.
+Use **Save as Scenario…** to keep a Quick simulation setup for reuse.
+Open a standalone Scenario from Home, or use **Use in new Scenario** from a Scene to start with that environment.
 Use **Setup** to choose an environment, place participants, and add an optional Rust test program.
 To move a participant, choose **Move**, select the participant in the browser or viewport, and drag a handle or enter an exact position.
 Choose **Apply** to keep the new starting pose.
@@ -24,7 +32,6 @@ Choosing another tool, activity, document tab, or Home cancels an unapplied Move
 Choose **Play** to interact with the simulation, or **Run Test** to execute the assertions in the Rust program.
 A Scenario keeps its own participant placements and overrides for its linked Scene.
 A new Scenario uses default ground until you choose a Scene.
-Save beneath a System or Component's `scenarios/` folder to reopen it from that document's **Scenarios** menu.
 Scenarios created from Home use `~/phoxal/scenarios` as the default save location.
 Open **Hardware** to test a saved System on an authorized Development Host.
 A Component can choose a bench System that references it and supplies the Host and device configuration.

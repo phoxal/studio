@@ -922,7 +922,7 @@ mod qualification {
         click(&ctx, &mut editor, "chassis");
         let compact = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 640.));
         let compact_rect = browser_rect(&ctx);
-        let expected = 1024. - ui::panels::DOCKED_PROPERTIES_MIN_WORKSPACE;
+        let expected = 1024. - compact_rect.left() - ui::panels::DOCKED_PROPERTIES_MIN_WORKSPACE;
         assert!(
             (compact_rect.width() - expected).abs() < 1.,
             "{compact_rect:?}"

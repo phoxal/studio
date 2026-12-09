@@ -284,6 +284,39 @@ fn items(ctx: &egui::Context, editor: &mut Editor) -> Vec<Item> {
             ));
         }
     }
+    if let Some((label, color)) = super::header::execution_status(editor) {
+        items.push((egui::RichText::new(label).color(color), None));
+    }
+    if editor.has_unapplied_editor_draft() {
+        items.push((egui::RichText::new("Draft edits").weak(), None));
+    }
+    if crate::try_system::active(editor) {
+        items.push((
+            egui::RichText::new("Simulation preview · changes affect this setup").weak(),
+            None,
+        ));
+    } else if !editor.editable() && !crate::scenario_ui::visual_active(editor) {
+        items.push((egui::RichText::new("Read-only definition").weak(), None));
+    }
+    if !editor.occurrence.is_empty()
+        && let Some(document) = editor.document()
+    {
+        items.push((
+            egui::RichText::new(format!(
+                "{} · {}",
+                document.kind().label(),
+                document.header().name
+            ))
+            .weak(),
+            None,
+        ));
+        if editor.editable() {
+            items.push((
+                egui::RichText::new("Definition · edits affect every reference").weak(),
+                None,
+            ));
+        }
+    }
     if let Some(graph) = &editor.graph {
         if system::parts_awaiting_connection(editor) {
             items.push((

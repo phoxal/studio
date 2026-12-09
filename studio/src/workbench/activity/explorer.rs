@@ -27,7 +27,7 @@ pub(in crate::workbench) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     let Some(manifest) = navigation::project_manifest(editor).map(Path::to_owned) else {
         return;
     };
-    if work_area_maximized(editor) || editor.preferences.project_explorer.collapsed {
+    if !visible(editor) {
         return;
     }
     let width = {
@@ -78,13 +78,13 @@ enum Choice {
 }
 
 pub(crate) fn visible(editor: &Editor) -> bool {
-    navigation::project_manifest(editor).is_some()
+    available(editor)
         && !editor.preferences.project_explorer.collapsed
         && !work_area_maximized(editor)
 }
 
 pub(crate) fn available(editor: &Editor) -> bool {
-    navigation::project_manifest(editor).is_some()
+    editor.simulation_parent().is_none() && navigation::project_manifest(editor).is_some()
 }
 
 pub(crate) fn toggle_visibility(editor: &mut Editor) {
