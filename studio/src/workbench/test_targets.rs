@@ -1,4 +1,4 @@
-//! Choose a declared Project Scene or Scenario without leaving the authoring session.
+//! Open saved Scenarios and choose declared Project test targets.
 
 use std::{
     collections::BTreeMap,
@@ -27,6 +27,163 @@ struct Target {
     path: PathBuf,
     kind: Kind,
     name: String,
+}
+
+pub(super) struct LocalScenarios(LocalScenarioLoad);
+
+enum LocalScenarioLoad {
+    Loading(Job<Vec<Target>>),
+    Ready(Result<Vec<Target>, String>),
+}
+
+pub(super) fn local_scenarios(ui: &mut egui::Ui, editor: &mut Editor) {
+    let Some(directory) = editor.scenario_directory() else {
+        return;
+    };
+    let button = widgets::button::dropdown_action(
+        ui,
+        Icon::Experiment,
+        "Scenarios",
+        widgets::Action::Toolbar,
+        super::activity::navigation_blocker(editor).is_none(),
+    );
+    if button.clicked() {
+        editor.activity.local_scenarios = None;
+    }
+    widgets::submenu::popup(&button, |ui| {
+        let scenarios = &mut editor
+            .activity
+            .local_scenarios
+            .get_or_insert_with(|| {
+                LocalScenarios(LocalScenarioLoad::Loading(Job::spawn(move |cancel| {
+                    read_local_scenarios(&directory, &cancel)
+                })))
+            })
+            .0;
+        if let LocalScenarioLoad::Loading(job) = scenarios {
+            let Some(result) = job.poll() else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Loading Scenarios…");
+                });
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+                return;
+            };
+            *scenarios = LocalScenarioLoad::Ready(result);
+        }
+        let LocalScenarioLoad::Ready(result) = scenarios else {
+            return;
+        };
+        match result {
+            Ok(items) if items.is_empty() => {
+                ui.weak("No Scenarios saved here.");
+            }
+            Ok(items) => {
+                let selected = egui::ScrollArea::vertical()
+                    .max_height(SCROLLED_HEIGHT)
+                    .show(ui, |ui| {
+                        items.iter().find_map(|target| {
+                            ui.push_id(&target.path, |ui| {
+                                widgets::submenu::command(
+                                    ui,
+                                    Icon::Experiment,
+                                    &target.name,
+                                    "",
+                                    true,
+                                    &target.path.display().to_string(),
+                                )
+                            })
+                            .inner
+                            .then(|| target.path.clone())
+                        })
+                    })
+                    .inner;
+                if let Some(path) = selected {
+                    editor.request(Intent::Open(path));
+                    ui.close();
+                }
+            }
+            Err(error) => {
+                ui.colored_label(theme::ERROR.color(), error);
+            }
+        }
+    });
+}
+
+fn read_local_scenarios(directory: &Path, cancel: &AtomicBool) -> Result<Vec<Target>, String> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("Cannot read {}: {error}", directory.display())),
+    };
+    let mut targets = Vec::new();
+    for entry in entries {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        let entry = entry.map_err(|error| error.to_string())?;
+        let mut path = entry.path();
+        if path.is_dir() {
+            path.push(Kind::Scenario.entry());
+        }
+        if path.extension().is_none_or(|extension| extension != "xml") || !path.is_file() {
+            continue;
+        }
+        if let Ok(document) = crate::resolution::read_source(&path)
+            && document.kind() == Kind::Scenario
+        {
+            targets.push(Target {
+                path,
+                kind: Kind::Scenario,
+                name: document.header().name.clone(),
+            });
+        }
+    }
+    targets.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
+    Ok(targets)
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+
+    #[test]
+    fn scenarios_menu_reads_saved_packages_in_name_order() {
+        use crate::documents::DocumentSession;
+        use phoxal::model::identity::DefinitionUid;
+
+        let parent = tempfile::tempdir().unwrap();
+        let directory = parent.path().join("scenarios");
+        let cancel = AtomicBool::new(false);
+        assert!(
+            read_local_scenarios(&directory, &cancel)
+                .unwrap()
+                .is_empty()
+        );
+
+        for (folder, kind, name) in [
+            ("01", Kind::Scenario, "Stop"),
+            ("02", Kind::Scenario, "Drive"),
+            ("03", Kind::Scene, "Bench"),
+        ] {
+            let package = directory.join(folder);
+            std::fs::create_dir_all(&package).unwrap();
+            let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
+            DocumentSession::create(&package, kind, uid, name)
+                .unwrap()
+                .save()
+                .unwrap();
+        }
+        let targets = read_local_scenarios(&directory, &cancel).unwrap();
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Drive", "Stop"]
+        );
+        assert_eq!(targets[0].path, directory.join("02/scenario.xml"));
+    }
 }
 
 fn can_choose(editor: &Editor) -> bool {
@@ -438,6 +595,7 @@ mod qualification {
     fn project_menu_exposes_the_open_project_commands() {
         let (_folder, mut editor) = project(false);
         let ctx = context();
+        click(&ctx, &mut editor, "Show Project");
         let controls = frame(&ctx, &mut editor, vec![]);
         assert!((controls["Project"].y - controls["Project menu"].y).abs() <= 2.);
         assert!(controls["Project"].x < controls["Project menu"].x);
@@ -447,7 +605,7 @@ mod qualification {
             "Project Settings…",
             "Create Release…",
             "Show Project Folder",
-            "Close Project",
+            "Close Document",
         ] {
             assert!(commands.contains_key(name), "{name}");
         }
@@ -461,7 +619,7 @@ mod qualification {
         let (_folder, mut editor) = project(false);
         let ctx = context();
         let owner = editor.session.as_ref().unwrap().recovery_key().to_owned();
-        click(&ctx, &mut editor, "Test");
+        super::super::activity::show_test(&mut editor);
         let scenario = "Scenario · Scenario basics";
         let scene = "Scene · Cube drop world · scene.xml";
         let environment = "Scene · Cube drop world · environment.scene.xml";
@@ -491,6 +649,7 @@ mod qualification {
         assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
         assert!(editor.scenarios.snapshot.is_none());
 
+        click(&ctx, &mut editor, "Show Project");
         let scene_row = "Cube drop world · scene.xml, Project Scene definition";
         assert!(
             until_label(&ctx, &mut editor, scene_row)
@@ -507,7 +666,7 @@ mod qualification {
     fn test_landing_reports_an_empty_project_without_scanning_unowned_files() {
         let (_folder, mut editor) = project(true);
         let ctx = context();
-        click(&ctx, &mut editor, "Test");
+        super::super::activity::show_test(&mut editor);
         let labels = until_label(&ctx, &mut editor, "This Project has no saved Scenarios.");
         assert!(!labels.contains_key("Scenario · Scenario basics"));
         assert_eq!(editor.document().unwrap().kind(), Kind::Component);
@@ -518,7 +677,7 @@ mod qualification {
         let (_folder, mut editor) = project(false);
         let ctx = context();
         let system = editor.active.clone().unwrap();
-        click(&ctx, &mut editor, "Test");
+        super::super::activity::show_test(&mut editor);
         click(&ctx, &mut editor, "Default ground");
         let scene = "Scene · Cube drop world · environment.scene.xml";
         until_label(&ctx, &mut editor, scene);
@@ -545,10 +704,11 @@ mod qualification {
     fn explorer_targets_fit_the_supported_minimum_window() {
         let (_folder, mut editor) = project(false);
         let ctx = context();
-        click(&ctx, &mut editor, "Test");
+        super::super::activity::show_test(&mut editor);
         let scenario = "Scenario · Scenario basics";
         until_label(&ctx, &mut editor, scenario);
         click(&ctx, &mut editor, scenario);
+        click(&ctx, &mut editor, "Show Project");
 
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024., 640.));
         let mut render = |events: Vec<egui::Event>| {

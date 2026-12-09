@@ -31,7 +31,7 @@ impl ScenarioCommand {
         let Definition::Scenario(scenario) = capture.root.root().definition() else {
             panic!("expected a Scenario capture");
         };
-        let subject = scenario.local_system.as_ref().unwrap();
+        let subject = scenario.participants.first().unwrap();
         let command = scenario
             .connections
             .iter()

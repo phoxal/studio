@@ -96,7 +96,7 @@ fn creation_popup_keyboard_navigation_stays_out_of_recent_work() {
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, vec![]);
     let nodes = frame(&ctx, &mut editor, vec![]);
-    click(&ctx, &mut editor, button(&nodes, "New Standalone…").0);
+    click(&ctx, &mut editor, button(&nodes, "New Document…").0);
     for _ in 0..3 {
         frame(&ctx, &mut editor, vec![]);
     }
@@ -110,75 +110,42 @@ fn creation_popup_keyboard_navigation_stays_out_of_recent_work() {
         }]
     };
     frame(&ctx, &mut editor, key(egui::Key::ArrowDown));
+    frame(&ctx, &mut editor, key(egui::Key::ArrowDown));
     frame(&ctx, &mut editor, vec![]);
     frame(&ctx, &mut editor, key(egui::Key::Enter));
     let document = editor.document().unwrap();
-    assert_eq!(document.kind(), Kind::Scene);
+    assert_eq!(document.kind(), Kind::Scenario);
     assert_eq!(
         document.header().name,
-        "Untitled Scene",
+        "Untitled Scenario",
         "Enter must open a new draft from the menu"
     );
     assert_ne!(editor.active, Some(directory.path().join("system.xml")));
     assert!(editor.pending.is_none());
 }
 #[test]
-fn new_project_form_survives_idle_frames_in_the_complete_welcome_workbench() {
+fn home_scenario_creation_opens_an_editable_setup() {
     let directory = tempfile::tempdir().unwrap();
     let mut editor = editor(directory.path());
-    let source = std::fs::read_to_string(directory.path().join("system.xml")).unwrap();
-    for index in 0..36 {
-        let root = directory.path().join(format!("recent-{index}"));
-        std::fs::create_dir(&root).unwrap();
-        let path = root.join("system.xml");
-        std::fs::write(&path, &source).unwrap();
-        editor.preferences.recents.push(path);
-    }
-    let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
-    ctx.enable_accesskit();
+    let ctx = crate::ui_qualification::context();
     frame(&ctx, &mut editor, vec![]);
     let nodes = frame(&ctx, &mut editor, vec![]);
-    let at = button(&nodes, "New Project").0;
-    for pressed in [true, false] {
-        frame(
-            &ctx,
-            &mut editor,
-            vec![
-                egui::Event::PointerMoved(at),
-                egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        for _ in 0..8 {
-            frame(&ctx, &mut editor, vec![]);
-        }
-    }
-    for _ in 0..5 {
-        frame(&ctx, &mut editor, vec![]);
-    }
+    click(&ctx, &mut editor, button(&nodes, "New Document…").0);
     let nodes = frame(&ctx, &mut editor, vec![]);
-    let template_labels: std::collections::BTreeSet<_> = nodes
-        .iter()
-        .filter(|(_, node)| node.role() == egui::accesskit::Role::RadioButton)
-        .filter_map(|(_, node)| node.label())
-        .collect();
-    assert_eq!(
-        template_labels,
-        std::collections::BTreeSet::from(["System", "Component", "Behavior"])
-    );
-    let form = editor.new_root.as_ref().unwrap();
-    assert!(form.project);
-    assert_eq!(form.kind, Kind::System);
+    click(&ctx, &mut editor, button(&nodes, "Scenario").0);
+    assert!(editor.untitled());
+    assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
     assert!(
-        editor.session.is_none(),
-        "creation waits for the form to be submitted"
+        editor
+            .document()
+            .unwrap()
+            .definition()
+            .children()
+            .is_empty()
     );
+    assert!(crate::workbench::activity::design_active(&editor));
 }
+
 #[test]
 fn creation_opens_each_independent_empty_editor_from_only_name_and_location() {
     let directory = tempfile::tempdir().unwrap();
@@ -518,7 +485,6 @@ fn create_scenario_from_system_selects_the_saved_primary_without_changing_it() {
     let directory = tempfile::tempdir().unwrap();
     let mut editor = editor(directory.path());
     let system = directory.path().join("system.xml").canonicalize().unwrap();
-    let before = std::fs::read(&system).unwrap();
     let original = crate::resolution::read_source(&system).unwrap();
     editor.execute(Intent::Open(system.clone())).unwrap();
     let ctx = egui::Context::default();
@@ -526,67 +492,34 @@ fn create_scenario_from_system_selects_the_saved_primary_without_changing_it() {
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, vec![]);
     let nodes = frame(&ctx, &mut editor, vec![]);
-    click(&ctx, &mut editor, button(&nodes, "Test").0);
-    let nodes = frame(&ctx, &mut editor, vec![]);
-    click(&ctx, &mut editor, button(&nodes, "Create Scenario").0);
-    let form = editor.new_root.as_mut().unwrap();
-    assert_eq!(form.primary.as_ref(), Some(&system));
-    form.name = "Check original".into();
-    form.parent_location = directory.path().display().to_string();
-    form.update_location();
-    let destination = form.destination().unwrap();
-    let nodes = frame(&ctx, &mut editor, vec![]);
-    click(&ctx, &mut editor, button(&nodes, "Create Scenario").0);
-    assert!(editor.new_root.is_none());
-    let entry = destination.join("scenario.xml").canonicalize().unwrap();
-    assert_eq!(editor.active.as_ref(), Some(&entry));
+    click(&ctx, &mut editor, button(&nodes, "Simulate").0);
+    let draft = editor.session.as_ref().unwrap();
+    assert!(editor.untitled());
+    assert_eq!(draft.root().kind(), Kind::Scenario);
+    assert_eq!(draft.root().definition().children().len(), 1);
+    let target = directory.path().join("scenarios/verify");
+    editor
+        .first_save(&target, "Check original".into(), true, false)
+        .unwrap();
     let resolved = editor.resolved.as_ref().unwrap();
     resolved.require_valid().unwrap();
-    let scene_path = destination.join("world.scene.xml").canonicalize().unwrap();
-    let scene = crate::resolution::read_source(&scene_path).unwrap();
-    assert_eq!(scene.kind(), Kind::Scene);
-    assert!(scene.definition().children().is_empty());
-    let world = resolved.world.as_ref().unwrap();
-    assert_eq!(world.environment_source, scene_path);
-    assert_eq!(world.environment.step_ns, 12_000_000);
-
     let [subject] = resolved.root().definition().children() else {
-        panic!("the Scenario must place exactly one System subject");
+        panic!("expected one placed System")
     };
-    assert_eq!(world.primary.as_ref(), Some(&subject.id));
-    assert_eq!(
+    assert!(matches!(
         subject.reference,
-        crate::source::Reference::Owned(Kind::System.entry().into())
-    );
-    let copy_path = destination
-        .join(Kind::System.entry())
-        .canonicalize()
-        .unwrap();
-    let copy = &resolved.definitions[&copy_path].document;
-    assert_eq!(copy.kind(), Kind::System);
-    assert_eq!(copy.header().name, original.header().name);
-    let copy_uid = copy.header().uid.as_ref().expect("copied System UID");
-    assert_ne!(Some(copy_uid), original.header().uid.as_ref());
-    assert_eq!(subject.expected_uid.as_ref(), Some(copy_uid));
-
-    let systems = resolved
-        .occurrences
-        .iter()
-        .filter(|occurrence| {
-            resolved.definitions[&occurrence.source].document.kind() == Kind::System
-        })
-        .collect::<Vec<_>>();
-    let [system_occurrence] = systems.as_slice() else {
-        panic!("the world must resolve just the one independently placed System");
-    };
-    assert_eq!(system_occurrence.source, copy_path);
+        crate::source::Reference::External(_)
+    ));
     assert_eq!(
-        system_occurrence.path.instances,
-        std::slice::from_ref(&subject.id)
+        subject.expected_uid.as_ref(),
+        original.header().uid.as_ref()
     );
     assert_eq!(
-        system_occurrence.declaration,
-        Some((entry, subject.id.clone()))
+        resolved.world.as_ref().unwrap().primary.as_ref(),
+        Some(&subject.id)
     );
-    assert_eq!(std::fs::read(&system).unwrap(), before);
+    assert_eq!(
+        crate::resolution::read_source(&system).unwrap().digest(),
+        original.digest()
+    );
 }

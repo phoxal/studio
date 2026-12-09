@@ -2244,9 +2244,9 @@ mod tests {
         let definition =
             labels["System · An intentionally long System definition for qualification"];
         let design = labels["Design"];
-        let test = labels["Test"];
+        let simulate = labels["Simulate"];
         let save = labels["Save"];
-        assert!(definition.x < design.x && design.x < test.x && test.x < save.x);
+        assert!(definition.x < design.x && design.x < simulate.x && simulate.x < save.x);
         assert!(save.x + 15. < size.x);
         assert_eq!(design.y, save.y);
         assert!(labels.contains_key("Draft edits"));

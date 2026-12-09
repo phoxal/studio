@@ -89,7 +89,7 @@ impl ResolvedRoot {
         let Definition::Scenario(scenario) = self.root().definition() else {
             return None;
         };
-        scenario.local_system.as_ref().map(|subject| &subject.id)
+        scenario.participants.first().map(|subject| &subject.id)
     }
 
     /// Display an explicit occurrence label or the authored name of an unnamed Scenario subject.
@@ -480,6 +480,13 @@ pub fn resolve_staged_project_source(
 
 type LibraryIndexes = BTreeMap<PathBuf, Result<crate::library::Index, String>>;
 
+fn local_scenario_participant(scenario: &Path, target: &Path) -> bool {
+    let enclosing_project = crate::project::directory(scenario);
+    scenario.parent().is_some_and(|package| {
+        Some(package) != enclosing_project && target != scenario && target.starts_with(package)
+    }) && enclosing_project == crate::project::directory(target)
+}
+
 fn resolve_entry(
     entry: PathBuf,
     overlay: &Overlay,
@@ -495,6 +502,21 @@ fn resolve_entry(
         .cloned()
         .map(Ok)
         .unwrap_or_else(|| read_source(&entry))?;
+    let world = match document.definition() {
+        Definition::Scenario(scenario) => Some(World {
+            environment: crate::source::Environment::default(),
+            environment_source: entry.clone(),
+            primary: scenario
+                .participants
+                .first()
+                .map(|subject| subject.id.clone()),
+        }),
+        definition => definition.world().map(|world| World {
+            environment: world.environment.clone(),
+            environment_source: entry.clone(),
+            primary: None,
+        }),
+    };
     let mut resolver = Resolver {
         result: ResolvedRoot {
             entry: entry.clone(),
@@ -508,11 +530,7 @@ fn resolve_entry(
             project_manifests: BTreeMap::new(),
             behavior_sources: BTreeMap::new(),
             diagnostics: Vec::new(),
-            world: document.definition().world().map(|world| World {
-                environment: world.environment.clone(),
-                environment_source: entry.clone(),
-                primary: None,
-            }),
+            world,
         },
         overlay,
         identities: BTreeMap::new(),
@@ -898,17 +916,17 @@ impl Resolver<'_> {
             None => self.local_path(scope, element, "path", relative, false)?,
         };
         if scope.document.kind() == Kind::Scenario {
+            if local_scenario_participant(scope.source, &path) {
+                let package = path.parent().expect("participant source has a directory");
+                return Some((path.clone(), package.to_path_buf()));
+            }
             if crate::project::directory(scope.source).is_none() {
-                if path != self.result.entry && path.starts_with(scope.package) {
-                    let package = path.parent().expect("System source has a directory");
-                    return Some((path.clone(), package.to_path_buf()));
-                }
                 self.error(
                     scope.source,
                     scope.document,
                     element,
                     Some("path"),
-                    "A standalone Scenario must place a System inside its own package.",
+                    "An owned Scenario participant must be in the Scenario's package.",
                 );
                 return None;
             }
@@ -1080,11 +1098,11 @@ impl Resolver<'_> {
             let mut overrides = BTreeSet::new();
             for placement in &scenario.overrides {
                 if scenario
-                    .local_system
-                    .as_ref()
-                    .is_some_and(|local| local.id == placement.occurrence)
+                    .participants
+                    .iter()
+                    .any(|local| local.id == placement.occurrence)
                 {
-                    self.error(&entry, &document, 0, None, "Edit the Scenario-owned System placement directly. Overrides apply to the linked Scene's occurrences.");
+                    self.error(&entry, &document, 0, None, "Edit the Scenario participant directly. Overrides apply to the linked Scene's occurrences.");
                     continue;
                 }
                 if !overrides.insert(&placement.occurrence)
@@ -1128,6 +1146,7 @@ impl Resolver<'_> {
                 };
                 if self.library_snapshot(source.source).is_none()
                     && self.library_snapshot(&path).is_some()
+                    && crate::project::directory(source.source).is_some()
                 {
                     self.error(
                         source.source,
@@ -1473,7 +1492,13 @@ impl Resolver<'_> {
             self.error(&path, &doc, 0, None, "dependency cycle");
             return;
         }
-        let ownership = if doc.kind() == Kind::System {
+        let owned_by_scenario = include
+            .is_some_and(|child| matches!(child.reference, Reference::Owned(_)))
+            && self.stack.last().is_some_and(|parent| {
+                self.result.definitions[parent].document.kind() == Kind::Scenario
+                    && local_scenario_participant(parent, &path)
+            });
+        let ownership = if doc.kind() == Kind::System && !owned_by_scenario {
             self.check_project_system(crate::project::directory(&path), &path)
         } else {
             Ok(())
@@ -1630,8 +1655,8 @@ impl Resolver<'_> {
             }
             if let Some(template) = &scenario.template {
                 let primary = scenario
-                    .local_system
-                    .as_ref()
+                    .participants
+                    .first()
                     .map(|subject| subject.id.clone());
                 self.visit_template(&scope, template, primary, occurrence.clone());
             }
@@ -1713,16 +1738,6 @@ impl Resolver<'_> {
                 );
                 continue;
             }
-            if doc.kind() == Kind::Scenario && (child_doc.kind() != Kind::System || !owned) {
-                self.error(
-                    &path,
-                    &doc,
-                    i,
-                    Some("path"),
-                    "A Scenario must place its owned System.",
-                );
-                continue;
-            }
             if doc.kind().is_assembly() && child_doc.kind() != Kind::Component {
                 self.error(
                     &path,
@@ -1733,7 +1748,10 @@ impl Resolver<'_> {
                 );
                 continue;
             }
-            if owned && child_doc.kind() == Kind::System {
+            if owned
+                && child_doc.kind() == Kind::System
+                && !(doc.kind() == Kind::Scenario && local_scenario_participant(&path, &child_path))
+            {
                 let owner = crate::project::directory(&path);
                 if owner != crate::project::directory(&child_path) {
                     self.error(

@@ -174,7 +174,8 @@ impl State {
     }
 
     pub fn locks_navigation(&self) -> bool {
-        self.supervision.is_some()
+        self.action().is_some_and(Action::controls_hardware)
+            || self.supervision.is_some()
             || self.uncertain
             || self.unconfirmed_release.is_some()
             || (self.owns_run()

@@ -83,6 +83,75 @@ fn start(editor: &mut Editor, host_mode: crate::powered::HostMode) -> Result<(),
     launch_play(editor, entry, host_mode)
 }
 
+pub(crate) fn start_scenario_play(editor: &mut Editor) -> Result<(), String> {
+    readiness::inspect_command(editor)
+        .ok_or("The Scenario has no resolved setup.")?
+        .require_playable()?;
+    start(editor, crate::powered::HostMode::LinuxVm)
+}
+
+pub(crate) fn keep_scenario_poses(editor: &mut Editor) -> Result<(), String> {
+    use crate::source::{Definition, Edit, Placement, PlacementOverride};
+
+    let (capture, observation) = editor
+        .displayed_capture()
+        .ok_or("Play the Scenario before keeping its positions.")?;
+    if source_changed(editor) {
+        return Err("Restart with the current setup before keeping positions.".into());
+    }
+    let Definition::Scenario(scenario) = capture.root.root().definition() else {
+        return Err("Open a Scenario first.".into());
+    };
+    let mut edits = Vec::new();
+    for occurrence in &capture.root.occurrences {
+        let [id] = occurrence.path.instances.as_slice() else {
+            continue;
+        };
+        if !matches!(occurrence.placement, Placement::Free) {
+            continue;
+        }
+        let Ok(primary) = capture.graph.primary(&occurrence.path.instances) else {
+            continue;
+        };
+        let Some(pose) = observation.poses.get(&primary.body) else {
+            continue;
+        };
+        let initial_body = capture.graph.bodies[&primary.body].pose;
+        let local = crate::mechanics::relative(initial_body, occurrence.pose);
+        let pose = crate::mechanics::compose(*pose, local);
+        if scenario
+            .participants
+            .iter()
+            .any(|participant| &participant.id == id)
+        {
+            edits.push(Edit::SetPose {
+                id: phoxal::model::identity::ObjectId::new(id.as_str()).unwrap(),
+                pose,
+            });
+        } else {
+            let previous = scenario
+                .overrides
+                .iter()
+                .find(|value| &value.occurrence == id);
+            edits.push(Edit::SetPlacementOverride(PlacementOverride {
+                occurrence: id.clone(),
+                pose: Some(pose),
+                placement: previous.and_then(|value| value.placement.clone()),
+                parameters: previous
+                    .map_or_else(Default::default, |value| value.parameters.clone()),
+            }));
+        }
+    }
+    if edits.is_empty() {
+        return Err("The run has no free participant poses to keep.".into());
+    }
+    release_viewport(editor)?;
+    editor.run.stop()?;
+    editor.apply(&edits)?;
+    crate::workbench::activity::show_design(editor);
+    Ok(())
+}
+
 fn play_entry(editor: &Editor) -> Result<std::path::PathBuf, String> {
     if editor.edit_in_progress() {
         return Err(FINISH_EDIT.into());

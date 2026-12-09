@@ -86,6 +86,43 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
         {
             editor.fail(error);
         }
+        if scenario_playback(editor) && editor.displayed_capture().is_some() {
+            let ready = matches!(editor.run.state.mode, Mode::Running | Mode::Paused)
+                && !editor.run.preparing
+                && !editor.run.state.resetting;
+            if widgets::button::icon_action(
+                ui,
+                Icon::Reset,
+                "Restart",
+                widgets::Action::Ordinary,
+                ready,
+            )
+            .on_hover_text("Return to the captured starting setup.")
+            .clicked()
+                && let Err(error) = editor.run.action(PlaybackAction::Reset)
+            {
+                editor.fail(error);
+            }
+            if editor.editable()
+                && widgets::button::icon_action(
+                    ui,
+                    Icon::Check,
+                    "Keep current poses",
+                    widgets::Action::Ordinary,
+                    ready && !stale && !editor.edit_in_progress(),
+                )
+                .on_hover_text("Use these poses as the starting setup and return to Setup.")
+                .on_disabled_hover_text(if stale {
+                    "Restart with changes before keeping poses."
+                } else {
+                    FINISH_EDIT
+                })
+                .clicked()
+                && let Err(error) = super::keep_scenario_poses(editor)
+            {
+                editor.fail(error);
+            }
+        }
         let capture_restart = run_options(ui, editor, stale, blocked);
         crate::scenario_ui::setup_runner_action(ui, editor);
         let capture_status = capture_outdated(editor, stale);
@@ -157,6 +194,13 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
         }
     });
 }
+
+fn scenario_playback(editor: &Editor) -> bool {
+    editor
+        .document()
+        .is_some_and(|document| document.kind() == crate::source::Kind::Scenario)
+}
+
 fn transport_text_width(ui: &egui::Ui, label: &str) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
     ui.fonts_mut(|fonts| {
@@ -261,14 +305,16 @@ fn run_options(
     let mut restart = false;
     widgets::submenu::popup(&button, |ui| {
         super::inspection::capture_menu(ui, editor);
-        if widgets::submenu::command(
-            ui,
-            Icon::Reset,
-            "Reset capture",
-            "",
-            retained && !editor.run.preparing && !editor.run.state.resetting,
-            "Return to time zero using the captured source and application.",
-        ) && let Err(error) = editor.run.action(PlaybackAction::Reset)
+        if !scenario_playback(editor)
+            && widgets::submenu::command(
+                ui,
+                Icon::Reset,
+                "Reset capture",
+                "",
+                retained && !editor.run.preparing && !editor.run.state.resetting,
+                "Return to time zero using the captured source and application.",
+            )
+            && let Err(error) = editor.run.action(PlaybackAction::Reset)
         {
             editor.fail(error);
         }

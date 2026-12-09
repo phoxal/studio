@@ -902,7 +902,7 @@ pub(crate) fn browser_hidden(editor: &Editor) -> bool {
         .sketch
         .as_ref()
         .and_then(|task| task.collapse_browser)
-        .unwrap_or(editor.preferences.structure_collapsed)
+        .unwrap_or(crate::workbench::browser_collapsed(editor))
 }
 
 pub(crate) fn panels(editor: &Editor) -> Panels {

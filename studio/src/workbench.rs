@@ -38,6 +38,9 @@ pub(crate) mod relationships;
 pub mod spatial;
 mod structure;
 pub(crate) use structure::heading as structure_heading;
+pub(crate) fn browser_collapsed(editor: &Editor) -> bool {
+    structure::collapsed(editor)
+}
 mod system;
 #[cfg(unix)]
 mod test_hardware;
@@ -320,6 +323,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             ui::modal::blocks_owner(editor),
         )
     });
+    header::document_tabs(&mut root, editor);
     if editor.session.is_none() {
         editor.canvas = egui::Rect::NOTHING;
         crate::run_ui::input_lifecycle(ctx, editor);
@@ -348,20 +352,21 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     }
     activity::explorer::show(&mut root, editor);
     let activity = activity::Activity::current(editor);
+    let hardware = activity::hardware_active(editor);
     let setting_geometry = design_setting_geometry::active(editor);
     crate::run_ui::input_lifecycle(ctx, editor);
     if setting_geometry {
         design_setting_geometry::toolbar(&mut root, editor);
     } else if !activity.needs_project_target(editor)
         && !develop::active(editor, activity)
+        && !hardware
         && (activity != activity::Activity::Design
-            || !system::active(editor)
-            || editor.design_draft.is_some()
-                && !crate::construction::sketch::drawing_active(editor))
+            || (!system::active(editor) && !scene::active(editor))
+            || (editor.design_draft.is_some()
+                && !crate::construction::sketch::drawing_active(editor)))
     {
         command_bar(&mut root, editor, activity);
     }
-    let hardware = activity::hardware_active(editor);
     let maximized = work_area_maximized(editor);
     ui::panels::suppress_docked_properties(ctx, maximized);
     let model_visible = activity.has_model(editor);
@@ -465,7 +470,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             let model = ui::panels::reserve_properties(ui, docked_properties, |ui| {
                 if has_model_viewport(editor) && !setting_geometry {
                     if activity == activity::Activity::Design
-                        && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind() == Kind::Scene))
+                        && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind().is_world()))
                     {
                         system::design_toolbar(ui, editor);
                     } else if viewport_tools::task_active(editor) {
@@ -1535,7 +1540,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                     widgets::dialog::refit(ctx);
                     new.error = None;
                 }
-                if new.kind == Kind::Scenario {
+                if new.kind == Kind::Scenario && !new.first_save {
                     ui.label("Primary System");
                     ui.horizontal_wrapped(|ui| {
                         let name = new.primary_name.as_deref().unwrap_or("No System selected");
@@ -1647,7 +1652,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                     ),
                     widgets::Action::Primary,
                     destination.is_ok()
-                        && (new.kind != Kind::Scenario || new.primary.is_some())
+                        && (new.first_save || new.kind != Kind::Scenario || new.primary.is_some())
                         && widgets::numeric::form_valid(ctx),
                 )
                 .clicked()
@@ -1687,7 +1692,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                         widgets::dialog::close(ctx, "new-root");
                         match resume {
                             Some(crate::app::FirstSaveAction::CreateScenario) => {
-                                editor.begin_create(Kind::Scenario);
+                                editor.new_scenario_from_active();
                             }
                             Some(crate::app::FirstSaveAction::CreateBehavior {
                                 name,
@@ -2304,9 +2309,8 @@ mod selection_qualification {
         let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
         for label in [
             "Settings",
-            "New Project",
-            "New Standalone…",
-            "Open Project or File…",
+            "New Document…",
+            "Open Document…",
             "Find in Folder…",
         ] {
             let node = &nodes

@@ -33,9 +33,16 @@ pub(crate) struct State {
     locations: std::collections::BTreeMap<Activity, navigation::Location>,
     pub(super) test_tray: super::test_tray::State,
     pub(super) test_targets: Option<super::test_targets::Targets>,
+    pub(super) local_scenarios: Option<super::test_targets::LocalScenarios>,
+    pub(super) scenario_browser_hidden: bool,
     pub(super) simulation_scene: Option<super::free_simulation::SceneChoice>,
     #[cfg(unix)]
     pub(super) hardware: super::test_hardware::State,
+    #[cfg(unix)]
+    pub(super) component_hardware_system: Option<(std::path::PathBuf, String)>,
+    #[cfg(unix)]
+    pub(super) component_hardware_picker:
+        Option<crate::preparation::Job<Option<std::path::PathBuf>>>,
     #[cfg(unix)]
     in_hardware: bool,
     pub(super) maximized: bool,
@@ -106,7 +113,7 @@ pub(super) fn hardware_active(_editor: &Editor) -> bool {
     {
         test_active(_editor)
             && _editor.activity.in_hardware
-            && entities::current_kind(_editor) == Some(Kind::System)
+            && entities::current_kind(_editor).is_some_and(Kind::is_assembly)
     }
     #[cfg(not(unix))]
     {

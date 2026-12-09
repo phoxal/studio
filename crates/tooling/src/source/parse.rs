@@ -3194,36 +3194,14 @@ pub(super) fn document(syntax: Syntax) -> core::result::Result<SourceDocument, D
             "include" if kind == Kind::Scene => {
                 collect(r.include(i, kind), &mut scene.occurrences, &mut issues);
             }
-            "include" if kind == Kind::Scenario => set(
-                r.include(i, kind).and_then(|include| {
-                    if scenario.local_system.is_some() {
-                        return Err(r.error(
-                            i,
-                            None,
-                            "A Scenario places one owned System. Add other occurrences to its linked Scene.",
-                        ));
-                    }
-                    if !matches!(include.reference, Reference::Owned(_)) {
-                        return Err(r.error(
-                            i,
-                            Some("ownership"),
-                            "A Scenario must place its owned System.",
-                        ));
-                    }
-                    if include.expected_uid.is_none() {
-                        return Err(r.error(
-                            i,
-                            Some("uid"),
-                            "A Scenario subject requires the System's exact UID.",
-                        ));
-                    }
-                    Ok(include)
-                }),
-                &mut scenario.local_system,
-                &mut issues,
-            ),
+            "include" if kind == Kind::Scenario => {
+                collect(r.include(i, kind), &mut scenario.participants, &mut issues);
+            }
             "include" if kind.is_assembly() => {
                 collect(r.include(i, kind), &mut integration.children, &mut issues);
+            }
+            "attachment" if kind == Kind::Scenario => {
+                collect(r.attachment(i), &mut scenario.attachments, &mut issues);
             }
             "attachment" if kind.is_assembly() => match r.attachment(i) {
                 Ok(attachment) => {
@@ -3492,7 +3470,10 @@ pub(super) fn document(syntax: Syntax) -> core::result::Result<SourceDocument, D
                     Ok(ContactSensor {
                         id: r.id(i, "id")?,
                         body: r.id(i, "body")?,
-                        against: r.attr(i, "against").map(|_| r.id(i, "against")).transpose()?,
+                        against: r
+                            .attr(i, "against")
+                            .map(|_| r.id(i, "against"))
+                            .transpose()?,
                         period_ns,
                         freshness_ns,
                         power_w: r.nonnegative(i, "power_w", 0.)?,
@@ -4286,12 +4267,6 @@ pub(super) fn document(syntax: Syntax) -> core::result::Result<SourceDocument, D
         },
         Kind::Scenario => {
             composition::parse_scenario(&r, &mut scenario, &mut issues);
-            if scenario.local_system.is_none() {
-                issues.push(r.error(0, None, "Place the Scenario's owned System."));
-            }
-            if scenario.template.is_none() {
-                issues.push(r.error(0, None, "Choose the Scene this Scenario exercises"));
-            }
             Definition::Scenario(Box::new(scenario))
         }
     };
@@ -4368,10 +4343,12 @@ mod tests {
         let Definition::Scenario(scenario) = document.definition() else {
             panic!("expected a Scenario");
         };
-        assert_eq!(scenario.local_system.as_ref().unwrap().id.as_str(), "robot");
-        assert_eq!(document.issues().len(), 1);
-        assert!(document.issues()[0].diagnostic.to_string().contains(
-            "A Scenario places one owned System. Add other occurrences to its linked Scene."
-        ));
+        let actual: Vec<_> = scenario
+            .participants
+            .iter()
+            .map(|participant| participant.id.as_str())
+            .collect();
+        assert_eq!(actual, ["robot", "barrier"]);
+        assert!(document.issues().is_empty());
     }
 }

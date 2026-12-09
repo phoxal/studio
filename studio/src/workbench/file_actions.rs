@@ -24,7 +24,13 @@ pub(crate) enum FileAction {
 }
 
 impl FileAction {
-    pub(crate) const STANDALONE: [Kind; 3] = [Kind::Component, Kind::Scene, Kind::Scenario];
+    pub(crate) const STANDALONE: [Kind; 5] = [
+        Kind::System,
+        Kind::Component,
+        Kind::Scene,
+        Kind::Scenario,
+        Kind::Behavior,
+    ];
     pub(crate) const PROJECT: [Self; 4] = [
         Self::ProjectSettings,
         Self::Release,
@@ -48,13 +54,12 @@ impl FileAction {
             Self::NewStandalone(Kind::Scene) => "Scene…",
             Self::NewStandalone(Kind::Scenario) => "Scenario…",
             Self::NewStandalone(kind) => kind.label(),
-            Self::Open => "Open Project or File…",
+            Self::Open => "Open Document…",
             Self::Library => "Browse Library…",
             Self::Save if crate::try_system::active(editor) => "Save as Scenario…",
             Self::Save if editor.untitled() => "Save…",
             Self::Save => "Save",
-            Self::Close if project_manifest(editor).is_some() => "Close Project",
-            Self::Close => "Close Definition",
+            Self::Close => "Close Document",
             Self::ProjectSettings => "Project Settings…",
             Self::Release => "Create Release…",
             Self::ShowFolder if project_manifest(editor).is_some() => "Show Project Folder",

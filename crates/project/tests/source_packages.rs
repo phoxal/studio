@@ -1745,7 +1745,7 @@ fn all_root_kinds_save_reopen_and_preserve_semantic_drafts() {
         assert_eq!(reopened.root().kind(), kind);
         assert_eq!(
             reopened.resolve().unwrap().is_valid(),
-            !matches!(kind, Kind::Scenario | Kind::Behavior)
+            kind != Kind::Behavior
         );
         if kind == Kind::Scene {
             let text = root("scene", n as u8 + 1, &cube("illegal"));

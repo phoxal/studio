@@ -380,6 +380,24 @@ pub(in crate::workbench) fn open_occurrence(
     occurrence: &phoxal::model::identity::InstanceId,
 ) -> Result<(), String> {
     require_entity_navigation(editor)?;
+    let mut scope = editor.occurrence.clone();
+    scope.push(occurrence.clone());
+    if !crate::try_system::active(editor)
+        && project_manifest(editor).is_none()
+        && editor.design_draft.is_none()
+        && let Some(source) = editor
+            .resolved
+            .as_ref()
+            .and_then(|root| {
+                root.occurrences
+                    .iter()
+                    .find(|item| item.path.instances == scope)
+            })
+            .map(|item| item.source.clone())
+    {
+        editor.request(Intent::Open(source));
+        return Ok(());
+    }
     let parked = leave_test_for_navigation(editor)?;
     let previous = EntityVisit::current(editor);
     if let Err(error) = editor.enter(occurrence) {

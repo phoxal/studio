@@ -82,7 +82,7 @@ fn complete_freshness_check(editor: &mut Editor) {
 fn searching_structure_opens_the_same_test_runner_as_the_sidebar() {
     let (_folder, mut editor) = editor();
     let ctx = context();
-    click(&ctx, &mut editor, "Search Scene Browser");
+    click(&ctx, &mut editor, "Search Scenario Setup");
     frame(&ctx, &mut editor, vec![egui::Event::Paste("sett".into())]);
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("1 result"));
@@ -1681,7 +1681,7 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
             .rect();
         let clear = crate::workbench::design_overlay::frame_rect(&editor);
         assert!(editor.canvas.contains_rect(structure));
-        assert!(structure.contains(labels["Hide Scene Browser"]));
+        assert!(structure.contains(labels["Hide Live simulation"]));
         assert!(structure.contains(labels["Cube"]));
         assert!(!labels.contains_key("cube"));
         assert!(clear.left() > structure.right());
@@ -1742,7 +1742,7 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
             }
         }
         painted.drop_without_applying_deltas();
-        assert!(labels.contains_key("Configure") && labels.contains_key("Run"));
+        assert!(labels.contains_key("Setup") && labels.contains_key("Play"));
         assert!(!labels.contains_key("Hardware"));
         assert!(labels.contains_key("Source valid"));
         assert!(labels.contains_key("Scene participants"));

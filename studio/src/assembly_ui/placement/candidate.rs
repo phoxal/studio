@@ -46,10 +46,10 @@ impl Candidate {
             .find(|owner| owner.path.instances == scope)
             .filter(|owner| {
                 let kind = root.definitions[&owner.source].document.kind();
-                kind.is_assembly() || kind == Kind::Scene
+                kind.is_assembly() || kind.is_world()
             })
             .ok_or("The placement has no resolved destination.")?;
-        let scene = root.definitions[&owner.source].document.kind() == Kind::Scene;
+        let scene = root.definitions[&owner.source].document.kind().is_world();
         let frames = assets::mount_frames::prepare(root, cancel)?;
         let graph = Graph::build_for_exchange_with_mount_frames(root, &frames);
         graph.require_attachment_frames()?;

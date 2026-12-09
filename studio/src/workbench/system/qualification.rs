@@ -98,7 +98,7 @@ fn standalone_system_offers_simulation_and_create_scenario() {
     let nodes = draw(&ctx, &mut editor);
     assert!(!nodes.contains_key("Create Scenario"));
     assert!(!nodes.contains_key("Open Simulation"));
-    click(&ctx, &mut editor, "Test");
+    crate::workbench::activity::show_test(&mut editor);
     let nodes = draw(&ctx, &mut editor);
     assert!(!nodes["Set up simulation"].is_disabled());
     click(&ctx, &mut editor, "Create Scenario");
@@ -134,7 +134,7 @@ fn simulation_preview_header_names_the_subject_at_compact_width() {
                 egui::vec2(1024., 640.),
             );
         });
-        click(&ctx, &mut editor, "Test");
+        crate::workbench::activity::show_test(&mut editor);
         click(&ctx, &mut editor, "Set up simulation");
         let labels = draw(&ctx, &mut editor);
         assert!(labels.contains_key("Default ground"));
@@ -230,7 +230,7 @@ fn connection_guidance_uses_the_active_assembly_during_in_context_design() {
         }
     };
     assert_guidance(&mut editor, true);
-    click(&ctx, &mut editor, "Test");
+    crate::workbench::activity::show_test(&mut editor);
     let nodes = draw(&ctx, &mut editor);
     assert!(nodes["Set up simulation"].is_disabled());
     assert_eq!(
@@ -756,17 +756,6 @@ fn fresh_system_offers_child_component_creation_without_local_solid_controls() {
     assert!(!nodes.contains_key("Resources"));
     assert!(!nodes.contains_key("Add Solid"));
     assert!(!nodes.contains_key("Add to Solids"));
-    click(&ctx, &mut editor, "Test");
-    let nodes = draw(&ctx, &mut editor);
-    assert!(nodes["Set up simulation"].is_disabled());
-    assert_eq!(
-        nodes["Set up simulation"].description(),
-        Some(crate::try_system::EMPTY_SYSTEM_HELP)
-    );
-    click(&ctx, &mut editor, "Set up simulation");
-    assert!(!crate::try_system::active(&editor));
-    assert!(editor.error.is_none());
-    click(&ctx, &mut editor, "Design");
     assert_eq!(editor.document().unwrap().digest(), original);
     click(&ctx, &mut editor, "Design a Component");
     let draft = editor.design_draft.as_ref().unwrap();

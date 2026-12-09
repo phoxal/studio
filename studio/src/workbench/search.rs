@@ -664,7 +664,11 @@ mod tests {
                 .keys()
                 .any(|label| label.starts_with("Go to Develop ·"))
         );
-        assert!(labels.keys().any(|label| label.starts_with("Go to Test ·")));
+        assert!(
+            labels
+                .keys()
+                .any(|label| label.starts_with("Go to Simulate ·"))
+        );
         frame(
             &ctx,
             &mut editor,

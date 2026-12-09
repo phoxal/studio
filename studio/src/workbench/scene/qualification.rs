@@ -142,6 +142,7 @@ fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
     let ctx = context();
     let size = egui::vec2(1280., 800.);
     let before = editor.document().unwrap().digest();
+    click(&ctx, &mut editor, size, "Show Project");
     click(&ctx, &mut editor, size, "Environment");
     assert!(draw(&ctx, &mut editor, size).contains_key("Gravity Z"));
     let system = "Robot, Project System definition";
@@ -191,7 +192,7 @@ fn console_spans_the_window_in_simulation_and_hardware() {
     let mut editor = Editor::testing(
         crate::documents::DocumentSession::open(project.path().join("system.xml")).unwrap(),
     );
-    click(&ctx, &mut editor, size, "Test");
+    crate::workbench::activity::show_test(&mut editor);
     click(&ctx, &mut editor, size, "Console");
     click(&ctx, &mut editor, size, "Hardware");
     assert_console(&mut editor);

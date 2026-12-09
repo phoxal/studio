@@ -1,4 +1,5 @@
 //! Root workbench lifecycle. Source ownership stays in the native document session.
+mod tabs;
 #[cfg(test)]
 use crate::run::PlaybackAction;
 use crate::{
@@ -28,6 +29,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+pub(crate) use tabs::TabLabel;
 
 #[derive(Clone, Copy)]
 pub enum UiAction {
@@ -42,6 +44,7 @@ pub enum UiAction {
 pub enum Intent {
     Open(PathBuf),
     Untitled(Kind),
+    ScenarioSetup(Option<ScenarioOrigin>),
     OpenSource(PathBuf),
     OpenAuthoredObject {
         path: PathBuf,
@@ -85,6 +88,16 @@ impl Intent {
         }
     }
 }
+#[derive(Clone, Debug)]
+pub struct ScenarioOrigin {
+    source: PathBuf,
+    package: Option<PathBuf>,
+    kind: Kind,
+    name: String,
+    uid: DefinitionUid,
+    save_parent: Option<PathBuf>,
+}
+
 pub enum PickerPurpose {
     Open,
     NewLocation,
@@ -373,6 +386,8 @@ fn has_writable_sources(session: &DocumentSession) -> bool {
 #[derive(Resource)]
 pub struct Editor {
     pub session: Option<DocumentSession>,
+    tabs: tabs::Tabs,
+    scenario_save_parent: Option<PathBuf>,
     pub(crate) design_draft: Option<crate::assembly_ui::design::Draft>,
     write_owner: Option<AuthoringLease>,
     pub resolved: Option<ResolvedRoot>,
@@ -474,10 +489,8 @@ impl Editor {
     }
     fn new(path: Option<PathBuf>) -> Self {
         let mut result = Self::empty(Preferences::load());
-        if let Some(path) = path
-            && let Err(error) = result.open(path.clone())
-        {
-            result.fail_open(path, error);
+        if let Some(path) = path {
+            result.request(Intent::Open(path));
         }
         result
     }
@@ -486,6 +499,8 @@ impl Editor {
         let view = preferences.view();
         Self {
             session: None,
+            tabs: Default::default(),
+            scenario_save_parent: None,
             design_draft: None,
             write_owner: None,
             resolved: None,
@@ -787,6 +802,10 @@ impl Editor {
     }
 
     fn view_editable(&self, path: &std::path::Path) -> bool {
+        if self.source_has_parked_draft(path) {
+            return false;
+        }
+
         if self.active.as_deref() == Some(path)
             && !self.occurrence.is_empty()
             && self.resolved.as_ref().is_none_or(|root| {
@@ -830,6 +849,25 @@ impl Editor {
             }
             intent => intent,
         };
+        if matches!(
+            intent,
+            Intent::Open(_) | Intent::Untitled(_) | Intent::ScenarioSetup(_)
+        ) && !crate::try_system::owns_session(self)
+        {
+            if self.welcome.busy() {
+                self.fail("Finish or cancel the current Home task first.".into());
+                return;
+            }
+            let opening = intent.open_path().cloned();
+            if let Err(error) = self.open_in_tab(intent) {
+                if let Some(path) = opening {
+                    self.fail_open(path, error);
+                } else {
+                    self.fail(error);
+                }
+            }
+            return;
+        }
         if crate::try_system::review_close(self, &intent) {
             self.pending = Some(intent);
             self.error = None;
@@ -908,6 +946,7 @@ impl Editor {
         match intent {
             Intent::Open(path) => self.open(path)?,
             Intent::Untitled(kind) => self.open_untitled(kind)?,
+            Intent::ScenarioSetup(origin) => self.open_scenario_setup(origin)?,
             Intent::ReturnScenarioOrigin => self.return_from_scenario()?,
             Intent::OpenSimulationPreview => crate::try_system::begin(self)?,
             Intent::FreeSimulation(scene) => {
@@ -1231,6 +1270,7 @@ impl Editor {
                 }
             }
             Intent::Close => {
+                let closed = self.session.as_ref().map(|session| session.entry.clone());
                 self.reuse.close_root();
                 self.project_settings = None;
                 self.release = None;
@@ -1256,9 +1296,17 @@ impl Editor {
                 self.try_system = None;
                 self.scenario_return = None;
                 self.properties = false;
+                self.scenario_save_parent = None;
                 self.revision += 1;
+                if let Some(entry) = closed {
+                    self.after_tab_closed(&entry);
+                }
             }
-            Intent::Quit => self.quit = true,
+            Intent::Quit => {
+                if !self.review_parked_tabs_before_quit()? {
+                    self.quit = true;
+                }
+            }
         }
         Ok(())
     }
@@ -1380,6 +1428,7 @@ impl Editor {
                     .as_ref()
                     .and_then(|try_system| try_system.origin_owner.as_ref()),
             )
+            .chain(self.tab_leases())
             .find(|lease| lease.owner() == owner)
     }
 
@@ -1419,8 +1468,24 @@ impl Editor {
         path: &Path,
         preclaimed: Option<&AuthoringLease>,
     ) -> Result<OpenDocument, String> {
+        self.prepare_definition(path, preclaimed, false)
+    }
+
+    fn prepare_definition(
+        &self,
+        path: &std::path::Path,
+        preclaimed: Option<&AuthoringLease>,
+        independent: bool,
+    ) -> Result<OpenDocument, String> {
+        let open = |path: &std::path::Path| {
+            if independent {
+                DocumentSession::open_independent(path)
+            } else {
+                DocumentSession::open(path)
+            }
+        };
         self.require_no_design_draft()?;
-        let mut session = DocumentSession::open(path)?;
+        let mut session = open(path)?;
         let owner = if has_writable_sources(&session) {
             let existing = preclaimed
                 .filter(|lease| lease.owner() == session.journal_owner())
@@ -1430,7 +1495,7 @@ impl Editor {
             } else {
                 let lease = self.claim_write_owner(session.journal_owner())?;
                 // Discard the baseline read before owning the package.
-                session = DocumentSession::open(path)?;
+                session = open(path)?;
                 if session.journal_owner() != lease.owner() || !has_writable_sources(&session) {
                     return Err(
                         "Source ownership changed while opening. Open the document again.".into(),
@@ -1825,10 +1890,106 @@ impl Editor {
 
     pub(crate) fn new_document(&mut self, kind: Kind) {
         if kind == Kind::Scenario {
-            self.begin_create(kind);
+            self.request(Intent::ScenarioSetup(None));
         } else {
             self.request(Intent::Untitled(kind));
         }
+    }
+
+    pub(crate) fn scenario_directory(&self) -> Option<PathBuf> {
+        let kind = self.document()?.kind();
+        let source = self.active.as_ref()?;
+        (kind.is_assembly() && !self.untitled() && !crate::try_system::active(self))
+            .then(|| source.with_file_name("scenarios"))
+    }
+
+    pub(crate) fn new_scenario_from_active(&mut self) {
+        if self.untitled() {
+            self.begin_first_save(Some(FirstSaveAction::CreateScenario));
+            return;
+        }
+        let origin = (|| {
+            let source = self.active.clone().ok_or("Open a definition first.")?;
+            if self.source_dirty() {
+                return Err("Save the definition before referencing it in a Scenario.".into());
+            }
+            let document = self.document().ok_or("Open a definition first.")?;
+            let kind = document.kind();
+            if !kind.is_assembly() && kind != Kind::Scene {
+                return Err("Open a Component, System or Scene first.".into());
+            }
+            let uid = document
+                .header()
+                .uid
+                .clone()
+                .ok_or("The definition needs a UID.")?;
+            let save_parent = self.scenario_directory().filter(|_| self.editable());
+            Ok(ScenarioOrigin {
+                package: crate::try_system::package_entry(self, &source)?,
+                source,
+                kind,
+                name: document.header().name.clone(),
+                uid,
+                save_parent,
+            })
+        })();
+        match origin {
+            Ok(origin) => self.request(Intent::ScenarioSetup(Some(origin))),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn open_scenario_setup(&mut self, origin: Option<ScenarioOrigin>) -> Result<(), String> {
+        use crate::source::{SceneReference, SourceLink};
+
+        let id = uuid::Uuid::new_v4();
+        let directory = crate::state::state_directory()
+            .join("untitled")
+            .join(id.to_string());
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        let uid = DefinitionUid::from_bytes(*id.as_bytes()).map_err(|error| error.to_string())?;
+        let name = origin.as_ref().map_or_else(
+            || "Untitled Scenario".to_owned(),
+            |origin| format!("{} simulation", origin.name),
+        );
+        let mut session = DocumentSession::create(&directory, Kind::Scenario, uid, &name)?;
+        let owner = self.claim_write_owner(session.journal_owner())?;
+        let mut new_files = Vec::new();
+        if let Some(origin) = &origin {
+            let edit = if origin.kind == Kind::Scene {
+                Edit::SetTemplate(SourceLink {
+                    reference: SceneReference::Local(crate::assembly_ui::local_reference(
+                        &session.package,
+                        &origin.source,
+                    )?),
+                    uid: origin.uid.clone(),
+                    step_ns: None,
+                })
+            } else {
+                let document = crate::resolution::read_source(&origin.source)?;
+                let mut placement = crate::try_system::primary_placement(
+                    &session.package,
+                    &origin.source,
+                    &document,
+                    origin.package.as_deref(),
+                )?;
+                if origin.kind == Kind::Component {
+                    new_files = crate::try_system::stage_scenario_component(
+                        &session.package,
+                        &mut placement,
+                        &origin.source,
+                        &document,
+                    )?;
+                }
+                Edit::AddInclude(placement)
+            };
+            session.apply(&session.entry.clone(), &[edit])?;
+        }
+        session.save_with_new_files(new_files)?;
+        self.open_with_owner(session.entry, Some(&owner))?;
+        self.scenario_save_parent = origin.and_then(|origin| origin.save_parent);
+        crate::workbench::activity::show_design(self);
+        Ok(())
     }
 
     fn open_untitled(&mut self, kind: Kind) -> Result<(), String> {
@@ -1843,7 +2004,11 @@ impl Editor {
         let mut session = DocumentSession::create(&directory, kind, uid, &name)?;
         let owner = self.claim_write_owner(session.journal_owner())?;
         session.save()?;
-        self.open_with_owner(session.entry, Some(&owner))
+        self.open_with_owner(session.entry, Some(&owner))?;
+        if kind.is_world() {
+            crate::workbench::activity::show_design(self);
+        }
+        Ok(())
     }
 
     pub(crate) fn first_save(
@@ -1887,6 +2052,13 @@ impl Editor {
             .new_root
             .as_ref()
             .and_then(|form| form.after_save.clone());
+        if create_folder {
+            let parent = directory
+                .parent()
+                .ok_or("Choose a parent folder for the document.")?;
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("Cannot create {}: {error}", parent.display()))?;
+        }
         let plan = session.plan_first_save(directory, name, !create_folder, git_metadata)?;
         let destination_owner = if create_folder {
             None
@@ -1899,7 +2071,12 @@ impl Editor {
             .expect("saved package directory")
             .to_path_buf();
         let scratch_metadata = self.preferences.work_metadata.get(&scratch).cloned();
-        self.open_with_owner(entry, destination_owner.as_ref())?;
+        self.open_with_owner(entry.clone(), destination_owner.as_ref())?;
+        self.replace_tab_entry(&scratch, entry);
+        if self.document().is_some_and(|doc| doc.kind().is_world()) {
+            crate::workbench::activity::show_design(self);
+        }
+        self.scenario_save_parent = None;
         self.preferences.recents.retain(|path| path != &scratch);
         self.preferences.work_metadata.remove(&scratch);
         if let Some(metadata) = scratch_metadata {
@@ -2067,8 +2244,8 @@ impl Editor {
         let owner = if current == session.entry
             && let crate::source::Definition::Scenario(scenario) = session.root().definition()
             && scenario
-                .local_system
-                .as_ref()
+                .participants
+                .first()
                 .is_none_or(|subject| &subject.id != child)
         {
             &root
@@ -2208,6 +2385,16 @@ impl Editor {
         };
         self.begin_create(kind);
         if let Some(form) = &mut self.new_root {
+            if kind == Kind::Scenario {
+                if let Some(session) = &self.session {
+                    form.name = session.root().header().name.clone();
+                }
+                form.parent_location = self.scenario_save_parent.as_ref().map_or_else(
+                    || "~/phoxal/scenarios".into(),
+                    |parent| parent.to_string_lossy().into_owned(),
+                );
+                form.update_location();
+            }
             form.first_save = true;
             form.after_save = after_save;
         }
@@ -3345,12 +3532,14 @@ mod lifecycle_qualification {
         let replacement = directory.path().join("system.xml");
         editor.request(Intent::Open(replacement.clone()));
         assert!(editor.open_failure.is_none() && editor.error.is_none());
-        assert!(
-            matches!(&editor.pending, Some(Intent::Open(target)) if target == &replacement.canonicalize().unwrap())
-        );
-        editor.continue_pending(false).unwrap();
+        assert!(editor.pending.is_none());
         assert_eq!(editor.active, Some(replacement.canonicalize().unwrap()));
-        assert!(Recovery::load(&entry).unwrap().is_none());
+        assert!(Recovery::load(&entry).unwrap().is_some());
+        editor.request(Intent::Open(entry.clone()));
+        assert_eq!(
+            editor.document().unwrap().header().name,
+            "Unsaved Scene name"
+        );
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
     #[test]

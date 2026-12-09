@@ -173,8 +173,8 @@ impl PublishedSystem {
                 return Err(format!("{} changed during copy review.", path.display()));
             }
             let subject = scenario
-                .local_system
-                .as_ref()
+                .participants
+                .first()
                 .ok_or_else(|| format!("{} has an invalid System subject.", path.display()))?;
             if !resolved.occurrences.iter().any(|occurrence| {
                 occurrence.path.instances == [subject.id.clone()] && occurrence.source == root.entry

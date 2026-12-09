@@ -23,6 +23,7 @@ pub(crate) struct State {
     definition_menu_open: bool,
     search: String,
     availability: Availability,
+    list_view: bool,
     entries: BTreeMap<PathBuf, Entry>,
     selected: Option<PathBuf>,
     sort: WorkSort,
@@ -34,6 +35,7 @@ pub(crate) struct State {
     task: Option<Task>,
     publishing: Option<Job<PathBuf>>,
     notice: Option<String>,
+    preview: Option<(PathBuf, FileStamp, crate::library_ui::preview::Preview)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -107,16 +109,6 @@ impl Entry {
 
     fn read(path: &Path, stamp: EntryStamp) -> Self {
         // Read authored metadata only. Welcome never loads dependencies or starts execution.
-        if let Some((manifest, _)) = &stamp.manifest
-            && let Ok(project) = Project::open(manifest)
-            && project
-                .definitions
-                .iter()
-                .any(|definition| definition == path)
-            && let Some(entry) = Self::for_project(&project, path, stamp.clone())
-        {
-            return entry;
-        }
         let document = stamp
             .source
             .filter(|(_, bytes)| *bytes <= 4 * 1024 * 1024)
@@ -153,7 +145,6 @@ impl Entry {
 }
 #[derive(Debug, PartialEq)]
 enum Action {
-    NewProject,
     Create(Kind),
     Open,
     BrowseLibrary,
@@ -174,7 +165,11 @@ fn kind_label(kind: Option<Kind>) -> &'static str {
     kind.map_or("Document", Kind::label)
 }
 fn kind_icon(kind: Option<Kind>) -> Icon {
-    kind.map_or(Icon::FileCode, Icon::definition)
+    match kind {
+        Some(Kind::Component) => Icon::Box,
+        Some(Kind::Scenario) => Icon::Experiment,
+        _ => kind.map_or(Icon::FileCode, Icon::definition),
+    }
 }
 fn subtitle(path: &Path, entry: &Entry) -> String {
     if entry.available && crate::app::is_untitled_entry(path) {
@@ -273,18 +268,10 @@ fn navigation(ui: &mut egui::Ui, state: &mut State, sidebar: bool) -> Option<Act
     ui.add_space(18.);
     ui.spacing_mut().item_spacing.y = 10.;
     navigation_group(ui, sidebar, |ui| {
-        if button::icon_action(ui, Icon::Plus, "New Project", button::Action::Primary, true)
-            .on_hover_text(
-                "Create a Project folder from a System, Component, or Behavior template.",
-            )
-            .clicked()
-        {
-            action = Some(Action::NewProject);
-        }
         if button::icon_action(
             ui,
             Icon::Folder,
-            "Open Project or File…",
+            "Open Document…",
             button::Action::Ordinary,
             true,
         )
@@ -301,20 +288,22 @@ fn navigation(ui: &mut egui::Ui, state: &mut State, sidebar: bool) -> Option<Act
         let create = button::dropdown_action(
             ui,
             Icon::Plus,
-            "New Standalone…",
+            "New Document…",
             button::Action::Toolbar,
             true,
         )
-        .on_hover_text("Start a draft outside a Project.");
+        .on_hover_text("Start a new document.");
         ui.ctx().accesskit_node_builder(create.id, |node| {
             node.set_has_popup(egui::accesskit::HasPopup::Menu);
         });
         widgets::submenu::popup_open(&create, &mut state.definition_menu_open, |ui| {
             ui.set_width(300.);
             for (kind, description) in [
+                (Kind::System, "Compose a System"),
                 (Kind::Component, "Build a physical mechanism"),
                 (Kind::Scene, "Create an environment"),
-                (Kind::Scenario, "Create a repeatable test"),
+                (Kind::Scenario, "Set up a simulation or repeatable test"),
+                (Kind::Behavior, "Author reusable Rust behavior"),
             ] {
                 if button::menu_item(ui, kind_icon(Some(kind)), kind.label(), description).clicked()
                 {
@@ -323,6 +312,19 @@ fn navigation(ui: &mut egui::Ui, state: &mut State, sidebar: bool) -> Option<Act
                 }
             }
         });
+        if sidebar
+            && button::icon_action(
+                ui,
+                Icon::Experiment,
+                "New Scenario",
+                button::Action::Toolbar,
+                true,
+            )
+            .on_hover_text("Start a simulation setup on default ground.")
+            .clicked()
+        {
+            action = Some(Action::Create(Kind::Scenario));
+        }
         for (label, icon, help, next) in [
             (
                 "Find in Folder…",
@@ -398,16 +400,44 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
     );
     let ui = &mut body;
     ui.set_width(width);
-    ui.label(egui::RichText::new("Recent work").font(typography::semibold(typography::PAGE_TITLE)));
+    ui.label(egui::RichText::new("Home").font(typography::semibold(typography::PAGE_TITLE)));
     if paths.is_empty() {
         ui.add_space(8.);
-        ui.weak("Projects and standalone files you open appear here.");
-        ui.add_space(16.);
-        ui.label("New Project creates a folder for a System, Component, or Behavior.");
-        ui.label("New Standalone starts a Component, Scene, or Scenario outside a Project.");
+        ui.weak("Opened documents appear here.");
         return action;
     }
-    ui.add_space(8.);
+    ui.add_space(12.);
+    let paths = ordered(state, paths);
+    let query = state.search.trim().to_lowercase();
+    if query.is_empty()
+        && state.availability != Availability::Missing
+        && ui.available_width() >= 525.
+        && ui.available_height() >= 355.
+    {
+        let featured = paths.iter().find(|path| {
+            let entry = &state.entries[*path];
+            entry.available && entry.kind.is_some_and(|kind| kind != Kind::Behavior)
+        });
+        if let Some(path) = featured
+            && let Some(open) = featured_document(ui, state, path)
+        {
+            action = Some(open);
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Recent documents").font(typography::semibold(17.)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (icon, label) = if state.list_view {
+                (Icon::Grid, "Show cards")
+            } else {
+                (Icon::List, "Show list")
+            };
+            if button::toolbar_icon(ui, icon, label, label, None, true).clicked() {
+                state.list_view = !state.list_view;
+            }
+        });
+    });
+    ui.add_space(4.);
     ui.horizontal(|ui| {
         let search_width = (ui.available_width() - 182. - ui.spacing().item_spacing.x).max(80.);
         ui.allocate_ui_with_layout(
@@ -417,8 +447,8 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
                 widgets::text_field::search(
                     ui,
                     &mut state.search,
-                    "Search recent work",
-                    "Search by name, folder or tag",
+                    "Find documents",
+                    "Find documents by name, folder or tag",
                 );
             },
         );
@@ -450,7 +480,6 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
     if let Some(notice) = &state.notice {
         ui.label(egui::RichText::new(notice).color(theme::SECONDARY.color()));
     }
-    let paths = ordered(state, paths);
     let query = state.search.trim().to_lowercase();
     let missing_count = paths
         .iter()
@@ -510,9 +539,6 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
                 && (query.is_empty() || matches_query(state, path, &query))
         })
         .collect();
-    if !query.is_empty() {
-        ui.weak(format!("{} matching entries", matches.len()));
-    }
     ui.add_space(8.);
     if !state
         .selected
@@ -535,8 +561,14 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
         list = list.vertical_scroll_offset(0.);
     }
     list.show(ui, |ui| {
-        for path in &matches {
-            let path = *path;
+        let columns = if state.list_view || state.availability == Availability::Missing {
+            1
+        } else {
+            ((ui.available_width() + 10.) / 285.).floor().clamp(1., 3.) as usize
+        };
+        let gap = 10.;
+        let tile_width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+        let mut document = |ui: &mut egui::Ui, path: &PathBuf| {
             let entry = &state.entries[path];
             let kind = kind_label(entry.kind);
             ui.push_id(path, |ui| {
@@ -546,11 +578,15 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
                 } else {
                     entry.title.clone()
                 };
-                let location = subtitle(path, entry);
+                let location = if columns > 1 && entry.available {
+                    kind.to_owned()
+                } else {
+                    subtitle(path, entry)
+                };
                 let source_kind = if entry.project_folder.is_some() {
                     format!("{kind} Project")
                 } else {
-                    format!("Standalone {kind}")
+                    kind.to_owned()
                 };
                 let detail = meta.opened_date().map_or_else(
                     || source_kind.clone(),
@@ -587,7 +623,7 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
                         available: entry.available,
                         selected: state.selected.as_ref() == Some(path),
                         tags: &tags,
-                        detail: Some(&detail),
+                        detail: (columns == 1).then_some(detail.as_str()),
                         height: 72.,
                         trailing_width: actions_width + inset,
                     },
@@ -630,14 +666,29 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
                 widgets::submenu::popup(&menu, &mut commands);
                 response.context_menu(commands);
             });
-            ui.add_space(8.);
+        };
+        for row in matches.chunks(columns) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for path in row {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(tile_width, 72.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(tile_width);
+                            document(ui, path);
+                        },
+                    );
+                }
+            });
+            ui.add_space(6.);
         }
         if matches.is_empty() {
             Surface::Card.show(ui, |ui| {
                 ui.set_width((width - 40.).max(0.));
                 ui.label(
                     egui::RichText::new(if !query.is_empty() {
-                        "No matching work"
+                        "No matching documents"
                     } else if state.availability == Availability::Missing {
                         "No missing items"
                     } else {
@@ -655,6 +706,77 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
         }
     });
     action
+}
+
+fn featured_document(ui: &mut egui::Ui, state: &mut State, path: &Path) -> Option<Action> {
+    let entry = state.entries.get(path)?;
+    let source = entry.initial.as_ref().map_or(path, |(initial, _)| initial);
+    let stamp = file_stamp(source)?;
+    if state
+        .preview
+        .as_ref()
+        .is_none_or(|(cached, previous, _)| cached != source || *previous != stamp)
+    {
+        state.preview = Some((source.to_path_buf(), stamp, Default::default()));
+    }
+    let (_, _, preview) = state.preview.as_mut()?;
+    let opened = Surface::Card
+        .frame()
+        .inner_margin(16.)
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            let art_width = (width * 0.48).clamp(210., 416.);
+            let height = art_width * 0.56;
+            let text_width = (width - art_width - 20.).max(0.);
+            ui.spacing_mut().item_spacing.x = 20.;
+            ui.horizontal(|ui| {
+                let opened = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(text_width, height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(text_width);
+                                ui.add_space(((height - 110.) * 0.5).max(0.));
+                                ui.weak(kind_label(entry.kind));
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&entry.title)
+                                            .font(typography::semibold(24.)),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&entry.title);
+                                ui.add_space(6.);
+                                button::icon_action(
+                                    ui,
+                                    Icon::Forward,
+                                    "Resume",
+                                    button::Action::Primary,
+                                    true,
+                                )
+                                .on_hover_text(format!("Open {}", entry.title))
+                                .clicked()
+                            })
+                            .inner
+                        },
+                    )
+                    .inner;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(art_width, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(art_width);
+                        preview.show_home(ui, source, kind_icon(entry.kind));
+                    },
+                );
+                opened
+            })
+            .inner
+        })
+        .inner;
+    ui.add_space(14.);
+    opened.then(|| Action::Recent(path.to_path_buf()))
 }
 
 fn overflow(ui: &mut egui::Ui, label: &str) -> egui::Response {
@@ -826,16 +948,15 @@ mod tests {
             let _ = draw("robot");
             let nodes = draw("robot");
             let navigation = [
-                "New Project",
-                "Open Project or File…",
-                "New Standalone…",
+                "Open Document…",
+                "New Document…",
                 "Find in Folder…",
                 "Browse Library…",
                 "Settings",
             ];
             let mut sidebar_bounds = None;
             for label in navigation.into_iter().chain([
-                "Search recent work",
+                "Find documents",
                 "A very long authored robot review name · Scene",
             ]) {
                 let node = &nodes
@@ -859,7 +980,7 @@ mod tests {
             }
             let search = nodes
                 .iter()
-                .find(|(_, n)| n.label() == Some("Search recent work"))
+                .find(|(_, n)| n.label() == Some("Find documents"))
                 .unwrap()
                 .1
                 .bounds()
@@ -885,8 +1006,8 @@ mod tests {
             assert!(
                 nodes
                     .iter()
-                    .any(|(_, n)| n.value() == Some("No matching work")
-                        || n.label() == Some("No matching work"))
+                    .any(|(_, n)| n.value() == Some("No matching documents")
+                        || n.label() == Some("No matching documents"))
             );
         }
     }
@@ -1059,8 +1180,7 @@ mod tests {
         };
         draw(vec![]);
         for (label, action) in [
-            ("New Project", Action::NewProject),
-            ("Open Project or File…", Action::Open),
+            ("Open Document…", Action::Open),
             ("Find in Folder…", Action::Scan),
             ("Browse Library…", Action::BrowseLibrary),
             ("Settings", Action::Settings),
@@ -1076,7 +1196,7 @@ mod tests {
             ("Scenario", Kind::Scenario),
         ] {
             let nodes = draw(vec![]).1;
-            let at = position(&nodes, "New Standalone…", true);
+            let at = position(&nodes, "New Document…", true);
             draw(pointer(at, true));
             draw(pointer(at, false));
             let nodes = draw(vec![]).1;
@@ -1153,7 +1273,7 @@ mod tests {
             };
             draw(vec![]);
             let before = draw(vec![]);
-            let search = bounds(&before, "Search recent work");
+            let search = bounds(&before, "Find documents");
             let first = bounds(&before, "Review 0 · Scene");
             let at = egui::pos2((first.x0 + 20.) as f32, (first.y0 + 20.) as f32);
             draw(vec![
@@ -1167,10 +1287,10 @@ mod tests {
             ]);
             let after = draw(vec![]);
             assert_eq!(
-                bounds(&after, "New Project"),
-                bounds(&before, "New Project")
+                bounds(&after, "New Document…"),
+                bounds(&before, "New Document…")
             );
-            assert_eq!(bounds(&after, "Search recent work"), search);
+            assert_eq!(bounds(&after, "Find documents"), search);
             assert!(bounds(&after, "Review 0 · Scene").y0 < first.y0 - 100.);
             let scrollbar = after
                 .iter()

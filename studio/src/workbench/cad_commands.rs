@@ -83,7 +83,7 @@ fn categories(editor: &Editor) -> &[Category] {
         Some(doc) if doc.kind() == Kind::Component && !doc.is_composite_component() => {
             COMPONENT_CATEGORIES
         }
-        Some(doc) if doc.kind() == Kind::Scene => SCENE_CATEGORIES,
+        Some(doc) if doc.kind().is_world() => SCENE_CATEGORIES,
         _ => ASSEMBLY_CATEGORIES,
     }
 }
@@ -229,8 +229,9 @@ impl Tool {
                 .is_some_and(|doc| doc.kind() == Kind::Component),
             Component => editor
                 .document()
-                .is_some_and(|doc| doc.kind() != Kind::Scene && doc.can_include_components()),
-            SceneParticipant | SceneFrame => editor
+                .is_some_and(|doc| !doc.kind().is_world() && doc.can_include_components()),
+            SceneParticipant => super::scene::active(editor),
+            SceneFrame => editor
                 .document()
                 .is_some_and(|doc| doc.kind() == Kind::Scene),
             Attach | Detach => !integrated && !super::scene::active(editor),

@@ -191,7 +191,7 @@ pub(in crate::assembly_ui) fn begin(
     editor.verify_write_owner()?;
     let session = editor.session.clone().ok_or("The Project closed.")?;
     let owner = editor.document().ok_or("The owning definition closed.")?;
-    let scene = owner.kind() == Kind::Scene;
+    let scene = owner.kind().is_world();
     if scene && !crate::scene_ui::placement_available(editor) {
         return Err("Stop the simulation before placing a Scene occurrence.".into());
     }

@@ -139,6 +139,8 @@ fn console_resize_survives_release_close_reopen_and_a_new_context() {
             .unwrap()
             .outer_rect
     };
+    crate::ui_qualification::click(&ctx, &mut editor, "Show Project");
+    frame(&ctx, &mut editor, vec![]);
     let rect = panel_rect(&ctx, "app-console");
     assert_eq!(rect.x_range(), ctx.viewport_rect().x_range());
     assert!((rect.top() - panel_rect(&ctx, "project-explorer").bottom()).abs() < 1.);

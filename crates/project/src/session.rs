@@ -164,8 +164,18 @@ impl DocumentSession {
         Ok(())
     }
     pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
-        let root = resolution::resolve(path)?;
-        let project = ProjectSession::open(&root);
+        Self::open_resolved(resolution::resolve(path)?, true)
+    }
+
+    /// Edit one definition and its owned sources using a document recovery key.
+    pub fn open_independent(path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::open_resolved(resolution::resolve(path)?, false)
+    }
+
+    fn open_resolved(root: ResolvedRoot, project_editing: bool) -> Result<Self, String> {
+        let project = project_editing
+            .then(|| ProjectSession::open(&root))
+            .flatten();
         let mut files = BTreeMap::new();
         for (path, source) in root.definitions {
             let editable = source.editable

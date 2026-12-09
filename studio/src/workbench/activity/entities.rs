@@ -69,8 +69,8 @@ pub(in crate::workbench) enum Phase {
     Test,
     Simulate,
     Configure,
+    Hardware,
     Run,
-    Results,
 }
 
 impl Phase {
@@ -80,9 +80,9 @@ impl Phase {
             Self::Develop => "Develop",
             Self::Test => "Test",
             Self::Simulate => "Simulate",
-            Self::Configure => "Configure",
-            Self::Run => "Run",
-            Self::Results => "Results",
+            Self::Configure => "Setup",
+            Self::Run => "Play",
+            Self::Hardware => "Hardware",
         }
     }
 
@@ -93,19 +93,19 @@ impl Phase {
             Self::Test => Icon::Experiment,
             Self::Simulate | Self::Run => Icon::Play,
             Self::Configure => Icon::Settings,
-            Self::Results => Icon::Check,
+            Self::Hardware => Icon::Hardware,
         }
     }
 
     fn enabled(self, editor: &Editor) -> bool {
-        self != Self::Results || crate::scenario_ui::navigation_results_available(editor)
+        self != Self::Hardware || cfg!(unix) && editor.session.is_some()
     }
 
     fn activity(self) -> Activity {
         match self {
             Self::Design | Self::Configure => Activity::Design,
             Self::Develop => Activity::Develop,
-            Self::Test | Self::Simulate | Self::Run | Self::Results => Activity::Test,
+            Self::Test | Self::Simulate | Self::Run | Self::Hardware => Activity::Test,
         }
     }
 
@@ -118,16 +118,30 @@ impl Phase {
     }
 
     pub(in crate::workbench) fn select(self, editor: &mut Editor) {
-        let current = current_kind(editor).map(|kind| active_phase(editor, kind));
+        if self == Self::Simulate && current_kind(editor).is_some_and(Kind::is_assembly) {
+            editor.new_scenario_from_active();
+            return;
+        }
+        if self == Self::Configure
+            && let Err(error) = editor.run.stop()
+        {
+            editor.fail(error);
+            return;
+        }
         self.activity().switch_here(editor);
         if Activity::current(editor) != self.activity() {
             return;
         }
-        if self == Self::Results {
-            crate::scenario_ui::show_navigation_results(editor);
-        } else if self == Self::Run && current == Some(Self::Results) {
-            crate::scenario_ui::park_for_workspace(editor);
-            crate::scenario_ui::collapse_results(editor);
+        #[cfg(unix)]
+        {
+            editor.activity.in_hardware = self == Self::Hardware;
+        }
+        if self == Self::Run
+            && editor.run.state.mode == crate::run::Mode::Stopped
+            && !editor.run.preparing
+            && let Err(error) = crate::run_ui::start_scenario_play(editor)
+        {
+            editor.fail(error);
         }
     }
 }
@@ -138,23 +152,20 @@ fn phases(editor: &Editor, kind: Kind) -> &'static [Phase] {
         return &[Test];
     }
     match kind {
-        Kind::System | Kind::Component => &[Design, Develop, Test],
+        Kind::System => &[Design, Develop, Simulate, Hardware],
+        Kind::Component => &[Design, Develop, Simulate, Hardware],
         Kind::Scene => &[Design, Simulate],
-        Kind::Scenario => &[Configure, Run, Results],
+        Kind::Scenario => &[Configure, Run],
         Kind::Behavior => &[Develop],
     }
 }
 
 fn active_phase(editor: &Editor, kind: Kind) -> Phase {
+    if super::hardware_active(editor) {
+        return Phase::Hardware;
+    }
     match (kind, Activity::current(editor)) {
         (Kind::Scene, Activity::Test) => Phase::Simulate,
-        (Kind::Scenario, Activity::Test)
-            if crate::scenario_ui::results_expanded(editor)
-                || (crate::scenario_ui::visual_active(editor)
-                    && crate::scenario_ui::navigation_results_available(editor)) =>
-        {
-            Phase::Results
-        }
         (Kind::Scenario, Activity::Test) => Phase::Run,
         (Kind::Scenario, Activity::Design) => Phase::Configure,
         (_, Activity::Design) => Phase::Design,
@@ -246,8 +257,15 @@ pub(in crate::workbench) fn activity_tabs(
     );
     let choice = widgets::tabs::row(&mut tabs, id, selected, &enabled, |ui, index, active| {
         let phase = options[index];
-        widgets::tabs::workspace(ui, phase.icon(), phase.label(), active, enabled[index])
-            .on_disabled_hover_text(blocker.unwrap_or("Run this Scenario to see its results."))
+        let label = if phase == Phase::Hardware && Activity::current(editor) == Activity::Develop {
+            "Hardware Test"
+        } else {
+            phase.label()
+        };
+        widgets::tabs::workspace(ui, phase.icon(), label, active, enabled[index])
+            .on_disabled_hover_text(
+                blocker.unwrap_or("This workspace is unavailable for the current document."),
+            )
     });
     if let Some(index) = choice.filter(|&index| index != selected) {
         options[index].select(editor);

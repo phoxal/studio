@@ -1070,7 +1070,7 @@ fn validate(
             .iter()
             .any(|edit| matches!(edit, Edit::AddJoint(_)));
         let subject = match document.definition() {
-            Definition::Scenario(scenario) => scenario.local_system.as_ref().filter(|subject| {
+            Definition::Scenario(scenario) => scenario.participants.first().filter(|subject| {
                 edit.edits.iter().any(|edit| {
                     matches!(edit, Edit::ReplaceInclude(include) if include.id == subject.id)
                 })
@@ -1429,7 +1429,7 @@ mod tests {
         let Definition::Scenario(scenario) = document.definition() else {
             panic!("Expected a Scenario.")
         };
-        let subject = scenario.local_system.as_ref().unwrap();
+        let subject = scenario.participants.first().unwrap();
         assert_eq!(subject.pose.position, [0., 0., 0.05]);
         assert_eq!(subject.label.as_deref(), Some("Tested mechanism"));
         assert!(matches!(

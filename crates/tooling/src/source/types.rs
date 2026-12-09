@@ -2835,7 +2835,8 @@ pub struct PlacementOverride {
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scenario {
-    pub local_system: Option<Include>,
+    pub participants: Vec<Include>,
+    pub attachments: Vec<Attachment>,
     pub template: Option<SourceLink>,
     pub spawn_templates: Vec<SpawnTemplate>,
     pub overrides: Vec<PlacementOverride>,
@@ -2858,11 +2859,19 @@ impl Definition {
             Self::Behavior { .. } => Kind::Behavior,
         }
     }
+    pub fn attachments(&self) -> &[Attachment] {
+        match self {
+            Self::Assembly(assembly) => &assembly.integration.attachments,
+            Self::Scenario(scenario) => &scenario.attachments,
+            _ => &[],
+        }
+    }
+
     pub fn children(&self) -> &[Include] {
         match self {
             Self::Assembly(s) => &s.integration.children,
             Self::Scene(s) => &s.occurrences,
-            Self::Scenario(s) => s.local_system.as_slice(),
+            Self::Scenario(s) => s.participants.as_slice(),
             Self::Behavior { .. } => &[],
         }
     }

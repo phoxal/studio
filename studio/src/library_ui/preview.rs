@@ -17,7 +17,7 @@ use crate::{
 };
 
 #[derive(Default)]
-pub(super) struct Preview {
+pub(crate) struct Preview {
     appearance: Option<egui::Theme>,
     pending: Option<Pending>,
     result: Option<Result<egui::TextureHandle, String>>,
@@ -46,7 +46,25 @@ impl Stage {
 }
 
 impl Preview {
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, path: &Path) {
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, path: &Path) {
+        self.show_with_placeholder(ui, path, None);
+    }
+
+    pub(crate) fn show_home(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &Path,
+        icon: crate::ui::icons::Icon,
+    ) {
+        self.show_with_placeholder(ui, path, Some(icon));
+    }
+
+    fn show_with_placeholder(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &Path,
+        icon: Option<crate::ui::icons::Icon>,
+    ) {
         let theme = if ui.visuals().dark_mode {
             egui::Theme::Dark
         } else {
@@ -117,6 +135,17 @@ impl Preview {
                 None,
                 stage.label(),
                 14.,
+            );
+        } else if let Some(icon) = icon {
+            let center = rect.center();
+            ui.painter()
+                .circle_filled(center, 28., theme::INPUT.color());
+            crate::ui::icons::paint_sized(
+                ui.painter(),
+                center,
+                icon,
+                theme::SECONDARY.color(),
+                26.,
             );
         } else {
             ui.painter().text(

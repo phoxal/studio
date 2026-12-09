@@ -16,7 +16,7 @@ use phoxal_tooling::project::{self, LibraryPin, Project};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-mod preview;
+pub(crate) mod preview;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
@@ -756,10 +756,6 @@ pub(crate) fn open(editor: &mut Editor, mode: Mode) {
     )
     .then(|| editor.active.as_deref().and_then(project_manifest))
     .flatten();
-    if matches!(mode, Mode::SceneTemplate) && manifest.is_none() {
-        return editor
-            .fail("Open an editable Scenario in a saved Project to link a Library Scene.".into());
-    }
     open_browser(editor, mode, manifest.as_deref());
     if let Some(library) = editor.library.as_mut() {
         library.destination = destination;
@@ -1177,15 +1173,20 @@ fn activate(
             .destination
             .as_ref()
             .ok_or("Open the Scenario setup first.")?;
-        let project = library
-            .project
-            .as_ref()
-            .ok_or("Open a saved Project first.")?;
-        if project_manifest(&destination.0).as_ref() != Some(&project.manifest) {
-            return Err(
-                "The Scenario's Project changed. Reopen the Library and select the Scene again."
-                    .into(),
-            );
+        if let Some(project) = &library.project
+            && project_manifest(&destination.0).as_ref() != Some(&project.manifest)
+        {
+            return Err("The Scenario's Project changed. Choose the Scene again.".into());
+        }
+        if library.project.is_none() {
+            let uid = crate::resolution::read_source(&path)?
+                .header()
+                .uid
+                .clone()
+                .ok_or("The Library Scene needs a UID.")?;
+            crate::scenario_ui::review_library_template(editor, destination, &path, &uid)?;
+            crate::scenario_ui::link_template(editor, &path)?;
+            return Ok(true);
         }
         let pin = pin
             .as_ref()

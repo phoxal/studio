@@ -2967,14 +2967,7 @@ impl SourceDocument {
                 }
             }
             Edit::ReplaceInclude(c) => {
-                if self.kind() == Kind::Scenario {
-                    if !matches!(c.reference, Reference::Owned(_)) || c.expected_uid.is_none() {
-                        return Err(self.syntax().diagnostic(
-                            0,
-                            "A Scenario must place its owned System with an exact UID.",
-                        ));
-                    }
-                } else if !self.can_include_components() {
+                if !self.can_include_components() {
                     return Err(self
                         .syntax()
                         .diagnostic(0, "This definition cannot compose Component occurrences"));
@@ -3075,17 +3068,7 @@ impl SourceDocument {
                         .syntax()
                         .diagnostic(0, "A placement anchor requires a Solid"));
                 }
-                if let Definition::Scenario(scenario) = self.definition() {
-                    if scenario.local_system.is_some()
-                        || !matches!(c.reference, Reference::Owned(_))
-                        || c.expected_uid.is_none()
-                    {
-                        return Err(self.syntax().diagnostic(
-                            0,
-                            "A Scenario must place one owned System with an exact UID.",
-                        ));
-                    }
-                } else if !self.can_include_components() {
+                if !self.can_include_components() {
                     return Err(self
                         .syntax()
                         .diagnostic(0, "This definition cannot compose Component occurrences"));
@@ -3093,10 +3076,12 @@ impl SourceDocument {
                 self.syntax().append_child(0, &include(c))?
             }
             Edit::AddAttachment(a) | Edit::ReplaceAttachment(a) => {
-                if self.kind() != Kind::System && !self.is_composite_component() {
+                if !matches!(self.kind(), Kind::System | Kind::Scenario)
+                    && !self.is_composite_component()
+                {
                     return Err(self.syntax().diagnostic(
                         0,
-                        "Attaching occurrences requires a composite Component or System",
+                        "Attaching participants requires a composite Component, System or Scenario",
                     ));
                 }
                 if a.a.child().is_none() || a.b.child().is_none() {

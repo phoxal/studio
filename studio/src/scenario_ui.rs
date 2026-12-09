@@ -96,16 +96,6 @@ pub fn visual_active(editor: &Editor) -> bool {
     editor.scenarios.visual && owned_snapshot(editor).is_some()
 }
 
-pub(crate) fn navigation_results_available(editor: &Editor) -> bool {
-    owned_snapshot(editor).is_some_and(|snapshot| snapshot.results.is_some())
-}
-
-pub(crate) fn show_navigation_results(editor: &mut Editor) {
-    if navigation_results_available(editor) {
-        results::open_results(editor);
-    }
-}
-
 pub(crate) fn visual_preparation(editor: &Editor) -> Option<&Task> {
     let snapshot = owned_snapshot(editor).filter(|_| editor.scenarios.visual)?;
     editor.scenarios.replacement.as_ref().or_else(|| {
@@ -583,8 +573,8 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
         {
             open_program(editor, program.id.clone());
         }
-    } else {
-        let enabled = ready && editor.editable();
+    } else if crate::workbench::scene_authoring_setup(editor) && editor.editable() {
+        let enabled = ready;
         let add = widgets::tree::TreeRow {
             label: "Add Test…",
             icon: Icon::Plus,
@@ -1675,7 +1665,9 @@ pub(crate) fn resume_test_after_review(editor: &mut Editor) -> Result<(), String
 pub(crate) fn link_template(editor: &mut Editor, path: &Path) -> Result<(), String> {
     let (source, authored) = owner(editor)?;
     let path = crate::resolution::entry(path)?;
-    if crate::documents::catalog_source(&path) {
+    if crate::documents::catalog_source(&path)
+        && phoxal_tooling::project::directory(&source).is_some()
+    {
         return Err("Link a Library Scene through the saved Project's Library dependency.".into());
     }
     let document = crate::resolution::read_source(&path)?;
@@ -1698,8 +1690,8 @@ pub(crate) fn library_template_destination(
     editor: &Editor,
 ) -> Result<(PathBuf, SourceDigest), String> {
     let (path, document) = owner(editor)?;
-    if !editor.editable() || editor.untitled() {
-        return Err("Open an editable Scenario in a saved Project to link a Library Scene.".into());
+    if !editor.editable() {
+        return Err("Open an editable Scenario to link a Library Scene.".into());
     }
     if editor.has_editor_draft()
         || editor.run.state.mode != crate::run::Mode::Stopped
@@ -1736,19 +1728,15 @@ fn require_distinct_subject(
     let Definition::Scenario(scenario) = document.definition() else {
         return Err("Open a Scenario first.".into());
     };
-    let subject = scenario
-        .local_system
-        .as_ref()
-        .ok_or("Open a Scenario that places its System.")?;
-    if template
-        .occurrences
-        .iter()
-        .any(|occurrence| occurrence.path.instances.as_slice() == std::slice::from_ref(&subject.id))
-    {
-        return Err(format!(
-            "The selected Scene already uses occurrence ID {}. Choose a Scene where the Scenario's System can keep that ID.",
-            subject.id
-        ));
+    for subject in &scenario.participants {
+        if template.occurrences.iter().any(|occurrence| {
+            occurrence.path.instances.as_slice() == std::slice::from_ref(&subject.id)
+        }) {
+            return Err(format!(
+                "The selected Scene already uses occurrence ID {}.",
+                subject.id
+            ));
+        }
     }
     Ok(())
 }
@@ -1868,9 +1856,9 @@ pub(crate) fn related(editor: &mut Editor) {
                     return None;
                 };
                 let subject = scenario
-                    .local_system
-                    .as_ref()
-                    .filter(|subject| subject.expected_uid.as_ref() == Some(&uid))?;
+                    .participants
+                    .iter()
+                    .find(|subject| subject.expected_uid.as_ref() == Some(&uid))?;
                 let resolved = crate::resolution::resolve(&path).ok()?;
                 resolved.require_valid().ok()?;
                 if resolved.root().digest() != document.digest()

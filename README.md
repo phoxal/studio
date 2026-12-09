@@ -3,20 +3,27 @@
 Design and assemble Systems, connect Rust software, simulate behavior, and run repeatable tests in one desktop application.
 The included `phoxal-studio` CLI uses the same authored Projects, Scenes, and Scenarios.
 
-## Open a project
+## Open a document
 
 Use [Phoxal Studio downloads](https://studio.phoxal.com/download/) for published Apple silicon macOS builds.
 Studio is currently in V1 alpha development.
-Clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Project or File**.
-Start with `getting-started/button-indicator/project.xml` or open the `robotics/controlled-rover` Scene to exercise a complete System.
-Browse the bundled Library for reusable Components, Systems, Behaviors, and Scenes.
-
-Open a definition from the **Project** panel, then use the workspace tabs to work on that definition.
-The **Project** menu beside the panel heading opens Project settings, reveals its folder, and prepares releases.
-On macOS, use **File** to create, open, save, and close work.
+Clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Document**.
+Open `robotics/controlled-rover/system.xml` to explore a System or `getting-started/scenario-basics/scenario.xml` to run a repeatable test.
+Home keeps recent documents and opens each definition in its own tab.
+The active document offers workspaces appropriate to its definition.
+On macOS, use **File** to create, open, save, and close documents.
 Click a unit in the status bar to open the settings that control it.
-Use **Test** to set up interactive simulation for a Component or System, or **Simulate** and **Play** in a Scene.
-Open a Scenario and use **Configure**, **Run**, and **Results** for repeatable assertions.
+
+Choose **Simulate** from a Component or System, **Use in new Scenario** from a Scene, or **New Document → Scenario** from Home.
+Use **Setup** to choose an environment, place participants, and add an optional Rust test program.
+Choose **Play** to interact with the simulation, or **Run Test** to execute the assertions in the Rust program.
+A Scenario keeps its own participant placements and overrides for its linked Scene.
+A new Scenario uses default ground until you choose a Scene.
+Save beneath a System or Component's `scenarios/` folder to reopen it from that document's **Scenarios** menu.
+Scenarios created from Home use `~/phoxal/scenarios` as the default save location.
+Open **Hardware** to test a saved System on an authorized Development Host.
+A Component can choose a bench System that references it and supplies the Host and device configuration.
+
 The first managed run may prepare an isolated Linux environment.
 Progress and failures appear in the startup view and Build Output.
 Later runs reuse the prepared environment.
@@ -43,11 +50,11 @@ Verify actual hardware separately through authorized physical development tests.
 
 | Definition | Owns |
 | --- | --- |
-| Project | Local definitions, entry point, and exact Library snapshot selection |
+| Project | Distribution manifest, declared definitions, and pinned Library dependencies for packaged releases |
 | Component | Reusable physical geometry or assembly, capabilities, and optional Driver |
 | System | Component occurrences, typed software and physical connections, and its selected Host |
 | Scene | Environment, placement, and named Frames |
-| Scenario | Test conditions, optional Rust test program, interventions, and assertions |
+| Scenario | Environment reference, participant setup, optional Rust test program, interventions, and assertions |
 
 Authored XML definitions use `schema="1"`.
 An integrated Component's optional Driver lives at `driver/Cargo.toml` next to `component.xml`.

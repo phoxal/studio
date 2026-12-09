@@ -30,15 +30,10 @@ pub(super) fn linked_scene(editor: &Editor) -> Option<(std::path::PathBuf, Strin
 }
 
 pub(super) fn open_linked_scene(editor: &mut Editor, path: std::path::PathBuf) {
-    if super::activity::project_manifest(editor)
-        .and_then(|manifest| phoxal_tooling::project::Project::open(manifest).ok())
-        .is_some_and(|project| project.definitions.contains(&path))
-    {
-        if let Err(error) = super::activity::open_entity(editor, &path, Kind::Scene) {
-            editor.fail(error);
-        }
-    } else {
+    if super::activity::project_manifest(editor).is_some() {
         editor.request(Intent::OpenSource(path));
+    } else {
+        editor.request(Intent::Open(path));
     }
 }
 
@@ -65,25 +60,26 @@ pub(crate) fn test_context(
             .occurrences
             .iter()
             .find(|occurrence| occurrence.path.instances.as_slice() == std::slice::from_ref(id))?;
-        Some(
-            root.definitions
-                .get(&occurrence.source)?
-                .document
-                .header()
-                .name
-                .as_str(),
-        )
+        let document = &root.definitions.get(&occurrence.source)?.document;
+        Some((document.kind(), document.header().name.as_str()))
     });
 
-    let (subject_role, short_subject_role) =
-        if preview.is_some_and(|setup| setup.visit.kind == Kind::Component) {
-            ("Component under test", "Component")
-        } else {
-            ("System under test", "System")
-        };
+    let (subject_role, short_subject_role) = if preview
+        .is_some_and(|setup| setup.visit.kind == Kind::Component)
+        || subject.is_some_and(|(kind, _)| kind == Kind::Component)
+    {
+        ("Component under test", "Component")
+    } else {
+        ("System under test", "System")
+    };
     for (role, short_role, name, same_as_other) in [
         ("Scene", "Scene", environment, None),
-        (subject_role, short_subject_role, subject, environment),
+        (
+            subject_role,
+            short_subject_role,
+            subject.map(|(_, name)| name),
+            environment,
+        ),
     ] {
         let Some(name) = name else { continue };
         let label_width = ui.available_width() - 1. - 2. * ui.spacing().item_spacing.x;
@@ -362,41 +358,45 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                                     .name
                                     .clone()
                             });
-                            Some((id.clone(), name))
+                            Some((
+                                id.clone(),
+                                name,
+                                root.definitions[&occurrence.source].document.kind(),
+                            ))
                         })
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            if !template_instances.is_empty() {
+            if !template_instances.is_empty() || authoring_setup(editor) {
                 super::structure::collection(
                     ui,
                     editor,
                     &authored,
                     "Participants",
-                    None,
+                    authoring_setup(editor).then_some(system_add as fn(&mut egui::Ui, &mut Editor)),
                     |ui, editor| {
-                        for (id, name) in &template_instances {
+                        if template_instances.is_empty() {
+                            ui.weak("Add a Component or System to this setup.");
+                        }
+                        for (id, name, kind) in &template_instances {
                             let object = ObjectId::new(id.as_str()).unwrap();
-                            let local = scenario
-                                .local_system
-                                .as_ref()
-                                .filter(|local| &local.id == id);
+                            let local = scenario.participants.iter().find(|local| &local.id == id);
                             ui.push_id(id, |ui| {
                                 let selected = editor.selected() == Some(&object);
                                 let row = (widgets::tree::TreeRow {
                                     label: name,
-                                    icon: Icon::System,
+                                    icon: if *kind == Kind::Component {
+                                        Icon::Box
+                                    } else {
+                                        Icon::System
+                                    },
                                     icon_color: theme::SECONDARY.color(),
                                     selected,
                                     muted: false,
                                 })
                                 .editable(
                                     ui,
-                                    if local.is_some() {
-                                        "System under test"
-                                    } else {
-                                        ""
-                                    },
+                                    if local.is_some() { "" } else { "From Scene" },
                                     "",
                                     false,
                                 )
@@ -490,133 +490,136 @@ fn environment_row(
     editor: &mut Editor,
     document: &crate::source::SourceDocument,
 ) {
-    let scenario = match document.definition() {
-        Definition::Scenario(scenario) => Some(scenario),
-        _ => None,
-    };
-    let template = scenario.and_then(|scenario| scenario.template.as_ref());
-    let from_library =
-        template.is_some_and(|link| matches!(link.reference, SceneReference::Library(_)));
-    let linked_scene = linked_scene(editor);
     let can_edit = authoring_setup(editor) && editor.editable() && !editor.has_editor_draft();
-    let scene_name = linked_scene
+    let Definition::Scenario(scenario) = document.definition() else {
+        let row = widgets::tree::TreeRow {
+            label: "Environment",
+            icon: Icon::Scene,
+            icon_color: theme::SECONDARY.color(),
+            selected: crate::scene_ui::environment_open(editor),
+            muted: !can_edit,
+        };
+        if ui
+            .add_enabled_ui(can_edit, |ui| row.show(ui))
+            .inner
+            .clicked()
+        {
+            crate::scene_ui::open_environment(editor);
+        }
+        return;
+    };
+    let linked = linked_scene(editor);
+    let name = linked
         .as_ref()
         .map(|(_, name)| name.as_str())
-        .or_else(|| editor.try_system.as_ref()?.environment.as_deref());
-    let row = ui
-        .add_enabled_ui(
-            can_edit && (scenario.is_none() || linked_scene.is_some()),
-            |ui| {
-                (widgets::tree::TreeRow {
-                    label: "Environment",
-                    icon: Icon::Scene,
-                    icon_color: theme::SECONDARY.color(),
-                    selected: crate::scene_ui::environment_open(editor),
-                    muted: false,
-                })
-                .show(ui)
-            },
-        )
-        .inner
-        .on_hover_text(scene_name.unwrap_or("Environment settings"));
-    if row.clicked() {
-        crate::scene_ui::open_environment(editor);
-    }
-    if scenario.is_some() {
-        let project_release = editor
-            .project_presentation
-            .as_ref()
-            .and_then(|presentation| presentation.project.as_ref()?.library_release.as_ref());
-        let details = template.map_or_else(String::new, |link| match &link.reference {
-            SceneReference::Local(path) => path.clone(),
-            SceneReference::Library(alias) => format!("Project Library dependency {alias}"),
-        });
-        ui.indent("scenario-environment", |ui| {
-            if linked_scene.is_none() {
-                ui.weak(if template.is_some() {
-                    "Scene unavailable"
-                } else {
-                    "No Scene linked"
-                })
-                .on_hover_text(&details);
-            } else if from_library {
-                let origin = project_release.map_or_else(
-                    || "Library Scene".to_owned(),
-                    |release| format!("Library {} · Read-only", release.tag()),
-                );
-                let origin = ui.weak(origin);
-                if let Some(release) = project_release {
-                    origin.on_hover_text(format!("Pinned Library commit {}", release.commit()));
-                }
-            } else if template.is_some() {
-                ui.weak("Local Scene").on_hover_text(&details);
+        .unwrap_or_else(|| {
+            if scenario.template.is_some() {
+                "Scene unavailable"
+            } else {
+                "Default ground"
             }
         });
-        if !editor.editable() {
-            return;
-        }
-        let change = widgets::button::dropdown_action(
-            ui,
-            Icon::Scene,
-            "Change Scene",
-            widgets::Action::Ordinary,
-            can_edit && !crate::scenario_ui::visual_active(editor),
-        )
-        .on_disabled_hover_text(
-            "Finish the current edit or stop the simulation to change this Scene.",
+    let detail = scenario
+        .template
+        .as_ref()
+        .map(|link| match &link.reference {
+            SceneReference::Local(path) => path.clone(),
+            SceneReference::Library(alias) => editor
+                .project_presentation
+                .as_ref()
+                .and_then(|presentation| presentation.project.as_ref()?.library_release.as_ref())
+                .map_or_else(
+                    || format!("Library Scene · {alias}"),
+                    |release| format!("Library {} · {alias}\n{}", release.tag(), release.commit()),
+                ),
+        });
+    widgets::surface::Surface::Inset.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.weak("Base Scene");
+        let label = ui.add(
+            egui::Label::new(egui::RichText::new(name).font(ui::typography::semibold(14.)))
+                .truncate(),
         );
-        widgets::submenu::popup(&change, |ui| {
-            if let Some((path, _)) = &linked_scene
-                && widgets::submenu::command(
+        label.on_hover_text(detail.as_deref().unwrap_or(name));
+        if editor.editable() {
+            ui.add_space(4.);
+            let change = widgets::button::dropdown_action(
+                ui,
+                Icon::Scene,
+                if scenario.template.is_some() {
+                    "Change Scene"
+                } else {
+                    "Choose Scene"
+                },
+                widgets::Action::Ordinary,
+                can_edit,
+            )
+            .on_disabled_hover_text(
+                "Finish the current edit or stop the simulation to change this Scene.",
+            );
+            widgets::submenu::popup(&change, |ui| {
+                if linked.is_some()
+                    && widgets::submenu::command(
+                        ui,
+                        Icon::Settings,
+                        "Environment settings",
+                        "",
+                        true,
+                        "Inspect gravity, lighting, and the ground used in this setup.",
+                    )
+                {
+                    crate::scene_ui::open_environment(editor);
+                    ui.close();
+                }
+                if let Some((path, _)) = &linked
+                    && widgets::submenu::command(
+                        ui,
+                        Icon::Scene,
+                        "Open Scene",
+                        "",
+                        true,
+                        "Open the environment as its own document.",
+                    )
+                {
+                    open_linked_scene(editor, path.clone());
+                    ui.close();
+                }
+                if widgets::submenu::command(
                     ui,
-                    Icon::Scene,
-                    "Open Scene",
+                    Icon::Folder,
+                    "Choose Scene File…",
                     "",
                     true,
-                    if from_library {
-                        "Open the installed Library Scene read-only."
-                    } else {
-                        "Edit the authored environment and placements in the Scene."
-                    },
-                )
-            {
-                open_linked_scene(editor, path.clone());
-            }
-            if widgets::submenu::command(
+                    "Use an existing Scene and its placements.",
+                ) {
+                    editor.picker(PickerPurpose::SceneTemplate);
+                    ui.close();
+                }
+                if widgets::submenu::command(
+                    ui,
+                    Icon::Folder,
+                    "Browse Library Scenes…",
+                    "",
+                    true,
+                    "Use a reusable Scene from the Library.",
+                ) {
+                    crate::library_ui::open(editor, crate::library_ui::Mode::SceneTemplate);
+                    ui.close();
+                }
+            });
+        } else if let Some((path, _)) = &linked
+            && widgets::button::icon_action(
                 ui,
-                Icon::Folder,
-                "Link Scene File…",
-                "",
-                true,
-                "Use settings and placements from an existing Scene file.",
-            ) {
-                editor.picker(PickerPurpose::SceneTemplate);
-            }
-            if widgets::submenu::command(
-                ui,
-                Icon::Folder,
-                "Link Scene from Library…",
-                "",
-                true,
-                "Choose a reusable Scene from the offline Library.",
-            ) {
-                crate::library_ui::open(editor, crate::library_ui::Mode::SceneTemplate);
-            }
-        });
-        if from_library
-            && linked_scene.is_some()
-            && editor.resolved.as_ref().is_some_and(|root| {
-                !root.occurrences.iter().any(|occurrence| {
-                    occurrence.path.instances.len() == 1
-                        && root.definitions[&occurrence.source].document.kind() == Kind::System
-                })
-            })
+                Icon::Forward,
+                "Open Scene",
+                widgets::Action::Toolbar,
+                super::activity::navigation_blocker(editor).is_none(),
+            )
+            .clicked()
         {
-            ui.weak(
-                "The linked Scene supplies an environment. No System is placed in this Scenario.",
-            );
+            open_linked_scene(editor, path.clone());
         }
-    }
+    });
 }
 
 pub(super) fn object_row(

@@ -84,7 +84,9 @@ pub(super) fn begin_project_review(
 
 fn open_review(editor: &mut Editor, form: ReferenceReview) -> Result<(), String> {
     match editor.document().map(|document| document.kind()) {
-        Some(Kind::System | Kind::Component | Kind::Scene) => tentative::begin(editor, form),
+        Some(Kind::System | Kind::Component | Kind::Scene | Kind::Scenario) => {
+            tentative::begin(editor, form)
+        }
         _ => {
             Err("Open a System, composite Component, or Scene before placing a definition.".into())
         }

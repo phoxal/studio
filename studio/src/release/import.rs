@@ -387,8 +387,8 @@ impl TestReceipt {
             return Err("The sealed Project definition must be a Scenario.".into());
         };
         let subject = definition
-            .local_system
-            .as_ref()
+            .participants
+            .first()
             .ok_or("The sealed Scenario has no System subject.")?;
         let scope = std::slice::from_ref(&subject.id);
         let system = root

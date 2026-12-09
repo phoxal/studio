@@ -22,6 +22,168 @@ pub(crate) fn work_name_matches(editor: &Editor, name: &str) -> bool {
     })
 }
 
+pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
+    let labels = editor.document_tabs();
+    egui::Panel::top("document-tabs")
+        .exact_size(38.)
+        .frame(
+            widgets::surface::Surface::Chrome
+                .frame()
+                .inner_margin(egui::Margin::symmetric(10, 4))
+                .stroke(egui::Stroke::new(1., theme::DIVIDER.color())),
+        )
+        .show(root, |ui| {
+            ui.horizontal(|ui| {
+                let navigation_allowed = super::hardware_navigation_allowed(editor).is_ok();
+                let home = ui.add_enabled(
+                    navigation_allowed,
+                    egui::Button::selectable(editor.session.is_none(), "Home")
+                        .min_size(egui::vec2(60., 28.)),
+                );
+                theme::focus(ui, &home);
+                if home.clicked() {
+                    editor.home_tab();
+                }
+                ui.separator();
+                ui.add_enabled_ui(navigation_allowed, |ui| {
+                    let add = widgets::button::dropdown_action(
+                        ui,
+                        Icon::Plus,
+                        "New Document",
+                        widgets::Action::Toolbar,
+                        true,
+                    );
+                    widgets::submenu::popup(&add, |ui| {
+                        for kind in FileAction::STANDALONE {
+                            if widgets::button::menu_item(
+                                ui,
+                                Icon::definition(kind),
+                                kind.label(),
+                                "",
+                            )
+                            .clicked()
+                            {
+                                editor.new_document(kind);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                let current = labels.iter().find(|tab| tab.active).map(|tab| &tab.path);
+                let active_key = ui.id().with("visible-document-tab");
+                let reveal_active = ui.data_mut(|data| {
+                    let previous = data.get_temp::<std::path::PathBuf>(active_key);
+                    if let Some(path) = current {
+                        data.insert_temp(active_key, path.clone());
+                    } else {
+                        data.remove::<std::path::PathBuf>(active_key);
+                    }
+                    current != previous.as_ref()
+                });
+                egui::ScrollArea::horizontal()
+                    .id_salt("open-documents")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for tab in labels {
+                                ui.push_id(&tab.path, |ui| {
+                                    let response = document_tab(ui, &tab, navigation_allowed);
+                                    if response.clicked() {
+                                        editor.request(Intent::Open(tab.path.clone()));
+                                    }
+                                    if tab.active && reveal_active {
+                                        response.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    if tab.active
+                                        && widgets::button::toolbar_icon(
+                                            ui,
+                                            Icon::Close,
+                                            "Close document",
+                                            "Close the active document.",
+                                            None,
+                                            navigation_allowed,
+                                        )
+                                        .clicked()
+                                    {
+                                        editor.request(Intent::Close);
+                                    }
+                                });
+                            }
+                        });
+                    });
+            });
+        });
+}
+
+fn document_tab(ui: &mut egui::Ui, tab: &crate::app::TabLabel, enabled: bool) -> egui::Response {
+    let glyph = ui.id().with("document-icon");
+    let dirty = ui.id().with("document-dirty");
+    let font = ui::typography::semibold(13.);
+    let title_width = ui
+        .painter()
+        .layout_no_wrap(tab.name.clone(), font.clone(), theme::TEXT.color())
+        .size()
+        .x;
+    let width = (title_width + if tab.dirty { 61. } else { 50. }).clamp(82., 208.);
+    let text = egui::RichText::new(&tab.name).font(font);
+    let icon = egui::Atom::custom(glyph, egui::vec2(16., 16.));
+    let atoms = if tab.dirty {
+        egui::Atoms::new((icon, text, egui::Atom::custom(dirty, egui::vec2(7., 8.))))
+    } else {
+        egui::Atoms::new((icon, text))
+    };
+    let button = egui::Button::new(atoms)
+        .selected(tab.active)
+        .min_size(egui::vec2(82., 28.))
+        .wrap_mode(egui::TextWrapMode::Truncate);
+    let output = ui
+        .allocate_ui_with_layout(
+            egui::vec2(width, 28.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| ui.add_enabled_ui(enabled, |ui| button.atom_ui(ui)).inner,
+        )
+        .inner;
+    let color = if tab.active {
+        theme::ACCENT
+    } else {
+        theme::SECONDARY
+    }
+    .color();
+    if let Some(rect) = output.rect(glyph) {
+        let icon = match tab.kind {
+            Kind::Scenario => Icon::Experiment,
+            Kind::Component => Icon::Box,
+            kind => Icon::definition(kind),
+        };
+        ui::icons::paint(ui.painter(), rect.center(), icon, color);
+    }
+    if let Some(rect) = output.rect(dirty) {
+        ui.painter()
+            .circle_filled(rect.center(), 2.5, theme::ACCENT.color());
+    }
+    let response = output.response;
+    let name = if tab.dirty {
+        format!("{}, unsaved", tab.name)
+    } else {
+        tab.name.clone()
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            enabled,
+            tab.active,
+            name.as_str(),
+        )
+    });
+    theme::focus(ui, &response);
+    response.on_hover_text(format!(
+        "{} · {}\n{}",
+        tab.kind.label(),
+        tab.name,
+        tab.path.display()
+    ))
+}
+
 pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     if editor.project_presentation.is_none() {
         return;
@@ -88,6 +250,22 @@ fn application_actions(ui: &mut egui::Ui, editor: &mut Editor) {
         true,
         |ui| super::file_actions::portable_menu(ui, editor),
     );
+    if editor
+        .document()
+        .is_some_and(|document| document.kind() == Kind::Scene)
+        && widgets::button::icon_action(
+            ui,
+            Icon::Experiment,
+            "Use in new Scenario",
+            widgets::Action::Ordinary,
+            activity::navigation_blocker(editor).is_none(),
+        )
+        .on_hover_text("Open a Scenario with this Scene as its environment.")
+        .clicked()
+    {
+        editor.new_scenario_from_active();
+    }
+    super::test_targets::local_scenarios(ui, editor);
     super::search::toolbar(ui, editor);
     if crate::construction::sketch::active(editor)
         || crate::construction::feature_task_active(editor)
@@ -135,15 +313,18 @@ fn save(ui: &mut egui::Ui, editor: &mut Editor) {
         },
         ui.ctx().format_shortcut(&SAVE.shortcut.unwrap()),
     );
-    let response = widgets::button::toolbar_icon(
-        ui,
-        SAVE.icon,
-        FileAction::Save.label(editor),
-        &help,
-        None,
-        SAVE.available(editor),
-    );
-    if dirty {
+    let scenario = editor
+        .document()
+        .is_some_and(|document| document.kind() == Kind::Scenario);
+    let label = FileAction::Save.label(editor);
+    let enabled = SAVE.available(editor);
+    let response = if scenario {
+        widgets::button::icon_action(ui, SAVE.icon, label, widgets::Action::Ordinary, enabled)
+            .on_hover_text(&help)
+    } else {
+        widgets::button::toolbar_icon(ui, SAVE.icon, label, &help, None, enabled)
+    };
+    if dirty && !scenario {
         let center = response.rect.right_top() + egui::vec2(-4., 5.);
         ui.painter()
             .circle_filled(center, 2.5, theme::WARNING.color());

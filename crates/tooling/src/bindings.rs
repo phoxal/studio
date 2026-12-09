@@ -257,11 +257,11 @@ pub fn scenario_source(
         )?;
     }
     generated.push_str("], frames: &[\n");
-    let scene = root
+    let frames = root
         .scene_document()
         .and_then(|document| document.definition().world())
-        .ok_or("Resolve the linked Scene before binding Scenario resources")?;
-    for frame in &scene.frames {
+        .map_or(&[][..], |scene| scene.frames.as_slice());
+    for frame in frames {
         writeln!(
             generated,
             "({:?}, ::phoxal::scenario::Frame::from_source(::phoxal::scenario::RuntimePose {{ position_m: {:?}, rotation_xyzw: {:?} }})),",

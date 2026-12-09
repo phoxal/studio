@@ -157,7 +157,6 @@ fn scan(folder: &Path, cancelled: &AtomicBool) -> Result<Scan, String> {
 }
 pub(super) fn act(action: Action, state: &mut State, editor: &mut Editor) {
     match action {
-        Action::NewProject => editor.begin_new_project(),
         Action::Create(kind) => editor.new_document(kind),
         Action::Open => editor.picker(PickerPurpose::Open),
         Action::BrowseLibrary => crate::library_ui::open(editor, crate::library_ui::Mode::Open),

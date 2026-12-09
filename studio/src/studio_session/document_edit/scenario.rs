@@ -48,8 +48,8 @@ impl SubjectPlacement {
         };
         let id = InstanceId::new(self.id).map_err(|error| error.to_string())?;
         let mut subject = scenario
-            .local_system
-            .as_ref()
+            .participants
+            .first()
             .filter(|include| include.id == id && matches!(include.reference, Reference::Owned(_)))
             .cloned()
             .ok_or_else(|| format!("'{id}' is not the Scenario's owned System occurrence."))?;

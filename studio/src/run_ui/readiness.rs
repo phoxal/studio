@@ -52,7 +52,6 @@ pub(crate) fn inspect_test(ctx: &egui::Context, editor: &Editor) -> Option<Setup
     inspect_world(Some(ctx), editor, true)
 }
 
-#[cfg(unix)]
 pub(super) fn inspect_command(editor: &Editor) -> Option<Setup> {
     inspect_world(None, editor, false)
 }

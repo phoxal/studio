@@ -230,25 +230,19 @@ pub(super) const ACTIONS: &[Action] = &[
         Simulate,
         Play,
         "Go to Simulate",
-        "Open the current Scene’s simulation workspace."
+        "Set up the current definition for simulation."
     ),
     phase_action!(
         Configure,
         Settings,
-        "Go to Configure",
+        "Go to Setup",
         "Edit the current Scenario’s setup."
     ),
     phase_action!(
         Run,
         Play,
-        "Go to Run",
+        "Go to Play",
         "Open the current Scenario’s run workspace."
-    ),
-    phase_action!(
-        Results,
-        Experiment,
-        "Go to Results",
-        "Review the current Scenario’s retained result."
     ),
     Action {
         label: "Frame Selection",

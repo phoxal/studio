@@ -298,40 +298,38 @@ impl Graph {
                     });
                 }
             }
-            if let Some(integration) = def.integration() {
-                for attachment in &integration.attachments {
-                    let result: Result<Constraint, String> = (|| {
-                        let a = graph.endpoint(scope, &attachment.a)?;
-                        let b = graph.endpoint(scope, &attachment.b)?;
-                        if a.body == b.body {
-                            return Err("attachment endpoints resolve to the same body".into());
-                        }
-                        let pair = if a.body < b.body {
-                            (a.body.clone(), b.body.clone())
-                        } else {
-                            (b.body.clone(), a.body.clone())
-                        };
-                        if !pairs.insert(pair) {
-                            return Err("duplicate attachment constrains the same body pair".into());
-                        }
-                        Ok(Constraint {
-                            address: Address {
-                                scope: scope.clone(),
-                                object: attachment.id.clone(),
-                            },
-                            a: a.body,
-                            b: b.body,
-                            frame_a: compose(a.frame, attachment.frame_a),
-                            frame_b: compose(b.frame, attachment.frame_b),
-                            joint: None,
-                            collide: attachment.collide,
-                            geometry: [attachment.geometry_a, attachment.geometry_b],
-                        })
-                    })();
-                    match result {
-                        Ok(c) => graph.constraints.push(c),
-                        Err(e) => graph.issues.push(format!("{}: {e}", attachment.id)),
+            for attachment in def.attachments() {
+                let result: Result<Constraint, String> = (|| {
+                    let a = graph.endpoint(scope, &attachment.a)?;
+                    let b = graph.endpoint(scope, &attachment.b)?;
+                    if a.body == b.body {
+                        return Err("attachment endpoints resolve to the same body".into());
                     }
+                    let pair = if a.body < b.body {
+                        (a.body.clone(), b.body.clone())
+                    } else {
+                        (b.body.clone(), a.body.clone())
+                    };
+                    if !pairs.insert(pair) {
+                        return Err("duplicate attachment constrains the same body pair".into());
+                    }
+                    Ok(Constraint {
+                        address: Address {
+                            scope: scope.clone(),
+                            object: attachment.id.clone(),
+                        },
+                        a: a.body,
+                        b: b.body,
+                        frame_a: compose(a.frame, attachment.frame_a),
+                        frame_b: compose(b.frame, attachment.frame_b),
+                        joint: None,
+                        collide: attachment.collide,
+                        geometry: [attachment.geometry_a, attachment.geometry_b],
+                    })
+                })();
+                match result {
+                    Ok(c) => graph.constraints.push(c),
+                    Err(e) => graph.issues.push(format!("{}: {e}", attachment.id)),
                 }
             }
         }
@@ -387,10 +385,7 @@ impl Graph {
     /// An unconnected part or an unused Mount can still be moved.
     pub fn require_attachment_frames(&self) -> Result<(), String> {
         for (scope, definition) in &self.sources {
-            let Some(integration) = definition.integration() else {
-                continue;
-            };
-            for attachment in &integration.attachments {
+            for attachment in definition.attachments() {
                 for (field, endpoint) in [("a", &attachment.a), ("b", &attachment.b)] {
                     if matches!(endpoint, Endpoint::Mount { .. }) {
                         self.endpoint(scope, endpoint).map_err(|error| {

@@ -87,10 +87,34 @@ fn title_for_document(editor: &Editor) -> &'static str {
     };
     match document.kind() {
         Kind::System => "Assembly Browser",
-        Kind::Scene | Kind::Scenario => "Scene Browser",
+        Kind::Scene => "Scene Browser",
+        Kind::Scenario if !scene::authoring_setup(editor) => "Live simulation",
+        Kind::Scenario => "Scenario Setup",
         Kind::Component if document.is_composite_component() => "Assembly Browser",
         Kind::Component => "Component Browser",
         _ => "Structure",
+    }
+}
+
+pub(super) fn collapsed(editor: &Editor) -> bool {
+    if editor
+        .document()
+        .is_some_and(|document| document.kind() == Kind::Scenario)
+    {
+        editor.activity.scenario_browser_hidden
+    } else {
+        editor.preferences.structure_collapsed
+    }
+}
+
+pub(super) fn set_collapsed(editor: &mut Editor, collapsed: bool) {
+    if editor
+        .document()
+        .is_some_and(|document| document.kind() == Kind::Scenario)
+    {
+        editor.activity.scenario_browser_hidden = collapsed;
+    } else {
+        editor.preferences.structure_collapsed = collapsed;
     }
 }
 
@@ -109,7 +133,7 @@ pub(crate) fn heading(ui: &mut egui::Ui, editor: &mut Editor, retained: bool) {
             )
             .clicked()
         {
-            editor.preferences.structure_collapsed = true;
+            set_collapsed(editor, true);
             ui.ctx().request_repaint();
         }
         if !retained && super::activity::design_active(editor) {
@@ -140,7 +164,7 @@ pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
         )
         .browser
         && crate::analysis_ui::beside_viewport(ui.ctx(), editor);
-    if (editor.preferences.structure_collapsed || temporarily_hidden)
+    if (collapsed(editor) || temporarily_hidden)
         && !work_area_maximized(editor)
         && has_model_viewport(editor)
         && widgets::button::toolbar_icon(
@@ -157,7 +181,7 @@ pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
         )
         .clicked()
     {
-        editor.preferences.structure_collapsed = false;
+        set_collapsed(editor, false);
         editor.activity.design_overlay.priority = Side::Browser;
         if needs_analysis_space {
             crate::run_ui::close_inspection(editor);

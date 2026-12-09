@@ -440,7 +440,7 @@ fn check_cube(editor: &Editor) -> Result<(), String> {
     if !editor.editable()
         || editor
             .document()
-            .is_none_or(|document| document.definition().world().is_none())
+            .is_none_or(|document| !document.kind().is_world())
         || !crate::workbench::scene_authoring_setup(editor)
     {
         return Err("Open the Scene in Design before adding a Box during a run.".into());

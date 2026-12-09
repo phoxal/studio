@@ -8,6 +8,10 @@ pub(in crate::workbench) fn command(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     }
     let Some(doc) = editor.document() else { return };
+    if doc.kind() == Kind::Scenario {
+        scenario_attachment(ui, editor);
+        return;
+    }
     let Definition::Scene(scene) = doc.definition() else {
         return;
     };
@@ -96,4 +100,63 @@ fn create(editor: &mut Editor, participants: &BTreeSet<InstanceId>) -> Result<()
     editor.select(ObjectId::new(id.as_str()).map_err(|error| error.to_string())?);
     editor.enter(&id)?;
     editor.persist_recovery()
+}
+
+fn scenario_attachment(ui: &mut egui::Ui, editor: &mut Editor) {
+    use crate::source::{Attachment, AttachmentMethod, Endpoint, Pose};
+
+    let Some(graph) = &editor.graph else { return };
+    let Some(root) = &editor.resolved else { return };
+    let selected: Vec<_> = root
+        .occurrences
+        .iter()
+        .filter_map(|occurrence| {
+            let [id] = occurrence.path.instances.as_slice() else {
+                return None;
+            };
+            let object = ObjectId::new(id.as_str()).ok()?;
+            crate::construction::selected(editor, &object).then_some(id.clone())
+        })
+        .collect();
+    let [first, second] = selected.as_slice() else {
+        return;
+    };
+    let primary = |id: &InstanceId| graph.primary(std::slice::from_ref(id));
+    let (Ok(first), Ok(second)) = (primary(first), primary(second)) else {
+        ui.weak("Set a primary body for both participants to attach them.");
+        return;
+    };
+    if !widgets::button::icon_action(
+        ui,
+        Icon::System,
+        "Attach participants",
+        widgets::Action::Ordinary,
+        editor.editable() && !editor.edit_in_progress_except_occurrence_inspection(),
+    )
+    .on_hover_text("Attach the two selected participants at their current positions.")
+    .clicked()
+    {
+        return;
+    }
+    let endpoint = |body: &crate::assembly::Address| Endpoint::Body {
+        path: body.scope.clone(),
+        solid: body.object.clone(),
+    };
+    let attachment = Attachment {
+        id: ObjectId::new(format!("attachment_{}", uuid::Uuid::new_v4().simple())).unwrap(),
+        a: endpoint(&first.body),
+        b: endpoint(&second.body),
+        frame_a: Pose::default(),
+        frame_b: crate::mechanics::relative(
+            graph.bodies[&second.body].pose,
+            graph.bodies[&first.body].pose,
+        ),
+        collide: false,
+        method: AttachmentMethod::Explicit,
+        geometry_a: None,
+        geometry_b: None,
+    };
+    if let Err(error) = editor.apply(&[Edit::AddAttachment(attachment)]) {
+        editor.fail(error);
+    }
 }

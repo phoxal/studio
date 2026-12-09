@@ -172,8 +172,8 @@ impl ExecutedCapture {
             return Err("A Scenario capture is required to export Scenario artifacts.".into());
         };
         let subject = scenario
-            .local_system
-            .as_ref()
+            .participants
+            .first()
             .ok_or("Choose a System subject in the Scenario before exporting artifacts.")?;
         let scope = std::slice::from_ref(&subject.id);
         let occurrence = root

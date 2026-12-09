@@ -561,7 +561,10 @@ fn reference(
     let library_alias = match library_alias {
         Some(alias) => Some(alias),
         // A temporary test setup uses the exact local Library snapshot without editing a Project.
-        None if !owned && !crate::try_system::active(editor) => {
+        None if !owned
+            && !crate::try_system::active(editor)
+            && phoxal_tooling::project::directory(source).is_some() =>
+        {
             pinned_catalog_reference(source, definition, &doc)?
         }
         None => None,

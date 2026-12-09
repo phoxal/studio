@@ -429,6 +429,77 @@ pub(crate) fn stage_component_system(
     Ok((system.entry, source))
 }
 
+/// Provide a simulation-only Host for an independently placed powered Component.
+pub(crate) fn stage_scenario_component(
+    package: &Path,
+    placement: &mut Include,
+    source: &Path,
+    document: &SourceDocument,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    let root = crate::resolution::resolve(source)?;
+    let plan = crate::resources::Plan::resolve(&root, Environment::DEFAULT_SCENE_STEP_NS);
+    if plan.drivers.is_empty() && plan.demand_w.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let primary = crate::assembly::Graph::build(&root).primary(&[]).is_ok();
+    let (path, text) =
+        stage_component_system(package, placement, &document.header().name, None, primary)?;
+    if plan.drivers.is_empty() {
+        return Ok(vec![(path, text.into_bytes())]);
+    }
+    let mut system = SourceDocument::parse(&text).map_err(|error| error.to_string())?;
+    let host_uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes())
+        .map_err(|error| error.to_string())?;
+    let host = InstanceId::new("simulation_host").unwrap();
+    let computing = ObjectId::new("computer").unwrap();
+    let file = "simulation-host.component.xml";
+    let host_source = format!(
+        r#"<component schema="{}" version="{}" uid="{host_uid}" name="Simulation Host"><computing id="{computing}" profile="phoxal.virtual.v1"/></component>"#,
+        crate::source::SCHEMA_VERSION,
+        crate::source::INITIAL_VERSION,
+    );
+    system = system
+        .apply(&Edit::AddInclude(Include {
+            id: host.clone(),
+            reference: Reference::Owned(file.into()),
+            expected_uid: Some(host_uid),
+            package_entry: None,
+            label: None,
+            pose: Pose::default(),
+            placement: Placement::Free,
+            parameters: Default::default(),
+        }))
+        .map_err(|error| error.to_string())?;
+    system = system
+        .apply(&Edit::SetSystemHost(Some(SystemHost {
+            component: RelativeOccurrencePath::from_instances(&[host]).unwrap(),
+            computing,
+        })))
+        .map_err(|error| error.to_string())?;
+    if let Definition::Assembly(component) = document.definition()
+        && !component.simulation_mappings.is_empty()
+    {
+        let mut controller = String::from("<controller>");
+        for mapping in &component.simulation_mappings {
+            let port = phoxal_tooling::format::xml::escape(&mapping.port.to_string());
+            controller.push_str(&format!(
+                r#"<export_port port="{port}" target="component.{port}"/>"#
+            ));
+        }
+        controller.push_str("</controller>");
+        let text = system
+            .syntax()
+            .append_child(0, &controller)
+            .map_err(|error| error.to_string())?;
+        system = SourceDocument::parse(text.source()).map_err(|error| error.to_string())?;
+    }
+    Ok(vec![
+        (path, system.write().into_bytes()),
+        (package.join(file), host_source.into_bytes()),
+    ])
+}
+
 pub(crate) fn package_entry(editor: &Editor, source: &Path) -> Result<Option<PathBuf>, String> {
     let Some(root) = editor.resolved.as_ref() else {
         return Ok(None);
@@ -957,7 +1028,7 @@ mod tests {
         click(&ctx, &mut editor, "Change Scene");
         click(&ctx, &mut editor, "Open Scene");
         assert_eq!(editor.active.as_ref(), Some(&scene_path));
-        click(&ctx, &mut editor, "Return to Scenario");
+        editor.request(Intent::Open(saved.clone()));
         assert_eq!(editor.active.as_ref(), Some(&saved));
     }
 

@@ -157,7 +157,7 @@ impl SourceDocument {
     /// An empty Component can still become either an integrated or a composite assembly.
     pub fn can_include_components(&self) -> bool {
         match self.kind() {
-            Kind::System | Kind::Scene => true,
+            Kind::System | Kind::Scene | Kind::Scenario => true,
             Kind::Component => self
                 .syntax
                 .elements()
@@ -167,7 +167,7 @@ impl SourceDocument {
                     super::vocabulary::component_composition_record(element.name())
                         && (element.name() != "primary" || element.attribute("body").is_none())
                 }),
-            Kind::Scenario | Kind::Behavior => false,
+            Kind::Behavior => false,
         }
     }
 

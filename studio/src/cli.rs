@@ -161,7 +161,7 @@ enum Command {
     },
     /// Run independent authored Scenarios without a window or free-Run mutation.
     #[command(
-        after_help = "The Scenario needs a saved Scene, a subject System, and a Rust test program. Inspect results in the JSON report even when the command exits unsuccessfully. Rerun a failed case with its reported seed and any gravity or friction overrides."
+        after_help = "The Scenario must have a Rust test program. Inspect results in the JSON report even when the command exits unsuccessfully. Rerun a failed case with its reported seed and any gravity or friction overrides."
     )]
     Test {
         /// Saved Scenario XML, or a directory to search with --all.

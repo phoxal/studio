@@ -26,10 +26,67 @@ use state::Action;
 
 pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     let content_width = (ui.available_width() - 48.).clamp(0., 1072.);
-    let project = super::activity::project_manifest(editor).map(std::path::Path::to_owned);
+    use crate::source::Kind;
+
+    let component = editor
+        .document()
+        .filter(|document| document.kind() == Kind::Component);
+    if let Some(component) = &component {
+        let picker = &mut editor.activity.component_hardware_picker;
+        if let Some(result) = picker.as_mut().and_then(|job| job.poll()) {
+            *picker = None;
+            let resolved = result.and_then(|path| {
+                path.map(|path| {
+                    let root = crate::resolution::resolve(path)?;
+                    root.require_valid()?;
+                    if root.root().kind() != Kind::System
+                        || !root.occurrences.iter().any(|occurrence| {
+                            component.header().uid.as_ref() == Some(&occurrence.definition)
+                                && editor.active.as_ref() == Some(&occurrence.source)
+                        })
+                    {
+                        return Err("Choose a saved System that references this Component.".into());
+                    }
+                    let name = root.root().header().name.clone();
+                    Ok((root.entry, name))
+                })
+                .transpose()
+            });
+            match resolved {
+                Ok(Some(bench)) => editor.activity.component_hardware_system = Some(bench),
+                Ok(None) => {}
+                Err(error) => editor.fail(error),
+            }
+        }
+    }
+    let system = if component.is_some() {
+        editor
+            .activity
+            .component_hardware_system
+            .as_ref()
+            .map(|(path, _)| path.clone())
+    } else {
+        editor.active.clone().filter(|_| !editor.untitled())
+    };
+    let owner = if component.is_some() {
+        system.clone()
+    } else {
+        super::activity::project_manifest(editor)
+            .map(std::path::Path::to_owned)
+            .or_else(|| system.clone())
+    };
     let mut state = std::mem::take(&mut editor.activity.hardware);
-    state.sync(editor, project.as_deref());
+    state.sync(editor, owner.as_deref());
     state.poll(editor, ui.ctx());
+    if system.is_none() && component.is_some() {
+        widgets::surface::Surface::Canvas.frame().show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.add_space((ui.available_height() * 0.18).clamp(20., 120.));
+            ui.vertical_centered(|ui| component_bench(ui, editor, &state));
+        });
+        editor.activity.hardware = state;
+        return;
+    }
     widgets::surface::Surface::Canvas.frame().show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         egui::Frame::NONE
@@ -41,8 +98,9 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
             })
             .show(ui, |ui| {
                 ui.set_width(content_width);
-                ui.label(egui::RichText::new("Hardware Test").font(ui::typography::semibold(18.)));
-                if project.is_some() {
+                ui.label(egui::RichText::new("Hardware test").font(ui::typography::semibold(22.)));
+                super::source_conflict(ui, editor);
+                if system.is_some() {
                     authority_strip(ui, &mut state);
                 }
             });
@@ -63,8 +121,14 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                 .show(ui, |ui| {
                     ui.set_width(content_width);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                    if project.is_none() {
-                        ui.weak("Open a Project with a System to test its hardware application.");
+                    if component.is_some() {
+                        component_bench(ui, editor, &state);
+                        ui.add_space(12.);
+                    }
+                    if system.is_none() {
+                        if component.is_none() {
+                            ui.weak("Save this System and assign its execution Host.");
+                        }
                         return;
                     }
                     if let Some(action) = state.action().filter(|action| {
@@ -95,7 +159,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                                 }
                                 host(&mut columns[0], &mut state);
                                 separate(&mut columns[0]);
-                                candidate(&mut columns[0], editor, &mut state, project.as_deref());
+                                candidate(&mut columns[0], editor, &mut state, system.as_deref());
                                 separate(&mut columns[0]);
                                 readiness(&mut columns[0], &mut state, editor.dirty());
                                 execution(&mut columns[1], &mut state, editor.dirty());
@@ -108,7 +172,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                         execution(ui, &mut state, editor.dirty());
                         commands(ui, &mut state);
                         separate(ui);
-                        candidate(ui, editor, &mut state, project.as_deref());
+                        candidate(ui, editor, &mut state, system.as_deref());
                         separate(ui);
                         readiness(ui, &mut state, editor.dirty());
                     }
@@ -116,6 +180,36 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         });
     });
     editor.activity.hardware = state;
+}
+
+fn component_bench(ui: &mut egui::Ui, editor: &mut Editor, state: &State) {
+    let picker_open = editor.activity.component_hardware_picker.is_some();
+    let ready = !picker_open && !state.locks_navigation() && state.can_act();
+    let bench = editor.activity.component_hardware_system.as_ref();
+    let choose = widgets::surface::Surface::Card.frame().inner_margin(16.).show(ui, |ui| {
+        ui.set_width(ui.available_width().min(534.));
+        if let Some((path, name)) = bench {
+            ui.weak("Bench System");
+            ui.add(egui::Label::new(egui::RichText::new(name).font(ui::typography::semibold(16.)))
+                .truncate()).on_hover_text(path.display().to_string());
+        } else {
+                ui.label(egui::RichText::new("Test on hardware").font(ui::typography::semibold(22.)));
+                ui.label("Choose a saved System with this Component, an execution Host, and device connections.");
+        }
+        ui.add_space(8.);
+        widgets::button::icon_action(ui, ui::icons::Icon::Folder,
+                if bench.is_some() { "Change bench System…" } else { "Choose bench System…" },
+            if bench.is_some() { Button::Ordinary } else { Button::Primary }, ready)
+            .on_disabled_hover_text(if picker_open { "The file picker is open." } else { "Wait for the current hardware operation to finish." })
+            .clicked()
+    }).inner;
+    if choose {
+        editor.activity.component_hardware_picker = Some(crate::dialogs::pick_file(
+            "Choose a saved System containing this Component",
+            "Phoxal System",
+            &["xml"],
+        ));
+    }
 }
 
 fn authority_strip(ui: &mut egui::Ui, state: &mut State) {
@@ -567,7 +661,7 @@ fn candidate(
     ui: &mut egui::Ui,
     editor: &mut Editor,
     state: &mut State,
-    project: Option<&std::path::Path>,
+    system: Option<&std::path::Path>,
 ) {
     heading(ui, "Hardware Candidate");
     let building = state.action() == Some(Action::Build);
@@ -637,7 +731,7 @@ fn candidate(
     }
     let idle = state.can_act() && !state.has_open_test() && !state.locks_navigation();
     let buildable = idle
-        && project.is_some()
+        && system.is_some()
         && editor.recovery.is_none()
         && !editor.has_unapplied_editor_draft()
         && !crate::scenario_ui::visual_active(editor);
@@ -662,14 +756,26 @@ fn candidate(
                 "Resolve any open edit or recovery before building."
             })
             .clicked()
-            && let Some(project) = project
+            && let Some(system) = system
         {
             let result = (|| {
                 if dirty {
                     editor.save()?;
                 }
-                let project = phoxal_tooling::project::Project::open(project)?;
-                state.build(project.require_system()?.to_owned());
+                if editor
+                    .document()
+                    .is_some_and(|doc| doc.kind() == crate::source::Kind::Component)
+                {
+                    let root = crate::resolution::resolve(system)?;
+                    if !root
+                        .occurrences
+                        .iter()
+                        .any(|item| Some(&item.source) == editor.active.as_ref())
+                    {
+                        return Err("The selected bench no longer contains this Component.".into());
+                    }
+                }
+                state.build(system.to_owned());
                 Ok::<_, String>(())
             })();
             if let Err(error) = result {

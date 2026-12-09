@@ -87,7 +87,13 @@ const DEFINITION_IDS: [&str; 7] = [
     "folder-tests",
     "close-preview",
 ];
-const STANDALONE_IDS: [&str; 3] = ["new-component", "new-scene", "new-scenario"];
+const STANDALONE_IDS: [&str; 5] = [
+    "new-system",
+    "new-component",
+    "new-scene",
+    "new-scenario",
+    "new-behavior",
+];
 
 fn file_action(id: &str) -> Option<FileAction> {
     FILE_ACTIONS
@@ -193,8 +199,7 @@ impl NativeMenu {
                 .map(|code| (code, false));
             add(parent, &mut items, id, action.label(editor), key)
         };
-        add_file(&file, "new-project")?;
-        let standalone = Submenu::new("New Standalone", true);
+        let standalone = Submenu::new("New Document", true);
         for id in STANDALONE_IDS {
             add_file(&standalone, id)?;
         }

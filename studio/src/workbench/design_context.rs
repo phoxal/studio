@@ -314,6 +314,7 @@ mod tests {
             }
             click(&ctx, editor, choice);
         };
+        click(&ctx, &mut editor, "Show Project");
         open_definition(&mut editor, "Plate, Project Component definition");
         assert!(editor.occurrence.is_empty());
         assert_scope(&mut editor, "Component · Plate", true);

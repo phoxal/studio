@@ -355,7 +355,7 @@ fn native_copy_copies_selected_welcome_text_without_an_editable_field() {
     };
     draw(&mut editor, vec![]).drop_without_applying_deltas();
     let output = draw(&mut editor, vec![]);
-    let text = "Recent work";
+    let text = "Opened documents appear here.";
     let bounds = output
         .platform_output
         .accesskit_update

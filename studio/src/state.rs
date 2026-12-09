@@ -95,7 +95,7 @@ impl Default for ProjectExplorer {
     fn default() -> Self {
         Self {
             width: 240.,
-            collapsed: false,
+            collapsed: true,
             expanded: [true; 5],
         }
     }
@@ -371,13 +371,13 @@ fn recovery_path(key: &Path) -> Result<PathBuf, String> {
     {
         return Err("recovery directory escapes the root package".into());
     }
-    let name = if key
-        .file_name()
-        .is_some_and(|name| name == phoxal_tooling::project::MANIFEST)
-    {
-        "project-recovery.json"
+    let filename = key.file_name().ok_or("recovery owner has no file name")?;
+    let name = if filename == phoxal_tooling::project::MANIFEST {
+        std::ffi::OsString::from("project-recovery.json")
     } else {
-        "recovery.json"
+        let mut name = filename.to_os_string();
+        name.push(".recovery.json");
+        name
     };
     let path = cache.join(name);
     if path
