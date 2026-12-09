@@ -4,7 +4,7 @@ mod test_data;
 
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -22,19 +22,6 @@ const STUDIO_PACKAGES: &[&str] = &[
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
-    resolve: Option<Resolve>,
-}
-
-#[derive(Deserialize)]
-struct Resolve {
-    root: String,
-    nodes: Vec<Node>,
-}
-
-#[derive(Deserialize)]
-struct Node {
-    id: String,
-    dependencies: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -78,29 +65,50 @@ fn cargo_metadata(manifest: &Path, options: &[&str]) -> Metadata {
     serde_json::from_slice::<Metadata>(&output.stdout).expect("parse cargo metadata")
 }
 
-impl Metadata {
-    fn resolved_packages(&self) -> impl Iterator<Item = &Package> {
-        let resolve = self
-            .resolve
-            .as_ref()
-            .expect("Cargo resolved dependency graph");
-        let nodes: BTreeMap<_, _> = resolve
-            .nodes
-            .iter()
-            .map(|node| (node.id.as_str(), &node.dependencies))
-            .collect();
-        // Metadata includes other workspace members even for a member manifest.
-        let mut pending = vec![resolve.root.as_str()];
-        let mut visited = BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if visited.insert(id) {
-                pending.extend(nodes[id].iter().map(String::as_str));
-            }
-        }
-        self.packages
-            .iter()
-            .filter(move |package| visited.contains(package.id.as_str()))
+fn active_package_names(manifest: &Path, target: &str, features: Option<&str>) -> BTreeSet<String> {
+    // Cargo metadata unifies features across the workspace, even for a member manifest.
+    // Cargo tree reports the normal, build, and dev edges selected for this package.
+    let mut command = Command::new(env!("CARGO"));
+    command
+        .args(["tree", "--offline", "--locked", "--no-default-features"])
+        .arg("--manifest-path")
+        .arg(manifest)
+        .args(["--target", target, "--edges", "normal,build,dev"])
+        .args([
+            "--color",
+            "never",
+            "--prefix",
+            "none",
+            "--format",
+            "package {p}",
+        ]);
+    if let Some(features) = features {
+        command.args(["--features", features]);
     }
+    let output = command.output().expect("run cargo tree");
+    assert!(
+        output.status.success(),
+        "cargo tree failed for {}: {}",
+        manifest.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let names: BTreeSet<_> = String::from_utf8(output.stdout)
+        .expect("cargo tree must be UTF-8")
+        .lines()
+        .filter_map(|line| line.strip_prefix("package "))
+        .map(|line| {
+            line.split_whitespace()
+                .next()
+                .expect("Cargo package name")
+                .to_owned()
+        })
+        .collect();
+    assert!(
+        !names.is_empty(),
+        "empty dependency tree for {}",
+        manifest.display()
+    );
+    names
 }
 
 fn check_local_package(repo: &Path, package: &Package) {
@@ -304,6 +312,9 @@ fn package_boundaries() {
         &application.join("Cargo.toml"),
         &["--filter-platform", &host],
     );
+    for package in &studio.packages {
+        check_local_package(&repo, package);
+    }
     let sdk = studio
         .packages
         .iter()
@@ -341,19 +352,10 @@ fn package_boundaries() {
             runtime_forbidden.as_slice(),
         ),
     ] {
-        let mut options = vec!["--no-default-features", "--filter-platform", host.as_str()];
-        if let Some(features) = features {
-            options.extend(["--features", features]);
-        }
-        let metadata = cargo_metadata(&manifest, &options);
-        let packages: Vec<_> = metadata.resolved_packages().collect();
-        for package in &packages {
-            check_local_package(&repo, package);
-        }
-        let unexpected: BTreeSet<_> = packages
+        let packages = active_package_names(&manifest, &host, features);
+        let unexpected: Vec<_> = packages
             .iter()
-            .map(|package| package.name.as_str())
-            .filter(|name| forbidden.contains(name))
+            .filter(|name| forbidden.contains(&name.as_str()))
             .collect();
         assert!(
             unexpected.is_empty(),
