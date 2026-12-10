@@ -5,7 +5,11 @@ use crate::{
     source::*,
 };
 use phoxal::model::identity::{DefinitionUid, InstanceId, ObjectId};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(crate) const PREVIEW_LABEL: &str = "Simulation preview";
 pub(crate) const EMPTY_SYSTEM_HELP: &str =
@@ -14,12 +18,119 @@ pub(crate) const EMPTY_SYSTEM_HELP: &str =
 pub(crate) struct Temporary {
     pub directory: tempfile::TempDir,
     pub origin: PathBuf,
+    origin_occurrence: Vec<InstanceId>,
     pub entry: PathBuf,
     pub visit: Visit,
     pub history: Vec<Visit>,
     pub origin_owner: Option<AuthoringLease>,
+    pub origin_draft: Option<DocumentSession>,
+    staged_draft: Option<DraftRevision>,
     pub subject: InstanceId,
     pub environment: Option<String>,
+}
+
+type DraftRevision = BTreeMap<PathBuf, Arc<SourceDocument>>;
+
+fn draft_revision(session: &DocumentSession) -> DraftRevision {
+    session
+        .files()
+        .iter()
+        .filter(|(_, file)| file.editable)
+        .map(|(path, file)| (path.clone(), file.document.clone()))
+        .collect()
+}
+
+pub(crate) fn draft_changed(editor: &Editor) -> bool {
+    let Some(preview) = &editor.try_system else {
+        return false;
+    };
+    let Some(staged) = &preview.staged_draft else {
+        return false;
+    };
+    let origin = if editor.has_preview_return() {
+        editor.session.as_ref()
+    } else {
+        preview.origin_draft.as_ref()
+    };
+    origin.is_some_and(|session| {
+        !session
+            .files()
+            .iter()
+            .filter(|(_, file)| file.editable)
+            .map(|(path, file)| (path, file.document.source()))
+            .eq(staged
+                .iter()
+                .map(|(path, document)| (path, document.source())))
+    })
+}
+
+pub(crate) fn refresh_draft(editor: &mut Editor) -> Result<(), String> {
+    if !active(editor) || !draft_changed(editor) {
+        return Ok(());
+    }
+    let preview = editor.try_system.as_ref().unwrap();
+    let mut origin = preview
+        .origin_draft
+        .clone()
+        .ok_or("The preview has no retained Design source.")?;
+    let revision = draft_revision(&origin);
+    let resolved = origin.resolve()?;
+    let selected = resolved
+        .occurrences
+        .iter()
+        .find(|occurrence| occurrence.path.instances == preview.origin_occurrence);
+    if selected.is_none_or(|occurrence| occurrence.source != preview.origin) {
+        return Err("The original design occurrence was removed or replaced. Return to Design to restore it, or open a new simulation preview for the replacement.".into());
+    }
+    let document = resolved.definitions[&preview.origin].document.clone();
+    let directory = tempfile::Builder::new()
+        .prefix("draft-")
+        .tempdir_in(preview.directory.path())
+        .map_err(|error| error.to_string())?;
+    let source =
+        origin.stage_simulation_snapshot(&preview.origin, &directory.path().join("design"))?;
+    let staged = stage_preview(directory, &source, &document, None, None, false)?;
+    let staged_include = &staged.root.root().definition().children()[0];
+    let target = staged
+        .root
+        .occurrences
+        .iter()
+        .find(|occurrence| {
+            occurrence.path.instances.as_slice() == std::slice::from_ref(&staged.subject)
+        })
+        .ok_or("Could not resolve the updated simulation subject.")?;
+    let mut scene = editor
+        .session
+        .clone()
+        .ok_or("The preview Scene is no longer open.")?;
+    let mut subject = scene
+        .root()
+        .definition()
+        .children()
+        .iter()
+        .find(|include| include.id == preview.subject)
+        .cloned()
+        .ok_or("The preview subject is no longer placed in this Scene.")?;
+    subject.reference = Reference::External(crate::assembly_ui::local_reference(
+        &scene.package,
+        &target.source,
+    )?);
+    subject
+        .expected_uid
+        .clone_from(&staged_include.expected_uid);
+    subject.package_entry = None;
+    let selection = scene.selection.clone();
+    scene.apply(&scene.entry.clone(), &[Edit::ReplaceInclude(subject)])?;
+    scene.selection = selection;
+    let resolved = scene.resolve()?;
+    resolved.require_valid()?;
+    scene.save_with_new_files_checked(Vec::new(), || editor.verify_write_owner())?;
+    // The preview root owns all versions. A retained run and Scene Undo may still use earlier files.
+    let _ = staged.directory.keep();
+    editor.session = Some(scene);
+    editor.adopt_resolution(resolved);
+    editor.try_system.as_mut().unwrap().staged_draft = Some(revision);
+    Ok(())
 }
 pub(crate) fn active(editor: &Editor) -> bool {
     owns_session(editor)
@@ -104,7 +215,9 @@ pub(crate) fn begin_in(
         .active
         .clone()
         .ok_or("Open a Component or System first")?;
-    let document = crate::resolution::read_source(&source)?;
+    let document = editor
+        .document()
+        .ok_or("Open a Component or System first.")?;
     if !document.kind().is_assembly() {
         return Err("Open a Component or System to preview its simulation.".into());
     }
@@ -113,7 +226,16 @@ pub(crate) fn begin_in(
             "Stop the current simulation and open an authored Component or System to start a preview".into(),
         );
     }
+    if editor.has_editor_draft() {
+        return Err("Apply or cancel the current editor draft before starting a preview.".into());
+    }
     let origin_owner = editor.suspend_write_owner()?;
+    let use_draft = editor.source_dirty();
+    let owner = if use_draft {
+        None
+    } else {
+        package_entry(editor, &source)?
+    };
     let origin = editor
         .session
         .as_mut()
@@ -128,40 +250,39 @@ pub(crate) fn begin_in(
         additional: editor.construction.additional.clone(),
     };
     let history = editor.history.clone();
-    let owner = package_entry(editor, &source)?;
+    let directory = preview_directory()?;
+    let draft_source = if use_draft {
+        Some(origin.stage_simulation_snapshot(&source, &directory.path().join("design"))?)
+    } else {
+        None
+    };
+    let origin_draft = use_draft.then(|| origin.clone());
+    let staged_draft = origin_draft.as_ref().map(draft_revision);
     let StagedPreview {
         directory,
         root,
         subject,
         environment,
     } = stage_preview(
-        &source,
+        directory,
+        draft_source.as_deref().unwrap_or(&source),
         &document,
         owner.as_deref(),
         template,
         free_simulation,
     )?;
-    let graph = crate::assembly::Graph::build_with_mount_frames(&root, &editor.assets.mount_frames);
-    if !graph.issues.is_empty() {
-        return Err(format!(
-            "Correct the physical relationships before opening the simulation.\n{}",
-            graph.issues.join("\n")
-        ));
-    }
-    if graph.bodies.is_empty() {
-        let step_ns = root.world.as_ref().unwrap().environment.step_ns;
-        let plan = crate::resources::Plan::resolve(&root, step_ns);
-        plan.require_valid()?;
-        require_preview_content(&graph, &plan, document.kind())?;
-    }
+    require_usable_world(&root, &editor.assets.mount_frames, document.kind())?;
     let entry = root.entry;
     let previous = editor.try_system.replace(Temporary {
         directory,
         origin: source,
+        origin_occurrence: visit.occurrence.clone(),
         entry: origin_entry,
         visit,
         history,
         origin_owner,
+        origin_draft,
+        staged_draft,
         subject: subject.clone(),
         environment,
     });
@@ -171,6 +292,27 @@ pub(crate) fn begin_in(
     }
     editor.select(ObjectId::new(subject.as_str()).unwrap());
     crate::viewport::fit_all(editor);
+    Ok(())
+}
+
+fn require_usable_world(
+    root: &crate::resolution::ResolvedRoot,
+    mount_frames: &crate::assembly::MountFrames,
+    kind: Kind,
+) -> Result<(), String> {
+    let graph = crate::assembly::Graph::build_with_mount_frames(root, mount_frames);
+    if !graph.issues.is_empty() {
+        return Err(format!(
+            "Correct the physical relationships before opening the simulation.\n{}",
+            graph.issues.join("\n")
+        ));
+    }
+    if graph.bodies.is_empty() {
+        let step_ns = root.world.as_ref().unwrap().environment.step_ns;
+        let plan = crate::resources::Plan::resolve(root, step_ns);
+        plan.require_valid()?;
+        require_preview_content(&graph, &plan, kind)?;
+    }
     Ok(())
 }
 
@@ -184,24 +326,35 @@ pub(crate) struct StagedPreview {
 pub(crate) fn stage_saved_preview(
     source: &crate::resolution::ResolvedRoot,
 ) -> Result<StagedPreview, String> {
-    stage_preview(&source.entry, source.root(), None, None, true)
+    stage_preview(
+        preview_directory()?,
+        &source.entry,
+        source.root(),
+        None,
+        None,
+        true,
+    )
 }
 
-fn stage_preview(
-    source: &Path,
-    document: &SourceDocument,
-    owner: Option<&Path>,
-    template: Option<&Path>,
-    free_simulation: bool,
-) -> Result<StagedPreview, String> {
-    let directory = tempfile::Builder::new()
+fn preview_directory() -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new()
         .prefix("phoxal-try-system-")
         .tempdir_in(
             std::env::temp_dir()
                 .canonicalize()
                 .map_err(|e| e.to_string())?,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+fn stage_preview(
+    directory: tempfile::TempDir,
+    source: &Path,
+    document: &SourceDocument,
+    owner: Option<&Path>,
+    template: Option<&Path>,
+    free_simulation: bool,
+) -> Result<StagedPreview, String> {
     let uid =
         DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(|e| e.to_string())?;
     let mut session =
@@ -741,6 +894,123 @@ mod tests {
         let path = dir.path().join("system.xml");
         std::fs::write(&path, format!(r#"<system schema="1" uid="{}" name="Review part"><include id="body" ownership="owned" path="component.xml"/><primary child="body"/></system>"#, uid(37))).unwrap();
         (dir, Editor::testing(DocumentSession::open(path).unwrap()))
+    }
+
+    #[test]
+    fn restart_uses_latest_unsaved_draft_and_keeps_capture_during_cancellation() {
+        use crate::run::{Mode, PlaybackAction};
+        use crate::ui_qualification::{click, context};
+        use std::time::{Duration, Instant};
+
+        fn until(editor: &mut Editor, condition: impl Fn(&Editor) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !condition(editor) {
+                editor.poll();
+                assert!(Instant::now() < deadline, "{:?}", editor.run.error);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let (_directory, mut editor) = part();
+        let origin = editor.active.clone().unwrap();
+        let original = std::fs::read(&origin).unwrap();
+        editor
+            .apply(&[Edit::RenameRoot("First draft".into())])
+            .unwrap();
+        begin(&mut editor).unwrap();
+        let scene = editor.active.clone().unwrap();
+        let context = context();
+        click(&context, &mut editor, "Play");
+        until(&mut editor, |editor| editor.run.state.mode == Mode::Running);
+        editor.run.action(PlaybackAction::Pause).unwrap();
+        until(&mut editor, |editor| editor.run.state.mode == Mode::Paused);
+        let captured = editor.run.state.prepared.clone().unwrap();
+
+        editor.request(Intent::ReturnFromTry);
+        editor
+            .apply(&[Edit::RenameRoot("Second draft".into())])
+            .unwrap();
+        editor.view.yaw = 0.6;
+        assert!(draft_changed(&editor));
+        editor.request(Intent::ReturnToScene);
+        assert_eq!(editor.active.as_ref(), Some(&scene));
+        assert!(crate::run_ui::source_changed(&editor));
+        click(&context, &mut editor, "Restart with changes");
+        assert!(editor.run.preparing);
+        editor.run.cancel_preparation();
+        assert_eq!(editor.run.state.mode, Mode::Paused);
+        assert!(Arc::ptr_eq(
+            editor.run.state.prepared.as_ref().unwrap(),
+            &captured
+        ));
+        assert!(crate::run_ui::source_changed(&editor));
+        click(&context, &mut editor, "Restart with changes");
+        until(&mut editor, |editor| {
+            editor
+                .run
+                .state
+                .prepared
+                .as_ref()
+                .is_some_and(|prepared| !Arc::ptr_eq(prepared, &captured))
+        });
+        assert_eq!(editor.run.state.mode, Mode::Paused);
+        assert!(!crate::run_ui::source_changed(&editor));
+        let run = editor.run.state.prepared.as_ref().unwrap();
+        assert!(
+            run.root
+                .definitions
+                .values()
+                .any(|definition| definition.document.header().name == "Second draft")
+        );
+        editor.request(Intent::ReturnFromTry);
+        assert_eq!(editor.view.yaw, 0.6);
+        assert!(editor.source_dirty());
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        assert_eq!(editor.document().unwrap().header().name, "First draft");
+        assert_eq!(std::fs::read(&origin).unwrap(), original);
+    }
+
+    #[test]
+    fn a_removed_preview_occurrence_leaves_the_paused_capture_available_for_retry() {
+        let (_directory, mut editor) = part();
+        editor
+            .apply(&[Edit::RenameRoot("Edited bench".into())])
+            .unwrap();
+        editor.enter(&InstanceId::new("body").unwrap()).unwrap();
+        begin(&mut editor).unwrap();
+        let preview = editor.active.clone().unwrap();
+        let capture =
+            crate::run::Prepared::capture(&preview, &std::sync::atomic::AtomicBool::new(false))
+                .unwrap();
+        editor.run.state.prepared = Some(capture.clone());
+        editor.run.state.mode = crate::run::Mode::Paused;
+        editor.request(Intent::ReturnFromTry);
+        assert!(editor.back());
+        editor
+            .apply(&[
+                Edit::ClearPrimary,
+                Edit::Remove(ObjectId::new("body").unwrap()),
+            ])
+            .unwrap();
+        editor.request(Intent::ReturnToScene);
+        assert_eq!(editor.active.as_ref(), Some(&preview));
+        assert!(crate::run_ui::source_changed(&editor));
+        let error = refresh_draft(&mut editor).unwrap_err();
+        assert!(
+            error.contains("original design occurrence was removed or replaced"),
+            "{error}"
+        );
+        assert!(Arc::ptr_eq(
+            editor.run.state.prepared.as_ref().unwrap(),
+            &capture
+        ));
+        editor.request(Intent::ReturnFromTry);
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        editor.request(Intent::ReturnToScene);
+        refresh_draft(&mut editor).unwrap();
+        assert_eq!(editor.run.state.mode, crate::run::Mode::Paused);
+        assert!(!crate::run_ui::source_changed(&editor));
     }
 
     #[test]

@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const DEFAULT_NEW_WORK_LOCATION: &str = "~/phoxal";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NavigationInput {
     #[default]
@@ -156,7 +158,7 @@ impl Default for Preferences {
             navigation_input: NavigationInput::default(),
             invert_orbit_x: false,
             invert_orbit_y: false,
-            new_work_location: "~/Projects/Phoxal".into(),
+            new_work_location: DEFAULT_NEW_WORK_LOCATION.into(),
             orbit_sensitivity: 0.008,
             zoom_sensitivity: 0.002,
             length_unit: "mm".into(),
@@ -241,6 +243,24 @@ pub(crate) fn state_directory() -> PathBuf {
             .join("phoxal")
     }
 }
+
+pub(crate) fn resolve_work_location(location: &str) -> Result<PathBuf, String> {
+    let location = location.trim();
+    if location.is_empty() {
+        return Err("Choose a location.".into());
+    }
+    let path = if location == "~" || location.starts_with("~/") {
+        let home = std::env::var_os("HOME")
+            .ok_or("Home folder is unavailable; choose an absolute location.")?;
+        PathBuf::from(home).join(location.strip_prefix("~/").unwrap_or(""))
+    } else {
+        PathBuf::from(location)
+    };
+    if !path.is_absolute() {
+        return Err("Use an absolute location or a home-relative path (~/).".into());
+    }
+    Ok(path)
+}
 /// User-selected app state, independent from generated builds and project recovery.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PreferenceReset {
@@ -262,6 +282,9 @@ impl Preferences {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        if preferences.new_work_location == "~/Projects/Phoxal" {
+            preferences.new_work_location = DEFAULT_NEW_WORK_LOCATION.into();
+        }
         preferences.ensure_tag_catalog();
         preferences
     }
@@ -636,6 +659,23 @@ mod tests {
         session.finish_component_draft(&draft, &candidate).unwrap();
         draft.path
     }
+    #[test]
+    fn work_folder_default_migrates_without_overwriting_a_custom_location() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workbench.json");
+        for (saved, expected) in [
+            ("~/Projects/Phoxal", "~/phoxal"),
+            ("~/Robotics", "~/Robotics"),
+        ] {
+            let preferences = Preferences {
+                new_work_location: saved.into(),
+                ..Default::default()
+            };
+            preferences.save_at(&path).unwrap();
+            assert_eq!(Preferences::load_at(&path).new_work_location, expected);
+        }
+    }
+
     #[test]
     fn configuration_reset_is_selective_persisted_and_recovers_after_missing_or_invalid_state() {
         let dir = tempfile::tempdir().unwrap();

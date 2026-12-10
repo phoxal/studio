@@ -45,6 +45,7 @@ pub struct State {
     related_entries: Option<Result<RelatedEntries, String>>,
     related_project: bool,
     pub snapshot: Option<Snapshot>,
+    folder_snapshot: Option<Snapshot>,
     freshness: Option<CaptureFreshness>,
     speed: crate::run::PlaybackSpeed,
     pub visual: bool,
@@ -218,6 +219,9 @@ pub fn escape(editor: &mut Editor) {
     }
 }
 pub fn return_to_scene(editor: &mut Editor) {
+    if let Some(folder) = editor.scenarios.folder_snapshot.take() {
+        editor.scenarios.snapshot = Some(folder);
+    }
     editor.scenarios.visual = false;
     editor.scenarios.parked_view = None;
     editor.scenarios.return_results = None;
@@ -237,9 +241,20 @@ fn return_from_test_view(editor: &mut Editor) {
     }
 }
 
-fn view_final_state(editor: &mut Editor) -> Result<(), String> {
+fn view_final_state(editor: &mut Editor, case: &crate::scenario::Report) -> Result<(), String> {
     let visit = results::visit(editor).ok_or("No test result to return to")?;
-    view_test(editor)?;
+    if let Some(snapshot) = owned_snapshot(editor).filter(|snapshot| !snapshot.matches_case(case)) {
+        let review = snapshot
+            .review_case(case)
+            .ok_or("No viewport capture for this result")?;
+        editor.scenarios.folder_snapshot = editor.scenarios.snapshot.replace(review);
+    }
+    if let Err(error) = view_test(editor) {
+        if let Some(folder) = editor.scenarios.folder_snapshot.take() {
+            editor.scenarios.snapshot = Some(folder);
+        }
+        return Err(error);
+    }
     editor.scenarios.return_results = Some(visit);
     dismiss_results(editor);
     Ok(())
@@ -301,6 +316,7 @@ pub fn poll(editor: &mut Editor) {
             }
             editor.scenarios.task = editor.scenarios.replacement.take();
             editor.scenarios.snapshot = None;
+            editor.scenarios.folder_snapshot = None;
             editor.scenarios.results.replace_current_run();
         } else if let Some(report) = &next.results {
             editor.scenarios.error = report

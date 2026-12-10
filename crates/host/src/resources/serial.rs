@@ -35,6 +35,7 @@ struct Station {
     demand: Option<Demand>,
     brake_at: Option<Instant>,
     holding_rpm: Option<i16>,
+    brake_acknowledged: bool,
 }
 
 impl Station {
@@ -109,6 +110,7 @@ impl StatusBus {
                     demand: None,
                     brake_at: None,
                     holding_rpm: None,
+                    brake_acknowledged: false,
                 })
                 .collect(),
             queue: VecDeque::new(),
@@ -300,6 +302,7 @@ impl StatusBus {
         {
             self.stations[station].brake_at = Some(demand.until - self.brake_lead);
             self.stations[station].holding_rpm = None;
+            self.stations[station].brake_acknowledged = false;
         }
         let sent = result.map_err(|error| {
             format!("Cannot send a DDSM115 request to station {address}: {error}")
@@ -349,32 +352,53 @@ impl StatusBus {
             ));
         }
         if pending.received == bytes.len() {
-            validate_reply(address, bytes)?;
-            let healthy_velocity_mode = bytes[1] == VELOCITY_MODE && bytes[8] == 0;
-            let station = &mut self.stations[pending.station];
-            if station.brake_at.is_some() && !healthy_velocity_mode {
-                return Err(format!(
-                    "DDSM115 station {address} did not confirm healthy velocity mode."
-                ));
-            }
-            let completed = self.pending.take().expect("the response is pending");
-            station.velocity_mode_at =
-                healthy_velocity_mode.then_some(completed.response.requested_at);
-            let refresh_status = matches!(completed.operation, Operation::Velocity(_));
-            match completed.operation {
-                Operation::Brake => {
-                    station.brake_at = None;
-                    station.holding_rpm = None;
-                }
-                Operation::Velocity(demand) => station.holding_rpm = Some(demand.rpm),
-                Operation::Status => {}
-            }
-            station.response = Some(completed.response);
-            if refresh_status {
-                self.enqueue(completed.station);
-            }
+            self.complete_reply()?;
         }
         Ok(())
+    }
+
+    fn complete_reply(&mut self) -> Result<(), String> {
+        let pending = self.pending.as_ref().expect("the response is pending");
+        let station = &mut self.stations[pending.station];
+        let bytes = &pending.response.bytes;
+        validate_reply(station.address, bytes)?;
+        let healthy_velocity_mode = bytes[1] == VELOCITY_MODE && bytes[8] == 0;
+        if station.brake_at.is_some() && !healthy_velocity_mode {
+            return Err(format!(
+                "DDSM115 station {} did not confirm healthy velocity mode.",
+                station.address
+            ));
+        }
+        let completed = self.pending.take().expect("the response is pending");
+        station.velocity_mode_at = healthy_velocity_mode.then_some(completed.response.requested_at);
+        let refresh_status = matches!(completed.operation, Operation::Velocity(_));
+        match completed.operation {
+            Operation::Brake => {
+                station.brake_at = None;
+                station.holding_rpm = None;
+                station.brake_acknowledged = true;
+            }
+            Operation::Velocity(demand) => station.holding_rpm = Some(demand.rpm),
+            Operation::Status => {}
+        }
+        station.response = Some(completed.response);
+        if refresh_status {
+            self.enqueue(completed.station);
+        }
+        Ok(())
+    }
+
+    /// Count stations with a confirmed brake after their last transmitted motion request.
+    pub(super) fn brake_acknowledgements(&self) -> Option<usize> {
+        self.stations
+            .iter()
+            .any(|station| station.max_rpm.is_some())
+            .then(|| {
+                self.stations
+                    .iter()
+                    .filter(|station| station.brake_acknowledged)
+                    .count()
+            })
     }
 
     /// Retire in-flight traffic and attempt an acknowledged brake for every station that may be moving.
@@ -624,5 +648,48 @@ mod tests {
         assert!(validate_reply(1, &QUERY).is_err());
         reply[5] ^= 0x20;
         assert!(validate_reply(1, &reply).is_err());
+    }
+
+    #[test]
+    fn only_a_valid_brake_reply_counts_even_while_the_station_reports_motion() {
+        let mut bus = StatusBus::new(
+            &[Selection {
+                occurrence: Vec::new(),
+                requirement: "serial".into(),
+                address: 1,
+                max_rpm: Some(40),
+            }],
+            None,
+        );
+        let now = Instant::now();
+        bus.stations[0].brake_at = Some(now);
+        let mut bytes = [1, VELOCITY_MODE, 0, 0, 0, 20, 0, 0, 0, 0];
+        bytes[9] = crc8(&bytes[..9]);
+        let make_reply = |operation, bytes| Pending {
+            station: 0,
+            operation,
+            response: Sample {
+                bytes,
+                requested_at: now,
+                kind: phoxal::hardware::SerialFeedback::Drive,
+            },
+            deadline: now + MOTION_WINDOW,
+            received: FRAME_BYTES,
+        };
+
+        bus.pending = Some(make_reply(Operation::Status, bytes));
+        bus.complete_reply().unwrap();
+        assert_eq!(bus.brake_acknowledgements(), Some(0));
+
+        let mut corrupt = bytes;
+        corrupt[9] ^= 0xff;
+        bus.pending = Some(make_reply(Operation::Brake, corrupt));
+        assert!(bus.complete_reply().is_err());
+        assert_eq!(bus.brake_acknowledgements(), Some(0));
+
+        bus.pending = Some(make_reply(Operation::Brake, bytes));
+        bus.complete_reply().unwrap();
+        assert_eq!(bus.brake_acknowledgements(), Some(1));
+        assert!(bus.first_brake().is_none());
     }
 }

@@ -568,16 +568,33 @@ inline void pick_stock_edge(std::ostream& output, const TopoDS_Shape& shape,
         output << "{\"version\":2,\"hit\":null}\n";
         return;
     }
-    const auto& [a, b] = reference->planes;
     const BRepAdaptor_Curve curve(hit->edge);
+    if (const auto* rim = std::get_if<StockRim>(&*reference)) {
+        output << "{\"version\":2,\"hit\":{\"rim\":\"" << side_name(rim->side)
+               << "\",\"point_m\":";
+        pick_point(output, hit->witness);
+        output << ",\"center_m\":";
+        pick_point(output, curve.Circle().Location());
+        output << ",\"rim_m\":[";
+        const auto start = curve.FirstParameter();
+        const auto interval = (curve.LastParameter() - start) / 24.;
+        for (int i = 0; i <= 24; ++i) {
+            if (i > 0) output << ',';
+            pick_point(output, curve.Value(start + interval * i));
+        }
+        output << "],\"distance_m\":" << hit->distance / 1000. << "}}\n";
+        return;
+    }
+    const auto& line = std::get<StockEdge>(*reference);
+    const auto& [a, b] = line.planes;
     auto start = curve.Value(curve.FirstParameter());
     auto end = curve.Value(curve.LastParameter());
-    const int coordinate = free_axis(reference->planes) + 1;
+    const int coordinate = free_axis(line.planes) + 1;
     if (start.Coord(coordinate) > end.Coord(coordinate)) {
         std::swap(start, end);
     }
     output << "{\"version\":2,\"hit\":{\"planes\":[\"" << side_name(a) << "\",\"" << side_name(b)
-           << "\"],\"at_m\":" << reference->at_m << ",\"point_m\":";
+           << "\"],\"at_m\":" << line.at_m << ",\"point_m\":";
     pick_point(output, hit->witness);
     output << ",\"endpoints_m\":[";
     pick_point(output, start);

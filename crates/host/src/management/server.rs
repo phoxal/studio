@@ -515,6 +515,28 @@ mod tests {
             );
             let staged = management::stage(&client, address, &export).await.unwrap();
             assert_eq!(staged, bundle.staged());
+            management::with_session(&client, address, QUERY_LIMIT, async |session, _| {
+                let old_prepare = serde_json::to_vec(&serde_json::json!({
+                    "schema": SCHEMA,
+                    "id": staged.candidate,
+                }))
+                .unwrap();
+                let error = management::request::<serde_json::Value>(
+                    session,
+                    management::hardware::PREPARE,
+                    old_prepare,
+                    QUERY_LIMIT,
+                )
+                .await
+                .unwrap_err();
+                assert!(
+                    error.contains("Unsupported hardware test schema."),
+                    "{error}"
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
             let stale = management::hardware::activate(
                 &client,
                 address,

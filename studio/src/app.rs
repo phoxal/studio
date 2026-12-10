@@ -221,20 +221,7 @@ impl NewRoot {
             }
             return Ok(destination);
         }
-        let location = self.location.trim();
-        if location.is_empty() {
-            return Err("Choose a location.".into());
-        }
-        let location = if location == "~" || location.starts_with("~/") {
-            let home = std::env::var_os("HOME")
-                .ok_or("Home folder is unavailable; choose an absolute location.")?;
-            PathBuf::from(home).join(location.strip_prefix("~/").unwrap_or(""))
-        } else {
-            PathBuf::from(location)
-        };
-        if !location.is_absolute() {
-            return Err("Use an absolute location or a home-relative path (~/).".into());
-        }
+        let location = crate::state::resolve_work_location(&self.location)?;
         if self.project {
             if std::fs::symlink_metadata(&location).is_ok() {
                 return Err(
@@ -381,6 +368,52 @@ struct OpenDocument {
     owner: Option<AuthoringLease>,
 }
 
+impl OpenDocument {
+    fn prepare(
+        path: &Path,
+        independent: bool,
+        existing_owner: impl FnOnce(&Path) -> Option<AuthoringLease>,
+    ) -> Result<Self, String> {
+        let open = |path: &Path| {
+            if independent {
+                DocumentSession::open_independent(path)
+            } else {
+                DocumentSession::open(path)
+            }
+        };
+        let mut session = open(path)?;
+        let owner = if has_writable_sources(&session) {
+            let lease = if let Some(lease) = existing_owner(session.journal_owner()) {
+                lease
+            } else {
+                let lease = Arc::new(WriteLease::acquire(session.journal_owner())?);
+                // Discard the baseline read before owning the package.
+                session = open(path)?;
+                if session.journal_owner() != lease.owner() || !has_writable_sources(&session) {
+                    return Err(
+                        "Source ownership changed while opening. Open the document again.".into(),
+                    );
+                }
+                lease
+            };
+            Some(lease)
+        } else {
+            None
+        };
+        let recovery = Recovery::load(session.recovery_key())?;
+        let resolved = session.resolve()?;
+        if let Some(lease) = &owner {
+            lease.verify_current()?;
+        }
+        Ok(Self {
+            session,
+            resolved,
+            recovery,
+            owner,
+        })
+    }
+}
+
 fn has_writable_sources(session: &DocumentSession) -> bool {
     session.files().values().any(|state| state.editable)
 }
@@ -488,6 +521,7 @@ impl Editor {
         let editor = Self::testing(DocumentSession::open(directory.path()).unwrap());
         (directory, editor)
     }
+    #[cfg(test)]
     fn new(path: Option<PathBuf>) -> Self {
         let mut result = Self::empty(Preferences::load());
         if let Some(path) = path {
@@ -964,7 +998,20 @@ impl Editor {
             .new_root
             .as_ref()
             .is_some_and(|form| form.scenario_project.is_some());
-        if self.dirty() && !creating_project_scenario && !matches!(intent, Intent::ReturnFromTry) {
+        let retaining_preview_draft = matches!(intent, Intent::ReturnToScene)
+            && self.has_preview_return()
+            && self.try_system.as_ref().is_some_and(|preview| {
+                preview.origin_draft.is_some()
+                    && self
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.entry == preview.entry)
+            });
+        if self.dirty()
+            && !creating_project_scenario
+            && !retaining_preview_draft
+            && !matches!(intent, Intent::ReturnFromTry)
+        {
             self.pending = Some(intent);
         } else {
             let opening = intent.open_path().cloned();
@@ -1049,7 +1096,35 @@ impl Editor {
             }
             Intent::ReturnToScene => {
                 if let Some(visit) = self.source_return.clone() {
+                    let origin = self
+                        .try_system
+                        .as_ref()
+                        .filter(|preview| preview.origin_draft.is_some())
+                        .and_then(|_| self.session.clone());
+                    let design_visit = origin.as_ref().and_then(|session| {
+                        Some(Visit {
+                            source: self.active.clone()?,
+                            kind: self.document()?.kind(),
+                            occurrence: self.occurrence.clone(),
+                            view: self.view.clone(),
+                            selection: session.selection.clone(),
+                            additional: self.construction.additional.clone(),
+                        })
+                    });
+                    let design_history = design_visit.as_ref().map(|_| self.history.clone());
                     self.open_document(visit.source, true)?;
+                    if let Some(preview) = &mut self.try_system
+                        && preview.origin_draft.is_some()
+                        && origin
+                            .as_ref()
+                            .is_some_and(|session| session.entry == preview.entry)
+                    {
+                        preview.origin_draft = origin;
+                        if let Some(design_visit) = design_visit {
+                            preview.visit = design_visit;
+                            preview.history = design_history.unwrap_or_default();
+                        }
+                    }
                     self.view = visit.view;
                     self.preferences.configure_view(&mut self.view);
                     self.occurrence = visit.occurrence;
@@ -1361,6 +1436,10 @@ impl Editor {
         let entry = temporary.entry.clone();
         let visit = temporary.visit.clone();
         let history = temporary.history.clone();
+        let draft = temporary
+            .origin_draft
+            .clone()
+            .zip(temporary.origin_owner.clone());
         if keep_preview {
             if !crate::try_system::active(self) || self.has_editor_draft() {
                 return Err(
@@ -1370,6 +1449,33 @@ impl Editor {
             if self.source_dirty() {
                 self.save()?;
             }
+        }
+        if let Some((mut authored, owner)) = draft {
+            owner.verify_current()?;
+            let resolved = authored.resolve()?;
+            let preview = self.session.as_ref().and_then(|session| {
+                Some(Visit {
+                    source: self.active.clone()?,
+                    kind: session.root().kind(),
+                    occurrence: self.occurrence.clone(),
+                    view: self.view.clone(),
+                    selection: session.selection.clone(),
+                    additional: self.construction.additional.clone(),
+                })
+            });
+            self.adopt_open(
+                OpenDocument {
+                    session: authored,
+                    resolved,
+                    recovery: None,
+                    owner: Some(owner),
+                },
+                keep_preview,
+            );
+            if keep_preview {
+                self.source_return = preview;
+            }
+        } else if keep_preview {
             self.execute(Intent::OpenSource(entry))?;
         } else {
             self.open_document(entry, false)?;
@@ -1519,46 +1625,12 @@ impl Editor {
         preclaimed: Option<&AuthoringLease>,
         independent: bool,
     ) -> Result<OpenDocument, String> {
-        let open = |path: &std::path::Path| {
-            if independent {
-                DocumentSession::open_independent(path)
-            } else {
-                DocumentSession::open(path)
-            }
-        };
         self.require_no_design_draft()?;
-        let mut session = open(path)?;
-        let owner = if has_writable_sources(&session) {
-            let existing = preclaimed
-                .filter(|lease| lease.owner() == session.journal_owner())
-                .or_else(|| self.existing_write_owner(session.journal_owner()));
-            let lease = if let Some(lease) = existing {
-                lease.clone()
-            } else {
-                let lease = self.claim_write_owner(session.journal_owner())?;
-                // Discard the baseline read before owning the package.
-                session = open(path)?;
-                if session.journal_owner() != lease.owner() || !has_writable_sources(&session) {
-                    return Err(
-                        "Source ownership changed while opening. Open the document again.".into(),
-                    );
-                }
-                lease
-            };
-            Some(lease)
-        } else {
-            None
-        };
-        let recovery = Recovery::load(session.recovery_key())?;
-        let resolved = session.resolve()?;
-        if let Some(lease) = &owner {
-            lease.verify_current()?;
-        }
-        Ok(OpenDocument {
-            session,
-            resolved,
-            recovery,
-            owner,
+        OpenDocument::prepare(path, independent, |owner| {
+            preclaimed
+                .filter(|lease| lease.owner() == owner)
+                .or_else(|| self.existing_write_owner(owner))
+                .cloned()
         })
     }
 
@@ -2979,7 +3051,12 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
         objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, marker);
     }
     let mut app = App::new();
-    app.insert_resource(Editor::new(path))
+    app.insert_resource(Editor::empty(Preferences::load()))
+        .insert_resource(StartupScreen(Some(StartupLaunch {
+            path,
+            visible_since: None,
+            job: None,
+        })))
         .insert_resource(ClearColor(Color::srgb(0.055, 0.065, 0.08)))
         .insert_resource(bevy_egui::EguiGlobalSettings {
             auto_create_primary_context: false,
@@ -3121,6 +3198,60 @@ fn install(mut contexts: Query<&mut bevy_egui::EguiContext>) {
         crate::ui::install(context.get_mut());
     }
 }
+
+#[derive(Resource)]
+struct StartupScreen(Option<StartupLaunch>);
+
+struct StartupLaunch {
+    path: Option<PathBuf>,
+    visible_since: Option<Instant>,
+    job: Option<Job<OpenDocument>>,
+}
+
+impl StartupScreen {
+    fn show(&mut self, ctx: &egui::Context, editor: &mut Editor) -> bool {
+        let Some(mut startup) = self.0.take() else {
+            return false;
+        };
+        // A native Open action during launch takes precedence over the startup path.
+        if editor.session.is_some() || editor.picker.is_some() || editor.pending.is_some() {
+            return false;
+        }
+        if startup.visible_since.is_none() {
+            if let Some(path) = startup.path.clone() {
+                startup.job = Some(Job::spawn(move |_| {
+                    OpenDocument::prepare(&path, false, |_| None)
+                }));
+            }
+            startup.visible_since = Some(Instant::now());
+        }
+        // Hold the initial frame briefly when the workbench is already ready.
+        const MINIMUM: Duration = Duration::from_millis(450);
+        if let Some(elapsed) = startup.visible_since.map(|since| since.elapsed())
+            && elapsed >= MINIMUM
+        {
+            if let Some(job) = &mut startup.job {
+                if let Some(result) = job.poll() {
+                    match result {
+                        Ok(document) => editor.adopt_open(document, false),
+                        Err(error) => {
+                            if let Some(path) = startup.path {
+                                editor.fail_open(path, error);
+                            }
+                        }
+                    }
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        crate::ui::startup(ctx);
+        self.0 = Some(startup);
+        true
+    }
+}
+
 fn show(
     // Native panels and responder-menu routing are main-thread AppKit operations.
     // Egui's schedule may otherwise run this callback on a compute task thread,
@@ -3128,6 +3259,7 @@ fn show(
     _main_thread: bevy::ecs::system::NonSendMarker,
     mut contexts: EguiContexts,
     mut editor: ResMut<Editor>,
+    mut startup: ResMut<StartupScreen>,
     mut clipboard: ResMut<bevy_egui::EguiClipboard>,
 ) -> bevy::prelude::Result {
     // Quit is committed by the native lifecycle host after window destruction
@@ -3136,6 +3268,9 @@ fn show(
         return Ok(());
     }
     let ctx = contexts.ctx_mut()?;
+    if startup.show(ctx, &mut editor) {
+        return Ok(());
+    }
     editor.poll();
     crate::diagnostics::application_log().watch(ctx);
     crate::ui::modal::begin(ctx);
@@ -3162,6 +3297,40 @@ fn title(editor: Res<Editor>, mut windows: Query<&mut Window, With<bevy::window:
 
 #[cfg(test)]
 mod lifecycle_qualification {
+    #[test]
+    fn startup_draws_the_loading_mark_before_the_workbench() {
+        use super::*;
+
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        ctx.enable_accesskit();
+        let mut editor = Editor::empty(Preferences::default());
+        let mut startup = StartupScreen(Some(StartupLaunch {
+            path: None,
+            visible_since: None,
+            job: None,
+        }));
+        let frame = |startup: &mut StartupScreen, editor: &mut Editor, loading| {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert_eq!(startup.show(ui.ctx(), editor), loading);
+            })
+        };
+        let output = frame(&mut startup, &mut editor, true);
+        let mut names = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label());
+        assert!(names.any(|label| label == "Phoxal"));
+        output.drop_without_applying_deltas();
+        startup.0.as_mut().unwrap().visible_since = Some(Instant::now() - Duration::from_secs(1));
+        frame(&mut startup, &mut editor, false).drop_without_applying_deltas();
+        assert!(startup.0.is_none());
+    }
+
     #[test]
     fn closing_a_secondary_task_window_does_not_quit_the_application() {
         let directory = tempfile::tempdir().unwrap();

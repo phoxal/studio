@@ -471,10 +471,8 @@ struct ParallelBore {
 
 enum class EdgeTreatmentKind { Chamfer, Fillet };
 
-struct EdgeSelection {
-    phoxal::cad::Planes planes;
-    std::optional<double> at;
-};
+using EdgeSelection = std::variant<
+    std::pair<phoxal::cad::Planes, std::optional<double>>, phoxal::cad::StockRim>;
 
 struct EdgeTreatment {
     double size;
@@ -684,7 +682,12 @@ std::vector<CadFeature> read_features(std::istream& input, const std::string& ba
             treatment.edges.reserve(count);
             for (unsigned i = 0; i < count; ++i) {
                 std::string first, second, witness;
-                require(bool(input >> first >> second >> witness), "Expected an edge reference");
+                require(bool(input >> first >> second), "Expected an edge reference");
+                if (first == "rim") {
+                    treatment.edges.push_back(phoxal::cad::StockRim{phoxal::cad::side(second)});
+                    continue;
+                }
+                require(bool(input >> witness), "Expected an edge reference position");
                 phoxal::cad::Planes planes{phoxal::cad::side(first), phoxal::cad::side(second)};
                 require(phoxal::cad::axis(planes[0]) != phoxal::cad::axis(planes[1]),
                         "The two signed planes must use different local axes");
@@ -700,7 +703,7 @@ std::vector<CadFeature> read_features(std::istream& input, const std::string& ba
                             "Expected a finite position on the selected edge");
                     at = coordinate;
                 }
-                treatment.edges.push_back({planes, at});
+                treatment.edges.emplace_back(std::make_pair(planes, at));
             }
             features.push_back({id, std::move(treatment)});
         } catch (const std::runtime_error& error) {
@@ -797,7 +800,13 @@ void build_edge_treatment(TopoDS_Shape& shape, const EdgeTreatment& feature,
     for (std::size_t i = 0; i < feature.edges.size(); ++i) {
         const auto& reference = feature.edges[i];
         try {
-            const auto edge = references.resolve(reference.planes, reference.at);
+            TopoDS_Edge edge;
+            if (const auto* rim = std::get_if<phoxal::cad::StockRim>(&reference)) {
+                edge = references.resolve_rim(rim->side);
+            } else {
+                const auto& [planes, at] = std::get<0>(reference);
+                edge = references.resolve(planes, at);
+            }
             require(!selected.Contains(edge), "multiple references select the same edge");
             selected.Add(edge);
         } catch (const std::runtime_error& error) {
@@ -809,14 +818,21 @@ void build_edge_treatment(TopoDS_Shape& shape, const EdgeTreatment& feature,
         std::ofstream output(preview);
         output.imbue(std::locale::classic());
         output << std::setprecision(17) << '[';
+        bool first = true;
         for (int i = 1; i <= selected.Extent(); ++i) {
             const BRepAdaptor_Curve curve(TopoDS::Edge(selected(i)));
-            if (i > 1) output << ',';
-            output << '[';
-            phoxal::cad::pick_point(output, curve.Value(curve.FirstParameter()));
-            output << ',';
-            phoxal::cad::pick_point(output, curve.Value(curve.LastParameter()));
-            output << ']';
+            const auto segments = curve.GetType() == GeomAbs_Circle ? 24 : 1;
+            const auto start = curve.FirstParameter();
+            const auto interval = (curve.LastParameter() - start) / segments;
+            for (int segment = 0; segment < segments; ++segment) {
+                if (!first) output << ',';
+                first = false;
+                output << '[';
+                phoxal::cad::pick_point(output, curve.Value(start + interval * segment));
+                output << ',';
+                phoxal::cad::pick_point(output, curve.Value(start + interval * (segment + 1)));
+                output << ']';
+            }
         }
         output << "]\n";
         output.flush();
@@ -1002,8 +1018,10 @@ EvaluatedCad build_cad(const char* path, const char* base_path,
              std::holds_alternative<EdgeTreatment>(features.back().operation))),
             "Expected a final Boolean or edge treatment for the feature preview");
     std::vector<phoxal::cad::Planes> edge_references;
+    std::vector<int> rim_references;
     std::vector<int> face_references;
     if (tracking == StockTracking::AllEdges) {
+        rim_references = {-3, -2, -1, 1, 2, 3};
         for (int first = 1; first <= 3; ++first) {
             for (int second = first + 1; second <= 3; ++second) {
                 for (const int a : {-first, first}) {
@@ -1021,7 +1039,11 @@ EvaluatedCad build_cad(const char* path, const char* base_path,
         if (const auto* treatment = std::get_if<EdgeTreatment>(&feature.operation);
             treatment && tracking != StockTracking::AllEdges) {
             for (const auto& edge : treatment->edges) {
-                edge_references.push_back(edge.planes);
+                if (const auto* rim = std::get_if<phoxal::cad::StockRim>(&edge)) {
+                    rim_references.push_back(rim->side);
+                } else {
+                    edge_references.push_back(std::get<0>(edge).first);
+                }
             }
         } else if (const auto* shell = std::get_if<Shell>(&feature.operation)) {
             face_references.insert(face_references.end(), shell->openings.begin(), shell->openings.end());
@@ -1030,7 +1052,8 @@ EvaluatedCad build_cad(const char* path, const char* base_path,
         }
     }
     const auto base_bounds = bounds;
-    phoxal::cad::StockReferences references(shape, base_bounds, tolerance, edge_references, face_references);
+    phoxal::cad::StockReferences references(shape, base_bounds, tolerance, edge_references,
+                                           rim_references, face_references);
     if (tracking == StockTracking::RepeatSources) {
         references.track_repeat_sources(shape);
     }
@@ -1514,9 +1537,25 @@ void resolve_stock_edge(const char* model, const fs::path& parameters, const cha
     std::ifstream request(parameters);
     request.imbue(std::locale::classic());
     std::string version, first, second, trailing;
+    require(bool(request >> version >> first), "Invalid CAD stock edge reference");
+    if (version == "stock-rim-v1") {
+        require(!(request >> trailing) && request.eof(), "Invalid CAD stock rim reference");
+        const auto evaluated = build_cad(model, base_path, StockTracking::AllEdges);
+        const auto rim = evaluated.references.resolve_rim(phoxal::cad::side(first));
+        const BRepAdaptor_Curve curve(rim);
+        const auto start = curve.FirstParameter();
+        auto output = open_pick_report(report);
+        output << '[';
+        phoxal::cad::pick_point(output, curve.Value(start));
+        output << ',';
+        phoxal::cad::pick_point(output, curve.Value(start + (curve.LastParameter() - start) / 24.));
+        output << "]\n";
+        require(output.good(), "Could not write the CAD stock rim report");
+        return;
+    }
     int positioned{};
     double at{};
-    require(bool(request >> version >> first >> second >> positioned >> at) &&
+    require(bool(request >> second >> positioned >> at) &&
             version == "stock-edge-v1" && (positioned == 0 || positioned == 1) &&
             std::isfinite(at) && std::abs(at) <= 1000. &&
             !(request >> trailing) && request.eof(), "Invalid CAD stock edge reference");

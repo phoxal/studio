@@ -83,7 +83,41 @@ pub(crate) fn brand_symbol(ui: &mut egui::Ui, size: f32) {
     );
 }
 
+pub(crate) fn startup(ctx: &egui::Context) {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(theme::CHROME.color()))
+        .show(
+            &mut egui::Ui::new(
+                ctx.clone(),
+                egui::Id::new("startup"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(ctx.viewport_rect()),
+            ),
+            |ui| {
+                let card =
+                    egui::Rect::from_center_size(ui.max_rect().center(), egui::vec2(260., 118.));
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(card)
+                        .layout(egui::Layout::top_down(egui::Align::Center)),
+                    |ui| {
+                        wordmark_at_width(ui, 210.);
+                        ui.label(egui::RichText::new("STUDIO").font(typography::semibold(14.)));
+                        ui.add_space(12.);
+                        ui.spinner();
+                        ui.weak("Starting Studio…");
+                    },
+                );
+            },
+        );
+}
+
 pub(crate) fn wordmark(ui: &mut egui::Ui) {
+    wordmark_at_width(ui, 88.);
+}
+
+fn wordmark_at_width(ui: &mut egui::Ui, width: f32) {
     let texture = brand_texture(
         ui.ctx(),
         "Phoxal wordmark",
@@ -96,7 +130,7 @@ pub(crate) fn wordmark(ui: &mut egui::Ui) {
     };
     ui.add(
         egui::Image::new(&texture)
-            .max_width(88.)
+            .max_width(width)
             .tint(tint)
             .alt_text("Phoxal"),
     );

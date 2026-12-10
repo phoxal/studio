@@ -202,7 +202,7 @@ pub struct ProjectionCache {
     cad_preview: Vec<CadPreviewStamp>,
     edited_sketch_solids: Vec<ObjectId>,
     collision_visible: bool,
-    color_by_component: bool,
+    inspection_coloring: Option<camera::CadDisplay>,
     section_active: bool,
     section: Option<section::Projection>,
     collision_edges: BTreeMap<crate::assembly::Address, CollisionGuide>,
@@ -939,21 +939,25 @@ fn solid_material(color: [f64; 4]) -> StandardMaterial {
     }
 }
 
-fn component_coloring_active(editor: &Editor) -> bool {
-    editor.view.cad_display == camera::CadDisplay::ColorByComponent
-        && crate::workbench::activity::design_active(editor)
+fn inspection_coloring(editor: &Editor) -> Option<camera::CadDisplay> {
+    (matches!(
+        editor.view.cad_display,
+        camera::CadDisplay::ColorByComponent | camera::CadDisplay::ColorBySolid
+    ) && crate::workbench::activity::design_active(editor)
         && !runtime(editor)
         && cad_previews(editor).next().is_none()
         && !crate::construction::sketch::drawing_active(editor)
         && editor.construction.placing.is_none()
         && crate::assembly_ui::placement_child(editor).is_none()
-        && crate::workbench::spatial::preview_graph(editor).is_none()
+        && crate::workbench::spatial::preview_graph(editor).is_none())
+    .then_some(editor.view.cad_display)
 }
 
 pub(crate) fn component_browser_colors(
     editor: &Editor,
 ) -> Option<BTreeMap<Vec<InstanceId>, [f64; 4]>> {
-    component_coloring_active(editor).then(|| component_colors(editor, &[]))
+    (inspection_coloring(editor) == Some(camera::CadDisplay::ColorByComponent))
+        .then(|| component_colors(editor, &[]))
 }
 
 fn component_colors(editor: &Editor, visible: &[Body]) -> BTreeMap<Vec<InstanceId>, [f64; 4]> {
@@ -967,6 +971,20 @@ fn component_colors(editor: &Editor, visible: &[Body]) -> BTreeMap<Vec<InstanceI
         .into_iter()
         .enumerate()
         .map(|(index, scope)| (scope.clone(), palette::component(index)))
+        .collect()
+}
+
+fn solid_colors(editor: &Editor, visible: &[Body]) -> BTreeMap<crate::assembly::Address, [f64; 4]> {
+    let addresses: BTreeSet<_> = editor
+        .graph
+        .iter()
+        .flat_map(|graph| graph.bodies.keys())
+        .chain(visible.iter().map(|body| &body.address))
+        .collect();
+    addresses
+        .into_iter()
+        .enumerate()
+        .map(|(index, address)| (address.clone(), palette::component(index)))
         .collect()
 }
 
@@ -987,13 +1005,19 @@ fn section_cap(
     cut: Option<section::Cut>,
     address: &crate::assembly::Address,
     transform: Transform,
+    solid_color: Option<[f64; 4]>,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
     if let Some(cap) = cut.and_then(section::Cut::finish) {
-        let [red, green, blue] = crate::construction::cad_timeline::solid_color(&address.object)
-            .map(|channel| f32::from(channel) / 255.);
+        let [red, green, blue] = solid_color.map_or_else(
+            || {
+                crate::construction::cad_timeline::solid_color(&address.object)
+                    .map(|channel| f32::from(channel) / 255.)
+            },
+            |[red, green, blue, _]| [red as f32, green as f32, blue as f32],
+        );
         let material = StandardMaterial {
             base_color: Color::srgb(red, green, blue),
             unlit: true,
@@ -1058,12 +1082,12 @@ pub fn project(
     let editing_sketch = crate::construction::sketch::drawing_active(&editor)
         && !crate::construction::sketch::picking_plane(&editor)
         && !crate::construction::sketch::projection_view_active(&editor);
-    let color_by_component = component_coloring_active(&editor);
+    let coloring = inspection_coloring(&editor);
     let section_active = section::active(&editor);
     let section_projection = section::projection(&editor);
     if cache.revision == Some(editor.revision)
         && cache.collision_visible == editor.view.collisions
-        && cache.color_by_component == color_by_component
+        && cache.inspection_coloring == coloring
         && cache.section_active == section_active
         && cache.section == section_projection
         && cache.cad_preview == cad_stamp
@@ -1074,7 +1098,7 @@ pub fn project(
     }
     cache.revision = Some(editor.revision);
     cache.editing_sketch = editing_sketch;
-    cache.color_by_component = color_by_component;
+    cache.inspection_coloring = coloring;
     cache.section_active = section_active;
     cache.section = section_projection;
     let previous_cad = std::mem::replace(&mut cache.cad_preview, cad_stamp);
@@ -1130,7 +1154,10 @@ pub fn project(
     }
     cache.bodies = projected;
     let preview = std::mem::take(&mut cache.bodies);
-    let colors = color_by_component.then(|| component_colors(&editor, &preview));
+    let components = (coloring == Some(camera::CadDisplay::ColorByComponent))
+        .then(|| component_colors(&editor, &preview));
+    let solids = (coloring == Some(camera::CadDisplay::ColorBySolid))
+        .then(|| solid_colors(&editor, &preview));
     let captured = cache.capture.is_some();
     let join_stock_ids: BTreeSet<_> = cad
         .iter()
@@ -1177,10 +1204,18 @@ pub fn project(
     {
         let transform = Transform::from_translation(camera::point(body.pose.position))
             .with_rotation(camera::rotation(body.pose.rotation));
-        let inspection_color = colors
+        let solid_color = solids
             .as_ref()
-            .and_then(|colors| colors.get(&body.address.scope))
-            .map(|&[r, g, b, _]| [r, g, b, body.color[3]]);
+            .and_then(|colors| colors.get(&body.address))
+            .copied();
+        let inspection_color = solid_color
+            .or_else(|| {
+                components
+                    .as_ref()
+                    .and_then(|colors| colors.get(&body.address.scope))
+                    .copied()
+            })
+            .map(|[r, g, b, _]| [r, g, b, body.color[3]]);
         let prepared = body.asset.as_ref().and_then(|k| asset(editor.as_ref(), k));
         // Keep new analytic stock visible until the CAD worker prepares topology.
         let fallback = prepared
@@ -1280,6 +1315,7 @@ pub fn project(
                 cut,
                 &body.address,
                 transform,
+                solid_color,
                 &mut commands,
                 &mut meshes,
                 &mut materials,
@@ -1316,6 +1352,7 @@ pub fn project(
             cut,
             &body.address,
             transform,
+            solid_color,
             &mut commands,
             &mut meshes,
             &mut materials,
@@ -2943,6 +2980,14 @@ mod qualification {
         assert!(!app.world().resource::<Editor>().source_dirty());
 
         app.world_mut().resource_mut::<Editor>().view.cad_display =
+            camera::CadDisplay::ColorBySolid;
+        app.update();
+        let parts = colors(&mut app).into_values().collect::<Vec<_>>();
+        for (index, color) in parts.iter().enumerate() {
+            assert!(!parts[..index].contains(color));
+        }
+
+        app.world_mut().resource_mut::<Editor>().view.cad_display =
             camera::CadDisplay::ShadedWithEdges;
         app.update();
         assert_eq!(authored, colors(&mut app));
@@ -2984,7 +3029,12 @@ mod qualification {
         let original = *app.world().get::<Transform>(entity).unwrap();
         let mesh_count = app.world().resource::<Assets<Mesh>>().len();
         let material_count = app.world().resource::<Assets<StandardMaterial>>().len();
-        assert!(!app.world().resource::<ProjectionCache>().color_by_component);
+        assert!(
+            app.world()
+                .resource::<ProjectionCache>()
+                .inspection_coloring
+                .is_none()
+        );
         for _ in 0..32 {
             simulation.step().unwrap();
             let mut editor = app.world_mut().resource_mut::<Editor>();

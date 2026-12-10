@@ -170,8 +170,7 @@ fn creation_opens_each_independent_empty_editor_from_only_name_and_location() {
         let location = nodes
             .iter()
             .find(|(_, n)| {
-                n.role() == egui::accesskit::Role::TextInput
-                    && n.value() == Some("~/Projects/Phoxal")
+                n.role() == egui::accesskit::Role::TextInput && n.value() == Some("~/phoxal")
             })
             .unwrap()
             .1

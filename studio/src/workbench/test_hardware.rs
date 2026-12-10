@@ -564,7 +564,7 @@ fn nearby_hosts(ui: &mut egui::Ui, state: &mut State) {
         if hosts.is_empty() {
             ui.weak("No nearby Hosts found. Search again or enter an address.");
             #[cfg(target_os = "macos")]
-            ui.weak("If macOS asked for Local Network access, allow it and search again.");
+            ui.weak("Check that Phoxal is allowed in System Settings → Privacy & Security → Local Network, then search again.");
             return;
         }
         let mut selected = None;
@@ -955,6 +955,15 @@ fn execution(ui: &mut egui::Ui, state: &mut State, dirty: bool) {
                 execution: Some(report),
                 ..
             } => {
+                if let Some(acknowledged) = report.ddsm115_brake_acknowledgements {
+                    let brake = match acknowledged {
+                        0 => "Brake · No acknowledgement recorded".to_owned(),
+                        1 => "Brake · Acknowledged by 1 motor".to_owned(),
+                        count => format!("Brake · Acknowledged by {count} motors"),
+                    };
+                    ui.label(brake);
+                    ui.weak("Standstill · Requires a separate speed measurement");
+                }
                 if !state.candidate_outdated
                     && state
                         .candidate

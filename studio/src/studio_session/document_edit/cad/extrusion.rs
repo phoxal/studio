@@ -130,7 +130,10 @@ impl Extrusion {
         let sweep = CadSweep::linked(
             binding,
             std::slice::from_ref(&sketch),
-            CadSweepOperation::Extrude { depth },
+            CadSweepOperation::Extrude {
+                depth,
+                symmetric: false,
+            },
         )?;
         edits.push(Edit::UpsertSketch(sketch));
         edits.extend(crate::construction::new_cad_sweep_edits(

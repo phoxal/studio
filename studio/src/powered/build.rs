@@ -663,6 +663,11 @@ fn generated_wrapper(
     code: &str,
     library: bool,
 ) -> Result<(PathBuf, String), String> {
+    // Prepared applications own their resolution even when the artifact cache
+    // sits under the checkout of an unrelated Cargo workspace.
+    manifest
+        .entry("workspace")
+        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
     let key = Sha256::new()
         .chain_update(manifest.to_string().as_bytes())
         .chain_update([u8::from(library)])

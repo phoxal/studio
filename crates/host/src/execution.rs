@@ -95,6 +95,7 @@ pub struct StopReport {
     pub resource_fault: Option<String>,
     pub release_failures: Vec<ReleaseFailure>,
     pub serial_release_failures: Vec<String>,
+    pub ddsm115_brake_acknowledgements: Option<usize>,
 }
 
 impl StopReport {

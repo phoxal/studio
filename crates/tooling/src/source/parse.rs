@@ -1923,7 +1923,10 @@ impl<'a> Reader<'a> {
                     "Use a depth magnitude from 1 µm to 1,000 m",
                 ));
             }
-            CadSweepOperation::Extrude { depth }
+            CadSweepOperation::Extrude {
+                depth,
+                symmetric: self.boolean(i, "symmetric", false)?,
+            }
         } else {
             let direction = self.req(i, "axis")?;
             let offset = self.cad_dimension(i, "axis_offset", Some("0"), false, values)?;
@@ -2240,11 +2243,8 @@ impl<'a> Reader<'a> {
         let mut edges: Vec<CadEdge> = Vec::with_capacity(children.len());
         for child in children {
             let edge = self.cad_edge(child)?;
-            let [a, b] = edge.planes;
-            if edges.iter().any(|prior| {
-                (prior.planes == [a, b] || prior.planes == [b, a]) && prior.at == edge.at
-            }) {
-                return Err(self.error(child, Some("planes"), "Select each edge only once"));
+            if edges.iter().any(|prior| prior.same_reference(&edge)) {
+                return Err(self.error(child, None, "Select each edge only once"));
             }
             edges.push(edge);
         }
@@ -2253,6 +2253,18 @@ impl<'a> Reader<'a> {
 
     fn cad_edge(&self, i: usize) -> Result<CadEdge> {
         use crate::model::Axis;
+        if let Some(side) = self.attr(i, "rim") {
+            if self.attr(i, "planes").is_some() || self.attr(i, "at").is_some() {
+                return Err(self.error(
+                    i,
+                    Some("rim"),
+                    "Select a circular rim or two straight-edge planes.",
+                ));
+            }
+            return Axis::parse(side)
+                .map(CadEdge::Rim)
+                .ok_or_else(|| self.error(i, Some("rim"), "Select a signed side such as +Z."));
+        }
         let mut parts = self.req(i, "planes")?.split_whitespace();
         let planes = [
             parts.next().and_then(Axis::parse),
@@ -2276,7 +2288,7 @@ impl<'a> Reader<'a> {
             .attr(i, "at")
             .map(|_| self.number(i, "at", None))
             .transpose()?;
-        Ok(CadEdge { planes: [a, b], at })
+        Ok(CadEdge::Planes { planes: [a, b], at })
     }
     fn joint(&self, i: usize) -> Result<Joint> {
         let kind = match self.req(i, "kind")? {

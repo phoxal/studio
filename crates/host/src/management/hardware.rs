@@ -31,6 +31,16 @@ pub(super) const STOP: &str = "phoxal/development-host/v1/hardware-stop";
 const RENEW_INTERVAL: Duration = Duration::from_millis(400);
 const PORTS_REPLY_LIMIT: usize = crate::resources::protocol::MAX_REQUEST_BYTES;
 const OBSERVE_REPLY_LIMIT: usize = 48 * 1024;
+const EXECUTION_SCHEMA: u32 = 2;
+const UNSUPPORTED_SCHEMA: &str = "Unsupported hardware test schema.";
+
+fn operation_schema(key: &str) -> u32 {
+    match key {
+        // A test must only start when both ends understand its final execution report.
+        PREPARE | ACTIVATE | SUPERVISE => EXECUTION_SCHEMA,
+        _ => SCHEMA,
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -168,6 +178,9 @@ pub struct Execution {
     pub completed_unix_seconds: i64,
     pub boundaries: u64,
     pub callbacks: u64,
+    /// Number of DDSM115 stations that acknowledged a brake after their last motion request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ddsm115_brake_acknowledgements: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -359,7 +372,7 @@ async fn supervise(
         address,
         SUPERVISE,
         &Operation {
-            schema: SCHEMA,
+            schema: operation_schema(SUPERVISE),
             id: run.into(),
             duration_ms: Some(duration_ms),
         },
@@ -507,7 +520,7 @@ async fn invoke(
         address,
         key,
         &Operation {
-            schema: SCHEMA,
+            schema: operation_schema(key),
             id: id.into(),
             duration_ms,
         },
@@ -536,7 +549,14 @@ async fn exchange<T: serde::de::DeserializeOwned>(
         _ => PAYLOAD_LIMIT,
     };
     with_session(state, address, QUERY_LIMIT, async |session, _| {
-        let bytes = request_bytes(session, key, data, QUERY_LIMIT, limit).await?;
+        let bytes = request_bytes(session, key, data, QUERY_LIMIT, limit)
+            .await
+            .map_err(|error| {
+                if operation_schema(key) == EXECUTION_SCHEMA && error.ends_with(UNSUPPORTED_SCHEMA) {
+                    return "Update the Development Host and Studio to matching versions before starting a hardware test.".into();
+                }
+                error
+            })?;
         serde_json::from_slice(&bytes).map_err(wire_error)
     })
     .await

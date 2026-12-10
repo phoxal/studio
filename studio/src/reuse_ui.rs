@@ -134,13 +134,11 @@ fn request(editor: &Editor, unique: bool) -> Result<Request, String> {
     })
 }
 pub(crate) fn save_scenario(editor: &mut Editor) {
-    if editor
-        .try_system
-        .as_ref()
-        .is_some_and(|preview| crate::app::is_untitled_entry(&preview.origin))
-    {
+    if editor.try_system.as_ref().is_some_and(|preview| {
+        preview.origin_draft.is_some() || crate::app::is_untitled_entry(&preview.origin)
+    }) {
         editor.fail(
-            "Return to the System and save it to a permanent location before saving its Scenario."
+            "Return to Design and save the source before saving a Scenario from this preview."
                 .into(),
         );
         return;
@@ -182,6 +180,7 @@ pub(crate) fn begin_published_system(
         return Err("Finish or cancel the current source copy first.".into());
     }
     let folder = crate::app::folder_name(&name);
+    let parent = crate::state::resolve_work_location(&editor.preferences.new_work_location)?;
     let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes())
         .map_err(|error| error.to_string())?;
     editor.reuse.form = Some(Form {
@@ -195,7 +194,7 @@ pub(crate) fn begin_published_system(
             published: Some(pin),
             scenario_project: None,
         },
-        parent: working_parent(),
+        parent,
         folder,
         uid,
         picker: None,

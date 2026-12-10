@@ -51,6 +51,9 @@ enum Operation {
     Extrude {
         /// Signed length expression. Negative depths extrude opposite the Sketch normal.
         depth: String,
+        /// Extend equally on both sides of the Sketch plane. Depth is the total thickness.
+        #[serde(default)]
+        symmetric: bool,
     },
     Revolve {
         /// In-plane axis. Use x or y for custom planes.
@@ -177,7 +180,8 @@ impl SetOperation {
 impl Operation {
     fn authored(self, values: &BTreeMap<String, f64>) -> Result<CadSweepOperation, String> {
         Ok(match self {
-            Self::Extrude { depth } => CadSweepOperation::Extrude {
+            Self::Extrude { depth, symmetric } => CadSweepOperation::Extrude {
+                symmetric,
                 depth: feature_length(&depth, values, CadFeatureLength::ExtrusionDepth)?,
             },
             Self::Revolve {

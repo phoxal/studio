@@ -464,6 +464,7 @@ mod tests {
                 pacing: Pacing::Realtime,
             },
             program_inputs: None,
+            folder_failures: Default::default(),
             results: None,
         });
         editor.scenarios.visual = true;

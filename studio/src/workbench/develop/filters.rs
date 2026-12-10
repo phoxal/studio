@@ -72,7 +72,7 @@ impl Filters {
             if let Some(key) = &self.neighbors {
                 let name = composition
                     .node(key)
-                    .map_or("Unavailable node", |node| node.title.as_str());
+                    .map_or("Unavailable node", Node::display_title);
                 if ui.button(format!("Clear isolation · {name}")).clicked() {
                     self.neighbors = None;
                 }
@@ -114,6 +114,7 @@ impl Filters {
                     .is_none_or(|nearby| nearby.contains(&node.key))
                 && (query.is_empty()
                     || node.title.to_lowercase().contains(&query)
+                    || node.display_title().to_lowercase().contains(&query)
                     || node.subtitle.to_lowercase().contains(&query)
                     || node
                         .ports

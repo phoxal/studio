@@ -106,13 +106,15 @@ pub(super) fn section(
 }
 
 pub(super) fn extrude_frame(sweep: &CadSweep) -> Option<(Pose, f64)> {
-    let CadSweepOperation::Extrude { depth } = &sweep.operation else {
+    let CadSweepOperation::Extrude { depth, symmetric } = &sweep.operation else {
         return None;
     };
     let sketch = sweep.evaluated_sketch();
+    let depth = depth.metres();
+    let start = if *symmetric { -depth / 2. } else { 0. };
     Some((
-        offset_frame(sketch.plane.frame(), sketch.offset.metres()),
-        depth.metres(),
+        offset_frame(sketch.plane.frame(), sketch.offset.metres() + start),
+        depth,
     ))
 }
 

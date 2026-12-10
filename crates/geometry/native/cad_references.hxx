@@ -57,6 +57,10 @@ struct StockEdge {
     Planes planes;
     double at_m;
 };
+struct StockRim {
+    int side;
+};
+using EdgeReference = std::variant<StockEdge, StockRim>;
 
 struct StockFace {
     std::optional<int> side;
@@ -131,13 +135,17 @@ private:
 class StockReferences {
 public:
     StockReferences(const TopoDS_Shape& base, Bounds bounds, double tolerance,
-                    const std::vector<Planes>& edges, const std::vector<int>& faces)
+                    const std::vector<Planes>& edges, const std::vector<int>& rims,
+                    const std::vector<int>& faces)
         : bounds_(bounds), tolerance_(tolerance) {
         gather(base, TopAbs_EDGE, edges_, edges, [&](const auto& shape, const Planes& planes) {
             return span(TopoDS::Edge(shape), planes).has_value();
         });
         gather(base, TopAbs_FACE, faces_, faces, [&](const auto& shape, int side) {
             return on_face(TopoDS::Face(shape), side);
+        });
+        gather(base, TopAbs_EDGE, rims_, rims, [&](const auto& shape, int side) {
+            return on_rim(TopoDS::Edge(shape), side);
         });
     }
 
@@ -193,8 +201,29 @@ public:
         return selected;
     }
 
-    std::optional<StockEdge> identify(const TopoDS_Edge& edge, const gp_Pnt& witness) const {
-        std::optional<StockEdge> result;
+    TopoDS_Edge resolve_rim(int side) const {
+        const auto& candidates = rims_.at(side);
+        const auto name = side_name(side);
+        if (candidates.IsEmpty()) {
+            throw std::runtime_error("circular base rim " + name + " is missing");
+        }
+        if (candidates.Extent() != 1) {
+            throw std::runtime_error("circular base rim " + name + " is ambiguous (" +
+                                     std::to_string(candidates.Extent()) + " matches)");
+        }
+        return TopoDS::Edge(candidates(1));
+    }
+
+    std::optional<EdgeReference> identify(const TopoDS_Edge& edge, const gp_Pnt& witness) const {
+        std::optional<EdgeReference> result;
+        for (const auto& [side, candidates] : rims_) {
+            if (candidates.Contains(edge)) {
+                if (result || candidates.Extent() != 1) {
+                    return std::nullopt;
+                }
+                result = StockRim{side};
+            }
+        }
         for (const auto& [planes, candidates] : edges_) {
             const int selected = candidates.FindIndex(edge);
             if (selected == 0) {
@@ -340,6 +369,21 @@ private:
             std::abs(plane.Location().Coord(dim + 1) - bounds_[side > 0 ? 1 : 0][dim]) <= tolerance_;
     }
 
+    bool on_rim(const TopoDS_Edge& edge, int side) const {
+        if (BRep_Tool::Degenerated(edge)) {
+            return false;
+        }
+        const BRepAdaptor_Curve curve(edge);
+        if (curve.GetType() != GeomAbs_Circle ||
+            std::abs((curve.LastParameter() - curve.FirstParameter()) - 2. * std::acos(-1.)) > 1e-8) {
+            return false;
+        }
+        const int dim = axis(side);
+        const auto circle = curve.Circle();
+        return std::abs(circle.Axis().Direction().Coord(dim + 1)) >= 1. - 1e-10 &&
+            std::abs(circle.Location().Coord(dim + 1) - bounds_[side > 0 ? 1 : 0][dim]) <= tolerance_;
+    }
+
     std::optional<std::array<double, 2>> span(const TopoDS_Edge& edge, const Planes& planes) const {
         if (BRep_Tool::Degenerated(edge)) {
             return std::nullopt;
@@ -370,6 +414,7 @@ private:
     Bounds bounds_;
     double tolerance_;
     std::map<Planes, TopTools_IndexedMapOfShape> edges_;
+    std::map<int, TopTools_IndexedMapOfShape> rims_;
     std::map<int, TopTools_IndexedMapOfShape> faces_;
     std::optional<RepeatSources> repeat_sources_;
 };

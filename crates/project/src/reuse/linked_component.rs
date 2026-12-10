@@ -26,7 +26,7 @@ pub(super) fn plan(
     release: &Release,
     index: &Index,
 ) -> Result<(CopyPlan, LinkedCopy), String> {
-    let destination = destination(target, false)?;
+    let destination = destination(target, false, false)?;
     let entry = destination.join(Kind::Component.entry());
     let original = session.resolve()?;
     original.require_valid()?;

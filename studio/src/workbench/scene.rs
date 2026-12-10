@@ -230,25 +230,53 @@ pub(super) fn interaction_feedback(ui: &mut egui::Ui, editor: &Editor) {
     let paused = editor.run.state.mode == Mode::Paused;
     let observation = editor.run.state.observation.as_ref();
     let label = if editor.run.preparing && editor.run.state.mode == Mode::Stopped {
-        Some("Placement is locked during preparation")
+        Some("Placement is locked during preparation".into())
     } else if editor.run.grab_tool {
-        let held = editor.run.grabbed.is_some();
-        let accepted = held && observation.is_some_and(|o| o.grab_pending);
-        Some(match (held, accepted, paused) {
-            (_, true, true) => "Grab queued · Step or Resume",
-            (_, true, false) => "Grab active · Release to let go",
-            (true, false, _) => "Body held · Drag to apply force",
-            (false, false, true) => "Drag a body · Step or Resume to apply",
-            (false, false, false) => "Drag a body to apply force",
+        let target = editor
+            .run
+            .grab_target
+            .as_ref()
+            .zip(editor.run.state.prepared.as_ref());
+        Some(if let Some((body, prepared)) = target {
+            let name = observation
+                .and_then(|observation| observation.runtime_bodies.get(body))
+                .map_or_else(
+                    || prepared.object_name(body),
+                    |runtime| prepared.spawned_body_name(runtime),
+                );
+            let action = if prepared.fixed_solids.contains(body) {
+                "Fixed to Scene"
+            } else if editor.run.grabbed.is_some() && observation.is_some_and(|o| o.grab_pending) {
+                if paused {
+                    "Grab queued · Step or Resume"
+                } else {
+                    "Grab active · Release to let go"
+                }
+            } else if paused {
+                "Drag, then Step or Resume"
+            } else {
+                "Drag to apply force"
+            };
+            format!("{name} · {action}")
+        } else if paused {
+            "Drag a body · Step or Resume to apply".into()
+        } else {
+            "Drag a body to apply force".into()
         })
     } else {
-        crate::viewport::system_camera::following_name(editor)
+        crate::viewport::system_camera::following_name(editor).map(str::to_owned)
     };
     if let Some(label) = label
         && ui.available_width() >= 52.
     {
+        let help = editor
+            .run
+            .grab_tool
+            .then_some(editor.run.grab_target.as_ref())
+            .flatten()
+            .map_or_else(|| label.clone(), |body| format!("{label}\n{body}"));
         ui.add(egui::Label::new(label).truncate())
-            .on_hover_text(label);
+            .on_hover_text(help);
     }
 }
 pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {

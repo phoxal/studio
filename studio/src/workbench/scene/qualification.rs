@@ -1273,7 +1273,7 @@ fn stale_capture_can_be_reset_or_restarted_from_the_docked_run_view() {
 
     draw(&ctx, &mut editor, size);
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-    let message = labels["Setup changed"];
+    let message = labels["Capture out of date"];
     let restart = draw(&ctx, &mut editor, size)["Restart with changes"].0;
     assert!(
         f64::from(message.x) < restart.x0

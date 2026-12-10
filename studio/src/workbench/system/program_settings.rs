@@ -51,6 +51,7 @@ struct Draft {
     typed: Option<value::Input>,
     unit: LengthDisplayUnit,
     showing_json: bool,
+    detailed: bool,
     solid: Option<Endpoint>,
     other: Option<Endpoint>,
     parameter: String,
@@ -75,6 +76,7 @@ impl Draft {
             typed: None,
             unit,
             showing_json: false,
+            detailed: false,
             solid: None,
             other: None,
             parameter: String::new(),
@@ -118,6 +120,7 @@ impl Draft {
             }
             None => {}
         }
+        draft.detailed = draft.source != ValueSource::Literal;
         draft
     }
 
@@ -163,6 +166,14 @@ impl Draft {
         } else {
             self.unit
         }
+    }
+
+    fn inline_field(&self, field: &CheckedSetting) -> bool {
+        self.source == ValueSource::Literal
+            && !self.showing_json
+            && !self.detailed
+            && self.typed.as_ref().is_some_and(value::Input::is_text)
+            && !matches!(field.shape, SettingShape::Advanced)
     }
 
     fn design_setting(&self) -> Option<DesignSetting> {
@@ -256,7 +267,14 @@ pub(in crate::workbench) fn show(
             } else {
                 "System settings · Read-only"
             });
-            if let Some(current) = draft.take_if(|draft| draft.existing) {
+            if let Some(current) = draft.take_if(|draft| {
+                draft.existing
+                    && !declared.as_ref().is_some_and(|fields| {
+                        fields
+                            .iter()
+                            .any(|field| field.name == draft.name && draft.inline_field(field))
+                    })
+            }) {
                 let field = declared
                     .as_ref()
                     .and_then(|fields| fields.iter().find(|field| field.name == current.name));
@@ -266,6 +284,10 @@ pub(in crate::workbench) fn show(
             if let Some(declared) = &declared {
                 for field in declared {
                     let setting = program.settings.get(&field.name);
+                    if let Some(current) = draft.take_if(|draft| draft.name == field.name) {
+                        draft = edit_inline(ui, editor, &owner, program, current, field, editable);
+                        continue;
+                    }
                     setting_row(
                         ui,
                         editor,
@@ -333,6 +355,119 @@ pub(in crate::workbench) fn show(
     if let Some(draft) = draft {
         ui.data_mut(|data| data.insert_temp(key, Some(draft)));
     }
+}
+
+fn edit_inline(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    owner: &Path,
+    program: &Program,
+    mut draft: Draft,
+    field: &CheckedSetting,
+    editable: bool,
+) -> Option<Draft> {
+    let id = ui.make_persistent_id(("setting-value", &field.name));
+    let focused = ui.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id));
+    if focused && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        ui.memory_mut(|memory| memory.surrender_focus(id));
+        return None;
+    }
+    let label = field_label(&field.name);
+    let input = draft.typed.as_mut().expect("inline typed property");
+    let response = ui
+        .add_enabled_ui(editable, |ui| {
+            input
+                .text_field(ui, &field.shape, &label, |edit| edit.id(id))
+                .expect("inline text field")
+        })
+        .inner;
+    if draft.focus {
+        response.request_focus();
+    }
+    draft.focus = false;
+    if response.changed() {
+        draft.touched = true;
+        draft.error = None;
+    }
+    let confirmed =
+        focused && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let previous = program.settings.get(&field.name);
+    let clear = ui
+        .horizontal_wrapped(|ui| {
+            let clear = previous.is_some()
+                && widgets::button::action(
+                    ui,
+                    if field.default.is_some() {
+                        "Use default"
+                    } else {
+                        "Clear override"
+                    },
+                    widgets::Action::Toolbar,
+                    editable,
+                )
+                .clicked();
+            if field.public
+                && matches!(&field.shape, SettingShape::Quantity(unit) if unit == "m")
+                && widgets::button::action(ui, "Value source…", widgets::Action::Toolbar, editable)
+                    .clicked()
+            {
+                draft.detailed = true;
+                draft.focus = true;
+            } else {
+                json_mode(ui, &mut draft, Some(field), editable);
+            }
+            clear
+        })
+        .inner;
+    if clear {
+        match change(editor, owner, program, field.name.clone(), None) {
+            Ok(()) => return None,
+            Err(error) => draft.error = Some(error),
+        }
+        return Some(draft);
+    }
+    if draft.showing_json || draft.detailed {
+        return Some(draft);
+    }
+    let setting = draft.setting(Some(field));
+    if editable && (confirmed || response.lost_focus()) {
+        match setting.as_ref() {
+            Ok(Some(setting)) => {
+                let unchanged = previous == Some(setting)
+                    || previous.is_none() && field.default.as_ref().is_some_and(|default| {
+                        matches!(setting, ProgramSetting::Literal(value) if value == default)
+                    });
+                if unchanged {
+                    return None;
+                }
+                match change(
+                    editor,
+                    owner,
+                    program,
+                    field.name.clone(),
+                    Some(setting.clone()),
+                ) {
+                    Ok(()) => return None,
+                    Err(error) => draft.error = Some(error),
+                }
+            }
+            _ if confirmed => response.request_focus(),
+            _ => {}
+        }
+    }
+    if let Some(error) = setting
+        .as_ref()
+        .err()
+        .filter(|_| draft.touched)
+        .or(draft.error.as_ref())
+    {
+        ui.colored_label(theme::ERROR.color(), error);
+    }
+    if !field.description.is_empty() {
+        ui.weak(&field.description);
+    }
+    Some(draft)
 }
 
 fn setting_row(

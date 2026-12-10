@@ -3182,7 +3182,7 @@ mod tests {
         assert!(
             labels
                 .iter()
-                .any(|(label, _)| label == "hinge · Rotational Joint"),
+                .any(|(label, _)| label == "hinge · Rotational Joint\na ↔ b"),
             "The selected Joint caption remains visible while hovering chrome: {labels:?}"
         );
         assert_eq!(editor.document().unwrap().digest(), before);

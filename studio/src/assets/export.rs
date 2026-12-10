@@ -281,21 +281,40 @@ enum BaseWitness {
 #[derive(Serialize)]
 struct BaseEdgeHit {
     reference: EdgeReference,
-    endpoints_m: [[f64; 3]; 2],
+    #[serde(flatten)]
+    shape: BaseEdgeShape,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum BaseEdgeShape {
+    Line { endpoints_m: [[f64; 3]; 2] },
+    Rim { outline_m: Vec<[f64; 3]> },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct EdgeReference {
-    planes: [String; 2],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    at_m: Option<f64>,
+#[serde(untagged)]
+pub(crate) enum EdgeReference {
+    Line {
+        planes: [String; 2],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at_m: Option<f64>,
+    },
+    Rim {
+        rim: String,
+    },
 }
 
 impl From<&crate::source::CadEdge> for EdgeReference {
     fn from(edge: &crate::source::CadEdge) -> Self {
-        Self {
-            planes: edge.planes.map(|side| side.name().into()),
-            at_m: edge.at,
+        match edge {
+            crate::source::CadEdge::Planes { planes, at } => Self::Line {
+                planes: planes.map(|side| side.name().into()),
+                at_m: *at,
+            },
+            crate::source::CadEdge::Rim(side) => Self::Rim {
+                rim: side.name().into(),
+            },
         }
     }
 }
@@ -344,7 +363,12 @@ pub(crate) fn pick_cad_base(
         PickKind::BaseEdge => BaseWitness::Edge {
             hit: step::stock_edge(&model, step.as_deref(), ray, cancel)?.map(|hit| BaseEdgeHit {
                 reference: (&hit.reference).into(),
-                endpoints_m: hit.endpoints,
+                shape: match hit.shape {
+                    super::StockEdgeShape::Line(endpoints_m) => BaseEdgeShape::Line { endpoints_m },
+                    super::StockEdgeShape::Rim { outline, .. } => {
+                        BaseEdgeShape::Rim { outline_m: outline }
+                    }
+                },
             }),
         },
         _ => return Err("Choose base-face or base-edge to pick a CAD reference.".into()),

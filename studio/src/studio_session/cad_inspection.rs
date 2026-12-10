@@ -247,6 +247,8 @@ struct EditableLength {
 enum Sweep {
     Extrude {
         depth: Length,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        symmetric: bool,
     },
     Revolve {
         axis: String,
@@ -278,7 +280,8 @@ enum Sweep {
 impl From<&CadSweepOperation> for Sweep {
     fn from(operation: &CadSweepOperation) -> Self {
         match operation {
-            CadSweepOperation::Extrude { depth } => Self::Extrude {
+            CadSweepOperation::Extrude { depth, symmetric } => Self::Extrude {
+                symmetric: *symmetric,
                 depth: depth.into(),
             },
             CadSweepOperation::Revolve {

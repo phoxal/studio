@@ -60,7 +60,7 @@ pub(super) fn show(
                 for node in drivers {
                     let label = format!(
                         "{} · {}",
-                        node.title,
+                        node.display_title(),
                         node.owner.as_ref().expect("Driver occurrence")
                     );
                     if ui
@@ -124,7 +124,7 @@ pub(super) fn show(
                     state.select(editor, ui.ctx(), Selection::Composition);
                     return;
                 };
-                heading(ui, &node.title);
+                heading(ui, node.display_title());
                 ui.weak(&node.subtitle);
                 ui.add_space(theme::GAP);
                 let program = match key {

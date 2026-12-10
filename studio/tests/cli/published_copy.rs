@@ -309,7 +309,7 @@ fn published_system_copy_keeps_a_package_shared_by_two_scenarios() {
             .output()
             .unwrap(),
     );
-    let project = scratch.path().join("copy");
+    let project = scratch.path().join("phoxal").join("copy");
     decode(
         command()
             .args(["project", "create-from-system", SYSTEM_UID])

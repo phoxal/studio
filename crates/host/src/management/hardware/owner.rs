@@ -31,8 +31,9 @@ use super::{
     ExecutionAuthority, HardwareRun, HardwareState, HardwareStatus, LeaseReply, OBSERVE,
     OBSERVE_REPLY_LIMIT, ObservationRequest, Operation, PORTS, PORTS_REPLY_LIMIT, PREPARE,
     PublicControllerPort, RENEW, Renewal, SCHEMA, STATUS, STOP, SUPERVISE, StopReason,
+    UNSUPPORTED_SCHEMA,
     controller::{COMMAND_INPUT_LIMIT, CommandFrame},
-    valid_duration, valid_identifier, wire_error,
+    operation_schema, valid_duration, valid_identifier, wire_error,
 };
 
 const PREPARATION_LEASE: Duration = Duration::from_secs(120);
@@ -208,8 +209,8 @@ impl Hardware {
         }
         let operation: Operation = serde_json::from_slice(&payload.to_bytes())
             .map_err(|_| "Invalid hardware test request.")?;
-        if operation.schema != SCHEMA {
-            return Err("Unsupported hardware test schema.".into());
+        if operation.schema != operation_schema(key) {
+            return Err(UNSUPPORTED_SCHEMA.into());
         }
         let response = match (key, operation.duration_ms) {
             (STATUS, None) if operation.id.is_empty() => self.lock()?.snapshot(workstation),
@@ -752,6 +753,7 @@ impl Hardware {
                 completed_unix_seconds: time::OffsetDateTime::now_utc().unix_timestamp(),
                 boundaries: report.boundaries,
                 callbacks: report.callbacks,
+                ddsm115_brake_acknowledgements: report.ddsm115_brake_acknowledgements,
             })),
         })
     }

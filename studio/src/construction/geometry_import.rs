@@ -231,45 +231,63 @@ mod tests {
 
     #[test]
     fn progress_replaces_the_empty_intro_and_cancel_discards_worker_output() {
-        let (directory, mut editor) = component();
-        let digest = editor.document().unwrap().digest();
-        let destination = Destination::current(&editor).unwrap();
-        let (release, wait) = mpsc::channel();
-        let job = Job::spawn(move |_| {
-            let _ = wait.recv();
-            Err("A detached worker must not surface a failure".into())
-        });
-        let cancelled = job.cancelled.clone();
-        let stage = Arc::new(Mutex::new(Some(StepImportStage::Inspect)));
-        editor.construction.import.0 = Task::Preparing(Import {
-            destination,
-            file_name: "Supplier plate.step".into(),
-            format: GeometryFormat::Step,
-            stage: stage.clone(),
-            job,
-        });
-        let ctx = context();
-        frame(&ctx, &mut editor, Vec::new());
-        let labels = frame(&ctx, &mut editor, Vec::new());
-        assert!(labels.contains_key("Importing STEP geometry"));
-        assert!(labels.contains_key("Supplier plate.step"));
-        assert!(labels.contains_key("Checking the solid topology…"));
-        assert!(!labels.contains_key("Create your first Sketch"));
-        assert!(!labels.contains_key("Save"));
-        assert!(editor.edit_in_progress());
-        *stage.lock().unwrap() = Some(StepImportStage::Evaluate);
-        assert!(
-            frame(&ctx, &mut editor, Vec::new()).contains_key("Building the editable CAD solid…")
-        );
-        click(&ctx, &mut editor, "Cancel import");
-        release.send(()).unwrap();
-        poll(&mut editor);
-        assert!(cancelled.load(Ordering::Acquire));
-        assert!(!editor.construction.import.active());
-        assert!(editor.construction.placing.is_none());
-        assert!(editor.error.is_none());
-        assert_eq!(editor.document().unwrap().digest(), digest);
-        assert!(!directory.path().join("assets").exists());
+        for (format, file, heading, detail) in [
+            (
+                GeometryFormat::Step,
+                "Supplier plate.step",
+                "Importing STEP geometry",
+                "Checking the solid topology…",
+            ),
+            (
+                GeometryFormat::Glb,
+                "Supplier enclosure.glb",
+                "Importing GLB geometry",
+                "Reading and checking the mesh…",
+            ),
+        ] {
+            let (directory, mut editor) = component();
+            let digest = editor.document().unwrap().digest();
+            let destination = Destination::current(&editor).unwrap();
+            let (release, wait) = mpsc::channel();
+            let job = Job::spawn(move |_| {
+                let _ = wait.recv();
+                Err("A detached worker must not surface a failure".into())
+            });
+            let cancelled = job.cancelled.clone();
+            let stage = Arc::new(Mutex::new(Some(StepImportStage::Inspect)));
+            editor.construction.import.0 = Task::Preparing(Import {
+                destination,
+                file_name: file.into(),
+                format,
+                stage: stage.clone(),
+                job,
+            });
+            let ctx = context();
+            frame(&ctx, &mut editor, Vec::new());
+            let labels = frame(&ctx, &mut editor, Vec::new());
+            assert!(labels.contains_key(heading));
+            assert!(labels.contains_key(file));
+            assert!(labels.contains_key(detail));
+            assert!(!labels.contains_key("Create your first Sketch"));
+            assert!(!labels.contains_key("Save"));
+            assert!(editor.edit_in_progress());
+            if matches!(format, GeometryFormat::Step) {
+                *stage.lock().unwrap() = Some(StepImportStage::Evaluate);
+                assert!(
+                    frame(&ctx, &mut editor, Vec::new())
+                        .contains_key("Building the editable CAD solid…")
+                );
+            }
+            click(&ctx, &mut editor, "Cancel import");
+            release.send(()).unwrap();
+            poll(&mut editor);
+            assert!(cancelled.load(Ordering::Acquire));
+            assert!(!editor.construction.import.active());
+            assert!(editor.construction.placing.is_none());
+            assert!(editor.error.is_none());
+            assert_eq!(editor.document().unwrap().digest(), digest);
+            assert!(!directory.path().join("assets").exists());
+        }
     }
 
     #[test]

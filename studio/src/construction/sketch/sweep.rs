@@ -44,6 +44,7 @@ impl Kind {
 
 pub(super) struct Draft {
     pub length: f64,
+    symmetric: bool,
     revolution: Option<Revolution>,
     fields: Fields,
 }
@@ -77,6 +78,7 @@ impl Draft {
         };
         Self {
             length,
+            symmetric: false,
             revolution,
             fields: Fields {
                 valid: true,
@@ -87,7 +89,7 @@ impl Draft {
 
     pub(super) fn from_cad(operation: &CadSweepOperation) -> Self {
         let (length, revolution) = match operation {
-            CadSweepOperation::Extrude { depth } => (depth.metres(), None),
+            CadSweepOperation::Extrude { depth, .. } => (depth.metres(), None),
             CadSweepOperation::Revolve {
                 axis,
                 offset,
@@ -117,6 +119,13 @@ impl Draft {
         };
         Self {
             length,
+            symmetric: matches!(
+                operation,
+                CadSweepOperation::Extrude {
+                    symmetric: true,
+                    ..
+                }
+            ),
             revolution,
             fields: Fields {
                 valid: true,
@@ -264,11 +273,13 @@ impl Draft {
             ));
         } else {
             let valid_depth = CadFeatureLength::ExtrusionDepth.valid_metres(self.length);
+            ui.checkbox(&mut self.symmetric, "Symmetric")
+                .on_hover_text("Center the total depth on the Sketch plane.");
             if widgets::button::action(
                 ui,
                 "Flip direction",
                 widgets::Action::Ordinary,
-                dimensions.valid(),
+                dimensions.valid() && !self.symmetric,
             )
             .on_hover_text("Extrude on the other side of the Sketch plane")
             .clicked()
@@ -277,7 +288,9 @@ impl Draft {
                 self.length = dimensions.sweep_length().metres();
             }
             if valid_depth {
-                ui.weak(if self.length.is_sign_negative() {
+                ui.weak(if self.symmetric {
+                    "Equal depth on both sides of the Sketch plane"
+                } else if self.length.is_sign_negative() {
                     "Opposite the Sketch normal"
                 } else {
                     "Along the Sketch normal"
@@ -341,7 +354,10 @@ impl Draft {
         original: Option<&CadSweepOperation>,
     ) -> Result<CadSweepOperation, String> {
         let Some(revolution) = &self.revolution else {
-            return Ok(CadSweepOperation::Extrude { depth: length });
+            return Ok(CadSweepOperation::Extrude {
+                depth: length,
+                symmetric: self.symmetric,
+            });
         };
         let angle = match original {
             Some(

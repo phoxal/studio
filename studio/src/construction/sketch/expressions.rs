@@ -158,7 +158,7 @@ impl Dimensions {
     ) -> Self {
         let zero = CadLength::literal_metres(0.).unwrap();
         let (kind, length) = match operation {
-            CadSweepOperation::Extrude { depth } => (SweepKind::Extrusion, depth),
+            CadSweepOperation::Extrude { depth, .. } => (SweepKind::Extrusion, depth),
             CadSweepOperation::Revolve { offset, .. } => (SweepKind::Revolution, offset),
             CadSweepOperation::RevolveAboutLine { .. } => (SweepKind::Revolution, &zero),
         };

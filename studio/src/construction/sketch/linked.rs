@@ -1235,6 +1235,7 @@ pub(super) fn supported(
 ) -> bool {
     let operation = match kind {
         SweepKind::Extrusion => CadSweepOperation::Extrude {
+            symmetric: false,
             depth: CadLength::literal_metres(0.012).unwrap(),
         },
         SweepKind::Revolution => CadSweepOperation::Revolve {

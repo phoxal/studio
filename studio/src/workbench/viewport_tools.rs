@@ -691,6 +691,11 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
                 "Color by Component",
                 "Distinguish Component occurrences without changing their Solid appearance.",
             ),
+            (
+                CadDisplay::ColorBySolid,
+                "Color by Solid",
+                "Distinguish individual Solids without editing their appearance.",
+            ),
         ];
         menu::section(ui, "Display");
         for (mode, label, help) in modes {

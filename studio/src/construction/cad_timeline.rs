@@ -358,7 +358,15 @@ fn angle_detail(ctx: &egui::Context, angle: &CadAngle) -> String {
 
 fn sweep_parameters(ctx: &egui::Context, operation: &CadSweepOperation) -> String {
     match operation {
-        CadSweepOperation::Extrude { depth } => format!("Depth {}", length_detail(ctx, depth)),
+        CadSweepOperation::Extrude { depth, symmetric } => format!(
+            "{} {}",
+            if *symmetric {
+                "Symmetric depth"
+            } else {
+                "Depth"
+            },
+            length_detail(ctx, depth),
+        ),
         CadSweepOperation::Revolve {
             axis,
             offset,

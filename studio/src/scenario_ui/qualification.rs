@@ -309,16 +309,34 @@ fn failed_check_inspects_its_recorded_body_in_the_exact_capture() {
 fn folder_results_repeat_the_visible_child_case_from_its_own_source() {
     let (folder, mut editor) = incompatible_switch("owned");
     let (blocked, _) = incompatible_switch("owned");
-    std::fs::rename(blocked.keep(), folder.path().join("blocked")).unwrap();
     let valid = crate::scenario::qualification::fixture();
+    let failed = crate::scenario::qualification::fixture();
+    for package in [&folder, &blocked, &valid, &failed] {
+        std::fs::remove_file(package.path().join("runtime-occurrences.scenario.xml")).unwrap();
+        let project = package.path().join("project.xml");
+        let source = std::fs::read_to_string(&project).unwrap();
+        let source = source
+            .lines()
+            .filter(|line| !line.contains("runtime-occurrences.scenario.xml"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(project, source).unwrap();
+    }
+    std::fs::rename(blocked.keep(), folder.path().join("blocked")).unwrap();
     std::fs::rename(valid.keep(), folder.path().join("valid")).unwrap();
+    let failed_program = failed.path().join("tests/settle/src/lib.rs");
+    let source = std::fs::read_to_string(&failed_program).unwrap();
+    let failing = source.replace("truth.position_m[2] - 0.05", "truth.position_m[2] - 0.50");
+    assert_ne!(source, failing);
+    std::fs::write(&failed_program, failing).unwrap();
+    std::fs::rename(failed.keep(), folder.path().join("failed")).unwrap();
     let valid_path = folder.path().join("valid/scenario.xml");
     let scene_path = valid_path.with_file_name("environment.scene.xml");
     let scene = std::fs::read_to_string(&scene_path).unwrap();
     std::fs::write(&scene_path, scene.replace("seed=\"7\"", "seed=\"41\"")).unwrap();
     let valid_path = valid_path.canonicalize().unwrap();
     let ctx = context();
-    click(&ctx, &mut editor, "Scenario basics");
+    click(&ctx, &mut editor, "Scenario");
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Run Folder Tests…"));
     click(&ctx, &mut editor, "Run Folder Tests…");
@@ -342,22 +360,29 @@ fn folder_results_repeat_the_visible_child_case_from_its_own_source() {
         .unwrap()
         .clone();
     assert!(report.preparation_error.is_none());
-    assert_eq!(report.results.len(), 3);
+    assert_eq!(report.results.len(), 4);
+    let case = |path: &str| {
+        report
+            .results
+            .iter()
+            .find(|case| case.scenario_source.ends_with(path))
+            .unwrap()
+    };
     assert_eq!(
-        report.results[0].status,
-        crate::scenario::Status::PreparationFailed
+        report
+            .results
+            .iter()
+            .filter(|case| case.status == crate::scenario::Status::PreparationFailed)
+            .count(),
+        2
     );
     assert_eq!(
-        report.results[1].status,
-        crate::scenario::Status::PreparationFailed
+        case("/failed/scenario.xml").status,
+        crate::scenario::Status::Failed
     );
-    assert_eq!(report.results[2].status, crate::scenario::Status::Passed);
-    assert_eq!(report.results[2].seed, 41);
-    assert!(
-        report.results[2]
-            .scenario_source
-            .ends_with("/valid/scenario.xml")
-    );
+    let valid_case = case("/valid/scenario.xml");
+    assert_eq!(valid_case.status, crate::scenario::Status::Passed);
+    assert_eq!(valid_case.seed, 41);
     assert!(
         report
             .results
@@ -386,6 +411,7 @@ fn folder_results_repeat_the_visible_child_case_from_its_own_source() {
         crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 800.));
     let blocked_child = "blocked/scenario.xml · settle · seed 7 · Preparation failed";
     let blocked = "scenario.xml · settle · seed 7 · Preparation failed";
+    let failed = "failed/scenario.xml · settle · seed 7 · Failed";
     let passed = "valid/scenario.xml · settle · seed 41 · Passed";
     assert!(labels[blocked_child].y < labels[blocked].y);
     assert!(labels[blocked].y < labels[passed].y);
@@ -395,6 +421,23 @@ fn folder_results_repeat_the_visible_child_case_from_its_own_source() {
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Setup needed"));
     assert!(labels.contains_key("Open test code…"));
+    click(&ctx, &mut editor, failed);
+    click(&ctx, &mut editor, "Restore results");
+    click(&ctx, &mut editor, "Show final state");
+    assert!(visual_active(&editor));
+    let snapshot = owned_snapshot(&editor).unwrap();
+    assert!(snapshot.matches_case(case("/failed/scenario.xml")));
+    assert!(
+        matches!(snapshot.repeat_target(), Some(Target::Case { source, seed: 7 })
+        if source.ends_with("failed/scenario.xml"))
+    );
+    click(&ctx, &mut editor, "Back to folder results");
+    assert!(owned_snapshot(&editor).unwrap().matches_case(valid_case));
+    assert!(Arc::ptr_eq(
+        results::selected_report(&editor).unwrap(),
+        &report
+    ));
+    click(&ctx, &mut editor, "Maximize results");
     click(&ctx, &mut editor, passed);
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("3/3 checks"));
@@ -1382,6 +1425,7 @@ fn narrow_scenario_task_keeps_run_and_export_actions_reachable_with_large_diagno
         seed: None,
         assertions: 0,
         program_inputs: None,
+        folder_failures: Default::default(),
         state: Default::default(),
         results: Some(std::sync::Arc::new(crate::scenario::BatchReport {
             schema: 1,
@@ -1421,6 +1465,7 @@ fn preparing_scenario_header_shows_authored_scene_and_subject() {
         assertions: 0,
         state: crate::run::Readout::default(),
         program_inputs: None,
+        folder_failures: Default::default(),
         results: None,
     });
     editor.scenarios.visual = true;
@@ -1482,6 +1527,7 @@ fn completed_capture_frames_clipped_geometry_and_respects_user_camera() {
         seed: Some(7),
         assertions: 0,
         program_inputs: None,
+        folder_failures: Default::default(),
         state: crate::run::Readout {
             prepared: Some(prepared),
             observation: Some(Arc::new(simulation.observation())),
@@ -1532,6 +1578,7 @@ fn captured_view_starts_unselected_and_clears_stale_or_empty_picks() {
         seed: Some(7),
         assertions: 0,
         program_inputs: None,
+        folder_failures: Default::default(),
         state: crate::run::Readout {
             mode: crate::run::Mode::Paused,
             resetting: false,
@@ -1645,6 +1692,7 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
         seed: Some(7),
         assertions: 0,
         program_inputs: None,
+        folder_failures: Default::default(),
         state: crate::run::Readout {
             mode: crate::run::Mode::Paused,
             resetting: false,

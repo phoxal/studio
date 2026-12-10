@@ -53,6 +53,7 @@ enum CopyIdentity {
         existing: bool,
         git: bool,
     },
+    SimulationSnapshot,
     PublishedSystem {
         uid: DefinitionUid,
         project: Box<PublishedSystem>,
@@ -450,14 +451,35 @@ fn include_source(source: &Path, reference: &Reference) -> Result<PathBuf, Strin
         Reference::Library(alias) => library_pin(source, alias)?.source(),
     }
 }
-fn destination(path: &Path, existing: bool) -> Result<PathBuf, String> {
-    let parent = path
-        .parent()
-        .ok_or("destination has no parent")?
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
+fn destination(path: &Path, existing: bool, create_parent: bool) -> Result<PathBuf, String> {
+    let parent = path.parent().ok_or("destination has no parent")?;
+    let mut ancestor = parent;
+    let mut canonical_parent = loop {
+        match ancestor.canonicalize() {
+            Ok(canonical) => break canonical,
+            Err(error)
+                if create_parent
+                    && error.kind() == std::io::ErrorKind::NotFound
+                    && ancestor
+                        .symlink_metadata()
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                ancestor = ancestor.parent().ok_or_else(|| error.to_string())?;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    let remainder = parent.strip_prefix(ancestor).expect("destination ancestor");
+    if !canonical_parent.is_dir()
+        || remainder
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("Choose a valid parent folder for the copy.".into());
+    }
+    canonical_parent.push(remainder);
     let name = path.file_name().ok_or("choose a package directory")?;
-    let path = parent.join(name);
+    let path = canonical_parent.join(name);
     if catalog::catalog_source(&path) {
         return Err("Library sources are read-only. Choose a working folder.".into());
     }
@@ -491,6 +513,7 @@ fn copied_uid(root: &DefinitionUid, old: &DefinitionUid, binding: &str) -> Defin
 struct Builder<'a> {
     root: &'a ResolvedRoot,
     preserve_identity: bool,
+    simulation_snapshot: bool,
     root_name: Option<String>,
     plan: CopyPlan,
     mapping: BTreeMap<PathBuf, PathBuf>,
@@ -1249,7 +1272,9 @@ impl Builder<'_> {
                     include.reference = Reference::Library(project.dependency(&old, dependency)?);
                     include.expected_uid = None;
                     include.package_entry = None;
-                } else if let Reference::Library(alias) = &child.reference {
+                } else if let Reference::Library(alias) = &child.reference
+                    && !self.simulation_snapshot
+                {
                     if library_pin(&source, alias)? != library_pin(&target, alias)? {
                         return Err(format!(
                             "The destination Project must declare the same Library dependency {alias}."
@@ -1299,7 +1324,7 @@ impl Builder<'_> {
                     match &program.code {
                         phoxal_tooling::source::ProgramCode::Behavior(Reference::Library(
                             alias,
-                        )) => {
+                        )) if !self.simulation_snapshot => {
                             if library_pin(&source, alias)? != library_pin(&target, alias)? {
                                 return Err(format!(
                                     "The destination Project must declare the same Library dependency {alias}."
@@ -1492,7 +1517,9 @@ impl DocumentSession {
         {
             return Err("finish field drafts and resolve source conflicts before copying".into());
         }
-        let preserve_identity = matches!(&identity, CopyIdentity::FirstSave { .. });
+        let simulation_snapshot = matches!(&identity, CopyIdentity::SimulationSnapshot);
+        let preserve_identity =
+            simulation_snapshot || matches!(&identity, CopyIdentity::FirstSave { .. });
         let (root_name, existing, git) = match &identity {
             CopyIdentity::FirstSave {
                 name,
@@ -1503,13 +1530,15 @@ impl DocumentSession {
             CopyIdentity::ProjectScenarioScene { name, .. } => (Some(name.clone()), false, false),
             CopyIdentity::ScenarioSubject { existing, git, .. } => (None, *existing, *git),
             CopyIdentity::PublishedSystem { .. } => (None, false, false),
+            CopyIdentity::SimulationSnapshot => (None, false, false),
         };
         let project_scenario = matches!(&identity, CopyIdentity::ProjectScenarioScene { .. });
+        let published_project = matches!(&identity, CopyIdentity::PublishedSystem { .. });
         let destination = if project_scenario {
             // Project Scenario review admits its destination even before the scenarios directory exists.
             destination_path.to_path_buf()
         } else {
-            destination(destination_path, existing)?
+            destination(destination_path, existing, published_project)?
         };
         if preserve_identity && destination.starts_with(&self.package) {
             return Err("Choose a location outside the untitled package.".into());
@@ -1527,7 +1556,7 @@ impl DocumentSession {
             CopyIdentity::Independent { uid, .. }
             | CopyIdentity::ProjectScenarioScene { uid, .. }
             | CopyIdentity::ScenarioSubject { uid, .. } => (uid, None),
-            CopyIdentity::FirstSave { .. } => (
+            CopyIdentity::FirstSave { .. } | CopyIdentity::SimulationSnapshot => (
                 doc.header()
                     .uid
                     .clone()
@@ -1593,6 +1622,7 @@ impl DocumentSession {
         let mut builder = Builder {
             root: &root,
             preserve_identity,
+            simulation_snapshot,
             root_name,
             plan,
             mapping: BTreeMap::new(),
@@ -1901,6 +1931,23 @@ impl DocumentSession {
         )
     }
 
+    /// Stage the applied source for simulation under a caller-owned temporary directory.
+    pub fn stage_simulation_snapshot(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<PathBuf, String> {
+        self.copy_plan(
+            source,
+            destination,
+            CopyIdentity::SimulationSnapshot,
+            Vec::new(),
+            None,
+            None,
+        )?
+        .commit(self)
+    }
+
     /// Isolate a selected occurrence, explicitly including shared owned ancestors when needed.
     pub fn plan_make_unique(
         &mut self,
@@ -2085,7 +2132,23 @@ impl CopyPlan {
             return Err("An owned Scenario requires the Project's write owner.".into());
         }
         self.validate_inputs()?;
-        destination(&self.destination, self.existing)?;
+        let create_parent = self.project_manifest.is_some();
+        if destination(&self.destination, self.existing, create_parent)? != self.destination {
+            return Err("The destination's parent folder changed. Review the copy again.".into());
+        }
+        if create_parent {
+            let parent = self
+                .destination
+                .parent()
+                .expect("Project destination parent");
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Cannot create {}: {error}", parent.display()))?;
+            if destination(&self.destination, self.existing, false)? != self.destination {
+                return Err(
+                    "The destination's parent folder changed. Review the copy again.".into(),
+                );
+            }
+        }
         if !self.existing {
             fs::create_dir(&self.destination)
                 .map_err(|e| format!("cannot claim new copy destination: {e}"))?;

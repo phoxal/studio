@@ -166,14 +166,25 @@ impl Export {
         self.temporary
             .write_all(&bytes)
             .and_then(|()| self.temporary.as_file().sync_all())
-            .map_err(|error| format!("Cannot write the enrollment export: {error}"))?;
+            .map_err(|error| export_error(&self.output, &error))?;
         self.temporary
             .persist_noclobber(&self.output)
-            .map_err(|error| {
-                format!("Cannot publish {}: {}", self.output.display(), error.error)
-            })?;
+            .map_err(|error| export_error(&self.output, &error.error))?;
         Ok(())
     }
+}
+
+fn export_error(path: &Path, error: &io::Error) -> String {
+    let unsupported = error.kind() == io::ErrorKind::Unsupported;
+    #[cfg(target_os = "macos")]
+    let unsupported = unsupported || error.raw_os_error() == Some(Errno::NOTTY.raw_os_error());
+    if unsupported {
+        return "This folder does not support a safe enrollment export. Save the file in a local folder, then copy it to the shared folder.".into();
+    }
+    format!(
+        "Cannot save the enrollment export to {}: {error}",
+        path.display()
+    )
 }
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, String> {

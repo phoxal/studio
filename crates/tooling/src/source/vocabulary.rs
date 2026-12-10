@@ -135,7 +135,7 @@ pub(super) fn rule(
             &["cad"],
             &["id", "label", "feature", "radius", "suppressed"],
         ),
-        "edge" => (&["chamfer", "fillet"], &["planes", "at"]),
+        "edge" => (&["chamfer", "fillet"], &["planes", "at", "rim"]),
         "shell" => (
             &["cad"],
             &["id", "label", "feature", "open", "thickness", "suppressed"],
@@ -252,6 +252,7 @@ pub(super) fn rule(
                 "binding_position",
                 "binding_rotation",
                 "depth",
+                "symmetric",
                 "mode",
                 "suppressed",
             ],

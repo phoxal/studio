@@ -178,16 +178,7 @@ impl BaseReferences {
                 });
                 ui.weak(format!("Base · {base}"));
                 for edge in edges {
-                    let planes = cad_edge_treatment::planes_label(edge.planes);
-                    ui.label(match edge.at {
-                        Some(at) => {
-                            let axis =
-                                ["X", "Y", "Z"][cad_edge_treatment::remaining_axis(edge.planes)];
-                            let position = crate::ui::quantity::display_length(ui.ctx(), at);
-                            format!("{planes} · Local {axis} {position}")
-                        }
-                        None => planes,
-                    });
+                    ui.label(cad_edge_treatment::reference_detail(ui.ctx(), edge));
                 }
             }
             Self::Openings { base, sides } => {
@@ -739,11 +730,11 @@ mod tests {
             BaseReferences::Edges {
                 base: stock.clone(),
                 edges: vec![
-                    CadEdge {
+                    CadEdge::Planes {
                         planes: [Axis::PositiveX, Axis::NegativeY],
                         at: Some(0.007),
                     },
-                    CadEdge {
+                    CadEdge::Planes {
                         planes: [Axis::NegativeX, Axis::NegativeY],
                         at: None,
                     },

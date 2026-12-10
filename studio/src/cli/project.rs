@@ -111,7 +111,7 @@ pub(super) enum ProjectCommand {
         /// Display name for the new Project.
         #[arg(long)]
         name: String,
-        /// New Project folder with an existing parent.
+        /// New Project folder. Missing parent folders are created.
         #[arg(long)]
         destination: PathBuf,
     },

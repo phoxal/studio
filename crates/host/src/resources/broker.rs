@@ -327,8 +327,9 @@ impl ResourceBroker {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn release_serial_buses(&mut self) -> Vec<String> {
+    pub(crate) fn release_serial_buses(&mut self) -> (Vec<String>, Option<usize>) {
         let mut failures = Vec::new();
+        let mut brake_acknowledgements = None;
         for mut binding in self.serial_ports.drain(..) {
             if let Some(status) = &mut binding.status {
                 failures.extend(
@@ -337,6 +338,9 @@ impl ResourceBroker {
                         .into_iter()
                         .map(|error| format!("{}: {error}", binding.alias)),
                 );
+                if let Some(count) = status.brake_acknowledgements() {
+                    *brake_acknowledgements.get_or_insert(0) += count;
+                }
             }
             if let Err(error) = binding.port.release() {
                 failures.push(format!(
@@ -345,7 +349,7 @@ impl ResourceBroker {
                 ));
             }
         }
-        failures
+        (failures, brake_acknowledgements)
     }
 
     #[cfg(target_os = "linux")]

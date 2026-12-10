@@ -22,6 +22,39 @@ pub(super) enum Input {
 }
 
 impl Input {
+    pub(super) fn is_text(&self) -> bool {
+        matches!(self, Self::Text(_) | Self::Length { .. })
+    }
+
+    pub(super) fn text_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        shape: &Shape,
+        name: &str,
+        configure: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
+    ) -> Option<egui::Response> {
+        let (input, label) = match self {
+            Self::Length { text, unit, .. } => (text, format!("{name} ({})", unit.as_str())),
+            Self::Text(text) => {
+                let label = match shape {
+                    Shape::Quantity(unit) => format!("{name} ({unit})"),
+                    Shape::Advanced => format!("{name} (JSON)"),
+                    _ => name.to_owned(),
+                };
+                (text, label)
+            }
+            _ => return None,
+        };
+        let length = matches!(shape, Shape::Quantity(unit) if unit == "m");
+        let response = widgets::text_field::labeled_with(ui, &label, input, configure);
+        Some(if length {
+            response
+                .on_hover_text("Enter a length in the displayed unit, or include an explicit unit.")
+        } else {
+            response
+        })
+    }
+
     pub(super) fn measured_length(metres: f64, unit: LengthDisplayUnit) -> Self {
         let initial = quantity::compact_trimmed(metres / unit.metres_per_unit(), 8);
         Self::Length {
@@ -107,24 +140,10 @@ impl Input {
                 }
                 changed
             }
-            (Self::Length { text, unit, .. }, _) => {
-                let response =
-                    widgets::text_field::labeled(ui, &format!("{label} ({})", unit.as_str()), text)
-                        .on_hover_text(
-                            "Enter a length in the displayed unit, or include an explicit unit.",
-                        );
-                if focus {
-                    response.request_focus();
-                }
-                response.changed()
-            }
-            (Self::Text(input), shape) => {
-                let label = match shape {
-                    Shape::Quantity(unit) => format!("{label} ({unit})"),
-                    Shape::Advanced => format!("{label} (JSON)"),
-                    _ => label.to_owned(),
-                };
-                let response = widgets::text_field::labeled(ui, &label, input);
+            (input @ (Self::Length { .. } | Self::Text(_)), shape) => {
+                let response = input
+                    .text_field(ui, shape, label, |edit| edit)
+                    .expect("text input");
                 if focus {
                     response.request_focus();
                 }

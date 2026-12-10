@@ -10,7 +10,7 @@ use super::{
     theme, widgets,
 };
 use crate::{
-    assets::{StockEdgeHit, StockPick},
+    assets::{StockEdgeHit, StockEdgeShape, StockPick},
     imported::DisplaySegment,
     model::Axis,
     source::{CadEdge, CadEdgeTreatment, CadFeature, CadGeometry, CadLength, CadOperation, Pose},
@@ -113,18 +113,31 @@ impl SelectedEdge {
     }
 
     fn matches(&self, reference: &CadEdge) -> bool {
-        let planes = self.reference().planes;
-        if planes != reference.planes && [planes[1], planes[0]] != reference.planes {
+        let (
+            CadEdge::Planes {
+                planes,
+                at: selected_at,
+            },
+            CadEdge::Planes {
+                planes: requested,
+                at,
+            },
+        ) = (self.reference(), reference)
+        else {
+            return self.reference() == reference;
+        };
+        if planes != requested && [planes[1], planes[0]] != *requested {
             return false;
         }
-        let Some(at) = reference.at else {
-            return true;
-        };
+        let Some(at) = at else { return true };
         match self {
-            Self::Reference(edge) => edge.at.is_none_or(|position| position == at),
+            Self::Reference(_) => selected_at.is_none_or(|position| position == *at),
             Self::Viewport { hit, .. } => {
-                let axis = remaining_axis(planes);
-                hit.endpoints[0][axis] < at && at < hit.endpoints[1][axis]
+                let StockEdgeShape::Line([start, end]) = &hit.shape else {
+                    return false;
+                };
+                let axis = remaining_axis(*planes);
+                start[axis] < *at && *at < end[axis]
             }
         }
     }
@@ -242,13 +255,15 @@ impl Task {
     }
 
     pub(super) fn visible_segments(&self) -> impl Iterator<Item = [[f64; 3]; 2]> + '_ {
-        self.edges.iter().filter_map(|edge| match edge {
-            SelectedEdge::Viewport { hit, pose, .. } if !self.preview.ready() => Some(
-                hit.endpoints
-                    .map(|point| crate::mechanics::point(*pose, point)),
-            ),
-            _ => None,
-        })
+        self.edges
+            .iter()
+            .filter_map(|edge| match edge {
+                SelectedEdge::Viewport { hit, pose, .. } if !self.preview.ready() => {
+                    Some(hit.shape.world_segments(*pose))
+                }
+                _ => None,
+            })
+            .flatten()
     }
 
     fn base_digest(&self) -> Option<[u8; 32]> {
@@ -269,9 +284,21 @@ impl Task {
             return false;
         }
         let frame = self.edges.iter().rev().find_map(|selected| match selected {
-            SelectedEdge::Viewport { hit, pose, .. } => {
-                Some(edge_frame(hit.endpoints, *pose, &hit.reference))
-            }
+            SelectedEdge::Viewport { hit, pose, .. } => match (&hit.shape, &hit.reference) {
+                (StockEdgeShape::Line(endpoints), _) => {
+                    Some(edge_frame(*endpoints, *pose, &hit.reference))
+                }
+                (StockEdgeShape::Rim { center, point, .. }, CadEdge::Rim(side)) => {
+                    let point = DVec3::from_array(*point);
+                    let radial = (point - DVec3::from_array(*center)).try_normalize()?;
+                    let rotation = DQuat::from_array(pose.rotation);
+                    Some((
+                        DVec3::from_array(pose.position) + rotation * point,
+                        rotation * (DVec3::from_array(side.vector()) + radial).normalize(),
+                    ))
+                }
+                _ => None,
+            },
             SelectedEdge::Reference(reference) => {
                 let guide = self
                     .guide
@@ -352,7 +379,7 @@ impl Task {
         cad_task::body(ui, |ui| {
             let working = self.picking.is_some();
             let selected = match self.edges.len() {
-                0 => "Select straight edges".into(),
+                0 => "Select edges".into(),
                 1 => "1 edge".into(),
                 count => format!("{count} edges"),
             };
@@ -539,7 +566,7 @@ impl Task {
                         spec.hard_range = Some(-limit..=limit)
                     });
         }
-        let edge = CadEdge {
+        let edge = CadEdge::Planes {
             planes: self.planes,
             at: self.distinguish.then_some(self.at),
         };
@@ -580,17 +607,10 @@ impl Task {
                 let edge = selected.reference();
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
-                        let planes = planes_label(edge.planes);
-                        let name = format!("Edge {} · {planes}", index + 1);
-                        let response = ui.label(name).on_hover_text(if let Some(at) = edge.at {
-                            let direction = ["X", "Y", "Z"][remaining_axis(edge.planes)];
-                            format!(
-                                "{planes} · Local {direction} {} mm",
-                                quantity::compact(at * 1000., 4)
-                            )
-                        } else {
-                            planes
-                        });
+                        let name = format!("Edge {} · {}", index + 1, reference_label(edge));
+                        let response = ui
+                            .label(name)
+                            .on_hover_text(reference_detail(ui.ctx(), edge));
                         if response.hovered() {
                             hovered = Some(edge.clone());
                         }
@@ -726,7 +746,10 @@ impl Task {
             .iter()
             .position(|edge| edge.matches(&hit.reference))
         {
-            if matches!(&self.edges[index], SelectedEdge::Reference(edge) if edge.at.is_none()) {
+            if matches!(
+                &self.edges[index],
+                SelectedEdge::Reference(CadEdge::Planes { at: None, .. })
+            ) {
                 self.failure = Some(cad_edit::PreviewError::Action(
                     "Remove the reference selection before choosing a segment on those planes."
                         .into(),
@@ -751,13 +774,17 @@ impl Task {
 
 fn edge_frame(endpoints: DisplaySegment, pose: Pose, reference: &CadEdge) -> (DVec3, DVec3) {
     let [first, second] = endpoints.map(DVec3::from_array);
-    let [a, b] = reference
-        .planes
-        .map(|plane| DVec3::from_array(plane.vector()));
+    let direction = match reference {
+        CadEdge::Planes { planes, .. } => {
+            let [a, b] = planes.map(|plane| DVec3::from_array(plane.vector()));
+            (a + b).normalize()
+        }
+        CadEdge::Rim(side) => DVec3::from_array(side.vector()),
+    };
     let rotation = DQuat::from_array(pose.rotation);
     (
         DVec3::from_array(pose.position) + rotation * first.midpoint(second),
-        rotation * (a + b).normalize(),
+        rotation * direction,
     )
 }
 
@@ -769,7 +796,7 @@ fn axis(axis: Axis) -> usize {
     }
 }
 
-pub(super) fn remaining_axis([first, second]: [Axis; 2]) -> usize {
+fn remaining_axis([first, second]: [Axis; 2]) -> usize {
     3 - axis(first) - axis(second)
 }
 
@@ -779,8 +806,32 @@ fn viewport_length(ui: &mut egui::Ui, label: &str, text: &mut String) -> egui::R
     widgets::text_field::labeled_with(ui, label, text, |edit| edit.id(id))
 }
 
-pub(super) fn planes_label([first, second]: [Axis; 2]) -> String {
+fn planes_label([first, second]: [Axis; 2]) -> String {
     format!("{} / {}", first.name(), second.name())
+}
+
+fn reference_label(edge: &CadEdge) -> String {
+    match edge {
+        CadEdge::Planes { planes, .. } => planes_label(*planes),
+        CadEdge::Rim(side) => format!("Circular rim · {}", side.name()),
+    }
+}
+
+pub(super) fn reference_detail(ctx: &egui::Context, edge: &CadEdge) -> String {
+    let label = reference_label(edge);
+    if let CadEdge::Planes {
+        planes,
+        at: Some(at),
+    } = edge
+    {
+        let direction = ["X", "Y", "Z"][remaining_axis(*planes)];
+        format!(
+            "{label} · Local {direction} {}",
+            quantity::display_length(ctx, *at)
+        )
+    } else {
+        label
+    }
 }
 
 #[cfg(test)]
@@ -805,11 +856,11 @@ mod tests {
             LengthDisplayUnit::Millimetres,
         );
         let hit = |start, at, end| StockEdgeHit {
-            reference: CadEdge {
+            reference: CadEdge::Planes {
                 planes: [Axis::NegativeY, Axis::PositiveZ],
                 at: Some(at),
             },
-            endpoints: [[start, -0.02, 0.006], [end, -0.02, 0.006]],
+            shape: StockEdgeShape::Line([[start, -0.02, 0.006], [end, -0.02, 0.006]]),
         };
         let pose = Pose::default();
         let digest = Some([7; 32]);
@@ -823,7 +874,9 @@ mod tests {
         );
         task.toggle(hit(-0.03, -0.01, -0.005), pose, digest);
         assert_eq!(task.edges.len(), 1);
-        assert_eq!(task.edges[0].reference().at, Some(0.02));
+        assert!(
+            matches!(task.edges[0].reference(), CadEdge::Planes { at: Some(at), .. } if *at == 0.02)
+        );
         assert_eq!(task.visible_segments().count(), 1);
     }
 
@@ -894,7 +947,7 @@ mod tests {
         preview(&mut editor);
         click(&ctx, &mut editor, "Clear selected edges");
         let labels = frame(&ctx, &mut editor, vec![]);
-        assert!(labels.contains_key("Select straight edges"));
+        assert!(labels.contains_key("Select edges"));
         assert!(labels.contains_key("Add Fillet"));
         assert!(crate::construction::cad_modifier_preview(&editor).is_none());
         assert!(!editor.has_unapplied_editor_draft());

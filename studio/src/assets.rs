@@ -279,11 +279,15 @@ fn cad_model(cad: &CadGeometry) -> String {
                 )
                 .expect("Writing to a String cannot fail");
                 for edge in edges {
-                    let [a, b] = edge.planes.map(crate::model::Axis::name);
-                    let at = edge
-                        .at
-                        .map_or_else(|| "any".into(), |at| (at * 1000.).to_string());
-                    write!(report, " {a} {b} {at}").expect("Writing to a String cannot fail");
+                    match edge {
+                        CadEdge::Planes { planes, at } => {
+                            let [a, b] = planes.map(crate::model::Axis::name);
+                            let at = at.map_or_else(|| "any".into(), |at| (at * 1000.).to_string());
+                            write!(report, " {a} {b} {at}")
+                        }
+                        CadEdge::Rim(side) => write!(report, " rim {}", side.name()),
+                    }
+                    .expect("Writing to a String cannot fail");
                 }
                 writeln!(report)
             }
@@ -385,7 +389,14 @@ fn cad_model(cad: &CadGeometry) -> String {
 
 fn worker_sweep(report: &mut String, sweep: &CadSweep) -> std::fmt::Result {
     let sketch = sweep.evaluated_sketch();
-    let offset = sketch.offset.metres() * 1000.;
+    let start = match &sweep.operation {
+        CadSweepOperation::Extrude {
+            depth,
+            symmetric: true,
+        } => -depth.metres() / 2.,
+        _ => 0.,
+    };
+    let offset = (sketch.offset.metres() + start) * 1000.;
     match sketch.plane {
         CadSketchPlane::Principal(plane) => write!(report, "{} {offset} ", plane.name())?,
         CadSketchPlane::Custom(pose) => {
@@ -403,7 +414,7 @@ fn worker_sweep(report: &mut String, sweep: &CadSweep) -> std::fmt::Result {
         }
     }
     match &sweep.operation {
-        CadSweepOperation::Extrude { depth } => write!(report, "{} ", depth.metres() * 1000.)?,
+        CadSweepOperation::Extrude { depth, .. } => write!(report, "{} ", depth.metres() * 1000.)?,
         CadSweepOperation::Revolve { offset, angle, .. } => {
             let axis = sweep.evaluated_axis().expect("validated revolution axis");
             let index = sketch
@@ -818,7 +829,7 @@ fn decode_feature_preview(
             let edges: Vec<[[f64; 3]; 2]> =
                 serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
             if edges.is_empty()
-                || edges.len() > CadEdge::MAX_SELECTION
+                || edges.len() > CadEdge::MAX_SELECTION * 24
                 || edges.iter().any(|segment| {
                     segment[0] == segment[1]
                         || !segment
@@ -841,7 +852,34 @@ pub(crate) struct StockPick<T> {
 
 pub(crate) struct StockEdgeHit {
     pub reference: CadEdge,
-    pub endpoints: [[f64; 3]; 2],
+    pub shape: StockEdgeShape,
+}
+
+pub(crate) enum StockEdgeShape {
+    Line([[f64; 3]; 2]),
+    Rim {
+        center: [f64; 3],
+        point: [f64; 3],
+        outline: Vec<[f64; 3]>,
+    },
+}
+
+impl StockEdgeShape {
+    pub(crate) fn outline(&self) -> &[[f64; 3]] {
+        match self {
+            Self::Line(endpoints) => endpoints,
+            Self::Rim { outline, .. } => outline,
+        }
+    }
+
+    pub(crate) fn world_segments(
+        &self,
+        pose: crate::source::Pose,
+    ) -> impl Iterator<Item = [[f64; 3]; 2]> + '_ {
+        self.outline().windows(2).map(move |segment| {
+            [segment[0], segment[1]].map(|point| crate::mechanics::point(pose, point))
+        })
+    }
 }
 
 pub(crate) fn prepare_stock_edge(

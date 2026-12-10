@@ -787,12 +787,27 @@ pub(super) fn stock_edge(
         hit: Option<Hit>,
     }
     #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Hit {
+        Line(LineHit),
+        Rim(RimHit),
+    }
+    #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Hit {
+    struct LineHit {
         planes: [String; 2],
         at_m: f64,
         point_m: [f64; 3],
         endpoints_m: [[f64; 3]; 2],
+        distance_m: f64,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RimHit {
+        rim: String,
+        point_m: [f64; 3],
+        center_m: [f64; 3],
+        rim_m: Vec<[f64; 3]>,
         distance_m: f64,
     }
     let bytes = cad_pick_report("--pick-stock-edge", model, base, &ray, 4096, cancel)?;
@@ -805,6 +820,34 @@ pub(super) fn stock_edge(
         return Ok(None);
     };
     let invalid = || "The CAD worker returned an invalid base edge".to_owned();
+    let hit = match hit {
+        Hit::Line(hit) => hit,
+        Hit::Rim(hit) => {
+            let side = Axis::parse(&hit.rim).ok_or_else(invalid)?;
+            if !(0.0..=ray.range).contains(&hit.distance_m)
+                || !(4..=25).contains(&hit.rim_m.len())
+                || hit
+                    .rim_m
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .chain(hit.point_m)
+                    .chain(hit.center_m)
+                    .any(|coordinate| !coordinate.is_finite())
+                || hit.point_m == hit.center_m
+            {
+                return Err(invalid());
+            }
+            return Ok(Some(super::StockEdgeHit {
+                reference: CadEdge::Rim(side),
+                shape: super::StockEdgeShape::Rim {
+                    point: hit.point_m,
+                    center: hit.center_m,
+                    outline: hit.rim_m,
+                },
+            }));
+        }
+    };
     let [first, second] = hit.planes.each_ref().map(|value| Axis::parse(value));
     let [Some(first), Some(second)] = [first, second] else {
         return Err(invalid());
@@ -826,11 +869,11 @@ pub(super) fn stock_edge(
         return Err(invalid());
     }
     Ok(Some(super::StockEdgeHit {
-        reference: CadEdge {
+        reference: CadEdge::Planes {
             planes: [first, second],
             at: Some(hit.at_m),
         },
-        endpoints: hit.endpoints_m,
+        shape: super::StockEdgeShape::Line(hit.endpoints_m),
     }))
 }
 
@@ -844,15 +887,17 @@ pub(super) fn resolve_stock_edge(
     let input = scratch.path().join("model");
     let parameters = scratch.path().join("edge");
     let output = scratch.path().join("endpoints");
-    let [first, second] = reference.planes.map(Axis::name);
-    let positioned = u8::from(reference.at.is_some());
-    let at = reference.at.unwrap_or_default();
+    let request = match reference {
+        crate::source::CadEdge::Planes { planes, at } => {
+            let [first, second] = planes.map(Axis::name);
+            let positioned = u8::from(at.is_some());
+            let at = at.unwrap_or_default();
+            format!("stock-edge-v1 {first} {second} {positioned} {at}")
+        }
+        crate::source::CadEdge::Rim(side) => format!("stock-rim-v1 {}", side.name()),
+    };
     fs::write(&input, model).map_err(|error| error.to_string())?;
-    fs::write(
-        &parameters,
-        format!("stock-edge-v1 {first} {second} {positioned} {at}"),
-    )
-    .map_err(|error| error.to_string())?;
+    fs::write(&parameters, request).map_err(|error| error.to_string())?;
     let base = base
         .map(|bytes| {
             let path = scratch.path().join("base.step");

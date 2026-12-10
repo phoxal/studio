@@ -21,11 +21,15 @@ impl Shape {
         component: &Assembly,
     ) -> Option<Self> {
         Some(match operation {
-            CadSweepOperation::Extrude { depth } => {
+            CadSweepOperation::Extrude { depth, symmetric } => {
                 let depth = depth.metres();
                 Self {
                     direction: DVec3::Z,
-                    origin: DVec3::ZERO,
+                    origin: if *symmetric {
+                        DVec3::Z * (-depth / 2.)
+                    } else {
+                        DVec3::ZERO
+                    },
                     angle: 0.,
                     depth,
                 }
@@ -64,7 +68,7 @@ impl Shape {
 
     fn apply(&self, point: DVec3, fraction: f64) -> DVec3 {
         if self.angle == 0. {
-            point + self.direction * self.depth * fraction
+            point + self.origin + self.direction * self.depth * fraction
         } else {
             self.origin
                 + DQuat::from_axis_angle(self.direction, self.angle * fraction)
@@ -374,7 +378,8 @@ fn build_handle(
             path: vec![base, tip],
             anchor: tip,
             direction: direction * shape.depth.signum() as f32,
-            units_per_point: local_scale * shape.depth.signum() / f64::from(points),
+            units_per_point: local_scale * shape.depth.signum() / f64::from(points)
+                * if shape.origin == DVec3::ZERO { 1. } else { 2. },
             angle: false,
             arrow_follows_sign: false,
         });

@@ -43,6 +43,10 @@ impl StepMass {
         Ok(Some(properties))
     }
 
+    pub(super) fn volume(self) -> f64 {
+        self.volume_m3
+    }
+
     pub(crate) fn at_density(self, density: f64) -> Result<Inertia, String> {
         let mass = self.volume_m3 * density;
         let tensor = self.inertia_m5 * density;
