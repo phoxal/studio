@@ -2210,7 +2210,6 @@ mod tests {
         let applied = editor.document().unwrap().digest();
         click(&ctx, &mut editor, "Move");
         click(&ctx, &mut editor, "Measure");
-        click(&ctx, &mut editor, "Point Distance");
         assert!(crate::viewport::measurement::active(&editor));
         click(&ctx, &mut editor, "Move");
         assert!(move_task_active(&editor));

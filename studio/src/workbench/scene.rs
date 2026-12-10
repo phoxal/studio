@@ -178,13 +178,6 @@ pub(super) fn system_add(ui: &mut egui::Ui, editor: &mut Editor) {
             }
             ui.close();
         }
-        if editor
-            .document()
-            .is_some_and(|doc| doc.kind() == Kind::Scene)
-        {
-            widgets::submenu::section(ui, "Scene references");
-            frame_add(ui, editor);
-        }
     })
     .response
     .on_disabled_hover_text("Apply or cancel the Scene task before adding an object.");

@@ -788,10 +788,17 @@ mod qualification {
         click(&ctx, &mut editor, "Sketches");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
 
-        click(&ctx, &mut editor, "Assemble");
-        let assembly = frame(&ctx, &mut editor, vec![]);
-        assert!(assembly.contains_key("Joint"));
-        click(&ctx, &mut editor, "Assemble");
+        let tools = frame(&ctx, &mut editor, vec![]);
+        assert!(tools["Joint"].y < tools["Assemble"].y);
+        click(&ctx, &mut editor, "Solid");
+        let shapes = frame(&ctx, &mut editor, vec![]);
+        assert!(shapes.contains_key("Box"));
+        assert!(shapes.contains_key("Sphere"));
+        assert_eq!(
+            shapes.get("Import Geometry…"),
+            tools.get("Import Geometry…")
+        );
+        click(&ctx, &mut editor, "Solid");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
         editor.select(ObjectId::new("section-27").unwrap());
         for _ in 0..5 {

@@ -43,6 +43,7 @@ enum Tool {
     Align,
     Mount,
     Measure,
+    Clearance,
     Section,
     Import,
     Capability,
@@ -50,32 +51,27 @@ enum Tool {
 
 use Tool::*;
 
-type Category = (&'static str, &'static [Tool], usize);
+type Category = (&'static str, &'static [Tool]);
 
 const COMPONENT_CATEGORIES: &[Category] = &[
-    ("Create", &[Solid, Sketch, Extrude, Revolve, Import], 3),
+    ("Create", &[Solid, Sketch, Extrude, Revolve, Import]),
     (
         "Modify",
         &[Hole, Fillet, Chamfer, Shell, Pattern, Mirror, Move],
-        2,
     ),
-    ("Assemble", &[Joint, Mount, Align], 2),
-    ("Physical", &[Capability, PhysicalMaterial], 2),
-    ("Inspect", &[Measure, Section], 1),
+    ("Assemble", &[Joint, Mount, Align]),
+    ("Physical", &[Capability, PhysicalMaterial]),
+    ("Inspect", &[Measure, Clearance, Section]),
 ];
 
 const ASSEMBLY_CATEGORIES: &[Category] = &[
-    (
-        "Assemble",
-        &[Component, Attach, Move, Align, Mount, Detach],
-        4,
-    ),
-    ("Inspect", &[Measure, Section], 1),
+    ("Assemble", &[Component, Attach, Move, Align, Mount, Detach]),
+    ("Inspect", &[Measure, Clearance, Section]),
 ];
 
 const SCENE_CATEGORIES: &[Category] = &[
-    ("Scene", &[SceneParticipant, Move, SceneFrame], 3),
-    ("Inspect", &[Measure, Section], 1),
+    ("Scene", &[SceneParticipant, Move, SceneFrame]),
+    ("Inspect", &[Measure, Clearance, Section]),
 ];
 
 fn categories(editor: &Editor) -> &[Category] {
@@ -179,7 +175,12 @@ impl Tool {
             Measure => (
                 "Measure",
                 Mark::Ruler,
-                "Measure between two surface points or check the fit of two Solids.",
+                "Measure the distance between two points on surfaces.",
+            ),
+            Clearance => (
+                "Clearance",
+                Glyph(Icon::Clearance),
+                "Pick two Solids to measure minimum clearance, contact, or interference from exact geometry.",
             ),
             Section => (
                 "Section Analysis",
@@ -236,6 +237,7 @@ impl Tool {
                 .is_some_and(|doc| doc.kind() == Kind::Scene),
             Attach | Detach => !integrated && !super::scene::active(editor),
             Align => !super::scene::active(editor),
+            Clearance => measurement::clearance_available(editor),
             Move | Measure | Section => true,
         }
     }
@@ -245,6 +247,7 @@ impl Tool {
         let editing = editor.navigation_has_edit();
         match self {
             Measure => !editing && measurement::available(editor),
+            Clearance => !editing && measurement::clearance_available(editor),
             Section => !editing && crate::viewport::section::available(editor),
             _ if !authoring => false,
             _ if self.command().is_some() => {
@@ -278,14 +281,14 @@ impl Tool {
     fn is_menu(self) -> bool {
         matches!(
             self,
-            Solid | Component | SceneParticipant | Attach | Align | Mount | Measure | Capability
+            Solid | Component | SceneParticipant | Attach | Align | Mount | Capability
         )
     }
 
     fn menu(self, ui: &mut egui::Ui, editor: &mut Editor) {
         use widgets::submenu;
         match self {
-            Solid => construction::add_menu(ui, editor),
+            Solid => construction::primitive_menu(ui, editor),
             Component => super::system::composition_menu(ui, editor),
             SceneParticipant => super::scene::system_add(ui, editor),
             Attach => {
@@ -303,28 +306,6 @@ impl Tool {
             }
             Align => spatial::alignment_menu(ui, editor),
             Mount => assembly_ui::mount::add_menu(ui, editor),
-            Measure => {
-                if submenu::command(
-                    ui,
-                    Icon::PointDistance,
-                    "Point Distance",
-                    "",
-                    true,
-                    "Measure the distance between two points you pick on surfaces.",
-                ) {
-                    measurement::begin(editor);
-                }
-                if submenu::command(
-                    ui,
-                    Icon::Clearance,
-                    "Clearance",
-                    "",
-                    measurement::clearance_available(editor),
-                    "Pick two Solids to measure minimum clearance, contact, or interference from exact geometry.",
-                ) {
-                    measurement::begin_clearance(editor);
-                }
-            }
             Capability => {
                 let selected = editor.selected().cloned().filter(|id| {
                     editor.document().is_some_and(|doc| {
@@ -383,6 +364,8 @@ impl Tool {
                         editor.fail(error);
                     }
                 }
+                Measure => measurement::begin(editor),
+                Clearance => measurement::begin_clearance(editor),
                 Section => crate::viewport::section::begin(editor),
                 SceneFrame => super::scene::open_frame(editor),
                 _ => unreachable!("only direct CAD tools can be activated"),
@@ -410,6 +393,9 @@ impl Tool {
             help,
             |painter, center, color| mark.paint_sized(painter, center, color, 16.),
         ) {
+            if !sketch_active {
+                editor.cancel_viewport_command();
+            }
             self.activate(editor);
         }
     }
@@ -427,8 +413,59 @@ fn selected_attachment(editor: &Editor) -> Option<phoxal::model::identity::Objec
         .map(|link| link.id.clone())
 }
 
-fn category_width(ui: &egui::Ui, label: &str) -> f32 {
-    (command_text(ui, label, theme::TEXT.color()).size().x + 25.).max(60.)
+struct ToolbarGroup {
+    label: &'static str,
+    caption_width: f32,
+    tools: Vec<(Tool, f32)>,
+    visible: usize,
+}
+
+impl ToolbarGroup {
+    fn tools_width(&self, count: usize) -> f32 {
+        self.tools[..count]
+            .iter()
+            .map(|(_, width)| width)
+            .sum::<f32>()
+            + TOOL_SPACING * count.saturating_sub(1) as f32
+    }
+
+    fn width(&self, count: usize) -> f32 {
+        let caption_padding = if count < self.tools.len() { 22. } else { 10. };
+        self.tools_width(count)
+            .max(self.caption_width + caption_padding)
+    }
+}
+
+/// Move commands into overflow in a fixed order as the available width shrinks.
+fn fit_groups(groups: &mut [ToolbarGroup], available: f32) -> bool {
+    let mut width = CATEGORY_SPACING * groups.len().saturating_sub(1) as f32;
+    for group in groups.iter_mut() {
+        group.visible = group.tools.len();
+        width += group.width(group.visible);
+    }
+    if width <= available {
+        return true;
+    }
+
+    // Keep at least one command in each group for as long as space permits.
+    let longest_group = groups
+        .iter()
+        .map(|group| group.tools.len())
+        .max()
+        .unwrap_or(0);
+    for count in (1..=longest_group).rev() {
+        for group in groups.iter_mut().rev() {
+            if group.visible == count {
+                let previous_width = group.width(count);
+                group.visible -= 1;
+                width += group.width(group.visible) - previous_width;
+                if width <= available {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn tool_width(ui: &egui::Ui, label: &str, menu: bool) -> f32 {
@@ -443,7 +480,7 @@ pub(crate) fn feature_mark(command: &str) -> Mark {
         .iter()
         .chain(ASSEMBLY_CATEGORIES)
         .chain(SCENE_CATEGORIES)
-        .flat_map(|(_, tools, _)| tools.iter())
+        .flat_map(|(_, tools)| tools.iter())
         .find_map(|tool| {
             let (label, mark, _) = tool.presentation();
             (label == command).then_some(mark)
@@ -460,44 +497,44 @@ pub(super) fn toolbar(
     let integrated = editor
         .document()
         .is_some_and(|doc| doc.kind() == Kind::Component && !doc.is_composite_component());
-    let groups: Vec<_> = categories(editor)
+    let mut groups: Vec<_> = categories(editor)
         .iter()
-        .filter_map(|(label, tools, promoted)| {
+        .filter_map(|(label, tools)| {
             let tools: Vec<_> = tools
                 .iter()
                 .copied()
                 .filter(|tool| tool.visible(editor, integrated))
+                .map(|tool| (tool, tool_width(ui, tool.presentation().0, tool.is_menu())))
                 .collect();
-            (!tools.is_empty()).then_some((*label, tools, *promoted))
+            (!tools.is_empty()).then(|| ToolbarGroup {
+                label,
+                caption_width: command_text(ui, label, theme::TEXT.color()).size().x,
+                tools,
+                visible: 0,
+            })
         })
         .collect();
-    let base_widths: Vec<_> = groups
-        .iter()
-        .map(|(label, _, _)| category_width(ui, label))
-        .collect();
-    let mut widths = base_widths.clone();
-    let mut counts = vec![0; groups.len()];
-    let mut remaining = ui.available_width()
-        - base_widths.iter().sum::<f32>()
-        - CATEGORY_SPACING * groups.len().saturating_sub(1) as f32;
-    // Give each group its first tool before promoting a second one.
-    for index in 0..groups.iter().map(|(_, _, count)| *count).max().unwrap_or(0) {
-        for (group, (_, tools, promoted)) in groups.iter().enumerate() {
-            if index >= *promoted || counts[group] != index || index >= tools.len() {
-                continue;
-            }
-            let width = tools[..=index]
-                .iter()
-                .map(|tool| tool_width(ui, tool.presentation().0, tool.is_menu()))
-                .sum::<f32>()
-                + TOOL_SPACING * index as f32;
-            let increase = width.max(base_widths[group]) - widths[group];
-            if remaining >= increase {
-                remaining -= increase;
-                widths[group] += increase;
-                counts[group] += 1;
-            }
+    if !fit_groups(&mut groups, ui.available_width()) {
+        let button = widgets::button::toolbar_icon(
+            ui,
+            Icon::More,
+            "Design tools",
+            "Show the tools that do not fit in the toolbar.",
+            None,
+            true,
+        );
+        if button.clicked() && !sketch_active {
+            editor.cancel_viewport_command();
         }
+        widgets::submenu::popup(&button, |ui| {
+            for group in &groups {
+                widgets::submenu::section(ui, group.label);
+                for &(tool, _) in &group.tools {
+                    tool.dropdown(ui, editor, sketch_active);
+                }
+            }
+        });
+        return;
     }
 
     let can_continue_sketch = sketch_active && sketch::can_finish_into_sweep(editor);
@@ -505,10 +542,11 @@ pub(super) fn toolbar(
         .then(|| construction::active_feature_title(editor))
         .flatten();
     ui.spacing_mut().item_spacing.x = CATEGORY_SPACING;
-    for (group, (label, tools, _)) in groups.iter().enumerate() {
-        let size = egui::vec2(widths[group], TOOLBAR_HEIGHT);
+    for (index, group) in groups.iter().enumerate() {
+        let label = group.label;
+        let size = egui::vec2(group.width(group.visible), TOOLBAR_HEIGHT);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        if group > 0 {
+        if index > 0 {
             ui.painter().vline(
                 rect.left() - CATEGORY_SPACING * 0.5,
                 (rect.top() + 6.)..=(rect.bottom() - 6.),
@@ -517,7 +555,7 @@ pub(super) fn toolbar(
         }
         let tools_rect = rect.with_max_y(rect.top() + TOOL_HEIGHT);
         let category_rect = rect.with_min_y(tools_rect.bottom());
-        let enabled = !sketch_active || (*label == "Create" && can_continue_sketch);
+        let enabled = !sketch_active || (label == "Create" && can_continue_sketch);
         let mut tools_ui = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt((label, "tools"))
@@ -525,17 +563,11 @@ pub(super) fn toolbar(
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         tools_ui.spacing_mut().item_spacing.x = TOOL_SPACING;
-        let promoted = &tools[..counts[group]];
-        let tools_width = promoted
-            .iter()
-            .map(|tool| tool_width(&tools_ui, tool.presentation().0, tool.is_menu()))
-            .sum::<f32>()
-            + TOOL_SPACING * promoted.len().saturating_sub(1) as f32;
-        let inset = (size.x - tools_width) / 2. - TOOL_SPACING;
-        if inset > 0. {
-            tools_ui.add_space(inset);
+        let inset = (size.x - group.tools_width(group.visible)) / 2.;
+        if inset > TOOL_SPACING {
+            tools_ui.add_space(inset - TOOL_SPACING);
         }
-        for &tool in promoted {
+        for &(tool, _) in &group.tools[..group.visible] {
             let (label, mark, help) = tool.presentation();
             let active = sketch_active && tool == Sketch
                 || active_feature == Some(label)
@@ -574,7 +606,7 @@ pub(super) fn toolbar(
         category_ui.spacing_mut().interact_size.y = CATEGORY_HEIGHT;
         category_ui.spacing_mut().button_padding.y = 0.;
         let text = command_text(&category_ui, label, theme::SECONDARY.color());
-        let overflow = &tools[counts[group]..];
+        let overflow = &group.tools[group.visible..];
         if overflow.is_empty() {
             let response = category_ui.interact(
                 category_rect,
@@ -582,7 +614,7 @@ pub(super) fn toolbar(
                 egui::Sense::hover(),
             );
             response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, *label));
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
             category_ui.painter().galley(
                 category_rect.center() - text.size() / 2.,
                 text,
@@ -616,7 +648,7 @@ pub(super) fn toolbar(
                 editor.cancel_viewport_command();
             }
             widgets::submenu::popup(&button, |ui| {
-                for &tool in overflow {
+                for &(tool, _) in overflow {
                     tool.dropdown(ui, editor, sketch_active);
                 }
             });
@@ -820,6 +852,41 @@ mod tests {
     use phoxal::model::identity::ObjectId;
 
     #[test]
+    fn scene_overflow_adds_only_the_commands_that_stop_fitting() {
+        let groups = || {
+            [
+                ToolbarGroup {
+                    label: "Scene",
+                    caption_width: 36.,
+                    tools: vec![(SceneParticipant, 55.), (Move, 58.), (SceneFrame, 67.)],
+                    visible: 0,
+                },
+                ToolbarGroup {
+                    label: "Inspect",
+                    caption_width: 39.,
+                    tools: vec![(Measure, 67.)],
+                    visible: 0,
+                },
+            ]
+        };
+        for (width, counts) in [
+            (256., [3, 1]),
+            (255., [2, 1]),
+            (187., [2, 1]),
+            (186., [1, 1]),
+            (160., [1, 1]),
+            (130., [1, 1]),
+            (129., [1, 0]),
+            (124., [1, 0]),
+        ] {
+            let mut groups = groups();
+            assert!(fit_groups(&mut groups, width));
+            assert_eq!(groups.map(|group| group.visible), counts);
+        }
+        assert!(!fit_groups(&mut groups(), 123.));
+    }
+
+    #[test]
     fn compact_solid_tools_keep_one_row_and_open_the_same_pattern_task() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("component.xml");
@@ -837,11 +904,9 @@ mod tests {
         let original = editor.document().unwrap().digest();
         let ctx = ui::context();
         let compact = egui::vec2(1024., 640.);
-        let wide = egui::vec2(1280., 800.);
+        let wide = egui::vec2(2200., 800.);
         let draw = |editor: &mut Editor, size| {
-            for _ in 0..2 {
-                ui::frame_size(&ctx, editor, vec![], size);
-            }
+            ui::frame_size(&ctx, editor, vec![], size);
             ui::frame_size(&ctx, editor, vec![], size)
         };
         let click = |editor: &mut Editor, size, pos| {
@@ -860,40 +925,61 @@ mod tests {
                 );
             }
         };
-        for size in [compact, wide] {
-            let controls = draw(&mut editor, size);
-            let row = controls["Create"].y;
-            assert!(controls["Search"].y < row);
-            assert!(controls["Sketch"].y < row);
-            for &(label, _, _) in COMPONENT_CATEGORIES {
-                assert!(
-                    (controls[label].y - row).abs() <= 1.,
-                    "{label}: {controls:?}"
-                );
-                assert!(controls[label].x < size.x);
-            }
-            assert!(controls["View"].y > editor.canvas.center().y);
-            click(&mut editor, size, controls["Create"]);
-            let menu = draw(&mut editor, size);
-            for label in ["Revolve", "Import Geometry…"] {
-                assert!(menu.contains_key(label), "missing {label} from Create");
-            }
-            assert!(!menu.contains_key("Pattern"));
-            assert!(controls["Solid"].x < controls["Sketch"].x);
-            click(&mut editor, size, controls["Create"]);
-            click(&mut editor, size, controls["Modify"]);
-            let menu = draw(&mut editor, size);
-            for label in ["Chamfer", "Shell", "Pattern", "Mirror"] {
-                assert!(menu.contains_key(label), "missing {label} from Modify");
-            }
-            click(&mut editor, size, menu["Pattern"]);
-            assert!(construction::picking_cad_target(&editor));
-            let task = draw(&mut editor, size);
-            assert!(task.contains_key("Cancel"));
-            click(&mut editor, size, task["Cancel"]);
-            assert!(!construction::picking_cad_target(&editor));
-            assert_eq!(editor.document().unwrap().digest(), original);
+        let controls = draw(&mut editor, wide);
+        let row = controls["Create"].y;
+        assert!(controls["Search"].y < row);
+        assert!(controls["Solid"].x < controls["Sketch"].x);
+        for &(label, _) in COMPONENT_CATEGORIES {
+            assert!((controls[label].y - row).abs() <= 1.);
+            assert!(controls[label].x < wide.x);
         }
+        for label in [
+            "Revolve",
+            "Import Geometry…",
+            "Chamfer",
+            "Shell",
+            "Pattern",
+            "Mirror",
+        ] {
+            assert!(controls[label].y < row, "{label}");
+        }
+        click(&mut editor, wide, controls["Create"]);
+        assert!(
+            !egui::Popup::is_any_open(&ctx),
+            "a full group has a plain caption"
+        );
+
+        let controls = draw(&mut editor, compact);
+        assert!(controls["View"].y > editor.canvas.center().y);
+        assert!(!controls.contains_key("Pattern"), "{controls:?}");
+        click(&mut editor, compact, controls["Modify"]);
+        let menu = draw(&mut editor, compact);
+        assert!(egui::Popup::is_any_open(&ctx));
+        for label in [
+            "Hole", "Fillet", "Chamfer", "Shell", "Pattern", "Mirror", "Move",
+        ] {
+            if let Some(position) = controls.get(label) {
+                assert_eq!(menu[label], *position, "{label} stays in the toolbar");
+            } else {
+                assert!(
+                    menu[label].y > controls["Modify"].y,
+                    "{label} appears in the menu"
+                );
+            }
+        }
+        let expanded = draw(&mut editor, wide);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(expanded["Pattern"].y < expanded["Modify"].y);
+
+        let controls = draw(&mut editor, compact);
+        click(&mut editor, compact, controls["Modify"]);
+        let menu = draw(&mut editor, compact);
+        click(&mut editor, compact, menu["Pattern"]);
+        assert!(construction::picking_cad_target(&editor));
+        let task = draw(&mut editor, compact);
+        click(&mut editor, compact, task["Cancel"]);
+        assert!(!construction::picking_cad_target(&editor));
+        assert_eq!(editor.document().unwrap().digest(), original);
 
         editor.select(ObjectId::new("plate").unwrap());
         let controls = draw(&mut editor, compact);
