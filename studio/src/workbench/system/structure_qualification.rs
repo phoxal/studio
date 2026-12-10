@@ -138,7 +138,7 @@ fn click(ctx: &egui::Context, editor: &mut Editor, name: &str, button: egui::Poi
 }
 
 #[test]
-fn design_overlays_keep_selection_and_frame_it_in_the_clear_canvas() {
+fn design_overlays_keep_selection_and_frame_it_in_the_full_canvas() {
     use egui::PointerButton::Primary;
 
     let (_fixture, mut editor) = fixture("mechanism.xml");
@@ -168,10 +168,7 @@ fn design_overlays_keep_selection_and_frame_it_in_the_clear_canvas() {
             bevy::math::DVec3::from_array(housing.pose.position),
         )
         .unwrap();
-        assert!(
-            visible.contains(at),
-            "{at:?} is obscured by the overlay panels"
-        );
+        assert!(at.distance(editor.canvas.center()) < 1., "{at:?}");
     }
 
     set_test_width(&ctx, 900.);

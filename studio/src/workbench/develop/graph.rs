@@ -3,7 +3,6 @@
 use super::{Composition, Edge, EdgeId, Node, NodeKey, Port, Selection};
 use crate::ui::{
     icons::{self, Icon},
-    panels::WorkspacePanel,
     theme, typography,
     widgets::button::toolbar_icon,
 };
@@ -95,7 +94,6 @@ pub(super) struct State {
     zoom: f32,
     pan: Vec2,
     pub(super) viewport: Option<Rect>,
-    auto_frame: bool,
     cable: Option<Cable>,
 }
 
@@ -114,7 +112,6 @@ impl Default for State {
             zoom: 1.,
             pan: Vec2::ZERO,
             viewport: None,
-            auto_frame: true,
             cable: None,
         }
     }
@@ -133,11 +130,11 @@ impl State {
         Rect::from_min_max(self.screen(canvas, rect.min), self.screen(canvas, rect.max))
     }
 
-    fn fit(&mut self, canvas: Rect, frame: Rect, bounds: Rect) {
-        let room = (frame.size() - Vec2::splat(2. * FRAME_MARGIN)).max(Vec2::splat(20.));
+    fn fit(&mut self, canvas: Rect, bounds: Rect) {
+        let room = (canvas.size() - Vec2::splat(2. * FRAME_MARGIN)).max(Vec2::splat(20.));
         let size = bounds.size().max(Vec2::ONE);
         self.zoom = (room.x / size.x).min(room.y / size.y).clamp(MIN_ZOOM, 1.);
-        self.pan = frame.center() - canvas.min - bounds.center().to_vec2() * self.zoom;
+        self.pan = canvas.size() * 0.5 - bounds.center().to_vec2() * self.zoom;
     }
 
     fn zoom_at(&mut self, point: Vec2, scale: f32) {
@@ -145,14 +142,12 @@ impl State {
             return;
         }
         let next = (self.zoom * scale).clamp(MIN_ZOOM, MAX_ZOOM);
-        self.auto_frame = false;
         self.pan = point - (point - self.pan) * (next / self.zoom);
         self.zoom = next;
     }
 
     fn pan_by(&mut self, delta: Vec2) {
         if delta != Vec2::ZERO {
-            self.auto_frame = false;
             self.pan += delta;
         }
     }
@@ -165,8 +160,8 @@ pub(super) fn show(
     selected: Option<&Selection>,
     filtered: bool,
     connect: bool,
-    inspector_visible: bool,
 ) -> Option<Action> {
+    let had_nodes = !state.layout.nodes.is_empty();
     let current = signature(composition);
     let layout_changed = state.signature != Some(current);
     if layout_changed {
@@ -242,19 +237,9 @@ pub(super) fn show(
     let painter = ui.painter().with_clip_rect(canvas);
     painter.rect_filled(canvas, 0, theme::CANVAS.color());
     let previous_canvas = state.viewport.replace(canvas);
-    let previous_size = previous_canvas.map(|previous| previous.size());
-    let explorer_moved = previous_canvas.is_some_and(|previous| canvas.left() != previous.left());
-    let frame = super::super::design_overlay::clear_frame(
-        canvas,
-        if inspector_visible {
-            WorkspacePanel::Inspector.bounds(ui.ctx(), canvas)
-        } else {
-            Rect::NOTHING
-        },
-    );
     if !available {
         painter.text(
-            frame.center(),
+            canvas.center(),
             egui::Align2::CENTER_CENTER,
             if filtered {
                 "No nodes match the graph filters"
@@ -270,33 +255,14 @@ pub(super) fn show(
         state.layout = Layout::new(composition, None);
         state.cable = None;
     }
-    let refit = state.auto_frame
-        && state.cable.is_none()
-        && (layout_changed || !explorer_moved && previous_size != Some(canvas.size()));
-    if frame_all || arrange || previous_size.is_none() || (refit && !frame_selection) {
-        state.auto_frame = true;
-        state.fit(canvas, frame, state.layout.bounds);
+    if frame_all || arrange || !had_nodes || previous_canvas.is_none() {
+        state.fit(canvas, state.layout.bounds);
     } else if frame_selection {
         if let Some(bounds) = state.layout.selected(selected) {
-            state.auto_frame = false;
-            state.fit(canvas, frame, bounds);
+            state.fit(canvas, bounds);
         }
     } else if let Some(previous) = previous_canvas {
-        state.pan += if explorer_moved {
-            previous.min - canvas.min
-        } else {
-            (canvas.size() - previous.size()) * 0.5
-        };
-        if (canvas.width() < previous.width() || canvas.height() < previous.height())
-            && matches!(
-                selected,
-                Some(Selection::Connection(_) | Selection::PublicMapping(_))
-            )
-            && let Some(bounds) = state.layout.selected(selected)
-            && !canvas.contains_rect(state.rect(canvas, bounds))
-        {
-            state.fit(canvas, frame, bounds);
-        }
+        state.pan += previous.min - canvas.min;
     }
     state.zoom_at(canvas.size() * 0.5, zoom_button);
     let (cable_handled, released) = if connect {
@@ -1204,7 +1170,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_connection_endpoints_stay_in_view_when_the_canvas_shrinks() {
+    fn graph_origin_and_zoom_survive_canvas_resize_with_a_selected_connection() {
         let (_directory, mut editor) = super::super::qualification::fixture();
         let doc = editor.document().unwrap();
         let composition = Composition::read(&mut editor, &doc);
@@ -1220,7 +1186,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        show(ui, state, &composition, selection, false, false, false);
+                        show(ui, state, &composition, selection, false, false);
                         canvas = state.viewport.unwrap();
                     });
                 },
@@ -1229,11 +1195,16 @@ mod tests {
             canvas
         };
         let mut state = State::default();
-        frame(&mut state, vec2(940., 510.), None);
+        let wide = frame(&mut state, vec2(940., 510.), None);
         state.pan_by(vec2(560., 0.));
-        let canvas = frame(&mut state, vec2(690., 510.), Some(&selected));
         let route = state.layout.selected(Some(&selected)).unwrap();
-        assert!(canvas.contains_rect(state.rect(canvas, route)));
+        let before = state.rect(wide, route);
+        let zoom = state.zoom;
+        let canvas = frame(&mut state, vec2(690., 510.), Some(&selected));
+        assert_eq!(state.zoom, zoom);
+        assert_eq!(state.rect(canvas, route), before);
+        state.fit(canvas, route);
+        assert!(state.rect(canvas, route).center().distance(canvas.center()) < 0.001);
     }
 
     #[test]
@@ -1323,7 +1294,7 @@ mod tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        action = show(ui, state, &composition, None, false, connect, false);
+                        action = show(ui, state, &composition, None, false, connect);
                         canvas = state.viewport.unwrap();
                     });
                 },

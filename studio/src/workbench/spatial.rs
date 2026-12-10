@@ -6,8 +6,8 @@ pub(crate) use align::{
     hovered_boundary as hovered_alignment_boundary,
 };
 pub(super) use align::{
-    frame as frame_alignment, indicators as alignment_indicators, input as alignment_input,
-    picking as alignment_picking, poll as poll_alignment,
+    indicators as alignment_indicators, input as alignment_input, picking as alignment_picking,
+    poll as poll_alignment,
 };
 
 #[cfg(test)]
@@ -1735,7 +1735,7 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
             PlacementTool::Rotate => Motion::Rotate,
         })),
     );
-    let caption_area = super::design_overlay::frame_rect(editor);
+    let caption_area = editor.canvas;
     let mut job = egui::text::LayoutJob::simple(
         scope,
         egui::FontId::proportional(13.),
@@ -3156,8 +3156,7 @@ mod tests {
         let (_directory, mut editor) = transform_editor();
         editor.view.joint_markers = true;
         let before = editor.document().unwrap().digest();
-        let ctx = egui::Context::default();
-        crate::ui::install(&ctx);
+        let ctx = crate::ui_qualification::context();
         let size = egui::vec2(1440., 900.);
         workbench_frame_size(&ctx, &mut editor, size, vec![]);
         let context = editor.canvas.left_top() + egui::vec2(32., 32.);
@@ -3171,13 +3170,9 @@ mod tests {
             labels.iter().any(|(label, _)| label == "Transform a + b"),
             "hovering chrome must not skip viewport rendering"
         );
-        // A detached editor leaves the guide caption unobscured; annotation occlusion has its own regression.
-        editor
-            .preferences
-            .panel_layouts
-            .update("mechanism-editor", |panel| panel.detached = true);
         editor.select(ObjectId::new("hinge").unwrap());
-
+        workbench_frame_size(&ctx, &mut editor, size, vec![]);
+        crate::ui_qualification::click(&ctx, &mut editor, "Hide Inspector");
         let labels = workbench_frame_size(
             &ctx,
             &mut editor,
@@ -3188,7 +3183,7 @@ mod tests {
             labels
                 .iter()
                 .any(|(label, _)| label == "hinge · Rotational Joint"),
-            "Joint frames and axis guides must remain visible over chrome too"
+            "The selected Joint caption remains visible while hovering chrome: {labels:?}"
         );
         assert_eq!(editor.document().unwrap().digest(), before);
     }
@@ -3721,6 +3716,12 @@ mod tests {
         workbench_frame(&ctx, &mut editor, vec![]);
         workbench_frame(&ctx, &mut editor, vec![]);
         crate::viewport::fit_all(&mut editor);
+        ctx.enable_accesskit();
+        let controls =
+            crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 720.));
+        if controls.contains_key("Hide Inspector") {
+            crate::ui_qualification::click(&ctx, &mut editor, "Hide Inspector");
+        }
         workbench_frame(&ctx, &mut editor, vec![]);
         let before = editor.document().unwrap().digest();
         let view = editor.view.clone();
@@ -4545,7 +4546,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_frame_after_task_resize_keeps_selected_or_all_geometry_uncovered() {
+    fn explicit_frame_after_task_resize_uses_the_full_canvas() {
         for all in [false, true] {
             let (_directory, mut editor) = editor();
 
@@ -4598,11 +4599,9 @@ mod tests {
                 }],
             );
             draw(&mut editor, wide, vec![]);
-            let card = ctx
-                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("object-editor-rect")))
-                .unwrap();
-            let mut uncovered = editor.canvas;
-            uncovered.max.x = card.left();
+            assert!(crate::ui::panels::object_rect(&ctx).is_some());
+            let center = project(&editor, DVec3::from_array(editor.view.pivot)).unwrap();
+            assert!(center.distance(editor.canvas.center()) < 1.);
             for solid in c.solids.iter().take(if all { 2 } else { 1 }) {
                 for x in [-0.05, 0.05] {
                     for y in [-0.05, 0.05] {
@@ -4610,8 +4609,8 @@ mod tests {
                             let point = crate::mechanics::point(solid.pose, [x, y, z]);
                             let at = project(&editor, DVec3::from_array(point)).unwrap();
                             assert!(
-                                uncovered.contains(at),
-                                "Frame All={all}: {at:?} must remain in the uncovered column before {card:?}"
+                                editor.canvas.contains(at),
+                                "Frame All={all}: {at:?} is outside the viewport"
                             );
                         }
                     }

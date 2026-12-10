@@ -155,16 +155,15 @@ fn frame_new_capture(editor: &mut Editor) {
 
 fn frame_completed_capture(editor: &mut Editor) {
     let automatic = editor.scenarios.automatic_view.take();
-    let available = crate::workbench::design_overlay::frame_rect(editor);
     if automatic.as_ref() == Some(&editor.view)
         && editor.system_follow.is_none()
-        && available.is_positive()
+        && editor.canvas.is_positive()
         && crate::viewport::bodies(editor).iter().any(|body| {
             crate::viewport::projected_bounds(editor, body)
-                .is_none_or(|bounds| !available.contains_rect(bounds))
+                .is_none_or(|bounds| !editor.canvas.contains_rect(bounds))
         })
     {
-        crate::viewport::fit_all_in(editor, available);
+        crate::viewport::fit_all(editor);
     }
 }
 

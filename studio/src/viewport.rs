@@ -14,7 +14,6 @@ use rapier3d::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
     sync::Arc,
 };
 mod cad_edges;
@@ -526,11 +525,6 @@ pub fn fit_all(editor: &mut Editor) {
     frame(editor, FrameTarget::All);
 }
 
-pub(crate) fn fit_all_in(editor: &mut Editor, available: bevy_egui::egui::Rect) {
-    editor.system_follow = None;
-    frame_in(editor, FrameTarget::All, available);
-}
-
 pub(crate) fn fit_assembly_reference(editor: &mut Editor) {
     if modeling_context::visible(editor) {
         frame(editor, FrameTarget::AssemblyReference);
@@ -568,40 +562,25 @@ pub(crate) fn fit_solid_preview(
             }
         }
     }
-    let available = crate::workbench::design_overlay::model_frame_rect(editor);
-    fit_model_points_in(editor, &points, available);
+    fit_model_points(editor, &points);
 }
 
-pub(crate) fn fit_model_points_in(
-    editor: &mut Editor,
-    points: &[Vec3],
-    available: bevy_egui::egui::Rect,
-) {
-    if editor.canvas.is_positive() && available.is_positive() {
-        fit_canvas_points(
-            &mut editor.view,
-            points,
-            editor.canvas,
-            available,
-            camera::MIN_DISTANCE,
-        );
-        editor.pending_frame = None;
-        editor.frame_request = editor.frame_request.wrapping_add(1);
-    } else {
-        fit_model_points(editor, points, editor.canvas.width());
-    }
-}
-
-pub(crate) fn fit_model_points(editor: &mut Editor, points: &[Vec3], width: f32) {
-    let aspect = width.max(1.) / editor.canvas.height().max(1.);
-    fit_points(&mut editor.view, points, aspect);
+pub(crate) fn fit_model_points(editor: &mut Editor, points: &[Vec3]) {
+    fit_points(&mut editor.view, points, canvas_aspect(editor.canvas));
     editor.pending_frame = None;
     editor.frame_request = editor.frame_request.wrapping_add(1);
 }
 
+fn canvas_aspect(canvas: bevy_egui::egui::Rect) -> f32 {
+    if canvas.is_finite() && canvas.is_positive() {
+        canvas.width().max(1.) / canvas.height().max(1.)
+    } else {
+        1.
+    }
+}
+
 enum FrameTarget {
     Selection,
-    DisplayedSelection,
     All,
     Bodies(Vec<crate::assembly::Address>),
     System(Vec<phoxal::model::identity::InstanceId>),
@@ -615,64 +594,12 @@ pub(crate) struct PendingFrame {
     target: FrameTarget,
 }
 
-pub(crate) struct ResizeFrame {
-    view: camera::View,
-    request: u64,
-    source: Option<PathBuf>,
-    occurrence: Vec<InstanceId>,
-    selection: Option<FitSelection>,
-    target: FrameTarget,
-}
-
-struct FitSelection {
-    primary: Option<ObjectId>,
-    additional: BTreeSet<ObjectId>,
-}
-
-impl ResizeFrame {
-    fn new(editor: &Editor, target: FrameTarget) -> Self {
-        Self {
-            view: editor.view.clone(),
-            request: editor.frame_request,
-            source: editor.active.clone(),
-            occurrence: editor.occurrence.clone(),
-            selection: matches!(target, FrameTarget::Selection).then(|| FitSelection {
-                primary: editor.selected().cloned(),
-                additional: editor.construction.additional.clone(),
-            }),
-            target,
-        }
-    }
-
-    fn current_view(&self, editor: &Editor) -> bool {
-        self.view == editor.view
-            && self.request == editor.frame_request
-            && self.source == editor.active
-            && self.occurrence == editor.occurrence
-    }
-
-    fn current_selection(&self, editor: &Editor) -> bool {
-        self.selection.as_ref().is_none_or(|selected| {
-            selected.primary.as_ref() == editor.selected()
-                && selected.additional == editor.construction.additional
-        })
-    }
-}
-
 pub(crate) fn model_frame_awaits_geometry(editor: &Editor) -> bool {
     editor.pending_frame.as_ref().is_some_and(|pending| {
         matches!(pending.target, FrameTarget::Selection | FrameTarget::All)
             && pending.view == editor.view
             && pending.revision == editor.revision
     })
-}
-
-fn model_view_is_fitted(editor: &Editor) -> bool {
-    // The fit remains relevant after picking the feature's Solid.
-    editor
-        .resize_frame
-        .as_ref()
-        .is_some_and(|frame| frame.current_view(editor))
 }
 
 /// Axis snaps and projection changes retain an active fit while its geometry loads.
@@ -702,49 +629,14 @@ pub(crate) fn resume_pending_frame(editor: &mut Editor, previous_revision: u64) 
 }
 
 fn frame(editor: &mut Editor, target: FrameTarget) {
-    let available = crate::workbench::design_overlay::model_frame_rect(editor);
-    frame_in(editor, target, available);
-}
-
-fn frame_in(editor: &mut Editor, target: FrameTarget, available: bevy_egui::egui::Rect) {
     let before = editor.view.clone();
-    let fitted = fit_contents_in(editor, target, available);
+    fit_contents(editor, target);
     if editor.pending_frame.is_none() {
         crate::workbench::remember_view(editor, before);
         editor.frame_request = editor.frame_request.wrapping_add(1);
     }
-    editor.resize_frame = fitted
-        .filter(|target| {
-            matches!(target, FrameTarget::Selection | FrameTarget::All)
-                && crate::workbench::activity::design_active(editor)
-        })
-        .map(|target| ResizeFrame::new(editor, target));
 }
 
-/// Keep an explicit fit through layout changes while that camera is still in use.
-pub(crate) fn resize_fitted_view(editor: &mut Editor, previous_canvas: bevy_egui::egui::Rect) {
-    if editor.canvas.size() == previous_canvas.size() || !editor.canvas.is_positive() {
-        return;
-    }
-    let Some(frame) = editor.resize_frame.take() else {
-        return;
-    };
-    if !frame.current_view(editor)
-        || !frame.current_selection(editor)
-        || editor.system_follow.is_some()
-        || editor.pending_frame.is_some()
-        || crate::workbench::spatial::dragging(editor)
-    {
-        return;
-    }
-    let available = crate::workbench::design_overlay::model_frame_rect(editor);
-    editor.resize_frame =
-        fit_contents_in(editor, frame.target, available).map(|target| ResizeFrame {
-            view: editor.view.clone(),
-            target,
-            ..frame
-        });
-}
 fn inspecting_capture(editor: &Editor) -> bool {
     runtime(editor) && (crate::scenario_ui::visual_active(editor) || editor.run.inspector.open)
 }
@@ -763,87 +655,6 @@ fn displayed_selection(editor: &Editor, body: &Body) -> bool {
         highlighted
     } else {
         authoring_selected(editor, body)
-    }
-}
-
-/// Recover a clear Scene when a panel opens or the canvas narrows.
-pub(crate) fn keep_scene_frame_clear(
-    editor: &mut Editor,
-    previous_canvas: bevy_egui::egui::Rect,
-    previous_frame: bevy_egui::egui::Rect,
-    panel: bevy_egui::egui::Rect,
-) {
-    use bevy_egui::egui::Rect;
-    let canvas = editor.canvas;
-    if editor.pending_frame.is_some()
-        || editor.system_follow.is_some()
-        || editor.run.grabbed.is_some()
-        || crate::workbench::spatial::dragging(editor)
-        || !previous_canvas.is_finite()
-        || !previous_frame.is_positive()
-        || !canvas.is_positive()
-    {
-        return;
-    }
-    // Both camera projections preserve the center ray and scale with canvas height.
-    let scale = canvas.height() / previous_canvas.height();
-    let map = |point| canvas.center() + (point - previous_canvas.center()) * scale;
-    let previous = Rect::from_min_max(map(previous_frame.min), map(previous_frame.max));
-    let bounds: Vec<_> = bodies(editor)
-        .iter()
-        .filter_map(|body| projected_bounds(editor, body))
-        .collect();
-    if bounds.iter().all(|body| previous.contains_rect(*body))
-        && bounds
-            .iter()
-            .any(|body| !canvas.contains_rect(*body) || panel.intersects(*body))
-    {
-        frame(editor, FrameTarget::All);
-    }
-}
-
-/// Opening or widening Run data narrows the camera's horizontal field of view.
-/// Recover the selected geometry only if that layout change would mostly hide it.
-pub(crate) fn keep_selection_visible(editor: &mut Editor, previous: bevy_egui::egui::Rect) {
-    use bevy_egui::egui::{self, Rect};
-    let canvas = editor.canvas;
-    if editor.system_follow.is_some()
-        || !previous.is_finite()
-        || !previous.is_positive()
-        || !canvas.is_positive()
-        || previous.width() <= canvas.width() + 1.
-        || editor.pending_frame.is_some()
-    {
-        return;
-    }
-    // Project the previous viewport into the current screen coordinates. Both
-    // camera projections scale with viewport height and share the same center ray.
-    let old_width = previous.width() * (canvas.height() / previous.height());
-    if old_width <= canvas.width() + 1. {
-        return;
-    }
-    let old_aperture =
-        Rect::from_center_size(canvas.center(), egui::vec2(old_width, canvas.height()));
-    let mostly_visible = |bounds: Rect, aperture: Rect| {
-        let visible = bounds.intersect(aperture);
-        visible.is_positive() && visible.area() >= bounds.area() * 0.5
-    };
-    let mut visible_before = false;
-    for body in bodies(editor)
-        .iter()
-        .filter(|body| displayed_selection(editor, body))
-    {
-        if let Some(bounds) = projected_bounds(editor, body) {
-            if mostly_visible(bounds, canvas) {
-                return;
-            }
-            visible_before |= mostly_visible(bounds, old_aperture);
-        }
-    }
-    if visible_before {
-        let distance = editor.view.distance;
-        fit_contents(editor, FrameTarget::DisplayedSelection);
-        editor.view.distance = editor.view.distance.max(distance);
     }
 }
 
@@ -894,176 +705,6 @@ fn authoring_selected(editor: &Editor, body: &Body) -> bool {
     })
 }
 
-/// Temporary camera framing belongs to a floating source task, never to authored geometry.
-/// Closing restores the previous camera only while the user has not moved it independently.
-pub(crate) struct EditorFraming {
-    before: camera::View,
-    framed: camera::View,
-    canvas: bevy_egui::egui::Rect,
-    occupied: bevy_egui::egui::Rect,
-    request: u64,
-    whole_scope: bool,
-    feature_fit: Option<ResizeFrame>,
-}
-impl EditorFraming {
-    pub fn new(editor: &Editor) -> Self {
-        Self {
-            before: editor.view.clone(),
-            framed: editor.view.clone(),
-            canvas: bevy_egui::egui::Rect::NOTHING,
-            occupied: bevy_egui::egui::Rect::NOTHING,
-            request: editor.frame_request,
-            whole_scope: false,
-            feature_fit: None,
-        }
-    }
-    pub(crate) fn for_feature(editor: &mut Editor) -> Self {
-        let mut framing = Self::new(editor);
-        if model_view_is_fitted(editor) {
-            // The Task Panel owns layout changes until this fitted view is restored.
-            framing.feature_fit = editor.resize_frame.take();
-        }
-        framing
-    }
-    pub fn whole_scope(editor: &Editor) -> Self {
-        Self {
-            whole_scope: true,
-            ..Self::new(editor)
-        }
-    }
-    pub(crate) fn fit_initial_pair(
-        &mut self,
-        editor: &mut Editor,
-        parts: [crate::assembly::Address; 2],
-    ) {
-        fit_contents(editor, FrameTarget::Bodies(parts.into()));
-        self.framed = editor.view.clone();
-        self.canvas = editor.canvas;
-    }
-
-    /// Keep a previously fitted Solid visible as the task opens or the canvas resizes.
-    pub(crate) fn fit_feature_layout(
-        &mut self,
-        editor: &mut Editor,
-        solid: &ObjectId,
-        panel: bevy_egui::egui::Rect,
-    ) {
-        if self.feature_fit.is_none() {
-            return;
-        }
-        if editor.view != self.framed || editor.frame_request != self.request {
-            self.feature_fit = None;
-            return;
-        }
-        if self.canvas == editor.canvas || !panel.is_positive() || !editor.canvas.is_positive() {
-            return;
-        }
-        let Some(body) = bodies(editor)
-            .into_iter()
-            .find(|body| body.address.scope == editor.occurrence && &body.address.object == solid)
-        else {
-            self.canvas = editor.canvas;
-            return;
-        };
-        let Some((low, high)) = body_bounds(editor, &body) else {
-            if !editor.assets.is_loading() {
-                self.canvas = editor.canvas;
-            }
-            return;
-        };
-        self.canvas = editor.canvas;
-        let available = crate::workbench::design_overlay::model_frame_rect(editor);
-        if available.is_positive()
-            && !available.intersects(panel)
-            && projected_pose_bounds(editor, body.pose, (low, high))
-                .is_some_and(|bounds| !available.contains_rect(bounds))
-        {
-            let distance = editor.view.distance;
-            fit_canvas_points(
-                &mut editor.view,
-                &body_corners(body.pose, low, high),
-                editor.canvas,
-                available,
-                distance,
-            );
-            self.framed = editor.view.clone();
-        }
-    }
-
-    /// Contextual panels preserve the camera until the user deliberately frames the model.
-    pub fn update_panel(&mut self, editor: &mut Editor, occupied: bevy_egui::egui::Rect) {
-        if self.request == editor.frame_request {
-            return;
-        }
-        self.update(editor, occupied);
-    }
-    pub fn update(&mut self, editor: &mut Editor, occupied: bevy_egui::egui::Rect) {
-        let requested = self.request != editor.frame_request;
-        if !editor.canvas.is_finite()
-            || (!requested
-                && (editor.view != self.framed
-                    || (self.canvas == editor.canvas && self.occupied == occupied)))
-        {
-            return;
-        }
-        self.request = editor.frame_request;
-        if requested {
-            // Preserve the deliberate full-canvas view when this temporary task closes.
-            self.before = editor.view.clone();
-        }
-        self.canvas = editor.canvas;
-        self.occupied = occupied;
-        let mut left = editor.canvas;
-        left.max.x = (occupied.left() - 24.).clamp(left.left(), left.right());
-        let mut right = editor.canvas;
-        right.min.x = (occupied.right() + 24.).clamp(right.left(), right.right());
-        let available = if left.width() >= right.width() {
-            left
-        } else {
-            right
-        };
-        if available.width() < 240. || available.height() < 120. {
-            return;
-        }
-        if !requested || self.whole_scope {
-            let target = if self.whole_scope {
-                FrameTarget::All
-            } else {
-                FrameTarget::Selection
-            };
-            let _ = fit_contents_in(editor, target, available);
-            self.framed = editor.view.clone();
-            return;
-        }
-        if editor.pending_frame.is_some() {
-            return;
-        }
-        let full_margin = (editor.canvas.height() / editor.canvas.width().max(1.)).max(1.);
-        let available_margin = (available.height() / available.width()).max(1.);
-        editor.view.distance *= available_margin / full_margin;
-        let offset = available.center() - editor.canvas.center();
-        let scale = editor.view.distance * camera::VERTICAL_FACTOR / editor.canvas.height();
-        let orientation = editor.view.transform().rotation;
-        let shift = orientation * Vec3::new(-offset.x, offset.y, 0.) * scale;
-        editor.view.pivot = camera::canonical(camera::point(editor.view.pivot) + shift);
-        self.framed = editor.view.clone();
-    }
-    pub(crate) fn restored_view(&self, editor: &Editor) -> camera::View {
-        if editor.view == self.framed && editor.frame_request == self.request {
-            self.before.clone()
-        } else {
-            editor.view.clone()
-        }
-    }
-    pub fn restore(self, editor: &mut Editor) {
-        if editor.view == self.framed && editor.frame_request == self.request {
-            editor.view = self.before;
-            if let Some(fit) = self.feature_fit {
-                editor.resize_frame = Some(fit);
-            }
-        }
-    }
-}
 pub fn fit(editor: &mut Editor) {
     editor.system_follow = None;
     frame(editor, FrameTarget::Selection);
@@ -1075,21 +716,13 @@ pub(crate) fn fit_pair(editor: &mut Editor, parts: [crate::assembly::Address; 2]
 pub(crate) fn fit_bodies(editor: &mut Editor, bodies: Vec<crate::assembly::Address>) {
     frame(editor, FrameTarget::Bodies(bodies));
 }
-fn fit_contents(editor: &mut Editor, target: FrameTarget) {
-    let _ = fit_contents_in(editor, target, editor.canvas);
-}
-
-fn fit_contents_in(
-    editor: &mut Editor,
-    mut target: FrameTarget,
-    available: bevy_egui::egui::Rect,
-) -> Option<FrameTarget> {
+fn fit_contents(editor: &mut Editor, mut target: FrameTarget) {
     editor.pending_frame = None;
     if matches!(target, FrameTarget::Selection)
         && let Some(pose) = crate::scene_ui::frame::selected_pose(editor)
     {
         editor.view.pivot = pose.position;
-        return None;
+        return;
     }
     let bodies = bodies(editor);
     if matches!(target, FrameTarget::Selection)
@@ -1112,34 +745,9 @@ fn fit_contents_in(
             revision: editor.revision,
             target,
         });
-        return None;
+        return;
     };
-    if !editor.canvas.is_finite() || !editor.canvas.is_positive() || !available.is_positive() {
-        fit_points(&mut editor.view, &points, 1.);
-        return None;
-    }
-    fit_canvas_points(
-        &mut editor.view,
-        &points,
-        editor.canvas,
-        available,
-        camera::MIN_DISTANCE,
-    );
-    (!points.is_empty()).then_some(target)
-}
-
-fn fit_canvas_points(
-    view: &mut camera::View,
-    points: &[Vec3],
-    canvas: bevy_egui::egui::Rect,
-    available: bevy_egui::egui::Rect,
-    minimum_distance: f32,
-) {
-    let height = canvas.height();
-    let size = Vec2::new(available.width(), available.height()) / height;
-    let offset = available.center() - canvas.center();
-    let offset = Vec2::new(offset.x, -offset.y) / height;
-    fit_points_in(view, points, size, offset, minimum_distance);
+    fit_points(&mut editor.view, &points, canvas_aspect(editor.canvas));
 }
 
 fn frame_points(editor: &Editor, target: &FrameTarget, bodies: &[Body]) -> Option<Vec<Vec3>> {
@@ -1174,7 +782,6 @@ fn frame_points(editor: &Editor, target: &FrameTarget, bodies: &[Body]) -> Optio
             FrameTarget::Bodies(parts) => parts.contains(&b.address),
             FrameTarget::System(scope) => b.address.scope.starts_with(scope),
             FrameTarget::AssemblyReference | FrameTarget::TemporaryReference => false,
-            FrameTarget::DisplayedSelection => displayed_selection(editor, b),
             FrameTarget::Selection if inspected => {
                 crate::run_ui::inspector(editor).selection.is_none()
                     || crate::run_ui::highlighted(editor, &b.address)
@@ -1264,22 +871,6 @@ fn projection_for(view: &camera::View) -> Projection {
 }
 
 fn fit_points(view: &mut camera::View, points: &[Vec3], aspect: f32) {
-    fit_points_in(
-        view,
-        points,
-        Vec2::new(aspect, 1.),
-        Vec2::ZERO,
-        camera::MIN_DISTANCE,
-    );
-}
-
-fn fit_points_in(
-    view: &mut camera::View,
-    points: &[Vec3],
-    size: Vec2,
-    offset: Vec2,
-    minimum_distance: f32,
-) {
     let low = points
         .iter()
         .copied()
@@ -1299,17 +890,10 @@ fn fit_points_in(
         let inverse = orientation.inverse();
         // Fit oriented geometry to the actual projection, leaving an 11% border per side.
         // A bounding sphere around every thin body otherwise adds substantial empty space.
-        let size = size * (camera::VERTICAL_FACTOR * 0.5 * 0.78);
-        let offset = offset * camera::VERTICAL_FACTOR;
-        let distance = points.iter().fold(minimum_distance, |distance, point| {
+        let size = Vec2::new(aspect, 1.) * (camera::VERTICAL_FACTOR * 0.5 * 0.78);
+        let distance = points.iter().fold(camera::MIN_DISTANCE, |distance, point| {
             let point = inverse * (*point - center);
-            // In perspective the screen-space offset varies with the point’s depth.
-            let planar = if view.orthographic {
-                point.truncate()
-            } else {
-                point.truncate() + offset * point.z
-            };
-            let transverse = (planar.abs() / size).max_element();
+            let transverse = (point.truncate().abs() / size).max_element();
             let required = if view.orthographic {
                 transverse.max(point.z.abs() / 99.)
             } else {
@@ -1318,7 +902,7 @@ fn fit_points_in(
             distance.max(required)
         });
         view.distance = distance.clamp(camera::MIN_DISTANCE, 100000.);
-        view.pivot = camera::canonical(center - orientation * (offset * view.distance).extend(0.));
+        view.pivot = camera::canonical(center);
     }
 }
 
@@ -3550,95 +3134,7 @@ mod qualification {
         ));
         assert_eq!(editor.run.state.mode, crate::run::Mode::Paused);
         assert_eq!(editor.document().unwrap().source(), source);
-
-        // A narrow Run data dock can crop the selected body even though both
-        // bodies fit the wide viewport at the current zoom.
-        editor.view.axis(1, 1.);
-        fit_all(&mut editor);
-        let wide = editor.canvas;
-        let narrow = egui::Rect::from_min_size(wide.min, egui::vec2(440., wide.height()));
-        let body = bodies(&editor)
-            .into_iter()
-            .find(|body| displayed_selection(&editor, body))
-            .unwrap();
-        assert!(wide.contains_rect(projected_bounds(&editor, &body).unwrap()));
-        editor.canvas = narrow;
-        assert!(!narrow.intersects(projected_bounds(&editor, &body).unwrap()));
-        let view = editor.view.clone();
-        keep_selection_visible(&mut editor, wide);
-        assert!(narrow.contains_rect(projected_bounds(&editor, &body).unwrap()));
-        assert_eq!(editor.view.distance, view.distance);
-        assert_eq!(editor.view.yaw, view.yaw);
-        assert_eq!(editor.view.pitch, view.pitch);
-        assert_eq!(editor.run.inspector.selection.as_ref(), Some(&selection));
-        assert!(std::sync::Arc::ptr_eq(
-            editor.run.state.observation.as_ref().unwrap(),
-            &observation
-        ));
-
-        let centered = editor.view.clone();
-        keep_selection_visible(&mut editor, wide);
-        assert!(editor.view == centered);
-        editor.view.pan(egui::vec2(2000., 0.), wide.height());
-        let panned = editor.view.clone();
-        keep_selection_visible(&mut editor, wide);
-        assert!(editor.view == panned);
     }
-    #[test]
-    fn resizing_reflows_the_last_fit_and_preserves_a_manual_camera() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("component.xml");
-        std::fs::write(&path, r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae"><solid id="plate" geometry="box" size="0.08 0.05 0.006"/><primary body="plate"/></component>"#).unwrap();
-        let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
-        editor.select(ObjectId::new("plate").unwrap());
-        let compact = egui::Rect::from_min_max(egui::pos2(240., 146.), egui::pos2(1280., 474.));
-        let expanded = egui::Rect::from_min_max(compact.min, egui::pos2(1780., 800.));
-        let beside_inspector =
-            egui::Rect::from_min_max(egui::pos2(903., compact.top()), compact.max);
-        let body = bodies(&editor).pop().unwrap();
-        for orthographic in [false, true] {
-            for target in [FrameTarget::Selection, FrameTarget::All] {
-                editor.view.orthographic = orthographic;
-                editor.canvas = compact;
-                frame_in(&mut editor, target, beside_inspector);
-                let expected_orientation = (editor.view.yaw, editor.view.pitch);
-                let request = editor.frame_request;
-                assert!(beside_inspector.contains_rect(projected_bounds(&editor, &body).unwrap()));
-
-                editor.revision = editor.revision.wrapping_add(1);
-                editor.canvas = expanded;
-                assert!(!expanded.contains_rect(projected_bounds(&editor, &body).unwrap()));
-                resize_fitted_view(&mut editor, compact);
-                assert!(expanded.contains_rect(projected_bounds(&editor, &body).unwrap()));
-
-                editor.canvas = compact;
-                resize_fitted_view(&mut editor, expanded);
-                assert!(compact.contains_rect(projected_bounds(&editor, &body).unwrap()));
-                assert_eq!(editor.view.orthographic, orthographic);
-                assert_eq!((editor.view.yaw, editor.view.pitch), expected_orientation);
-                assert_eq!(editor.frame_request, request);
-
-                editor.view.pan(egui::vec2(80., 30.), compact.height());
-                let manual = editor.view.clone();
-                editor.canvas = expanded;
-                resize_fitted_view(&mut editor, compact);
-                assert!(editor.view == manual);
-                assert!(editor.resize_frame.is_none());
-            }
-
-            editor.canvas = compact;
-            fit(&mut editor);
-            assert!(editor.resize_frame.is_some());
-            let fitted = editor.view.clone();
-            editor.select(ObjectId::new("other").unwrap());
-            editor.canvas = expanded;
-            resize_fitted_view(&mut editor, compact);
-            assert!(editor.view == fitted);
-            assert!(editor.resize_frame.is_none());
-            editor.select(ObjectId::new("plate").unwrap());
-        }
-    }
-
     #[test]
     fn framing_a_pair_ignores_other_bodies() {
         let dir = tempfile::tempdir().unwrap();
@@ -3773,90 +3269,6 @@ mod qualification {
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
     #[test]
-    fn assembly_resource_framing_keeps_the_definition_visible_and_restores_camera_and_selection() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("component.xml");
-        std::fs::write(&path,r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um"><solid id="left" geometry="box" size="0.1 0.1 0.1"/><solid id="right" geometry="box" size="0.1 0.1 0.1" position="2 0 0"/><primary body="left"/></component>"#).unwrap();
-        let mut editor = Editor::testing(crate::documents::DocumentSession::open(&path).unwrap());
-        editor.canvas = bevy_egui::egui::Rect::NOTHING;
-        fit_contents(&mut editor, FrameTarget::All);
-        assert!(
-            editor
-                .view
-                .pivot
-                .iter()
-                .all(|coordinate| coordinate.is_finite())
-        );
-        editor.canvas = bevy_egui::egui::Rect::from_min_size(
-            bevy_egui::egui::Pos2::ZERO,
-            bevy_egui::egui::vec2(1440., 900.),
-        );
-        editor.select(ObjectId::new("left").unwrap());
-        let view = editor.view.clone();
-        let source = editor.document().unwrap().source().to_owned();
-        let occupied = bevy_egui::egui::Rect::from_min_size(
-            bevy_egui::egui::pos2(1028., 104.),
-            bevy_egui::egui::vec2(392., 560.),
-        );
-        let mut frame = EditorFraming::whole_scope(&editor);
-        frame.update(&mut editor, occupied);
-        let available = bevy_egui::egui::Rect::from_min_max(
-            editor.canvas.min,
-            bevy_egui::egui::pos2(occupied.left(), editor.canvas.bottom()),
-        );
-        for point in [[0., 0., 0.], [2., 0., 0.]] {
-            assert!(
-                available.contains(
-                    crate::workbench::spatial::project(
-                        &editor,
-                        bevy::math::DVec3::from_array(point)
-                    )
-                    .unwrap()
-                )
-            );
-        }
-        assert_eq!(editor.selected().unwrap().as_str(), "left");
-        assert_eq!(editor.document().unwrap().source(), source);
-        frame.restore(&mut editor);
-        assert!(editor.view == view);
-        editor.canvas = bevy_egui::egui::Rect::from_min_size(
-            bevy_egui::egui::Pos2::ZERO,
-            bevy_egui::egui::vec2(700., 375.),
-        );
-        let occupied = bevy_egui::egui::Rect::from_min_max(
-            bevy_egui::egui::pos2(315., 65.),
-            editor.canvas.max,
-        );
-        let available = bevy_egui::egui::Rect::from_min_max(
-            editor.canvas.min,
-            bevy_egui::egui::pos2(occupied.left() - 24., editor.canvas.bottom()),
-        );
-        for orthographic in [false, true] {
-            editor.view.orthographic = orthographic;
-            let mut frame = EditorFraming::whole_scope(&editor);
-            frame.update(&mut editor, occupied);
-            for corner in frame_points(&editor, &FrameTarget::All, &bodies(&editor)).unwrap() {
-                let projected = crate::workbench::spatial::project(
-                    &editor,
-                    bevy::math::DVec3::from_array(camera::canonical(corner)),
-                )
-                .unwrap();
-                assert!(
-                    available.contains(projected),
-                    "{projected:?} outside {available:?}"
-                );
-            }
-            frame.restore(&mut editor);
-        }
-        let mut frame = EditorFraming::whole_scope(&editor);
-        frame.update(&mut editor, occupied);
-        editor.view.yaw += 0.2;
-        let deliberate = editor.view.clone();
-        frame.restore(&mut editor);
-        assert!(editor.view == deliberate);
-    }
-
-    #[test]
     fn capability_task_selection_highlights_and_frames_its_actual_solid_only() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("component.xml");
@@ -3911,6 +3323,47 @@ mod qualification {
         let scene = temp.path().join("scene.xml");
         std::fs::write(&scene,format!(r#"<scene schema="1" uid="{}" name="Scene"><include id="subject" ownership="owned" path="component.xml"/></scene>"#,uid(218))).unwrap();
         (temp, scene)
+    }
+
+    #[test]
+    fn scenario_opened_from_a_component_frames_imported_geometry_in_play_and_setup() {
+        use crate::ui_qualification::{click, context, frame};
+        use crate::workbench::activity;
+
+        let (_temp, scene) = imported_scene();
+        let session =
+            crate::documents::DocumentSession::open(scene.with_file_name("component.xml")).unwrap();
+        let mut editor = Editor::testing(session);
+        let ctx = context();
+        frame(&ctx, &mut editor, vec![]);
+        editor.new_scenario_from_active();
+        assert!(activity::design_active(&editor));
+        assert!(model_frame_awaits_geometry(&editor));
+        click(&ctx, &mut editor, "Play");
+        assert!(editor.run.preparing);
+        assert!(model_frame_awaits_geometry(&editor));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while editor.run.state.mode != crate::run::Mode::Running {
+            editor.poll();
+            assert!(editor.run.error.is_none(), "{:?}", editor.run.error);
+            assert!(std::time::Instant::now() < deadline, "Play did not start");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let check_framing = |editor: &Editor| {
+            assert!(editor.pending_frame.is_none());
+            let body = bodies(editor).pop().unwrap();
+            let bounds = projected_bounds(editor, &body).unwrap();
+            let frame = editor.canvas;
+            assert!(frame.contains_rect(bounds), "{bounds:?} outside {frame:?}");
+            let occupancy = (bounds.width() / frame.width()).max(bounds.height() / frame.height());
+            assert!((0.6..=0.85).contains(&occupancy), "occupancy={occupancy}");
+        };
+        check_framing(&editor);
+        click(&ctx, &mut editor, "Setup");
+        frame(&ctx, &mut editor, vec![]);
+        assert!(activity::design_active(&editor));
+        check_framing(&editor);
     }
 
     #[test]

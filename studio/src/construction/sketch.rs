@@ -689,11 +689,7 @@ pub(crate) fn frame_editing(editor: &mut Editor) {
         return;
     };
     if let Some(plane) = task.frame() {
-        task.frame_profile(
-            editor,
-            plane,
-            crate::workbench::design_overlay::sketch_frame_rect(editor),
-        );
+        task.frame_profile(editor, plane);
     }
     editor.construction.sketch = Some(task);
 }
@@ -940,7 +936,6 @@ pub(crate) fn command_panel_title(editor: &Editor) -> Option<&'static str> {
 }
 
 pub(crate) fn palette(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
-    let fit = crate::workbench::design_overlay::sketch_frame_rect(editor);
     let document = editor.document();
     let projection_ready = editor
         .construction
@@ -1028,7 +1023,7 @@ pub(crate) fn palette(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                 } else if let Some(plane) = task.frame() {
                     task.section_plan_view = Some(editor.view.clone());
                     viewport_plane::orient_preview(&mut editor.view, plane);
-                    crate::viewport::fit_all_in(editor, fit);
+                    crate::viewport::fit_all(editor);
                 }
             }
             face_projection::Action::Add => {
@@ -1357,8 +1352,6 @@ pub(super) fn operation_panel(root: &mut egui::Ui, editor: &mut Editor) {
         SweepKind::Extrusion => "Extrude",
         SweepKind::Revolution => "Revolve",
     };
-    let was_picking_replacement = operation.picking_replacement();
-    let was_picking_axis = operation.picking_axis();
     let actions = cad_task::panel(
         root,
         name,
@@ -1401,10 +1394,6 @@ pub(super) fn operation_panel(root: &mut egui::Ui, editor: &mut Editor) {
         finish(editor);
     } else if actions.cancel {
         leave(editor);
-    } else if !was_picking_replacement && operation.picking_replacement() {
-        frame_operation_profiles(editor, false);
-    } else if !was_picking_axis && operation.picking_axis() {
-        frame_operation_profiles(editor, true);
     }
 }
 
@@ -2332,30 +2321,32 @@ pub(crate) fn canvas(
         operation_canvas(ui, editor, response, input_allowed, over_panel);
         return;
     }
-    let input_allowed = input_allowed && !over_panel;
     let Some(mut task) = editor.construction.sketch.take() else {
         return;
     };
     if !task.plane_choice.ready() {
-        plane_picker::canvas(ui, editor, response, input_allowed, &mut task);
+        plane_picker::canvas(
+            ui,
+            editor,
+            response,
+            input_allowed && !over_panel,
+            &mut task,
+        );
     } else if let Some(plane) = task.frame() {
         let orbit = task.face_projection.is_some();
         if task.aligned_plane != Some(plane) {
             viewport_plane::align(&mut editor.view, plane);
             if task.aligned_plane.is_none() {
-                task.frame_profile(
-                    editor,
-                    plane,
-                    crate::workbench::design_overlay::sketch_frame_rect(editor),
-                );
+                task.frame_profile(editor, plane);
             }
             task.aligned_plane = Some(plane);
         } else if !orbit && let Some(plan) = task.section_plan_view.take() {
             editor.view = plan;
         }
-        let pointer_free = input_allowed && !task.busy();
-        let can_pan =
-            pointer_free && !matches!(&task.mode, Mode::Sketch(draft) if draft.editing_dimension());
+        let editing_dimension =
+            matches!(&task.mode, Mode::Sketch(draft) if draft.editing_dimension());
+        let interactive = input_allowed && !task.busy();
+        let can_pan = interactive && !over_panel && !editing_dimension;
         if can_pan && response.hovered() && !response.dragged() {
             crate::workbench::scroll_sketch(ui, editor);
         }
@@ -2378,7 +2369,8 @@ pub(crate) fn canvas(
             );
         }
         ui.scope(|ui| {
-            if !pointer_free {
+            // A dimension requested from the toolbar still owns its keyboard input.
+            if !interactive || (over_panel && !editing_dimension) {
                 ui.disable();
             }
             task.draw(ui, editor, response, plane);
@@ -2405,9 +2397,7 @@ fn operation_canvas(
     let Some(component) = document.as_deref().and_then(sketch_owner) else {
         return;
     };
-    let panel = crate::workbench::design_overlay::task_rect(editor);
-    let orientation =
-        crate::ui::widgets::orientation::show_avoiding(ui, &mut editor.view, editor.canvas, panel);
+    let orientation = crate::ui::widgets::orientation::show(ui, &mut editor.view, editor.canvas);
     let pointer_free = input_allowed && !over_panel && !orientation.blocks_pointer;
     crate::workbench::navigate_preview(ui, editor, response, pointer_free);
     let task = editor.construction.sketch.as_ref().unwrap();
@@ -2478,7 +2468,7 @@ fn operation_canvas(
             ui.ctx().request_repaint();
         }
     } else {
-        let clear = crate::workbench::design_overlay::frame_rect(editor).shrink(8.);
+        let clear = editor.canvas.shrink(8.);
         let Some(mut task) = editor.construction.sketch.take() else {
             return;
         };
@@ -2576,14 +2566,7 @@ fn frame_operation_profiles(editor: &mut Editor, bound_only: bool) {
             }
         }
     }
-    let canvas = editor.canvas;
-    let mut available = crate::workbench::design_overlay::model_frame_rect(editor);
-    let orientation = crate::ui::widgets::orientation::bounds(canvas);
-    if available.intersects(orientation) {
-        let inset = (available.right() - orientation.left() + 8.).min(available.width() / 3.);
-        available.max.x -= inset;
-    }
-    crate::viewport::fit_model_points_in(editor, &world, available);
+    crate::viewport::fit_model_points(editor, &world);
 }
 
 fn dimensions(ui: &mut egui::Ui, task: &mut Task, component: &Assembly) {
@@ -2872,7 +2855,7 @@ impl Task {
     }
 
     fn restore_view(&self, editor: &mut Editor) {
-        if self.same_occurrence(editor) {
+        if matches!(self.mode, Mode::Sketch(_)) && self.same_occurrence(editor) {
             editor.view = self.previous_view.clone();
             editor.preferences.configure_view(&mut editor.view);
         }
@@ -2896,7 +2879,7 @@ impl Task {
                     && !linked
                     && let Some(plane) = self.frame()
                 {
-                    self.frame_profile(editor, plane, editor.canvas);
+                    self.frame_profile(editor, plane);
                 }
             }
             Mode::Operation(operation) => {
@@ -3081,24 +3064,23 @@ impl Task {
         }
     }
 
-    fn frame_profile(&self, editor: &mut Editor, plane: Pose, fit: egui::Rect) {
+    fn frame_profile(&self, editor: &mut Editor, plane: Pose) {
         let Mode::Sketch(draft) = &self.mode else {
             return;
         };
         let include_guides = !modeling_context::visible(editor);
         let mut points = draft.points(include_guides).peekable();
         if points.peek().is_some() {
-            frame_points(editor, plane, points, fit.size());
+            frame_points(editor, plane, points, editor.canvas.size());
         } else if !self.face_boundary.is_empty() {
             frame_points(
                 editor,
                 plane,
                 self.face_boundary.iter().flatten().copied(),
-                fit.size(),
+                editor.canvas.size(),
             );
         } else if !crate::viewport::bodies(editor).is_empty() {
-            crate::viewport::fit_all_in(editor, fit);
-            return;
+            crate::viewport::fit_all(editor);
         } else {
             editor.view.pivot = plane.position;
             if !modeling_context::visible(editor)
@@ -3107,14 +3089,6 @@ impl Task {
                 editor.view.distance = 0.16 / crate::camera::VERTICAL_FACTOR;
             }
         }
-        let shift = fit.center() - editor.canvas.center();
-        let scale = f64::from(
-            editor.view.distance * crate::camera::VERTICAL_FACTOR / editor.canvas.height().max(1.),
-        );
-        let delta = DVec3::new(f64::from(-shift.x), f64::from(shift.y), 0.) * scale;
-        editor.view.pivot = (DVec3::from_array(editor.view.pivot)
-            + DQuat::from_array(plane.rotation) * delta)
-            .to_array();
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, editor: &Editor, response: &egui::Response, plane: Pose) {
@@ -3130,7 +3104,7 @@ impl Task {
         {
             return;
         }
-        let clear = crate::workbench::design_overlay::sketch_frame_rect(editor);
+        let clear = editor.canvas;
         let Some(mut view) = profile_fields::Outline::viewport(ui, response, editor, plane) else {
             return;
         };
@@ -3454,7 +3428,7 @@ mod qualification {
 
     #[test]
     fn sketch_point_drags_keep_constraints_and_leave_rejected_geometry_untouched() {
-        use crate::ui_qualification::{context, frame};
+        use crate::ui_qualification::{click, context, frame};
 
         let folder = tempfile::tempdir().unwrap();
         let source = folder.path().join("component.xml");
@@ -3553,6 +3527,7 @@ mod qualification {
         assert!(!y.is_literal());
         assert_eq!(y.metres(), 0.06);
 
+        click(&ctx, &mut editor, "Hide Sketch Palette");
         drag(&mut editor, [0.055, -0.035], [0.065, -0.04]);
         let moved = draft(&editor);
         let CadProfile::Contour(contour) = &moved.profiles[0].exterior else {
@@ -3804,7 +3779,7 @@ mod qualification {
     }
 
     #[test]
-    fn look_at_fits_the_sketch_around_widened_and_moved_panels() {
+    fn look_at_centers_the_sketch_when_the_palette_overlaps_it() {
         use crate::ui_qualification::{context, frame_size};
 
         let folder = tempfile::tempdir().unwrap();
@@ -3867,10 +3842,10 @@ mod qualification {
                     size,
                 );
             }
-            let clear = crate::workbench::design_overlay::sketch_frame_rect(&editor);
             let bounds = projected(&editor);
-            assert!(clear.contains_rect(bounds), "{bounds:?} outside {clear:?}");
-            assert!(!palette.intersects(bounds));
+            assert!(editor.canvas.contains_rect(bounds));
+            assert!(bounds.center().distance(editor.canvas.center()) < 1.);
+            assert!(palette.intersects(bounds));
         }
     }
 
@@ -4093,11 +4068,8 @@ mod qualification {
                 .iter()
                 .all(|name| (labels[*name].y - labels["Circle"].y).abs() < 1.)
         );
-        let distance_to_canvas = editor.canvas.top() - labels["Circle"].y;
-        assert!(
-            distance_to_canvas < 33.,
-            "tool row reaches {distance_to_canvas} points above the canvas"
-        );
+        let tool_row_offset = labels["Circle"].y - editor.canvas.top();
+        assert!((0. ..=46.).contains(&tool_row_offset));
         let output = ctx.run_ui(
             egui::RawInput {
                 focused: true,
@@ -4107,18 +4079,18 @@ mod qualification {
             },
             |ui| crate::workbench::show(ui.ctx(), &mut editor, &mut Default::default()),
         );
-        for name in names {
-            assert!(
-                output.shapes.iter().any(|entry| {
-                    matches!(&entry.shape, egui::Shape::Text(text)
-                    if text.galley.text() == name
-                        && entry.clip_rect.contains_rect(text.visual_bounding_rect())
-                        && text.visual_bounding_rect().bottom() <= editor.canvas.top())
-                }),
-                "{name} should be visible in the Sketch toolbar"
-            );
-        }
+        let hidden_tools = names.map(|name| {
+            let visible = output.shapes.iter().any(|entry| {
+                matches!(&entry.shape, egui::Shape::Text(text)
+                if text.galley.text() == name
+                    && entry.clip_rect.contains_rect(text.visual_bounding_rect())
+                    && editor.canvas.contains_rect(text.visual_bounding_rect())
+                    && text.visual_bounding_rect().bottom() <= editor.canvas.top() + 46.)
+            });
+            (!visible).then_some(name)
+        });
         output.drop_without_applying_deltas();
+        assert!(hidden_tools.iter().all(Option::is_none), "{hidden_tools:?}");
         let browser = crate::ui_qualification::structure_rect(&ctx);
         let palette = ctx
             .memory(|memory| memory.area_rect("sketch-palette-overlay"))
@@ -4182,15 +4154,17 @@ mod qualification {
         frame_size(&ctx, &mut editor, vec![], narrow);
 
         frame_editing(&mut editor);
-        let fit = crate::workbench::design_overlay::sketch_frame_rect(&editor);
         let plane = editor
             .construction
             .sketch
             .as_ref()
             .and_then(Task::frame)
             .unwrap();
+        let center = viewport_plane::project(&editor, plane, [0., 0.]).unwrap();
+        assert!(center.distance(editor.canvas.center()) < 0.01);
         for corner in [[-0.03, -0.02], [0.03, 0.02]] {
-            assert!(fit.contains(viewport_plane::project(&editor, plane, corner).unwrap()));
+            let projected = viewport_plane::project(&editor, plane, corner).unwrap();
+            assert!(editor.canvas.contains(projected));
         }
         frame_size(&ctx, &mut editor, vec![], size);
         assert!(panels(&editor).browser && panels(&editor).palette);
@@ -4217,6 +4191,7 @@ mod qualification {
         begin_existing(&mut editor, &ObjectId::new("layout").unwrap());
         let ctx = context();
         frame(&ctx, &mut editor, vec![]);
+        click(&ctx, &mut editor, "Hide Sketch Palette");
         click(&ctx, &mut editor, "Circle");
         frame(&ctx, &mut editor, vec![]);
         let plane = editor
@@ -4264,6 +4239,7 @@ mod qualification {
         }
         assert!(!label_visible(&mut editor, [0., 0.], "Origin", false));
         frame(&ctx, &mut editor, vec![]);
+        click(&ctx, &mut editor, "Show Sketch Palette");
         click(&ctx, &mut editor, "Show Profile Fill");
         click(&ctx, &mut editor, "Show Constraints");
         click(&ctx, &mut editor, "Show Grid");
@@ -4420,7 +4396,7 @@ mod qualification {
         let pick = |editor: &mut Editor, point| {
             let task = editor.construction.sketch.as_ref().unwrap();
             let pos = viewport_plane::project(editor, task.frame().unwrap(), point).unwrap();
-            let clear = crate::workbench::design_overlay::sketch_frame_rect(editor);
+            let clear = editor.canvas;
             assert!(
                 clear.contains(pos),
                 "{point:?} projects to {pos:?} outside {clear:?}"
@@ -4458,6 +4434,7 @@ mod qualification {
         };
         let initial_paths = paths(&editor);
         assert_eq!(initial_paths.len(), 1);
+        click(&ctx, &mut editor, "Hide Sketch Palette");
         click(&ctx, &mut editor, "Line");
         pick(&mut editor, [-0.023, 0.006]);
         pick(&mut editor, [0.023, 0.006]);
@@ -4473,6 +4450,7 @@ mod qualification {
         key(&mut editor, egui::Key::Enter, egui::Modifiers::NONE);
         let before_trim = paths(&editor);
         assert_eq!(before_trim.len(), 2);
+        click(&ctx, &mut editor, "Show Sketch Palette");
         click(&ctx, &mut editor, "Trim");
         pick(&mut editor, [-0.014, -0.01]);
         let labels = frame(&ctx, &mut editor, vec![]);
@@ -4792,6 +4770,7 @@ mod qualification {
         begin_existing(&mut editor, &ObjectId::new("layout").unwrap());
         let ctx = context();
         frame(&ctx, &mut editor, vec![]);
+        click(&ctx, &mut editor, "Hide Sketch Palette");
         let backspace = |pressed| egui::Event::Key {
             key: egui::Key::Backspace,
             physical_key: None,
@@ -5318,7 +5297,6 @@ mod qualification {
             sketch,
             sketch_owner(&document).unwrap(),
         );
-        let before_revolve = editor.view.clone();
         wait_for_preview(&mut editor);
         let revolution = solid_preview(&editor).unwrap();
         let (low, high) = revolution.geometry.asset.bounds;
@@ -5329,11 +5307,9 @@ mod qualification {
         );
         frame_operation(&mut editor);
         editor.view.yaw += 0.4;
+        let before_cancel = editor.view.clone();
         leave(&mut editor);
-        assert!(
-            editor.view == before_revolve,
-            "Cancel restores the opening camera"
-        );
+        assert!(editor.view == before_cancel, "Cancel preserves the camera");
         assert!(solid_preview(&editor).is_none());
         assert_eq!(editor.document().unwrap().digest(), document.digest());
         // The original authored body list remains empty throughout both previews.
@@ -5365,6 +5341,9 @@ mod qualification {
         click(&ctx, &mut editor, "Create");
         click(&ctx, &mut editor, "Revolve");
         click(&ctx, &mut editor, "X axis");
+        click(&ctx, &mut editor, "Frame Axes");
+        // Zoom out to include the non-axis arc outside the framed straight segments.
+        editor.view.distance *= 1.4;
         let point = |editor: &mut Editor, local| {
             let pos = viewport_plane::project(editor, sketch.plane.frame(), local).unwrap();
             frame(&ctx, editor, vec![egui::Event::PointerMoved(pos)]);

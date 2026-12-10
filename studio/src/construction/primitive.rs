@@ -278,7 +278,12 @@ pub(crate) fn canvas(
                     task.fields[index] = (changed / factor).to_string();
                 }
             }
-            let safe = crate::workbench::design_overlay::model_frame_rect(editor).shrink(10.);
+            let mut safe = editor.canvas.shrink(10.);
+            if let Some(navigation) = ctx.memory(|memory| {
+                memory.area_rect(egui::Id::new(crate::ui::panels::VIEWPORT_NAVIGATION_ID))
+            }) {
+                safe.max.y = safe.max.y.min(navigation.top() - 8.);
+            }
             let (field_accept, field_cancel) =
                 egui::Area::new(canvas.id.with("primitive-dimensions"))
                     .fixed_pos(tip + egui::vec2(24., 26.))

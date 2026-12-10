@@ -40,7 +40,6 @@ pub struct State {
     occurrence_driver: Option<occurrence_driver::Draft>,
 }
 struct Form {
-    camera: Option<crate::viewport::EditorFraming>,
     task: Task,
     feature: features::Draft,
     computing_view: features::ComputingView,
@@ -75,7 +74,6 @@ fn begin(editor: &mut Editor, task: Task) {
             hardware_requirements: Vec::new(),
         });
     editor.integration.form = Some(Form {
-        camera: None,
         task,
         feature: Default::default(),
         computing_view: Default::default(),
@@ -598,14 +596,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
 
 pub fn cancel(editor: &mut Editor) -> bool {
     let occurrence = editor.integration.occurrence_driver.take().is_some();
-    if let Some(form) = editor.integration.form.take() {
-        if let Some(camera) = form.camera {
-            camera.restore(editor);
-        }
-        true
-    } else {
-        occurrence
-    }
+    editor.integration.form.take().is_some() || occurrence
 }
 pub(crate) fn dismiss(editor: &mut Editor) -> bool {
     if power::dismiss_battery_setup(editor) || tasks::exposure::dismiss(editor) {

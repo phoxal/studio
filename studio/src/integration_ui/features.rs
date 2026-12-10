@@ -1069,9 +1069,6 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
     let Task::Feature(id) = form.task.clone() else {
         return;
     };
-    if form.camera.is_none() {
-        form.camera = Some(crate::viewport::EditorFraming::new(editor));
-    }
     let mut open = true;
     let mut close = false;
     let mut remove = false;
@@ -1096,7 +1093,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
     } else {
         format!("{name} · {title}")
     };
-    let window = widgets::dialog::object_editor(ctx, title)
+    widgets::dialog::object_editor(ctx, title)
         .route("integration-editor")
         .id(egui::Id::new(("physical-feature", &editor.active, &id)))
         .open(&mut open)
@@ -1149,11 +1146,6 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
             editor.fail(error);
         }
     }
-    if let Some(window) = window
-        && let Some(camera) = &mut form.camera
-    {
-        camera.update_panel(editor, window.response.rect);
-    }
     if let Some(edits) = action
         && apply(editor, &mut form, &edits)
     {
@@ -1180,8 +1172,6 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
             }
             _ => {}
         }
-    } else if let Some(camera) = form.camera {
-        camera.restore(editor);
     }
 }
 

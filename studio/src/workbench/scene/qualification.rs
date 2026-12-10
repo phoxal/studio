@@ -52,9 +52,11 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
     draw(&ctx, &mut editor, desktop);
     crate::viewport::fit_all(&mut editor);
     let fit_before_environment = editor.frame_request;
+    let camera = editor.view.clone();
     click(&ctx, &mut editor, desktop, "Environment");
     draw(&ctx, &mut editor, desktop);
-    assert!(editor.frame_request > fit_before_environment);
+    assert_eq!(editor.frame_request, fit_before_environment);
+    assert!(editor.view == camera);
     for size in [desktop, compact] {
         let nodes = draw(&ctx, &mut editor, size);
         let browser = crate::ui_qualification::structure_rect(&ctx);
@@ -72,8 +74,9 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
         for body in crate::viewport::bodies(&editor) {
             let bounds = crate::viewport::projected_bounds(&editor, &body).unwrap();
             assert!(
-                frame.expand(1.).contains_rect(bounds),
-                "{bounds:?} outside {frame:?}"
+                editor.canvas.expand(1.).contains_rect(bounds),
+                "{bounds:?} outside {:?}",
+                editor.canvas
             );
         }
     }
@@ -252,7 +255,7 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
 }
 
 #[test]
-fn opening_run_data_keeps_a_framed_capture_clear_of_structure() {
+fn opening_run_data_preserves_the_camera_and_capture() {
     let (_directory, mut editor) = fixture();
     let ctx = context();
     let size = egui::vec2(1280., 800.);
@@ -262,17 +265,15 @@ fn opening_run_data_keeps_a_framed_capture_clear_of_structure() {
     wait(&mut editor, |e| e.run.state.mode == Mode::Paused);
     crate::viewport::fit_all(&mut editor);
     let before = editor.frame_request;
+    let camera = editor.view.clone();
     let tick = editor.run.state.observation.as_ref().unwrap().tick;
     click(&ctx, &mut editor, size, "Run options");
     click(&ctx, &mut editor, size, "View run data");
     let nodes = draw(&ctx, &mut editor, size);
     assert!(nodes.contains_key("Close analysis") && nodes.contains_key("Hide Scene Browser"));
     assert!(nodes.contains_key("Frame all") && !nodes.contains_key("Frame selection"));
-    assert!(editor.frame_request > before);
-    let frame = design_overlay::frame_rect(&editor);
-    for body in crate::viewport::bodies(&editor) {
-        assert!(frame.contains_rect(crate::viewport::projected_bounds(&editor, &body).unwrap()));
-    }
+    assert_eq!(editor.frame_request, before);
+    assert!(editor.view == camera);
     editor.select(ObjectId::new("robot").unwrap());
     crate::run_ui::select_root(&mut editor);
     assert!(draw(&ctx, &mut editor, size).contains_key("Frame selection"));

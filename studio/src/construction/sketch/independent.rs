@@ -1184,7 +1184,7 @@ impl Draft {
     }
 
     pub(super) fn editing_dimension(&self) -> bool {
-        self.viewport_dimension.active()
+        self.viewport_dimension.needs_canvas()
     }
 
     pub(super) fn unapplied_dimension(&self) -> bool {

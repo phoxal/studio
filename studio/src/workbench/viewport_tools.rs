@@ -5,9 +5,7 @@ use crate::viewport::modeling_context;
 pub(super) fn canvas_controls(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     let over_navigation = floating_navigation(ui, editor);
     let before = editor.view.clone();
-    let panel = super::design_overlay::task_rect(editor);
-    let orientation =
-        widgets::orientation::show_avoiding(ui, &mut editor.view, editor.canvas, panel);
+    let orientation = widgets::orientation::show(ui, &mut editor.view, editor.canvas);
     if orientation.preset_changed {
         crate::viewport::keep_pending_frame_after_view_preset(editor, &before);
     }
@@ -36,7 +34,7 @@ pub(super) fn getting_started(
     if ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
         return false;
     }
-    let available = super::design_overlay::frame_rect(editor).shrink(24.);
+    let available = editor.canvas.shrink(24.);
     let size = available.size().min(egui::vec2(510., 200.));
     if size.x < 340. || size.y < 150. {
         return false;
@@ -167,8 +165,6 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         crate::viewport::section::toolbar_height(editor, width)
     } else if stack_references {
         61.
-    } else if super::activity::design_active(editor) && super::system::active(editor) {
-        super::cad_commands::TOOLBAR_HEIGHT + 4.
     } else {
         40.
     };
@@ -1202,7 +1198,7 @@ mod tests {
         assert!(!editor.dirty());
     }
     #[test]
-    fn design_framing_shortcuts_keep_tall_geometry_above_the_focused_toolbar() {
+    fn design_framing_shortcuts_use_the_full_canvas_with_the_toolbar_focused() {
         use crate::viewport;
 
         let directory = tempfile::tempdir().unwrap();
@@ -1239,19 +1235,20 @@ mod tests {
             assert!(!view_menu_open(&ctx));
             assert!(ctx.egui_wants_keyboard_input());
 
-            let nodes = frame_at_size(
+            frame_at_size(
                 &ctx,
                 &mut editor,
                 size,
                 vec![key(egui::Key::F, egui::Modifiers::SHIFT)],
             );
             assert!(editor.view.distance > selection_view.distance);
-            let toolbar_top = nodes["View"].y0 as f32;
+            let center = spatial::project(&editor, editor.view.pivot.into()).unwrap();
+            assert!(center.distance(editor.canvas.center()) < 1.);
             for body in viewport::bodies(&editor) {
                 let (low, high) = viewport::body_bounds(&editor, &body).unwrap();
                 for corner in viewport::body_corners(body.pose, low, high) {
                     let point = spatial::project(&editor, corner.as_dvec3()).unwrap();
-                    assert!(editor.canvas.contains(point) && point.y < toolbar_top - 4.);
+                    assert!(editor.canvas.contains(point));
                 }
             }
             frame_at_size(

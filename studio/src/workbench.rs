@@ -236,6 +236,59 @@ fn follow_selection(ctx: &egui::Context, editor: &mut Editor) {
     }
 }
 
+/// Temporary controls are layered over the model's drawing and input rectangle.
+fn viewport_toolbar_overlay(
+    ui: &egui::Ui,
+    editor: &mut Editor,
+    show_transport: bool,
+) -> egui::Rect {
+    use crate::construction::sketch;
+    let drawing = sketch::drawing_active(editor) && !sketch::picking_plane(editor);
+    let show_transport = show_transport
+        && (crate::scenario_ui::visual_active(editor)
+            || crate::run_ui::scene_visible(editor)
+            || (activity::test_active(editor)
+                && scene::active(editor)
+                && crate::run_ui::other_simulation(editor).is_some()));
+    let task = !sketch::active(editor)
+        && !crate::construction::feature_task_active(editor)
+        && viewport_tools::task_active(editor);
+    if !drawing && !task && !show_transport {
+        return egui::Rect::NOTHING;
+    }
+    let mut bounds = editor.canvas;
+    // Leave the viewport's corner navigation accessible while a tool is active.
+    let orientation = widgets::orientation::bounds(bounds);
+    if !drawing && orientation.left() - bounds.left() >= 320. {
+        bounds.max.x = orientation.left() - 8.;
+    }
+    let response = egui::Area::new(egui::Id::new("viewport-toolbar-overlay"))
+        .order(egui::Order::Middle)
+        .fixed_pos(bounds.min)
+        .default_width(bounds.width())
+        .constrain(false)
+        .fade_in(false)
+        .enabled(ui.is_enabled())
+        .show(ui.ctx(), |ui| {
+            ui.set_width(bounds.width());
+            ui.set_clip_rect(ui.clip_rect().intersect(bounds));
+            if show_transport {
+                viewport_transport(ui, editor);
+            }
+            if drawing {
+                system::sketch_toolbar(ui, editor);
+            } else if task {
+                viewport_tools::show(ui, editor);
+            }
+        })
+        .response;
+    let rect = response.rect.intersect(bounds);
+    if rect.is_positive() {
+        ui::annotations::protect(ui.ctx(), rect);
+    }
+    rect
+}
+
 fn viewport_transport(ui: &mut egui::Ui, editor: &mut Editor) {
     if crate::scenario_ui::visual_active(editor) {
         crate::scenario_ui::visual_transport(ui, editor);
@@ -434,10 +487,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         }
         crate::analysis_ui::panel(&mut root, editor);
     }
-    let previous_canvas = editor.canvas;
-    let previous_frame =
-        design_overlay::clear_frame(previous_canvas, editor.activity.design_overlay.panel_rect);
-    let previous_panels = editor.activity.design_overlay.shown;
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(&mut root, |ui| {
@@ -472,32 +521,15 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             }
             let docked_properties = active_properties.filter(|route| Some(*route) != inspector);
             let model = ui::panels::reserve_properties(ui, docked_properties, |ui| {
-                if has_model_viewport(editor) && !setting_geometry {
-                    if activity == activity::Activity::Design
-                        && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind().is_world()))
-                    {
-                        system::design_toolbar(ui, editor);
-                    } else if viewport_tools::task_active(editor) {
-                        viewport_tools::show(ui, editor);
-                    }
+                if has_model_viewport(editor) && !setting_geometry && design_toolbar {
+                    system::design_toolbar(ui, editor);
                 }
             });
             editor.canvas = model;
             if model.width() < 1. || model.height() < 1. {
                 return;
             }
-            let mut viewport = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("model-transport")
-                    .max_rect(model)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            if !transport_docked {
-                viewport_transport(&mut viewport, editor);
-            }
-            editor.canvas = viewport.available_rect_before_wrap().intersect(model);
-            if model.bottom() - editor.canvas.bottom() < 1.
-                && !maximized
+            if !maximized
                 && activity != activity::Activity::Test
                 && editor.console
                 && !ui::panels::layout(ctx, "console").detached
@@ -507,13 +539,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                 editor.canvas.max.y -= ui.style().interaction.resize_grab_radius_side + 1.;
             }
             let analysis_docked = crate::analysis_ui::beside_viewport(ctx, editor);
-            if analysis_docked {
-                crate::viewport::keep_selection_visible(editor, previous_canvas);
-            }
-            if !design_overlays {
-                crate::mechanism_edit::frame_joint_review(editor);
-            }
-            spatial::frame_alignment(editor, previous_canvas);
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("object-editor-canvas"), editor.canvas));
             ctx.data_mut(|d| {
                 d.insert_temp(
@@ -522,6 +547,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                 )
             });
             {
+                let toolbar_rect = viewport_toolbar_overlay(ui, editor, !transport_docked);
                 let mut panel_rect = egui::Rect::NOTHING;
                 if canvas_overlays {
                     let mut look_at_sketch = false;
@@ -557,8 +583,11 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     } else if sketch_overlays && panels.palette {
                         let task = crate::construction::sketch::command_panel_title(editor);
                         let panel = ui::panels::WorkspacePanel::SketchPalette;
+                        let area = editor.canvas.with_min_y(
+                            editor.canvas.top().max(toolbar_rect.bottom()),
+                        );
                         let (rect, look_at) = panel.show(
-                            ctx, editor.canvas, egui::Id::new(task.unwrap_or("sketch-palette-overlay")), ui.is_enabled(),
+                            ctx, area, egui::Id::new(task.unwrap_or("sketch-palette-overlay")), ui.is_enabled(),
                             |ui| crate::construction::sketch::palette(ui, editor),
                         );
                         panel_rect = rect;
@@ -568,33 +597,12 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         ui::annotations::protect(ctx, panel_rect);
                     }
                     editor.activity.design_overlay.panel_rect = panel_rect;
-                    if feature_task {
-                        crate::construction::frame_edited_feature(editor, panel_rect);
-                    }
                     if look_at_sketch {
                         crate::construction::sketch::frame_editing(editor);
                     }
                 }
-                let shown = editor.activity.design_overlay.shown;
-                if design_overlays && !crate::construction::sketch::active(editor) {
-                    crate::viewport::resize_fitted_view(editor, previous_canvas);
-                }
-                if scene_overlays
-                    && (shown != previous_panels
-                        || design_overlay::clear_frame(editor.canvas, panel_rect).width() < previous_frame.width())
-                {
-                    crate::viewport::keep_scene_frame_clear(
-                        editor,
-                        previous_canvas,
-                        previous_frame,
-                        panel_rect,
-                    );
-                }
-                if !design_overlays {
-                    crate::assembly_ui::frame_attachment_on_open(editor);
-                }
                 let over_panel = ctx.input(|input| input.pointer.interact_pos().is_some_and(|position| {
-                    panel_rect.contains(position)
+                    panel_rect.contains(position) || toolbar_rect.contains(position)
                 }));
                 let mut canvas_input = editor.canvas;
                 if structure_visible {
@@ -605,7 +613,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     canvas_input.max.x -= ui.style().interaction.resize_grab_radius_side + 1.;
                 }
                 let response = ui.allocate_rect(canvas_input, egui::Sense::click_and_drag());
-                let preparing = crate::construction::import_progress(ui, editor, design_overlay::frame_rect(editor))
+                let preparing = crate::construction::import_progress(ui, editor, editor.canvas)
                     || simulation_startup::show(ui, editor);
                 if !preparing && crate::run_ui::scene_visible(editor) && crate::try_system::empty_world(editor) {
                     ui.scope_builder(
@@ -1943,6 +1951,15 @@ fn keyboard(
     if editor.construction.placing.is_some() {
         return;
     }
+    if !text_owned_keyboard
+        && !ctx.text_edit_focused()
+        && !egui::Popup::is_any_open(ctx)
+        && crate::construction::sketch::drawing_active(editor)
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D))
+    {
+        crate::construction::sketch::dimension_shortcut(ctx, editor);
+        return;
+    }
     if text_owned_keyboard || ctx.egui_wants_keyboard_input() {
         // A focused toolbar button still leaves the Design camera shortcuts available.
         if activity::design_active(editor)
@@ -1962,10 +1979,6 @@ fn keyboard(
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             crate::construction::sketch::escape(editor);
-        } else if crate::construction::sketch::drawing_active(editor)
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D))
-        {
-            crate::construction::sketch::dimension_shortcut(ctx, editor);
         } else if crate::construction::sketch::can_finish_into_sweep(editor)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::E))
         {

@@ -112,8 +112,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
             !hovered.as_ref().is_some_and(|hit| &hit.id == id),
         )
     });
-    let frame = crate::workbench::design_overlay::frame_rect(editor);
-    let mut placed = vec![widgets::orientation::bounds(frame).expand(8.)];
+    let mut placed = vec![widgets::orientation::bounds(editor.canvas).expand(8.)];
     for (id, tag) in tags {
         if !tag.bounds.intersects(available) {
             continue;

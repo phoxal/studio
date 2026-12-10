@@ -10,7 +10,7 @@ pub(super) fn free_play_visible(editor: &Editor) -> bool {
 }
 
 pub(super) fn show(ui: &egui::Ui, editor: &mut Editor) -> bool {
-    let frame = super::design_overlay::frame_rect(editor);
+    let frame = editor.canvas;
     if let Some(task) = crate::scenario_ui::visual_preparation(editor) {
         let cancelling = task.cancelling();
         let (heading, detail) = if cancelling {

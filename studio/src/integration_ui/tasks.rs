@@ -1132,13 +1132,6 @@ pub(super) fn assignment(ctx: &egui::Context, editor: &mut Editor, mut form: For
     let Task::Assignment(mut task) = form.task.clone() else {
         return;
     };
-    if form.camera.is_none() {
-        form.camera = Some(if form.document.definition().children().is_empty() {
-            crate::viewport::EditorFraming::new(editor)
-        } else {
-            crate::viewport::EditorFraming::whole_scope(editor)
-        });
-    }
     let mut open = true;
     let mut close = false;
     let mut commit = false;
@@ -1173,7 +1166,7 @@ pub(super) fn assignment(ctx: &egui::Context, editor: &mut Editor, mut form: For
     } else {
         "Charging port needs a Battery"
     };
-    let window=widgets::dialog::task_window(ctx,heading).route("integration-editor").id(egui::Id::new(("resource-task",&form.source,resource_target(&task.requirement)))).open(&mut open).show(ctx,|ui|{
+    widgets::dialog::task_window(ctx,heading).route("integration-editor").id(egui::Id::new(("resource-task",&form.source,resource_target(&task.requirement)))).open(&mut open).show(ctx,|ui|{
         widgets::dialog::header(ui, Icon::Battery,
             &human_choice(editor, &form.document, &task.requirement, false), &form.document.header().name);
         let footer_height = if form.error.is_some() { 112. } else if connected || task.selected != task.original { 56. } else { 48. };
@@ -1248,12 +1241,6 @@ pub(super) fn assignment(ctx: &egui::Context, editor: &mut Editor, mut form: For
         commit = actions.accept || actions.remove; close = actions.dismiss;
         if actions.remove {task.selected = None;}
     });
-    if let Some(window) = window {
-        form.camera
-            .as_mut()
-            .unwrap()
-            .update(editor, window.response.rect);
-    }
     if commit {
         let edit = if let Some(provider) = task.selected.clone() {
             candidate(editor, &form, &task, &provider).map(|_| {
@@ -1287,9 +1274,6 @@ pub(super) fn assignment(ctx: &egui::Context, editor: &mut Editor, mut form: For
             exposure::open_linked_source(editor, &child);
         }
     } else {
-        if let Some(camera) = form.camera.take() {
-            camera.restore(editor);
-        }
         if open && close && task.from_resources {
             form.task = Task::Overview;
             form.error = None;

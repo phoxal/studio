@@ -549,9 +549,8 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, interactive: bool) -> bool {
         editor.canvas.left_top() + egui::vec2(8., 48.),
         editor.canvas.right_bottom() - egui::vec2(8., 64.),
     );
-    // Keep individual hit targets out of overlay surfaces regardless of pointer position.
+    // Keep marker slots clear of the fixed orientation control.
     let mut reserved = vec![widgets::orientation::bounds(editor.canvas).expand(8.)];
-    reserved.extend(ui::annotations::overlay_bounds(ui.ctx()));
     let projected = markers
         .into_iter()
         .filter_map(|marker| {

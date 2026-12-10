@@ -111,8 +111,7 @@ fn choose(
         Reference::Moving => moving = index,
     }
     if let Some(((_, a), (_, b))) = mounts.choices.get(fixed).zip(mounts.choices.get(moving)) {
-        let mut attach = match_mount_frames(editor, mounts, a.clone(), b.clone())?;
-        attach.frame_on_open = false;
+        let attach = match_mount_frames(editor, mounts, a.clone(), b.clone())?;
         replace_alignment(editor, attach)?;
     }
     (form.a, form.b) = (fixed, moving);

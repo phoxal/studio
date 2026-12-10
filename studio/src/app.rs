@@ -402,7 +402,6 @@ pub struct Editor {
     pub canvas: egui::Rect,
     pub(crate) viewport_hover: Option<egui::Pos2>,
     pub pending_frame: Option<crate::viewport::PendingFrame>,
-    pub(crate) resize_frame: Option<crate::viewport::ResizeFrame>,
     pub(crate) system_follow: Option<crate::viewport::system_camera::Follow>,
     /// Deliberate framing requests are distinct from free camera gestures for floating tasks.
     pub frame_request: u64,
@@ -515,7 +514,6 @@ impl Editor {
             canvas: egui::Rect::NOTHING,
             viewport_hover: None,
             pending_frame: None,
-            resize_frame: None,
             system_follow: None,
             frame_request: 0,
             revision: 0,

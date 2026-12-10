@@ -20,6 +20,7 @@ pub(super) struct Location {
     root_kind: Kind,
     visit: Visit,
     parents: Vec<Visit>,
+    frame_on_return: bool,
 }
 
 impl Location {
@@ -38,6 +39,8 @@ impl Location {
                 additional: editor.construction.additional.clone(),
             },
             parents: editor.history.clone(),
+            frame_on_return: kind.is_world()
+                && crate::viewport::model_frame_awaits_geometry(editor),
         })
     }
 
@@ -104,6 +107,9 @@ impl Location {
             session.selection = selection;
         }
         editor.revision = editor.revision.wrapping_add(1);
+        if self.frame_on_return {
+            crate::viewport::fit(editor);
+        }
         Ok(())
     }
 }

@@ -263,9 +263,6 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
     let Task::Exposure(mut task) = form.task.clone() else {
         return;
     };
-    if form.camera.is_none() {
-        form.camera = Some(crate::viewport::EditorFraming::new(editor));
-    }
     let breadcrumb = breadcrumb(editor, &task);
     let parent = task
         .return_to
@@ -278,7 +275,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
     let mut open = true;
     let mut commit = false;
     let mut back = false;
-    let window = widgets::dialog::task_window(ctx, "Make Battery available")
+    widgets::dialog::task_window(ctx, "Make Battery available")
         .route("integration-editor")
         .id(egui::Id::new(("expose-resource", &form.source)))
         .open(&mut open)
@@ -352,12 +349,6 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
             commit = actions.accept;
             back = actions.dismiss;
         });
-    if let Some(window) = window {
-        form.camera
-            .as_mut()
-            .unwrap()
-            .update(editor, window.response.rect);
-    }
     if commit && expose(editor, &mut form, &mut task) {
         refit_task_window(ctx);
     }

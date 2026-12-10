@@ -134,7 +134,6 @@ impl State {
 struct SolidForm {
     previewed: Option<(Solid, Vec<MaterialDefinition>)>,
     numeric_valid: bool,
-    camera: crate::viewport::EditorFraming,
     original: Solid,
     original_name: String,
     manual_draft: Option<MassProperties>,
@@ -2388,7 +2387,6 @@ fn refresh_solid_form(editor: &mut Editor, mut form: SolidForm) {
         form.fields = Fields::default();
         editor.construction.solid = Some(form);
     } else {
-        form.camera.restore(editor);
         clear_preview(editor);
     }
 }
@@ -2417,7 +2415,6 @@ pub fn open_solid(editor: &mut Editor, solid: Solid) {
     editor.construction.solid = Some(SolidForm {
         previewed: None,
         numeric_valid: true,
-        camera: crate::viewport::EditorFraming::new(editor),
         original: match doc.definition() {
             Definition::Assembly(c) => c
                 .solids
@@ -2651,7 +2648,6 @@ fn begin_cad_feature_edit(editor: &mut Editor, solid: &Solid, feature: &ObjectId
         editor.construction.solid = Some(form);
         return false;
     }
-    form.camera = crate::viewport::EditorFraming::for_feature(editor);
     form.cad_panel = Some(panel);
     editor.construction.solid = Some(form);
     if frame_when_ready {
@@ -2659,25 +2655,6 @@ fn begin_cad_feature_edit(editor: &mut Editor, solid: &Solid, feature: &ObjectId
         crate::viewport::fit(editor);
     }
     true
-}
-
-pub(crate) fn frame_edited_feature(editor: &mut Editor, panel: egui::Rect) {
-    if !editor.construction.solid.as_ref().is_some_and(|form| {
-        form.cad_panel
-            .as_ref()
-            .and_then(CadPanel::editing_feature)
-            .is_some()
-    }) {
-        return;
-    }
-    let mut form = editor
-        .construction
-        .solid
-        .take()
-        .expect("active feature editor");
-    form.camera
-        .fit_feature_layout(editor, &form.solid.id, panel);
-    editor.construction.solid = Some(form);
 }
 
 pub(crate) fn reveal_cad_feature(
@@ -3431,7 +3408,7 @@ fn show_feature_task(root: &mut egui::Ui, editor: &mut Editor) {
     let history = panel.editing_feature().cloned();
     if applied {
         clear_preview(editor);
-        form.camera.restore(editor);
+
         if let Some(feature) = history {
             let _ = reveal_cad_feature(editor, &form.solid.id, &feature);
         }
@@ -3478,7 +3455,6 @@ fn show_feature_task(root: &mut egui::Ui, editor: &mut Editor) {
     if cancel {
         clear_preview(editor);
         if let Some(feature) = history {
-            form.camera.restore(editor);
             let _ = reveal_cad_feature(editor, &form.solid.id, &feature);
             return;
         }
@@ -3558,7 +3534,7 @@ pub fn cancel(editor: &mut Editor) -> bool {
         if form.fields.has_changes() {
             clear_fields(editor, &form.source, &form.solid.id);
         }
-        form.camera.restore(editor);
+
         clear_preview(editor);
         changed = true;
     }
@@ -3617,8 +3593,6 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
         clear_preview(editor);
         if matches!(form.cad_panel, Some(CadPanel::Features(_))) {
             refresh_solid_form(editor, form);
-        } else {
-            form.camera.restore(editor);
         }
         return;
     }
@@ -3631,7 +3605,7 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
     } else {
         format!("{} · Solid", form.original_name)
     };
-    let window=widgets::dialog::object_editor(ctx,title).route("solid-editor").id(egui::Id::new(("solid-properties", &editor.active, &form.solid.id))).open(&mut open).show(ctx,|ui| widgets::numeric::form_scope(ui, |ui| {
+    widgets::dialog::object_editor(ctx,title).route("solid-editor").id(egui::Id::new(("solid-properties", &editor.active, &form.solid.id))).open(&mut open).show(ctx,|ui| widgets::numeric::form_scope(ui, |ui| {
         form.fields.valid=true;
         let editable=editor.editable() && editor.construction.sketch.is_none();
         if let Some(panel) = &mut form.cad_panel {
@@ -3887,9 +3861,6 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
         apply = actions.accept;
         cancel = actions.dismiss;
     }));
-    if let Some(window) = window {
-        form.camera.update_panel(editor, window.response.rect);
-    }
     if open
         && !form.has_draft()
         && let Some(tool) = cad_tool
@@ -3904,7 +3875,6 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
         && !cancel
         && !form.has_draft()
     {
-        form.camera.restore(editor);
         clear_preview(editor);
         if let Some((feature, return_to_history)) = edit_sweep {
             sketch::begin_edit(editor, &form.solid, &feature, return_to_history);
@@ -3924,7 +3894,6 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
             if let Some(step_replacement::Task::Review(proposal)) = form.replacement.take() {
                 match step_replacement::apply(editor, &form.source, form.revision, &proposal) {
                     Ok(()) => {
-                        form.camera.restore(editor);
                         clear_preview(editor);
                         return;
                     }
@@ -4019,7 +3988,6 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
         })();
         match result {
             Ok(()) => {
-                form.camera.restore(editor);
                 clear_preview(editor);
                 return;
             }
@@ -4028,7 +3996,7 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
     }
     if !open || cancel {
         clear_fields(editor, &form.source, &form.solid.id);
-        form.camera.restore(editor);
+
         clear_preview(editor);
         return;
     }

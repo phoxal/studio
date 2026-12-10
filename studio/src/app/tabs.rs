@@ -31,7 +31,6 @@ document_workspace! {
     source_return: Option<Visit>,
     scenario_return: Option<(Visit, crate::run::Controller)>,
     pending_frame: Option<crate::viewport::PendingFrame>,
-    resize_frame: Option<crate::viewport::ResizeFrame>,
     project_presentation: Option<ProjectPresentation>,
     recovery: Option<Recovery>,
     activity: crate::workbench::activity::State,

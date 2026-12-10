@@ -585,7 +585,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     let title = prepared.root.occurrence_name(occurrence);
     let title_in_header =
         crate::try_system::active(editor) && crate::workbench::work_name_matches(editor, title);
-    let bounds = crate::workbench::design_overlay::frame_rect(editor).shrink(8.);
+    let bounds = editor.canvas.shrink(8.);
     if !bounds.is_positive() {
         return;
     }

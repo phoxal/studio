@@ -579,8 +579,7 @@ mod tests {
             let ctx = ui::context();
             crate::construction::open_sketch(&mut editor, &sketch);
             ui::click(&ctx, &mut editor, "Hide Component Browser");
-            let frame = crate::workbench::design_overlay::sketch_frame_rect(&editor);
-            viewport::fit_all_in(&mut editor, frame);
+            viewport::fit_all(&mut editor);
             ui::frame(&ctx, &mut editor, vec![]);
             let select_outline = |editor: &mut Editor, x| {
                 let position =

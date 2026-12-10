@@ -50,7 +50,7 @@ impl Handle {
         control: Control<'_>,
     ) -> (egui::Pos2, Option<f64>, bool) {
         let size = egui::vec2(34., 34.);
-        let obstacles = control_obstacles(ui.ctx(), editor.canvas);
+        let obstacles = control_obstacles(editor.canvas);
         let preferred = egui::Rect::from_center_size(self.anchor, size);
         let Some(rect) = clear_placement(bounds.expand2(size * 0.5), preferred, &obstacles) else {
             drag.active = None;
@@ -311,7 +311,7 @@ pub(crate) fn anchored_avoiding(
     if !bounds.is_positive() {
         return egui::Rect::NOTHING;
     }
-    let clear = crate::workbench::design_overlay::frame_rect(editor).shrink(12.);
+    let clear = bounds;
     let size = size.min(bounds.size());
     let at = anchor
         .map_or(
@@ -326,9 +326,9 @@ pub(crate) fn anchored_avoiding(
             },
         )
         .clamp(clear.min, (clear.max - size).max(clear.min));
-    let obstacles = control_obstacles(ui.ctx(), editor.canvas);
+    let obstacles = control_obstacles(editor.canvas);
     let preferred = egui::Rect::from_min_size(at, size);
-    let Some(rect) = place_card(bounds, preferred, obstacles, clearance) else {
+    let Some(rect) = place_card(bounds, preferred, Vec::from(obstacles), clearance) else {
         return egui::Rect::NOTHING;
     };
     let actual =
@@ -359,10 +359,8 @@ fn place_card(
     None
 }
 
-pub(super) fn control_obstacles(ctx: &egui::Context, canvas: egui::Rect) -> Vec<egui::Rect> {
-    let mut bounds = crate::ui::annotations::overlay_bounds(ctx);
-    bounds.push(crate::ui::widgets::orientation::bounds(canvas));
-    bounds
+pub(super) fn control_obstacles(canvas: egui::Rect) -> [egui::Rect; 1] {
+    [crate::ui::widgets::orientation::bounds(canvas)]
 }
 
 pub(super) fn clear_placement(

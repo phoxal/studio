@@ -293,7 +293,7 @@ fn attachment_inspection_keeps_the_view_and_frames_both_endpoints_on_request() {
         );
         crate::viewport::fit(&mut editor);
         draw(&ctx, &mut editor);
-        let clear = crate::workbench::design_overlay::frame_rect(&editor);
+        let clear = editor.canvas;
         let bodies = crate::viewport::bodies(&editor);
         assert_eq!(bodies.len(), 2);
         for body in bodies {

@@ -210,7 +210,7 @@ pub(super) fn show(
     }
     hover.update(editor, pointer.filter(|_| enabled), ui.ctx());
     if enabled {
-        hover.paint(ui, crate::workbench::design_overlay::frame_rect(editor));
+        hover.paint(ui, editor.canvas);
     }
     editor.construction.stock_hover = hover;
 }

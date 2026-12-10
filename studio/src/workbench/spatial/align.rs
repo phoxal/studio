@@ -166,20 +166,6 @@ pub(crate) fn active(editor: &Editor) -> bool {
     editor.spatial.alignment.is_some()
 }
 
-pub(in crate::workbench) fn frame(editor: &mut Editor, previous_canvas: egui::Rect) {
-    if editor.canvas.is_positive()
-        && previous_canvas.width() > editor.canvas.width() + 1.
-        && let Some(task) = &editor.spatial.alignment
-        && let Mode::Plane(selection) = &task.mode
-        && selection.ready(&task.stamp)
-    {
-        let parts = std::iter::once(selection.fixed().body.clone())
-            .chain(selection.points().iter().map(|point| point.body.clone()))
-            .collect();
-        crate::viewport::fit_bodies(editor, parts);
-    }
-}
-
 pub(in crate::workbench) fn indicators(ui: &egui::Ui, editor: &Editor) {
     if let Some(task) = &editor.spatial.alignment
         && let Mode::Plane(selection) = &task.mode

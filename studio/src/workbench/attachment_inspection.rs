@@ -38,7 +38,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.attachment_inspection = State::default();
         return;
     }
-    let canvas = super::design_overlay::frame_rect(editor);
+    let canvas = editor.canvas;
     let corner = canvas.left_top() + egui::vec2(12., 58.);
     if canvas.width() < 220. || canvas.height() < 126. {
         return;

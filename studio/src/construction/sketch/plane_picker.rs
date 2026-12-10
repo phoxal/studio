@@ -350,9 +350,7 @@ pub(super) fn canvas(
     input_allowed: bool,
     task: &mut Task,
 ) {
-    let panel = crate::workbench::design_overlay::task_rect(editor);
-    let orientation =
-        widgets::orientation::show_avoiding(ui, &mut editor.view, editor.canvas, panel);
+    let orientation = widgets::orientation::show(ui, &mut editor.view, editor.canvas);
     let allowed = input_allowed && !orientation.blocks_pointer && !task.plane_choice.checking();
     crate::workbench::navigate_preview(ui, editor, response, allowed);
     let pointer = (allowed && !response.dragged())

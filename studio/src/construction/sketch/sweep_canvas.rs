@@ -316,7 +316,7 @@ fn paint_axis_label(painter: &egui::Painter, axis: [egui::Pos2; 2], color: egui:
     );
     let padding = egui::vec2(4., 2.);
     let canvas = painter.clip_rect();
-    let obstacles = control_obstacles(painter.ctx(), canvas);
+    let obstacles = control_obstacles(canvas);
     if let Some(rect) = axis_label_rect(
         axis,
         canvas.shrink(8.),

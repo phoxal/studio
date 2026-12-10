@@ -478,7 +478,6 @@ fn graph_workspace(
                 Some(&state.selection),
                 filtered,
                 editor.editable() && !editor.edit_in_progress(),
-                inspector_visible,
             )
         })
         .inner;

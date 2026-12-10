@@ -173,50 +173,48 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                 },
             );
         });
-    if !sketch_active && !feature_active && super::viewport_tools::task_active(editor) {
-        super::viewport_tools::show(ui, editor);
-    }
-    if sketch_active && !picking_plane {
-        widgets::surface::Surface::Chrome
-            .frame()
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 40.),
-                    egui::Sense::hover(),
-                );
-                let mut controls = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("sketch-controls")
-                        .max_rect(rect)
-                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                );
-                controls.spacing_mut().item_spacing.x = 4.;
-                sketch::editing_controls(&mut controls, editor, rect.width() < 850.);
-                let right = (controls.min_rect().left() - 8.).max(rect.left());
-                let tools = rect.with_max_x(right);
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .id_salt("sketch-tools")
-                        .max_rect(tools)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    |ui| {
-                        ui.set_clip_rect(ui.clip_rect().intersect(tools));
-                        egui::ScrollArea::horizontal()
-                            .max_height(tools.height())
-                            .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                            )
-                            .show(ui, |ui| {
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| sketch::canvas_tools(ui, editor),
-                                );
-                            });
-                    },
-                );
-            });
-    }
+}
+
+pub(super) fn sketch_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
+    use crate::construction::sketch;
+
+    widgets::surface::Surface::Chrome
+        .frame()
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.), egui::Sense::hover());
+            let mut controls = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("sketch-controls")
+                    .max_rect(rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            controls.spacing_mut().item_spacing.x = 4.;
+            sketch::editing_controls(&mut controls, editor, rect.width() < 850.);
+            let right = (controls.min_rect().left() - 8.).max(rect.left());
+            let tools = rect.with_max_x(right);
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt("sketch-tools")
+                    .max_rect(tools)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(tools));
+                    egui::ScrollArea::horizontal()
+                        .max_height(tools.height())
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
+                        .show(ui, |ui| {
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| sketch::canvas_tools(ui, editor),
+                            );
+                        });
+                },
+            );
+        });
 }
 
 fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {

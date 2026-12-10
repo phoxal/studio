@@ -19,23 +19,7 @@ pub(crate) struct Response {
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, view: &mut View, viewport: egui::Rect) -> Response {
-    show_avoiding(ui, view, viewport, egui::Rect::NOTHING)
-}
-
-pub(crate) fn show_avoiding(
-    ui: &mut egui::Ui,
-    view: &mut View,
-    viewport: egui::Rect,
-    panel: egui::Rect,
-) -> Response {
-    let mut rect = bounds(viewport);
-    let gap = crate::ui::panels::PANEL_GAP;
-    if panel.is_positive() && rect.expand(gap).intersects(panel) {
-        let left = panel.left() - gap - rect.width();
-        if left >= viewport.left() + gap {
-            rect = rect.translate(egui::vec2(left - rect.left(), 0.));
-        }
-    }
+    let rect = bounds(viewport);
     crate::ui::annotations::protect(ui.ctx(), rect);
     let painter = ui.painter().with_clip_rect(viewport);
     draw(ui, view, &painter, rect)

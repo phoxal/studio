@@ -318,7 +318,6 @@ struct Attach {
     overlap: Option<Job<AttachmentReview>>,
     review: Option<AttachmentReview>,
     repick: Option<SurfaceRepick>,
-    frame_on_open: bool,
     mount_alignment: Option<MountAlignment>,
 }
 #[derive(Default)]
@@ -875,7 +874,6 @@ fn connection(
         overlap: None,
         review: None,
         repick: None,
-        frame_on_open: false,
         mount_alignment: None,
     })
 }
@@ -1635,27 +1633,6 @@ pub(crate) fn editing(editor: &Editor) -> Option<&ObjectId> {
         .map(|form| &form.id)
         .or_else(|| editor.assembly.mount.as_ref().map(|draft| &draft.id))
 }
-pub(crate) fn frame_attachment_on_open(editor: &mut Editor) {
-    let Some(attach) = editor
-        .assembly
-        .attach
-        .as_ref()
-        .filter(|attach| attach.frame_on_open)
-    else {
-        return;
-    };
-    let Some(parts) = attachment_pair(editor, attach) else {
-        return;
-    };
-    editor
-        .assembly
-        .attach
-        .as_mut()
-        .expect("active attachment")
-        .frame_on_open = false;
-    crate::viewport::fit_pair(editor, parts);
-}
-
 pub(crate) fn reviewing_attachment(editor: &Editor) -> bool {
     editor.assembly.attach.is_some()
         && !picking_surfaces(editor)
@@ -2099,7 +2076,6 @@ fn attachment_at_current_pose(editor: &Editor, a: Endpoint, b: Endpoint) -> Resu
         overlap: None,
         review: None,
         repick: None,
-        frame_on_open: true,
         mount_alignment: None,
     })
 }
@@ -2731,7 +2707,7 @@ mod qualification {
                     source: editor.active.clone().unwrap(), revision: editor.authoring_digest().unwrap(),
                     a: Endpoint::Body { path: vec![InstanceId::new("left").unwrap()], solid: ObjectId::new("body").unwrap() }, b: Endpoint::Body { path: vec![InstanceId::new("right").unwrap()], solid: ObjectId::new("body").unwrap() },
                     frame_a: Pose::default(), frame_b: Pose::default(), base_frame_a:Pose::default(), adjustment_axis:[0.,0.,1.], flip:false, twist:0., fields:Default::default(), preview: vec![], collide: false, error: None,
-                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect(), ..AttachmentReview::default() }), repick: None, frame_on_open: false, mount_alignment: None,
+                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect(), ..AttachmentReview::default() }), repick: None, mount_alignment: None,
                 });
             } else {
                 named_connection(&mut editor);

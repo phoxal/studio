@@ -60,10 +60,6 @@ pub fn protect(ctx: &egui::Context, rect: egui::Rect) {
         }
     });
 }
-pub(crate) fn overlay_bounds(ctx: &egui::Context) -> Vec<egui::Rect> {
-    let key = key(ctx);
-    ctx.data_mut(|data| data.get_temp_mut_or_default::<Frame>(key).overlays.clone())
-}
 pub fn finish(ctx: &egui::Context) {
     let key = key(ctx);
     let frame = ctx.data_mut(|d| {

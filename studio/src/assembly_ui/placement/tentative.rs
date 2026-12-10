@@ -15,7 +15,6 @@ use crate::{
         SourceDocument,
     },
     ui::{theme, widgets},
-    viewport::EditorFraming,
 };
 use bevy::math::{DQuat, DVec3};
 use bevy_egui::egui;
@@ -46,7 +45,6 @@ pub(in crate::assembly_ui) struct Draft {
     unaligned_pose: Option<Pose>,
     confirmation: Option<Job<Confirmation>>,
     error: Option<String>,
-    camera: Option<EditorFraming>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,7 +241,6 @@ pub(in crate::assembly_ui) fn begin(
         unaligned_pose: None,
         confirmation: None,
         error: None,
-        camera: Some(EditorFraming::whole_scope(editor)),
     });
     editor.revision = editor.revision.wrapping_add(1);
     Ok(())
@@ -624,7 +621,6 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
     let mut open = true;
     let mut apply = false;
     let mut dismiss = false;
-    let mut frame_pair = None;
     let kind = draft.form.kind.label();
     let title = format!("Place {kind}");
     widgets::dialog::object_editor(ctx, &title)
@@ -665,9 +661,7 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
                     });
                 }
                 if ready {
-                    frame_pair = ui
-                        .add_enabled_ui(current && !checking, |ui| fields(ui, editor, &mut draft))
-                        .inner;
+                    ui.add_enabled_ui(current && !checking, |ui| fields(ui, editor, &mut draft));
                 }
                 if let Some(error) = &draft.error {
                     ui.colored_label(theme::ERROR.color(), error);
@@ -698,9 +692,6 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
             dismiss = actions.dismiss;
         });
     if !open || dismiss {
-        if let Some(camera) = draft.camera {
-            camera.restore(editor);
-        }
         editor.revision = editor.revision.wrapping_add(1);
         return;
     }
@@ -713,32 +704,10 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
             Err(error) => draft.error = Some(error),
         }
     }
-    if current
-        && ready
-        && let Some(mut view) = draft.camera.take()
-    {
-        let mounts_reviewed = draft.attachment.is_some();
-        editor.assembly.tentative = Some(draft);
-        if let Some(pair) = frame_pair {
-            view.fit_initial_pair(editor, pair);
-        } else if !mounts_reviewed
-            && let Some(panel) = ctx.data(|d| d.get_temp(egui::Id::new("object-editor-rect")))
-        {
-            view.update(editor, panel);
-        }
-        if let Some(draft) = &mut editor.assembly.tentative {
-            draft.camera = Some(view);
-        }
-    } else {
-        editor.assembly.tentative = Some(draft);
-    }
+    editor.assembly.tentative = Some(draft);
 }
 
-fn fields(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    draft: &mut Draft,
-) -> Option<[assembly::Address; 2]> {
+fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
     if let Some(label) = &mut draft.form.include.label {
         if draft.scene {
             widgets::text_field::inline(ui, "Name in this Scene", label);
@@ -806,11 +775,7 @@ fn fields(
                 "The authored Mount frames match in this preview.",
             );
         }
-        let attachment = draft.attachment.as_ref().filter(|_| update)?;
-        let graph = &draft.stage.as_ref()?.graph;
-        let [a, b] = [&attachment.a, &attachment.b]
-            .map(|endpoint| graph.endpoint(&draft.boundary.scope, endpoint).ok());
-        return Some([a?.body, b?.body]);
+        return;
     }
     ui.separator();
     draft.fields.valid = true;
@@ -870,7 +835,6 @@ fn fields(
             .err();
         editor.revision = editor.revision.wrapping_add(1);
     }
-    None
 }
 
 pub(in crate::assembly_ui) fn tool(editor: &Editor) -> Option<PlacementTool> {
@@ -883,12 +847,9 @@ pub(in crate::assembly_ui) fn tool(editor: &Editor) -> Option<PlacementTool> {
 }
 
 pub(in crate::assembly_ui) fn cancel(editor: &mut Editor) -> bool {
-    let Some(draft) = editor.assembly.tentative.take() else {
+    if editor.assembly.tentative.take().is_none() {
         return false;
     };
-    if let Some(camera) = draft.camera {
-        camera.restore(editor);
-    }
     editor.revision = editor.revision.wrapping_add(1);
     true
 }

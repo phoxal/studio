@@ -293,7 +293,6 @@ impl Interaction {
             .iter()
             .filter_map(|entry| entry.measurement.geometry.circular_bounds())
             .collect::<Vec<_>>();
-        occupied.extend(crate::ui::annotations::overlay_bounds(ui.ctx()));
         let obstacles = [circles.as_slice(), occupied.as_slice()].concat();
         let mut anchor = None;
         for entry in entries {
@@ -595,11 +594,9 @@ mod tests {
     };
 
     #[test]
-    fn a_dimension_moves_clear_of_the_current_component_browser() {
+    fn a_floating_panel_keeps_the_dimension_at_its_original_position() {
         let ctx = context();
         let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 210.));
-        let browser = canvas.with_max_x(70.);
-        let clear = canvas.with_min_x(80.);
         let measurement = Measurement {
             kind: Kind::Height,
             metres: 0.010_445,
@@ -615,34 +612,39 @@ mod tests {
         );
         let owner = ObjectId::new("plate").unwrap();
         let mut entries = Entry::group(&owner, None, [measurement], |_| true).collect::<Vec<_>>();
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(canvas),
-                ..Default::default()
-            },
-            |ui| {
-                crate::ui::annotations::begin(ui.ctx());
-                crate::ui::annotations::protect(ui.ctx(), browser);
-                let painter = ui.painter_at(canvas);
-                Interaction::default().show(
-                    ui,
-                    (&painter, Vec::new(), clear),
-                    &mut entries,
-                    true,
-                    true,
-                    |_, _, _| unreachable!(),
-                );
-                crate::ui::annotations::finish(ui.ctx());
-            },
-        );
-        let label = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == display => {
-                Some(text.visual_bounding_rect())
-            }
-            _ => None,
-        });
-        assert!(clear.contains_rect(label.expect("the dimension stays visible")));
-        output.drop_without_applying_deltas();
+        let mut label_rect = |panel| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(canvas),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::ui::annotations::begin(ui.ctx());
+                    crate::ui::annotations::protect(ui.ctx(), panel);
+                    let painter = ui.painter_at(canvas);
+                    Interaction::default().show(
+                        ui,
+                        (&painter, Vec::new(), canvas),
+                        &mut entries,
+                        true,
+                        true,
+                        |_, _, _| unreachable!(),
+                    );
+                    crate::ui::annotations::finish(ui.ctx());
+                },
+            );
+            let label = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == display => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            label.expect("the dimension stays in the canvas layer")
+        };
+        let before = label_rect(egui::Rect::NOTHING);
+        assert!(canvas.contains_rect(before));
+        assert_eq!(label_rect(before.expand(5.)), before);
     }
 
     #[test]

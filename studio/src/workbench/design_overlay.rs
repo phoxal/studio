@@ -1,8 +1,10 @@
-//! Anchored panels and clear framing bounds for spatial workspaces.
+//! Anchored panels for spatial workspaces.
 
 use super::*;
+#[cfg(test)]
 use crate::ui::panels::PANEL_GAP as FIT_GAP;
-pub(super) use crate::ui::panels::viewport_clear_frame as clear_frame;
+#[cfg(test)]
+use crate::ui::panels::viewport_clear_frame as clear_frame;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Panels {
@@ -64,10 +66,12 @@ pub(crate) fn reveal_inspector(editor: &mut Editor, route: &str) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn frame_rect(editor: &Editor) -> egui::Rect {
     clear_frame(editor.canvas, editor.activity.design_overlay.panel_rect)
 }
 
+#[cfg(test)]
 pub(crate) fn task_rect(editor: &Editor) -> egui::Rect {
     if crate::construction::feature_task_active(editor) {
         editor.activity.design_overlay.panel_rect
@@ -76,20 +80,7 @@ pub(crate) fn task_rect(editor: &Editor) -> egui::Rect {
     }
 }
 
-pub(crate) fn model_frame_rect(editor: &Editor) -> egui::Rect {
-    use ui::panels::{
-        VIEWPORT_NAVIGATION_BOTTOM_MARGIN, VIEWPORT_NAVIGATION_HEIGHT, viewport_navigation_fits,
-    };
-    let mut bounds = frame_rect(editor);
-    if super::activity::design_active(editor)
-        && !crate::construction::sketch::drawing_active(editor)
-        && viewport_navigation_fits(editor.canvas)
-    {
-        bounds.max.y -= VIEWPORT_NAVIGATION_HEIGHT + VIEWPORT_NAVIGATION_BOTTOM_MARGIN + FIT_GAP;
-    }
-    bounds
-}
-
+#[cfg(test)]
 pub(crate) fn sketch_frame_rect(editor: &Editor) -> egui::Rect {
     let canvas = editor.canvas;
     open_regions(
@@ -102,6 +93,7 @@ pub(crate) fn sketch_frame_rect(editor: &Editor) -> egui::Rect {
     .unwrap_or(canvas)
 }
 
+#[cfg(test)]
 fn open_regions(area: egui::Rect, panel: egui::Rect) -> [egui::Rect; 4] {
     let blocked = area.intersect(panel);
     if !blocked.is_positive() {
@@ -126,83 +118,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_reopened_cad_tool_clears_the_fitted_solid_without_stealing_manual_view() {
-        use crate::viewport::{self, EditorFraming};
+    fn opening_and_closing_a_contextual_toolbar_keeps_the_viewport_fixed() {
+        use crate::ui_qualification::{click, context, frame};
 
         let package = tempfile::tempdir().unwrap();
         let path = package.path().join("component.xml");
         std::fs::write(&path, r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae"><solid id="plate" geometry="box" size="0.16 0.1 0.008"/></component>"#).unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
-        let solid = phoxal::model::identity::ObjectId::new("plate").unwrap();
-        let compact = egui::Rect::from_min_max(egui::pos2(258., 148.), egui::pos2(1280., 662.));
-        let expanded = egui::Rect::from_min_max(compact.min, egui::pos2(1800., 1014.));
-        let body = viewport::bodies(&editor).pop().unwrap();
-        let panel = egui::Rect::from_min_size(egui::pos2(802., 158.), egui::vec2(356., 320.));
-        for orthographic in [false, true] {
-            editor.canvas = compact;
-            editor.view.orthographic = orthographic;
-            editor.activity.design_overlay.panel_rect = egui::Rect::NOTHING;
-            let initial_clear = model_frame_rect(&editor);
-            viewport::fit_all_in(&mut editor, initial_clear);
-            let initial = editor.view.clone();
-            assert!(panel.intersects(viewport::projected_bounds(&editor, &body).unwrap()));
+        let ctx = context();
+        frame(&ctx, &mut editor, vec![]);
+        crate::viewport::fit_all(&mut editor);
+        let before = editor.view.clone();
+        let canvas = editor.canvas;
 
-            editor.select(solid.clone());
-            editor.activity.design_overlay.panel_rect = panel;
-            let mut opening = EditorFraming::for_feature(&mut editor);
-            opening.fit_feature_layout(&mut editor, &solid, panel);
-            let clear = model_frame_rect(&editor);
-            assert!(clear.contains_rect(viewport::projected_bounds(&editor, &body).unwrap()));
-            assert_eq!(editor.view.orthographic, orthographic);
-            assert_eq!(
-                (editor.view.yaw, editor.view.pitch),
-                (initial.yaw, initial.pitch)
-            );
-            assert!(editor.view.distance >= initial.distance);
+        click(&ctx, &mut editor, "Measure");
+        let controls = frame(&ctx, &mut editor, vec![]);
+        assert!(controls.contains_key("Done"));
+        assert_eq!(editor.canvas, canvas);
+        assert!(editor.view == before);
 
-            editor.canvas = expanded;
-            let wide_panel = panel.translate(egui::vec2(expanded.width() - compact.width(), 0.));
-            editor.activity.design_overlay.panel_rect = wide_panel;
-            opening.fit_feature_layout(&mut editor, &solid, wide_panel);
-            viewport::resize_fitted_view(&mut editor, compact);
-            assert!(
-                model_frame_rect(&editor)
-                    .contains_rect(viewport::projected_bounds(&editor, &body).unwrap())
-            );
-            opening.restore(&mut editor);
-            assert!(editor.view == initial);
-            assert!(editor.resize_frame.is_some());
-
-            // Exact CAD assets can finish refreshing after the edit has closed.
-            editor.revision = editor.revision.wrapping_add(1);
-            editor.canvas = compact;
-            editor.activity.design_overlay.panel_rect = egui::Rect::NOTHING;
-            viewport::resize_fitted_view(&mut editor, expanded);
-            assert!(editor.resize_frame.is_some());
-            assert!(panel.intersects(viewport::projected_bounds(&editor, &body).unwrap()));
-            editor.activity.design_overlay.panel_rect = panel;
-            let mut next = EditorFraming::for_feature(&mut editor);
-            next.fit_feature_layout(&mut editor, &solid, panel);
-            assert!(clear.contains_rect(viewport::projected_bounds(&editor, &body).unwrap()));
-
-            editor.view.pan(egui::vec2(10., 0.), editor.canvas.height());
-            let manual = editor.view.clone();
-            editor.canvas = expanded;
-            next.fit_feature_layout(&mut editor, &solid, wide_panel);
-            next.restore(&mut editor);
-            assert!(editor.view == manual);
-            assert!(editor.resize_frame.is_none());
-
-            editor.canvas = compact;
-            editor.activity.design_overlay.panel_rect = panel;
-            viewport::fit_all_in(&mut editor, clear);
-            let mut opening = EditorFraming::for_feature(&mut editor);
-            opening.fit_feature_layout(&mut editor, &solid, panel);
-            viewport::fit(&mut editor);
-            let explicit = editor.view.clone();
-            opening.restore(&mut editor);
-            assert!(editor.view == explicit);
-            assert!(editor.resize_frame.is_some());
-        }
+        click(&ctx, &mut editor, "Done");
+        frame(&ctx, &mut editor, vec![]);
+        assert_eq!(editor.canvas, canvas);
+        assert!(editor.view == before);
     }
 }

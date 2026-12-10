@@ -243,8 +243,6 @@ pub struct State {
     pub graph: Option<Graph>,
 }
 struct Form {
-    camera: Option<crate::viewport::EditorFraming>,
-    frame_joint_pending: bool,
     original: Operation,
     original_name: String,
     source: PathBuf,
@@ -397,11 +395,6 @@ fn begin(editor: &mut Editor, operation: Operation) {
         editor.select(id.clone());
     }
     editor.mechanism.form = Some(Form {
-        camera: editor
-            .document()
-            .is_some_and(|doc| doc.kind().is_assembly())
-            .then(|| crate::viewport::EditorFraming::new(editor)),
-        frame_joint_pending: matches!(&operation, Operation::Joint { .. }),
         original: operation.clone(),
         original_name: name.clone(),
         source: editor.active.clone().unwrap(),
@@ -412,28 +405,6 @@ fn begin(editor: &mut Editor, operation: Operation) {
         name,
         timing_review: None,
     });
-}
-
-pub(crate) fn frame_joint_review(editor: &mut Editor) {
-    let Some(form) = &mut editor.mechanism.form else {
-        return;
-    };
-    if editor.active.as_ref() != Some(&form.source)
-        || !std::mem::take(&mut form.frame_joint_pending)
-    {
-        return;
-    }
-    let Operation::Joint { joint, .. } = &form.operation else {
-        return;
-    };
-    let parts = [joint.a.clone(), joint.b.clone()].map(|object| Address {
-        scope: editor.occurrence.clone(),
-        object,
-    });
-    if let Some(mut framing) = form.camera.take() {
-        framing.fit_initial_pair(editor, parts);
-        editor.mechanism.form.as_mut().unwrap().camera = Some(framing);
-    }
 }
 
 pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
@@ -628,7 +599,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                 .and_then(|graph| editor.assets.attachment_reviews(graph).remove(&address))
         })
         .flatten();
-    let window=widgets::dialog::object_editor(ctx, title).route("mechanism-editor").id(egui::Id::new(("mechanism-task", &editor.active, &id))).open(&mut open).show(ctx, |ui| {
+    widgets::dialog::object_editor(ctx, title).route("mechanism-editor").id(egui::Id::new(("mechanism-task", &editor.active, &id))).open(&mut open).show(ctx, |ui| {
         if inspect_only
             && let Operation::Attachment { attachment } = &form.original
         {
@@ -901,11 +872,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         commit = actions.accept;
         cancel = actions.dismiss;
     });
-    if let Some(window) = window
-        && let Some(camera) = &mut form.camera
-    {
-        camera.update_panel(editor, window.response.rect);
-    }
     if !ctx.egui_wants_keyboard_input()
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
@@ -966,9 +932,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                 clear_fields(editor, &form.source, &id);
                 editor.mechanism.preview.clear();
                 editor.mechanism.graph = None;
-                if let Some(camera) = form.camera {
-                    camera.restore(editor);
-                }
                 return;
             }
             Err(e) => form.error = Some(e),
@@ -978,9 +941,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         clear_fields(editor, &form.source, &id);
         editor.mechanism.preview.clear();
         editor.mechanism.graph = None;
-        if let Some(camera) = form.camera {
-            camera.restore(editor);
-        }
         return;
     }
     if !inspect_only {
@@ -991,9 +951,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
 pub fn cancel(editor: &mut Editor) -> bool {
     if let Some(form) = editor.mechanism.form.take() {
         clear_fields(editor, &form.source, &form.operation.id());
-        if let Some(camera) = form.camera {
-            camera.restore(editor);
-        }
         editor.mechanism.preview.clear();
         editor.mechanism.graph = None;
         editor.revision = editor.revision.wrapping_add(1);

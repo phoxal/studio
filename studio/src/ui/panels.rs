@@ -13,13 +13,13 @@ pub(crate) const MIN_FIT_DRAWING_WIDTH: f32 = 304.;
 pub(crate) const FULL_VIEWPORT_NAVIGATION_WIDTH: f32 = 400.;
 pub(crate) const COMPACT_VIEWPORT_NAVIGATION_WIDTH: f32 = 250.;
 pub(crate) const VIEWPORT_NAVIGATION_BOTTOM_MARGIN: f32 = 12.;
-pub(crate) const VIEWPORT_NAVIGATION_HEIGHT: f32 = 40.;
 pub(crate) const VIEWPORT_NAVIGATION_ID: &str = "viewport-navigation";
 
 pub(crate) fn viewport_navigation_fits(bounds: egui::Rect) -> bool {
     bounds.width() >= COMPACT_VIEWPORT_NAVIGATION_WIDTH && bounds.height() >= 100.
 }
 
+#[cfg(test)]
 pub(crate) fn viewport_clear_frame(canvas: egui::Rect, panel: egui::Rect) -> egui::Rect {
     let blocked = panel.intersect(canvas);
     if !blocked.is_positive() || !canvas.is_finite() {

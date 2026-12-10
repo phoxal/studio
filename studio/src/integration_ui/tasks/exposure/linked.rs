@@ -63,10 +63,7 @@ pub(super) fn request_open(
                 source: form.source.clone(),
                 kind: form.document.kind(),
                 occurrence: editor.occurrence.clone(),
-                view: form.camera.as_ref().map_or_else(
-                    || editor.view.clone(),
-                    |camera| camera.restored_view(editor),
-                ),
+                view: editor.view.clone(),
                 selection: session.selection.clone(),
                 additional: editor.construction.additional.clone(),
             },
