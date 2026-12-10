@@ -48,6 +48,7 @@ pub(crate) struct State {
     pub(super) maximized: bool,
     pub(super) camera_history: super::navigation::History,
     pub(super) develop: super::develop::State,
+    pub(super) source: super::source_editor::State,
     pub(super) setting_geometry: Option<super::design_setting_geometry::Task>,
     pub(super) design_targets: Option<super::design_targets::Targets>,
     pub(super) component_properties: Option<super::component_properties::Target>,
@@ -177,6 +178,9 @@ impl Activity {
     }
 
     pub(super) fn has_model(self, editor: &Editor) -> bool {
+        if super::source_editor::visible(editor, self) {
+            return false;
+        }
         match self {
             Self::Design => workspace(editor) && !crate::scenario_ui::visual_active(editor),
             Self::Develop => false,
@@ -334,26 +338,6 @@ pub(super) fn content(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity
         ui.weak(doc.kind().label());
         ui.add_space(12.);
         match (activity, doc.kind()) {
-            (Activity::Develop, Kind::Behavior) => {
-                if widgets::button::icon_action(
-                    ui,
-                    Icon::FileCode,
-                    "Open Code…",
-                    widgets::Action::Ordinary,
-                    editor.editable() && !crate::code_editor::launching(editor),
-                )
-                .on_disabled_hover_text("Open Code is available for an editable Behavior.")
-                .clicked()
-                    && let Some(owner) = editor.active.clone()
-                    && let Err(error) = crate::code_editor::open(
-                        editor,
-                        &owner,
-                        &owner.with_file_name("Cargo.toml"),
-                    )
-                {
-                    editor.fail(error);
-                }
-            }
             (Activity::Develop, Kind::Component) => {
                 system::component_development(ui, editor, &doc);
             }

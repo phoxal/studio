@@ -70,6 +70,10 @@ impl OrderedPointer {
                     use winit::keyboard::{KeyCode, PhysicalKey};
                     let key = match event.physical_key {
                         PhysicalKey::Code(KeyCode::KeyF) => Some(egui::Key::F),
+                        PhysicalKey::Code(KeyCode::F12) => Some(egui::Key::F12),
+                        PhysicalKey::Code(KeyCode::Space) => Some(egui::Key::Space),
+                        PhysicalKey::Code(KeyCode::KeyL) => Some(egui::Key::L),
+                        PhysicalKey::Code(KeyCode::KeyZ) => Some(egui::Key::Z),
                         PhysicalKey::Code(KeyCode::KeyN) => Some(egui::Key::N),
                         PhysicalKey::Code(KeyCode::KeyO) => Some(egui::Key::O),
                         PhysicalKey::Code(KeyCode::KeyP) => Some(egui::Key::P),
@@ -159,19 +163,24 @@ fn correct_keys(
             && let Some(index) = keys.iter().position(|(k, p, _)| key == k && pressed == p)
         {
             *modifiers = keys.remove(index).unwrap().2;
-            if *key == egui::Key::P
-                && *pressed
-                && modifiers.command
+            let typed = match *key {
+                egui::Key::P | egui::Key::Z if modifiers.command => Some(key.name()),
+                egui::Key::L if modifiers.command && modifiers.alt => Some("l"),
+                egui::Key::Space if modifiers.ctrl => Some(" "),
+                _ => None,
+            };
+            if *pressed
+                && let Some(text) = typed
                 && let Some(previous) = event_index.checked_sub(1)
             {
-                shortcut_text.push(previous);
+                shortcut_text.push((previous, text));
             }
         }
     }
     // Bevy can emit the character just before the key when Command is released
     // in the same batch. Leave independent typing and paste events intact.
-    for index in shortcut_text.into_iter().rev() {
-        if matches!(&input.events[index], egui::Event::Text(text) if text.eq_ignore_ascii_case("p"))
+    for (index, expected) in shortcut_text.into_iter().rev() {
+        if matches!(&input.events[index], egui::Event::Text(text) if text.eq_ignore_ascii_case(expected))
         {
             input.events.remove(index);
         }

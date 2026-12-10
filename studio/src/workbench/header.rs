@@ -348,7 +348,7 @@ pub(super) fn context_actions(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
-fn save(ui: &mut egui::Ui, editor: &mut Editor) {
+pub(super) fn save(ui: &mut egui::Ui, editor: &mut Editor) {
     let quick = editor.quick_simulation();
     let label = if quick {
         "Save"

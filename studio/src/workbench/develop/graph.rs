@@ -82,6 +82,7 @@ struct NodeTone<'a> {
 
 pub(super) enum Action {
     Select(Selection),
+    Open(NodeKey),
     Connect {
         output: (NodeKey, String),
         input: Option<(NodeKey, String)>,
@@ -171,6 +172,33 @@ pub(super) fn show(
         state.cable = None;
     }
     let available = !composition.nodes.is_empty();
+    if !available {
+        let (canvas, _) =
+            ui.allocate_exact_size(ui.available_size().max(Vec2::ONE), egui::Sense::hover());
+        state.viewport = Some(canvas);
+        let center = canvas.center();
+        crate::ui::icons::paint_sized(
+            ui.painter(),
+            center - vec2(0., 18.),
+            Icon::System,
+            theme::SECONDARY.color(),
+            28.,
+        );
+        let message = if filtered {
+            "No nodes match the graph filters"
+        } else if connect {
+            "Add a Controller or Behavior to start the graph."
+        } else {
+            "No software in this System"
+        };
+        let label = egui::Label::new(egui::RichText::new(message).color(theme::SECONDARY.color()))
+            .halign(egui::Align::Center);
+        ui.put(
+            Rect::from_center_size(center + vec2(0., 16.), vec2(canvas.width().min(320.), 32.)),
+            label,
+        );
+        return None;
+    }
     let previous_zoom = state.zoom;
     let mut frame_all = false;
     let mut frame_selection = false;
@@ -235,22 +263,8 @@ pub(super) fn show(
         egui::Sense::click_and_drag(),
     );
     let painter = ui.painter().with_clip_rect(canvas);
-    painter.rect_filled(canvas, 0, theme::CANVAS.color());
+    painter.rect_filled(canvas, 0, theme::GRAPH_CANVAS.color());
     let previous_canvas = state.viewport.replace(canvas);
-    if !available {
-        painter.text(
-            canvas.center(),
-            egui::Align2::CENTER_CENTER,
-            if filtered {
-                "No nodes match the graph filters"
-            } else {
-                "No software in this System"
-            },
-            egui::FontId::proportional(14.),
-            theme::SECONDARY.color(),
-        );
-        return None;
-    }
     if arrange {
         state.layout = Layout::new(composition, None);
         state.cable = None;
@@ -363,6 +377,9 @@ pub(super) fn show(
             });
         }
         if let Some(node) = node_at(composition, &state.layout, point) {
+            if response.double_clicked() {
+                return Some(Action::Open(node.key.clone()));
+            }
             return Some(Action::Select(Selection::Node(node.key.clone())));
         }
         if let Some(wire) = wire_at(&state.layout, point, 6. / state.zoom) {
@@ -612,7 +629,7 @@ fn keyboard_targets(
     let target = |ui: &egui::Ui, rect: Rect, id: egui::Id, label: &str, selected: Option<bool>| {
         let rect = visible.intersect(rect);
         if !rect.is_positive() {
-            return false;
+            return None;
         }
         let response = ui.interact(rect, id, egui::Sense::click());
         response.widget_info(|| match selected {
@@ -629,7 +646,7 @@ fn keyboard_targets(
                 egui::StrokeKind::Inside,
             );
         }
-        response.clicked()
+        response.clicked().then_some(response)
     };
     let mut action = None;
     for node in &composition.nodes {
@@ -646,8 +663,12 @@ fn keyboard_targets(
         } else {
             format!("{} · {}", node.title, node.subtitle)
         };
-        if target(ui, header, id, &label, Some(is_selected)) {
-            action = Some(Action::Select(Selection::Node(node.key.clone())));
+        if let Some(response) = target(ui, header, id, &label, Some(is_selected)) {
+            action = Some(if response.double_clicked() && node.source.is_some() {
+                Action::Open(node.key.clone())
+            } else {
+                Action::Select(Selection::Node(node.key.clone()))
+            });
         }
         if !connect {
             continue;
@@ -667,7 +688,9 @@ fn keyboard_targets(
                 id.with(&port.path),
                 &format!("Connect from {owner}.{}", port.path),
                 None,
-            ) {
+            )
+            .is_some()
+            {
                 action = Some(Action::Connect {
                     output: (node.key.clone(), port.path.clone()),
                     input: None,
@@ -709,7 +732,9 @@ fn keyboard_targets(
             id,
             &label,
             Some(selected == Some(&selection)),
-        ) {
+        )
+        .is_some()
+        {
             action = Some(Action::Select(selection));
         }
     }
@@ -853,6 +878,13 @@ fn paint_node(
     let scale = state.zoom;
     let radius = (4. * scale).round().clamp(1., 10.) as u8;
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER * scale));
+    let shadow = egui::epaint::Shadow {
+        offset: [0, 2],
+        blur: 6,
+        spread: 0,
+        color: Color32::from_black_alpha(32),
+    };
+    painter.add(shadow.as_shape(rect, radius));
     painter.rect_filled(rect, radius, theme::SURFACE.color());
     painter.rect_filled(
         header,

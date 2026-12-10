@@ -212,12 +212,7 @@ impl Worker {
                                     sim.identity == identity && state.mode == Mode::Running
                                 }) {
                                     if !reply.is_closed() && Instant::now() < expires {
-                                        sim.powered.stage_live(
-                                            &sim.prepared.root,
-                                            call,
-                                            expires,
-                                            reply,
-                                        );
+                                        sim.powered.stage_live(call, expires, reply);
                                     }
                                 } else {
                                     let _ = reply.send(Err("The running Scene or its generation changed. Inspect the Run again.".into()));

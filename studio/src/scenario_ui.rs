@@ -454,6 +454,11 @@ pub(super) fn open_program(editor: &mut Editor, id: ObjectId) {
     }
 }
 
+pub(crate) fn show_program_source(editor: &mut Editor) {
+    editor.scenarios.open = false;
+    dismiss_results(editor);
+}
+
 pub(crate) fn setup_runner_action(ui: &mut egui::Ui, editor: &mut Editor) {
     let Ok((_, document)) = owner(editor) else {
         return;
@@ -465,7 +470,35 @@ pub(crate) fn setup_runner_action(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     };
     let ready = can_run(editor) && !editor.edit_in_progress();
-    if widgets::action(ui, "Run Test…", widgets::Action::Ordinary, ready)
+    let results = owned_snapshot(editor).and_then(|snapshot| snapshot.results.clone());
+    if let Some(report) = &results {
+        let passed = report
+            .results
+            .iter()
+            .filter(|case| case.status == crate::scenario::Status::Passed)
+            .count();
+        let summary = format!("{passed}/{} passed", report.results.len());
+        let color = if report.passed() {
+            theme::SUCCESS
+        } else {
+            theme::WARNING
+        }
+        .color();
+        let label = ui.colored_label(color, summary);
+        if let Some(failed) = report
+            .results
+            .iter()
+            .find(|case| case.status != crate::scenario::Status::Passed)
+        {
+            label.on_hover_text(&failed.detail);
+        }
+    }
+    let label = if results.is_some() {
+        "Run again…"
+    } else {
+        "Run Test…"
+    };
+    if widgets::action(ui, label, widgets::Action::Ordinary, ready)
         .on_hover_text("Run the Scenario's automated assertions in the viewport or background.")
         .on_disabled_hover_text("Finish the active test or edit first.")
         .clicked()
@@ -525,7 +558,7 @@ fn add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
-    let Ok((_, document)) = owner(editor) else {
+    let Ok((source, document)) = owner(editor) else {
         return;
     };
     let Definition::Scenario(scenario) = document.definition() else {
@@ -570,9 +603,10 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
         }
     }
     if let Some(program) = &scenario.program {
+        let setup = crate::workbench::scene_authoring_setup(editor);
         let run = widgets::tree::TreeRow {
             label: "Test program",
-            icon: Icon::Play,
+            icon: if setup { Icon::FileCode } else { Icon::Play },
             icon_color: theme::SECONDARY.color(),
             selected: false,
             muted: !ready,
@@ -580,13 +614,24 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
         if ui
             .add_enabled_ui(ready, |ui| run.action(ui, "", false))
             .inner
-            .on_hover_text(format!(
-                "Review and run this test. Program ID {}",
-                program.id
-            ))
+            .on_hover_text(if setup {
+                "Edit the Scenario’s Rust test program."
+            } else {
+                "Review and run this test."
+            })
             .clicked()
         {
-            open_program(editor, program.id.clone());
+            if setup {
+                let manifest = source.with_file_name(&program.manifest);
+                if let Err(error) = crate::code_editor::open(editor, &source, &manifest) {
+                    editor.fail(error);
+                }
+            } else {
+                open_program(editor, program.id.clone());
+            }
+        }
+        if setup && !crate::workbench::activity::test_active(editor) {
+            setup_runner_action(ui, editor);
         }
     } else if crate::workbench::scene_authoring_setup(editor) && editor.editable() {
         let enabled = ready;
@@ -796,6 +841,9 @@ fn start(editor: &mut Editor, selected: Option<String>, visual: bool) -> Result<
         )?;
         Target::Folder { paths, seeds }
     };
+    if visual && crate::workbench::scene_authoring_setup(editor) {
+        crate::workbench::activity::show_test(editor);
+    }
     let task = Task::spawn(source.clone(), target, visual);
     editor.scenarios.snapshot = Some(task.snapshot());
     editor.scenarios.task = Some(task);

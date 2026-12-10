@@ -511,6 +511,7 @@ fn copied_uid(root: &DefinitionUid, old: &DefinitionUid, binding: &str) -> Defin
     DefinitionUid::from_bytes(id).expect("nonzero derived copy identity")
 }
 struct Builder<'a> {
+    first_save_buffers: Option<&'a BTreeMap<PathBuf, crate::RustBuffer>>,
     root: &'a ResolvedRoot,
     preserve_identity: bool,
     simulation_snapshot: bool,
@@ -756,17 +757,7 @@ impl Builder<'_> {
         }
         self.mapping.insert(new_path.clone(), source.to_path_buf());
         self.identities.insert(new_path.clone(), uid.clone());
-        let mut manifests = doc
-            .definition()
-            .integration()
-            .and_then(|i| i.driver.as_ref())
-            .map(|driver| vec![driver.manifest.clone()])
-            .unwrap_or_default();
-        if let Definition::Scenario(scenario) = doc.definition()
-            && let Some(program) = &scenario.program
-        {
-            manifests.push(program.manifest.clone());
-        }
+        let manifest = crate::rust_manifest(source, doc);
         if self.published.is_some()
             && let Definition::Scenario(scenario) = doc.definition()
         {
@@ -789,13 +780,7 @@ impl Builder<'_> {
                 self.collect_published(&path)?;
             }
         }
-        if doc.kind() == Kind::Behavior {
-            manifests.push("Cargo.toml".into());
-        }
         if let Some(integration) = doc.definition().integration() {
-            if integration.controller_program().is_some() {
-                manifests.push("controller/Cargo.toml".into());
-            }
             for program in &integration.behaviors {
                 if let Some(project) = &self.published {
                     let behavior = self
@@ -812,7 +797,11 @@ impl Builder<'_> {
                 self.plan.external_references.push(manifest);
             }
         }
-        for manifest in manifests {
+        if let Some(manifest) = manifest {
+            let manifest = manifest
+                .strip_prefix(source.parent().ok_or("Missing source directory")?)
+                .map_err(|_| "Cargo manifest escapes its owning document")?
+                .to_owned();
             if Path::new(&manifest)
                 .components()
                 .any(|c| !matches!(c, std::path::Component::Normal(_)))
@@ -826,7 +815,9 @@ impl Builder<'_> {
                 .unwrap()
                 .join(&manifest)
                 .canonicalize()
-                .map_err(|error| format!("{}: {manifest}: {error}", source.display()))?;
+                .map_err(|error| {
+                    format!("{}: {}: {error}", source.display(), manifest.display())
+                })?;
             if let Some(project) = &self.published {
                 project.require_cargo_source(&original_manifest)?;
             }
@@ -843,23 +834,23 @@ impl Builder<'_> {
             if let Some(project) = &self.published {
                 let (target, copy) = project.cargo_dependency(package, &self.plan.destination)?;
                 self.add_cargo(target, copy)?;
-                continue;
+            } else {
+                self.add_cargo(
+                    new_path
+                        .parent()
+                        .unwrap()
+                        .join(&manifest)
+                        .parent()
+                        .unwrap()
+                        .to_path_buf(),
+                    CargoCopy {
+                        source: package,
+                        owner: source.parent().unwrap().to_path_buf(),
+                        new_owner: new_path.parent().unwrap().to_path_buf(),
+                        identity: uid.clone(),
+                    },
+                )?;
             }
-            self.add_cargo(
-                new_path
-                    .parent()
-                    .unwrap()
-                    .join(&manifest)
-                    .parent()
-                    .unwrap()
-                    .to_path_buf(),
-                CargoCopy {
-                    source: package,
-                    owner: source.parent().unwrap().to_path_buf(),
-                    new_owner: new_path.parent().unwrap().to_path_buf(),
-                    identity: uid.clone(),
-                },
-            )?;
         }
         for child in doc.definition().children() {
             if let Some(project) = &self.published {
@@ -971,6 +962,19 @@ impl Builder<'_> {
         self.plan
             .inputs
             .insert(path.to_path_buf(), SourceDigest::capture(&bytes));
+        if let Some(buffer) = self
+            .first_save_buffers
+            .and_then(|files| files.get(path))
+            .filter(|f| f.dirty())
+        {
+            if buffer.baseline.as_bytes() != bytes {
+                return Err(format!(
+                    "{} changed before first Save. Resolve the external edit and retry.",
+                    path.display()
+                ));
+            }
+            return Ok(buffer.text.as_bytes().to_owned());
+        }
         Ok(bytes)
     }
     fn add(&mut self, path: PathBuf, bytes: Vec<u8>) -> Result<(), String> {
@@ -999,9 +1003,18 @@ impl Builder<'_> {
         for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let name = entry.file_name();
-            if ["target", ".git", ".idea", ".vscode", ".DS_Store"]
-                .iter()
-                .any(|n| name == *n)
+            if [
+                "target",
+                ".git",
+                ".idea",
+                ".vscode",
+                ".DS_Store",
+                ".phoxal",
+                ".phoxal-save-journal",
+                ".phoxal-copy-staging",
+            ]
+            .iter()
+            .any(|n| name == *n)
             {
                 continue;
             }
@@ -1017,16 +1030,7 @@ impl Builder<'_> {
             {
                 continue;
             }
-            if self.published.is_some()
-                && [
-                    ".phoxal",
-                    ".phoxal-save-journal",
-                    ".phoxal-copy-staging",
-                    MANIFEST,
-                ]
-                .iter()
-                .any(|excluded| name == *excluded)
-            {
+            if self.published.is_some() && name == MANIFEST {
                 continue;
             }
             let kind = entry.file_type().map_err(|e| e.to_string())?;
@@ -1517,6 +1521,7 @@ impl DocumentSession {
         {
             return Err("finish field drafts and resolve source conflicts before copying".into());
         }
+        let first_save = matches!(&identity, CopyIdentity::FirstSave { .. });
         let simulation_snapshot = matches!(&identity, CopyIdentity::SimulationSnapshot);
         let preserve_identity =
             simulation_snapshot || matches!(&identity, CopyIdentity::FirstSave { .. });
@@ -1620,6 +1625,7 @@ impl DocumentSession {
             scenario_project: None,
         };
         let mut builder = Builder {
+            first_save_buffers: first_save.then_some(self.rust_buffers()),
             root: &root,
             preserve_identity,
             simulation_snapshot,

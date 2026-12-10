@@ -12,8 +12,8 @@ Open `robotics/controlled-rover/system.xml` to explore a System or `getting-star
 Home keeps recent documents and opens each definition in its own tab.
 Home stays fixed while the document tabs scroll.
 Use the close button inside a tab to close that document.
-The left activity rail changes with the document type.
-Its first button shows or hides activity labels.
+The icons in the left activity rail change with the document type.
+Hover over an icon to see its activity name.
 The docked browser lists the current activity’s contents, and the tools sit above the viewport.
 Drag the browser divider to resize it, or collapse the browser for more drawing space.
 Use the disk icon next to Undo and Redo, or press **Command-S** on macOS, to save the document or named Scenario on screen.
@@ -22,7 +22,7 @@ On macOS, the native **File** menu also offers document commands.
 Click a unit in the status bar to open the settings that control it.
 
 Choose **Simulate** from a Component or System to open Quick simulation in its tab.
-Use the caret in the tab to choose a saved Scenario from that definition’s `scenarios/` folder or to return to Quick simulation.
+Use the caret in the tab to choose a local Scenario, a Project Scenario that includes this definition, or Quick simulation.
 Use **Save as Scenario…** to keep a Quick simulation setup for reuse.
 Open a standalone Scenario from Home, or use **Use in new Scenario** from a Scene to start with that environment.
 Use **Setup** to choose an environment, place participants, and add an optional Rust test program.
@@ -39,6 +39,43 @@ A Component can choose a bench System that references it and supplies the Host a
 The first managed run may prepare an isolated Linux environment.
 Progress and failures appear in the startup view and Build Output.
 Later runs reuse the prepared environment.
+
+## Edit Rust in Studio
+
+Create a Behavior from Home to start with a Rust package and its source editor.
+In a System’s Develop graph, double-click a Behavior or Driver to open its owning document.
+In a System, choose **Develop → Add Controller** to create its Rust package and start editing in the System tab.
+Use **Composition** to return to the graph, and double-click the Controller to reopen its code.
+Save the System to keep its Controller attachment.
+Select the Controller in **Develop** and choose **Discover ports** to load its Rust contracts.
+Choose **Connect** beside an output and select a compatible Behavior input or Component Driver input.
+After connecting, **Save and test in simulation** opens the saved wiring in the System tab.
+Press **Play** and use the **Controller** panel to send a public command and observe State or Events.
+For repeatable assertions, choose a saved Scenario and select **Run Test…** in Setup.
+Use **Open Code** on a Component to edit its Driver.
+In Scenario Setup, select **Test program** to edit the optional Rust assertions.
+
+The document browser lists source files and Cargo manifests, including the Driver’s shared API, hardware, and simulation packages.
+Use **New Rust file** to create a module file in an existing source directory.
+Declare the module in Rust to include it in the crate.
+Select a port, setting, payload, or callback in the browser to jump to its declaration in the current file.
+Use **Find in file** or **Command-F** to search the open buffer, then select **Replace** to replace all matches.
+Open a Cargo manifest to browse its declared dependencies and jump to their entries.
+Source tabs retain edits while you switch files and documents.
+Save writes the document’s applied XML and Rust changes together.
+Studio reloads clean files after an external edit and keeps conflicting drafts available for review.
+
+The **Code** menu offers completion (**Ctrl-Space**), go to definition (**F12**), find references (**Shift-F12**), and format file (**Command-Option-L**).
+Suggestions appear beside the caret as you type.
+Select a suggestion with the arrow keys and press Return or Tab to insert it.
+Analysis uses unsaved Rust buffers, and formatting leaves the result in the document for review and Save.
+Studio supplies rust-analyzer, rustfmt, and the standard-library source in its managed Linux VM.
+Progress, reference locations, and issues appear in the upper-right of the code area.
+Dismiss an issue after reviewing it.
+
+**Check** runs the saved definition through the same managed Rust checks as `phoxal-studio check`.
+Compiler diagnostics link to the source when the compiler identifies a file in the open package.
+Choose **External editor** to open the saved package in your configured application.
 
 ## Design in the viewport
 
@@ -99,7 +136,7 @@ Verify actual hardware separately through authorized physical development tests.
 
 Authored XML definitions use `schema="1"`.
 An integrated Component's optional Driver lives at `driver/Cargo.toml` next to `component.xml`.
-Open it with **Open Code** or use **Open in CAD** for geometry where supported.
+Choose **Open Code** in Develop to edit the Driver, or use **Open in CAD** for geometry where supported.
 Author programs with the [Phoxal Rust SDK](https://github.com/phoxal/phoxal), whose exact revision is pinned in [Cargo.toml](Cargo.toml).
 Studio generates source bindings in its build cache.
 

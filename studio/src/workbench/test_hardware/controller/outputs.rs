@@ -6,15 +6,15 @@ use bevy_egui::egui;
 use phoxal_host::management::{
     self,
     hardware::{
-        self, ControllerFreshness, ControllerObservation, ControllerPortKind, ControllerSample,
-        HardwareRun, HardwareState, PublicControllerPort,
+        self, ControllerFreshness, ControllerObservation, ControllerPortKind, HardwareRun,
+        HardwareState, PublicControllerPort,
     },
 };
 
 use crate::{
     preparation::Job,
     state::HardwareHost,
-    ui::{theme, widgets},
+    ui::{controller, theme, widgets},
 };
 
 const REFRESH: Duration = Duration::from_millis(650);
@@ -29,6 +29,7 @@ pub(super) struct Outputs {
     error: Option<String>,
     refresh_after: Option<Instant>,
     received_final: bool,
+    trend: std::collections::VecDeque<(u64, serde_json::Value)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -69,7 +70,6 @@ impl Outputs {
         &mut self,
         run: &HardwareRun,
         host: Option<&HardwareHost>,
-        visible: bool,
         ctx: &egui::Context,
     ) {
         let phase = match run.state {
@@ -90,6 +90,19 @@ impl Outputs {
             if selected {
                 match result {
                     Ok(data) => {
+                        if data.kind == ControllerPortKind::State
+                            && let Some(sample) = data.samples.last()
+                            && self
+                                .trend
+                                .back()
+                                .is_none_or(|(time, _)| *time < sample.stamp.published_at_ns)
+                            && let Ok(value) = serde_json::from_str(sample.payload.get())
+                        {
+                            if self.trend.len() >= 60 {
+                                self.trend.pop_front();
+                            }
+                            self.trend.push_back((sample.stamp.published_at_ns, value));
+                        }
                         self.received_final = request.phase == Phase::Ended && !data.live;
                         self.reading = Some(Reading {
                             data,
@@ -108,7 +121,7 @@ impl Outputs {
         let Some((host, port)) = host.zip(self.ports.get(self.selected)) else {
             return;
         };
-        if !visible || !matches!(phase, Phase::Active | Phase::Ended) || self.received_final {
+        if !matches!(phase, Phase::Active | Phase::Ended) || self.received_final {
             return;
         }
         if self.request.is_some() {
@@ -140,22 +153,13 @@ impl Outputs {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, connected: bool) {
         let mut selected = self.selected;
-        widgets::form::choice(
-            ui,
-            "controller-output",
-            "Output",
-            &port_label(&self.ports[selected]),
-            |ui| {
-                for (index, port) in self.ports.iter().enumerate() {
-                    widgets::form::menu_choice(ui, &mut selected, index, &port_label(port));
-                }
-            },
-        );
+        controller::output_choice(ui, &self.ports, &mut selected);
         if self.selected != selected {
             self.selected = selected;
             self.refresh_after = None;
             self.received_final = false;
             self.reading = None;
+            self.trend.clear();
             self.error = None;
             ui.ctx().request_repaint();
         }
@@ -206,7 +210,15 @@ impl Outputs {
                 ui.colored_label(status.color(), status.label(snapshot.kind));
                 ui.add_space(3.);
                 if snapshot.kind == ControllerPortKind::State {
-                    state_value(ui, latest);
+                    let port = &self.ports[self.selected];
+                    if let Ok(value) = serde_json::from_str(latest.payload.get()) {
+                        controller::output(ui, port, latest.stamp.published_at_ns, &value);
+                    }
+                    controller::chart(
+                        ui,
+                        &port.payload,
+                        self.trend.iter().map(|(time, value)| (*time, value)),
+                    );
                     ui.horizontal_wrapped(|ui| {
                         ui.weak(format!(
                             "Published at {}",
@@ -229,7 +241,15 @@ impl Outputs {
                             event_row(
                                 ui,
                                 egui::RichText::new(time(sample.stamp.published_at_ns)).monospace(),
-                                |ui| event_value(ui, sample),
+                                |ui| {
+                                    if let Ok(value) = serde_json::from_str(sample.payload.get()) {
+                                        controller::value(
+                                            ui,
+                                            &self.ports[self.selected].payload,
+                                            &value,
+                                        );
+                                    }
+                                },
                             );
                         });
                     }
@@ -311,40 +331,6 @@ impl Reading {
     }
 }
 
-fn port_label(port: &PublicControllerPort) -> String {
-    let kind = if port.kind == ControllerPortKind::Event {
-        "Event"
-    } else {
-        "State"
-    };
-    format!("{} · {kind}", port.name)
-}
-
-fn state_value(ui: &mut egui::Ui, sample: &ControllerSample) {
-    if let Some(fields) = scalar_fields(sample.payload.get()) {
-        egui::Grid::new("controller-state-fields")
-            .spacing([18., 3.])
-            .show(ui, |ui| {
-                for (name, value) in fields {
-                    ui.weak(name);
-                    ui.monospace(value);
-                    ui.end_row();
-                }
-            });
-    } else {
-        raw_value(ui, sample);
-    }
-}
-
-fn event_value(ui: &mut egui::Ui, sample: &ControllerSample) {
-    if let Some(fields) = scalar_fields(sample.payload.get()).filter(|fields| fields.len() == 1) {
-        let (name, value) = &fields[0];
-        ui.monospace(format!("{name} = {value}"));
-    } else {
-        raw_value(ui, sample);
-    }
-}
-
 fn event_row(ui: &mut egui::Ui, time: egui::RichText, value: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
@@ -358,41 +344,6 @@ fn event_row(ui: &mut egui::Ui, time: egui::RichText, value: impl FnOnce(&mut eg
         ui.add_space(10.);
         ui.vertical(value);
     });
-}
-
-fn scalar_fields(payload: &str) -> Option<Vec<(String, String)>> {
-    if payload.len() > 160 {
-        return None;
-    }
-    let serde_json::Value::Object(fields) = serde_json::from_str(payload).ok()? else {
-        return None;
-    };
-    if fields.is_empty() || fields.len() > 6 {
-        return None;
-    }
-    fields
-        .into_iter()
-        .map(|(name, value)| {
-            if name.chars().count() > 24 || value.is_object() || value.is_array() {
-                return None;
-            }
-            let value = value.to_string();
-            (value.chars().count() <= 32).then_some((name, value))
-        })
-        .collect()
-}
-
-fn raw_value(ui: &mut egui::Ui, sample: &ControllerSample) {
-    let value = sample.payload.get();
-    if value.chars().count() <= 30 {
-        ui.monospace(value);
-        return;
-    }
-    egui::CollapsingHeader::new("Payload details")
-        .id_salt(sample.sequence)
-        .show(ui, |ui| {
-            ui.monospace(value);
-        });
 }
 
 fn time(ns: u64) -> String {
@@ -452,21 +403,5 @@ mod tests {
         );
         reading.data.live = false;
         assert_eq!(reading.status(Phase::Ended, true, sent), Status::Retained);
-    }
-
-    #[test]
-    fn scalar_previews_preserve_values_and_keep_complex_payloads_for_inspection() {
-        assert_eq!(
-            scalar_fields(r#"{"on":true,"power":0.25}"#).unwrap(),
-            vec![
-                ("on".into(), "true".into()),
-                ("power".into(), "0.25".into())
-            ]
-        );
-        assert!(scalar_fields(r#"{"axes":[1,2,3]}"#).is_none());
-        assert!(
-            scalar_fields(r#"{"label":"a field too long to use inline without wrapping"}"#)
-                .is_none()
-        );
     }
 }

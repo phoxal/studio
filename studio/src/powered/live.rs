@@ -1,11 +1,11 @@
 //! Local Controller requests admitted against an active free Scene capture.
-use super::{BTreeMap, Origin, ResolvedRoot, Scope, State, build::composition};
+use super::{BTreeMap, Origin, Scope, State};
 use crate::run_observation::ports::Endpoint;
-use crate::source::PortReference;
 use phoxal::{
     driver::{Action, Outcome},
     port::{Delivery, Epoch, MAX_PACKET_BYTES, PortRead, ReadKind, Stamp, WireCommand},
 };
+use phoxal_host::management::hardware::{ControllerDelivery, ControllerPortKind};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use tokio::sync::oneshot::Sender;
@@ -68,7 +68,6 @@ pub(super) struct Pending {
 impl State {
     pub(crate) fn stage_live(
         &mut self,
-        root: &ResolvedRoot,
         call: Call,
         expires: Instant,
         reply: Sender<Result<Receipt, String>>,
@@ -101,19 +100,42 @@ impl State {
                     return Err("The typed command payload exceeds the inline port limit.".into());
                 }
             }
-            let target = PortReference::parse(&call.target)
-                .ok_or("Use a System occurrence and public port such as rover.drive.")?;
-            let system = target
-                .owner
-                .direct()
-                .ok_or("Use an independent Scene System occurrence.")?;
-            composition::live_port(root, system.as_str(), &target.port)
+            let port = self
+                .prepared
+                .live_catalog
+                .iter()
+                .find(|port| port.target == call.target)
+                .ok_or("This port is unavailable to the captured Controller.")?;
+            let allowed = match &call.action {
+                Operation::Send { continuous, .. } => {
+                    port.contract.kind == ControllerPortKind::Command
+                        && Some(if *continuous {
+                            ControllerDelivery::Continuous
+                        } else {
+                            ControllerDelivery::Discrete
+                        }) == port.contract.delivery
+                }
+                Operation::Read { event } => {
+                    port.contract.kind
+                        == if *event {
+                            ControllerPortKind::Event
+                        } else {
+                            ControllerPortKind::State
+                        }
+                }
+            };
+            if !allowed {
+                return Err(
+                    "The operation does not match the captured Controller contract.".into(),
+                );
+            }
+            Ok((port.scope.clone(), port.path.clone()))
         };
         match scope() {
             Ok((scope, port)) => self.live_calls.push_back(Pending {
                 target: call.target,
                 scope,
-                port: port.to_string(),
+                port,
                 action: call.action,
                 expires,
                 reply,

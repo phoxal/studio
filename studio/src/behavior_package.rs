@@ -47,15 +47,33 @@ pub(crate) fn starter_definition(uid: &DefinitionUid, name: &str) -> Result<Stri
 }
 
 pub(crate) fn starter_rust_files(package: &Path, uid: &DefinitionUid) -> [(PathBuf, Vec<u8>); 2] {
-    let manifest = format!(
-        "[package]\nname = \"phoxal-behavior-{}\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n[workspace]\n\n[dependencies]\nphoxal = {{ version = \"={}\", default-features = false }}\n",
-        uid.token(),
-        phoxal::VERSION,
-    );
+    let manifest =
+        phoxal_project::starter_rust_manifest(&format!("phoxal-behavior-{}", uid.token()));
     [
         (package.join("Cargo.toml"), manifest.into_bytes()),
         (package.join("src/lib.rs"), STARTER.as_bytes().to_vec()),
     ]
+}
+
+pub(crate) fn seed(
+    session: &mut crate::documents::DocumentSession,
+    uid: &DefinitionUid,
+    name: &str,
+    mut files: Vec<(PathBuf, Vec<u8>)>,
+) -> Result<(), String> {
+    let mut draft = session.clone();
+    draft.replace_source(&session.entry, &starter_definition(uid, name)?)?;
+    files.extend(starter_rust_files(&session.package, uid));
+    let src = session.package.join("src");
+    fs::create_dir(&src).map_err(|error| format!("Cannot reserve {}: {error}", src.display()))?;
+    if let Err(error) = draft.save_with_new_files(files) {
+        if !draft.has_pending_save() {
+            let _ = fs::remove_dir(&src);
+        }
+        return Err(error);
+    }
+    *session = draft;
+    Ok(())
 }
 
 fn reserve_directory(path: &Path, created: &mut Vec<PathBuf>) -> Result<(), String> {

@@ -38,11 +38,22 @@ impl Section {
 }
 
 pub(super) fn read_section(bytes: &[u8], expected: Section) -> Result<Vec<u8>, String> {
+    read(bytes, expected, ObjectKind::Relocatable)
+}
+
+pub(super) fn read_executable_ports(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    read(bytes, Section::Ports, ObjectKind::Executable)
+}
+
+fn read(bytes: &[u8], expected: Section, kind: ObjectKind) -> Result<Vec<u8>, String> {
     let label = expected.label();
     let file =
         object::File::parse(bytes).map_err(|error| format!("Invalid {label} object: {error}"))?;
-    if file.format() != BinaryFormat::Elf || file.kind() != ObjectKind::Relocatable {
-        return Err(format!("Expected a relocatable Linux {label} object."));
+    if file.format() != BinaryFormat::Elf
+        || file.kind() != kind
+            && !(kind == ObjectKind::Executable && file.kind() == ObjectKind::Dynamic)
+    {
+        return Err(format!("Unexpected Linux object kind for {label}."));
     }
     let mut data = None;
     for section in file.sections() {

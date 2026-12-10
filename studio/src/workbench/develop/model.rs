@@ -78,6 +78,14 @@ impl Node {
         self.key == NodeKey::Controller && self.owner.is_none()
     }
 
+    pub(super) fn reference(&self, port: &Port) -> Option<PortReference> {
+        port.connectable.then_some(())?;
+        Some(PortReference {
+            owner: self.owner.clone()?,
+            port: PortPath::new(&port.path)?,
+        })
+    }
+
     fn port(&mut self, path: &str) -> &mut Port {
         if let Some(index) = self.ports.iter().position(|port| port.path == path) {
             return &mut self.ports[index];
@@ -130,13 +138,11 @@ impl Composition {
         direction: Direction,
     ) -> Option<PortReference> {
         let node = self.node(&endpoint.0)?;
-        let port = node.ports.iter().find(|port| {
-            port.path == endpoint.1 && port.connectable && port.direction == Some(direction)
-        })?;
-        Some(PortReference {
-            owner: node.owner.clone()?,
-            port: PortPath::new(&port.path)?,
-        })
+        let port = node
+            .ports
+            .iter()
+            .find(|port| port.path == endpoint.1 && port.direction == Some(direction))?;
+        node.reference(port)
     }
 
     pub(super) fn read(editor: &mut Editor, doc: &SourceDocument) -> Self {
@@ -230,7 +236,10 @@ impl Composition {
             };
             owners.insert(id.clone(), nodes.len());
             nodes.push(Node {
-                subtitle: format!("{} · {}", key.label(), program.id),
+                subtitle: match &program.code {
+                    crate::source::ProgramCode::Controller(entry) => entry.clone(),
+                    _ => format!("{} · {}", key.label(), program.id),
+                },
                 key,
                 title,
                 occurrence_title: None,

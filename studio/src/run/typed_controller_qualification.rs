@@ -121,7 +121,7 @@ fn scenario_controller_admission_checks_identity_visibility_and_defers_commands(
 
 #[test]
 #[ignore = "requires the managed Linux builder and runtime"]
-fn live_scene_controller_preserves_state_and_consumes_each_event_once() {
+fn scenario_play_controller_preserves_state_and_consumes_each_event_once() {
     use crate::powered::live::{Call, Operation, ResultValue};
     use serde_json::json;
     use std::time::{Duration, Instant};
@@ -129,7 +129,7 @@ fn live_scene_controller_preserves_state_and_consumes_each_event_once() {
 
     let folder = typed_light_panel_fixture();
     let capture = Prepared::capture_for_play(
-        &folder.path().join("panel.scene.xml"),
+        &folder.path().join("scenario.xml"),
         &AtomicBool::new(false),
         None,
         HostMode::LinuxVm,
@@ -140,7 +140,6 @@ fn live_scene_controller_preserves_state_and_consumes_each_event_once() {
     let mut call = |port: &str, action| {
         let (reply, mut receipt) = oneshot::channel();
         simulation.powered.stage_live(
-            &capture.root,
             Call {
                 target: format!("strip.{port}"),
                 action,

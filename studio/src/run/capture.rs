@@ -342,6 +342,7 @@ impl Prepared {
             environment.step_ns,
             cancel,
             report,
+            !scenario_test,
         )?;
         progress(PreparationStage::Geometry);
         let charging = charging::capture(&root, &graph, &powered.plan)?;

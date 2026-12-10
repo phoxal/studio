@@ -1,6 +1,11 @@
 //! One mutable document owner over immutable source revisions. No world, Cargo or renderer.
 mod component_draft;
+mod controller;
 mod project_edits;
+mod rust_source;
+pub use rust_source::{
+    MAX_SOURCE_BYTES, RustBuffer, rust_library_file, rust_manifest, starter_rust_manifest,
+};
 
 pub use component_draft::ComponentDraft;
 pub use project_edits::{ProjectEditPreview, ProjectEditRevision, ProjectEdits};
@@ -107,6 +112,7 @@ pub struct DocumentSession {
     pub package: PathBuf,
     project: Option<ProjectSession>,
     files: BTreeMap<PathBuf, DocumentState>,
+    rust_buffers: BTreeMap<PathBuf, RustBuffer>,
     created_components: BTreeMap<PathBuf, Option<String>>,
     component_draft: Option<PathBuf>,
     pub selection: Option<Selection>,
@@ -199,6 +205,7 @@ impl DocumentSession {
             package: root.package,
             project,
             files,
+            rust_buffers: BTreeMap::new(),
             created_components: BTreeMap::new(),
             component_draft: None,
             selection: None,
@@ -241,6 +248,7 @@ impl DocumentSession {
             package,
             project: None,
             files,
+            rust_buffers: BTreeMap::new(),
             created_components: BTreeMap::new(),
             component_draft: None,
             selection: None,
@@ -1080,6 +1088,19 @@ impl DocumentSession {
         }
         let new_count = changed.len() - authored_count;
         changed.rotate_left(authored_count);
+        for (path, file) in self.rust_buffers.iter().filter(|(_, file)| file.dirty()) {
+            self.writable(&file.owner)?;
+            self.validate_rust_path(&file.owner, path)?;
+            if !paths.insert(path.clone()) {
+                return Err(format!("Repeated source path: {}", path.display()));
+            }
+            changed.push(save::FileChange {
+                path: path.clone(),
+                before: Some(file.baseline.clone()),
+                after: file.text.as_bytes().to_vec(),
+            });
+        }
+
         if let Some(project) = &project {
             let additions = self
                 .created_components
@@ -1130,6 +1151,9 @@ impl DocumentSession {
             self.require_unreferenced_removals(project.as_ref(), &removals)?;
             Ok(())
         })?;
+        for file in self.rust_buffers.values_mut().filter(|f| f.dirty()) {
+            file.baseline.clone_from(&file.text);
+        }
         for change in changed.into_iter().skip(new_count).take(authored_count) {
             let state = self.files.get_mut(&change.path).unwrap();
             state.baseline = Some(state.document.write());

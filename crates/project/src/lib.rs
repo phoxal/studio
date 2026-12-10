@@ -29,7 +29,8 @@ pub use reuse::{
 pub use save::{recover, recover_source};
 pub use scenario::{ScenarioProgramPackage, create_owned_scenario};
 pub use session::{
-    ComponentDraft, ConflictChoice, DocumentSession, DocumentState, DraftKey, ProjectEditPreview,
-    ProjectEditRevision, ProjectEdits, Selection,
+    ComponentDraft, ConflictChoice, DocumentSession, DocumentState, DraftKey, MAX_SOURCE_BYTES,
+    ProjectEditPreview, ProjectEditRevision, ProjectEdits, RustBuffer, Selection,
+    rust_library_file, rust_manifest, starter_rust_manifest,
 };
 pub use system::create_owned_system;

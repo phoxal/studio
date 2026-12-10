@@ -2132,9 +2132,13 @@ impl Editor {
             .map_err(|error| format!("Cannot open an untitled draft: {error}"))?;
         let uid = DefinitionUid::from_bytes(*id.as_bytes()).map_err(|error| error.to_string())?;
         let name = format!("Untitled {}", kind.label());
-        let mut session = DocumentSession::create(&directory, kind, uid, &name)?;
+        let mut session = DocumentSession::create(&directory, kind, uid.clone(), &name)?;
         let owner = self.claim_write_owner(session.journal_owner())?;
-        session.save()?;
+        if kind == Kind::Behavior {
+            crate::behavior_package::seed(&mut session, &uid, &name, Vec::new())?;
+        } else {
+            session.save()?;
+        }
         self.open_with_owner(session.entry, Some(&owner))?;
         if kind.is_world() {
             crate::workbench::activity::show_design(self);

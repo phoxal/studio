@@ -43,17 +43,21 @@ object = { version = "=0.39.1", default-features = false, features = ["read_core
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 flate2 = "=1.1.10"
+syn = { version = "2", features = ["full"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
 toml_edit = { version = "=0.25.17", features = ["parse", "display"] }
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 sha2 = "0.10"
+url = "2.5"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tempfile = "3"
 # enhanced-determinism enables shared glam scalar-math, which breaks Bevy GPU struct alignment.
 # Fixed-step repeatability is qualified on the recorded platform, not across architectures.
 rapier3d = { version = "=0.36.1", package = "rapier3d-f64", features = ["debug-render"] }
-egui_extras = { version = "=0.36.2", default-features = false, features = ["svg"] }
+egui_extras = { version = "=0.36.2", default-features = false, features = ["svg", "syntect"] }
 spade = "=2.15.1"
 tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 zip = { version = "=8.6.0", default-features = false }

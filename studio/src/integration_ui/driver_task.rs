@@ -29,7 +29,7 @@ pub(crate) fn cancel_delete(editor: &mut Editor) {
     }
 }
 
-fn heading(ui: &mut egui::Ui, editor: &mut Editor, form: &mut Form, exists: bool) {
+fn heading(ui: &mut egui::Ui, editor: &mut Editor, form: &mut Form, exists: bool) -> bool {
     widgets::dialog::header(
         ui,
         Icon::Driver,
@@ -41,8 +41,9 @@ fn heading(ui: &mut egui::Ui, editor: &mut Editor, form: &mut Form, exists: bool
         },
     );
     if !exists {
-        return;
+        return false;
     }
+    let mut opened = false;
     ui.horizontal(|ui| {
         if form.driver_view.section != 1 {
             crate::driver_check::label(ui, editor);
@@ -63,19 +64,20 @@ fn heading(ui: &mut egui::Ui, editor: &mut Editor, form: &mut Form, exists: bool
                     }
                 }
                 let launching = crate::code_editor::launching(editor);
-                let open_code = widgets::button::icon_action(ui, Icon::FileCode, if launching {"Opening…"} else {"Open Code…"}, widgets::Action::Primary, !launching)
-                    .on_hover_text("Open this Driver package in your chosen code editor. Your configuration drafts stay here.");
+                let open_code = widgets::button::icon_action(ui, Icon::FileCode, if launching {"Opening…"} else {"Open Code…"}, widgets::Action::Primary, !launching && !form.has_draft())
+                    .on_hover_text("Edit the Driver implementation in its Component document.");
                 if form.driver_view.focus_open_code {
                     open_code.request_focus();
                 }
                 if open_code.clicked() {
                     match open_driver(editor) {
-                        Ok(()) => {form.error = None; }
+                        Ok(()) => {form.error = None; opened = true; }
                         Err(error) => form.error = Some(error),
                     }
                 }
             });
     });
+    opened
 }
 fn limits(ui: &mut egui::Ui, form: &mut Form, editable: bool) {
     let title = widgets::form::help_heading(
@@ -309,7 +311,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
         ui.spacing_mut().item_spacing.y = 8.;
         ui.spacing_mut().interact_size.y = 36.;
         ui.add_enabled_ui(!form.driver_view.confirm_delete,|ui|{
-            heading(ui,editor,&mut form,exists);
+            close |= heading(ui,editor,&mut form,exists);
             if exists {
                 widgets::tabs::select(ui, form.integer_scope.with("driver-section"), &mut form.driver_view.section, &["Execution", "Check summary", "Compiler output"]);
             }
@@ -359,7 +361,7 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
                 dismiss: "Cancel",
                 remove: exists.then_some(widgets::dialog::Removal {label: "Delete Driver…", enabled: editable, help: "Review removal in a separate confirmation window. Cargo files are kept."}),
             }.show(ui)).inner;
-            save = exists && actions.accept; create = !exists && actions.accept; close = actions.dismiss;
+            save = exists && actions.accept; create = !exists && actions.accept; close |= actions.dismiss;
             if actions.remove {form.driver_view.confirm_delete = true;}
         });
     });

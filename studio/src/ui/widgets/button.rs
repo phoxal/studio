@@ -167,6 +167,27 @@ pub fn action_with_min_width(
     enabled: bool,
     min_width: f32,
 ) -> egui::Response {
+    action_with_sense(ui, label, kind, enabled, min_width, egui::Sense::click())
+}
+
+pub(crate) fn hold_action(
+    ui: &mut egui::Ui,
+    label: &str,
+    kind: Action,
+    enabled: bool,
+) -> egui::Response {
+    // Capture the press past egui's click timeout without changing global input settings.
+    action_with_sense(ui, label, kind, enabled, 0., egui::Sense::click_and_drag())
+}
+
+fn action_with_sense(
+    ui: &mut egui::Ui,
+    label: &str,
+    kind: Action,
+    enabled: bool,
+    min_width: f32,
+    sense: egui::Sense,
+) -> egui::Response {
     let font = crate::ui::typography::semibold(egui::TextStyle::Button.resolve(ui.style()).size);
     let size = action_size(ui, label);
     let desired = egui::vec2(min_width.max(size.x), size.y);
@@ -180,6 +201,7 @@ pub fn action_with_min_width(
                 ui.add_enabled(
                     enabled,
                     egui::Button::new(egui::RichText::new(label).color(text).font(font))
+                        .sense(sense)
                         .stroke(egui::Stroke::NONE)
                         .wrap_mode(egui::TextWrapMode::Extend)
                         .min_size(egui::vec2(min_width.max(size.x), size.y)),

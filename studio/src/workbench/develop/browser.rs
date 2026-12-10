@@ -46,15 +46,34 @@ pub(super) fn show(
                     | Selection::Node(NodeKey::Controller)
                     | Selection::PublicMapping(_)
             );
-            if row(ui, Icon::System, "Controller", "", selected).clicked() {
-                state.select(
-                    editor,
-                    ui.ctx(),
-                    controller.map_or(Selection::Controller, |_| {
-                        Selection::Node(NodeKey::Controller)
-                    }),
-                );
+            if controller.is_none() && editor.editable() {
+                super::add_controller_action(ui, editor, state);
+            } else {
+                let entry = row(ui, Icon::System, "Controller", "", selected);
+                if entry.clicked() {
+                    state.select(
+                        editor,
+                        ui.ctx(),
+                        controller.map_or(Selection::Controller, |_| {
+                            Selection::Node(NodeKey::Controller)
+                        }),
+                    );
+                }
+                if entry.double_clicked()
+                    && let Some(manifest) = editor
+                        .active
+                        .as_ref()
+                        .zip(editor.document())
+                        .and_then(|(owner, doc)| phoxal_project::rust_manifest(owner, &doc))
+                    && let Some(owner) = editor.active.clone()
+                    && let Err(error) = super::super::source_editor::open(editor, &owner, &manifest)
+                {
+                    editor.fail(error);
+                }
             }
+            ui.add_space(theme::GAP);
+            ui.separator();
+            ui.add_space(2.);
             for drivers in [false, true] {
                 let (title, icon, group, collapsed) = if drivers {
                     (
@@ -84,29 +103,37 @@ pub(super) fn show(
                     .collect();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
-                    let toggle = ui.add_enabled(
-                        !nodes.is_empty(),
-                        egui::Button::new("")
-                            .min_size(egui::vec2(18., 28.))
-                            .frame(false),
-                    );
-                    widgets::tree::paint_chevron(ui.painter(), toggle.rect.center(), !collapsed);
-                    let label =
-                        format!("{} {title}", if collapsed { "Expand" } else { "Collapse" });
-                    toggle.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::CollapsingHeader,
-                            toggle.enabled(),
-                            &label,
-                        )
-                    });
-                    ui.ctx()
-                        .accesskit_node_builder(toggle.id, |node| node.set_expanded(!collapsed));
-                    if toggle.on_hover_text(label).clicked() {
-                        if drivers {
-                            state.drivers_collapsed = !collapsed;
-                        } else {
-                            state.behaviors_collapsed = !collapsed;
+                    if nodes.is_empty() {
+                        ui.add_space(18.);
+                    } else {
+                        let toggle = ui.add(
+                            egui::Button::new("")
+                                .min_size(egui::vec2(18., 28.))
+                                .frame(false),
+                        );
+                        widgets::tree::paint_chevron(
+                            ui.painter(),
+                            toggle.rect.center(),
+                            !collapsed,
+                        );
+                        let label =
+                            format!("{} {title}", if collapsed { "Expand" } else { "Collapse" });
+                        toggle.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::CollapsingHeader,
+                                toggle.enabled(),
+                                &label,
+                            )
+                        });
+                        ui.ctx().accesskit_node_builder(toggle.id, |node| {
+                            node.set_expanded(!collapsed)
+                        });
+                        if toggle.on_hover_text(label).clicked() {
+                            if drivers {
+                                state.drivers_collapsed = !collapsed;
+                            } else {
+                                state.behaviors_collapsed = !collapsed;
+                            }
                         }
                     }
                     if row(

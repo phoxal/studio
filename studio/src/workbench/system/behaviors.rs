@@ -409,16 +409,15 @@ pub(in crate::workbench) fn inspect(
                     "Linked Rust package"
                 };
                 ui.weak(origin).on_hover_text(path.display().to_string());
-                if !library
-                    && widgets::button::icon_action(
-                        ui,
-                        Icon::FileCode,
-                        "Open Code…",
-                        widgets::Action::Ordinary,
-                        !crate::code_editor::launching(editor),
-                    )
-                    .on_hover_text(path.display().to_string())
-                    .clicked()
+                if widgets::button::icon_action(
+                    ui,
+                    Icon::FileCode,
+                    "Open Behavior",
+                    widgets::Action::Ordinary,
+                    !crate::code_editor::launching(editor),
+                )
+                .on_hover_text(path.display().to_string())
+                .clicked()
                     && let Err(error) =
                         crate::code_editor::open(editor, &path, &path.with_file_name("Cargo.toml"))
                 {

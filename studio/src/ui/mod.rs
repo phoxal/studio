@@ -1,5 +1,6 @@
 //! Shared graphite/teal visual grammar. Document owners retain editable drafts.
 pub mod annotations;
+pub(crate) mod controller;
 pub mod frosted;
 pub(crate) mod host_target;
 pub mod icons;

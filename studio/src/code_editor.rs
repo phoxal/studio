@@ -602,6 +602,7 @@ impl Chooser {
 }
 #[derive(Default)]
 pub struct State {
+    source_request: Option<CodeTarget>,
     chooser: Option<Chooser>,
     launch: Option<Job<()>>,
     pub(crate) settings_choice: Option<(Purpose, Configuration)>,
@@ -698,6 +699,15 @@ pub fn open(editor: &mut Editor, owner: &Path, manifest: &Path) -> Result<(), St
         }));
         return Ok(());
     }
+    editor.code_editor.source_request = Some(CodeTarget {
+        owner: owner.to_owned(),
+        manifest: manifest.to_owned(),
+    });
+    Ok(())
+}
+
+pub(crate) fn external(editor: &mut Editor, owner: &Path, manifest: &Path) -> Result<(), String> {
+    package(manifest)?;
     let project = CodeTarget {
         owner: owner.to_owned(),
         manifest: manifest.to_owned(),
@@ -721,6 +731,12 @@ pub fn open(editor: &mut Editor, owner: &Path, manifest: &Path) -> Result<(), St
     Ok(())
 }
 pub fn poll(editor: &mut Editor) {
+    if let Some(target) = editor.code_editor.source_request.take()
+        && let Err(error) =
+            crate::workbench::source_editor::open(editor, &target.owner, &target.manifest)
+    {
+        editor.fail(error);
+    }
     if let Some(result) = editor.code_editor.launch.as_mut().and_then(Job::poll) {
         editor.code_editor.launch = None;
         if let Err(error) = result {
@@ -1259,6 +1275,9 @@ mod tests {
                 click(&ctx, &mut editor, "Develop");
                 click(&ctx, &mut editor, "Open Code");
             }
+            poll(&mut editor);
+            assert!(editor.error.is_none(), "{:?}", editor.error);
+            click(&ctx, &mut editor, "External editor");
             assert!(
                 !busy(&editor),
                 "a saved editor must bypass the chooser for {kind:?}"
@@ -1357,9 +1376,7 @@ mod tests {
             .first_save(&destination, "Saved".into(), true, false)
             .unwrap();
         let destination = destination.canonicalize().unwrap();
-        let chooser = editor.code_editor.chooser.as_ref().unwrap();
-        let target = chooser.project.as_ref().unwrap();
-        assert!(chooser.parent.is_none());
+        let target = editor.code_editor.source_request.as_ref().unwrap();
         assert_eq!(target.owner, destination.join("component.xml"));
         assert_eq!(target.manifest, destination.join("driver/Cargo.toml"));
         assert!(target.manifest.is_file());
@@ -1424,7 +1441,7 @@ mod tests {
             Some(Configuration::Application("/missing/Editor.app".into()));
         let source = editor.document().unwrap().source().to_owned();
         let missing = temp.path().join("missing/Cargo.toml");
-        let error = open(&mut editor, Path::new("missing.xml"), &missing).unwrap_err();
+        let error = external(&mut editor, Path::new("missing.xml"), &missing).unwrap_err();
         assert!(error.contains("Cargo package is missing") && !error.contains("RustRover"));
         assert!(!busy(&editor));
         std::fs::write(
@@ -1432,7 +1449,7 @@ mod tests {
             "[package]\nname='recovery'\nversion='0.0.0'\n",
         )
         .unwrap();
-        open(&mut editor, Path::new("missing.xml"), temp.path()).unwrap();
+        external(&mut editor, Path::new("missing.xml"), temp.path()).unwrap();
         assert!(busy(&editor));
         assert!(
             editor
@@ -1489,7 +1506,7 @@ mod tests {
             if marker.exists() {
                 std::fs::remove_file(&marker).unwrap();
             }
-            open(&mut editor, Path::new("missing.xml"), &project).unwrap();
+            external(&mut editor, Path::new("missing.xml"), &project).unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while editor.code_editor.launch.is_some() {
                 poll(&mut editor);
@@ -1553,7 +1570,7 @@ mod tests {
             "[package]\nname='chooser'\nversion='0.0.0'\n",
         )
         .unwrap();
-        open(&mut editor, Path::new("missing.xml"), temp.path()).unwrap();
+        external(&mut editor, Path::new("missing.xml"), temp.path()).unwrap();
         assert!(
             editor
                 .code_editor

@@ -317,6 +317,35 @@ impl Builder {
         Ok(build)
     }
 
+    pub(super) fn language_server(
+        &self,
+        directory: &Path,
+        package: &Path,
+        inputs: &CheckedInputs,
+        cache: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<std::process::Command, String> {
+        let input = directory.join("input");
+        snapshot(&input.join("tree"), package, inputs, cancel)?;
+        let workspace = package
+            .to_str()
+            .filter(|s| !s.contains(['\n', '\r']))
+            .ok_or("Language analysis needs a UTF-8 package path.")?;
+        fs::write(input.join("job"), workspace).map_err(|e| e.to_string())?;
+        fs::write(input.join("language-server"), []).map_err(|e| e.to_string())?;
+        let lock = fs::read(
+            input
+                .join("tree")
+                .join(package.strip_prefix("/").map_err(|e| e.to_string())?)
+                .join("Cargo.lock"),
+        )
+        .map_err(|e| format!("Cannot read captured Cargo.lock: {e}"))?;
+        let dependencies = self.acquire_dependencies(package, &lock, cache, cancel)?;
+        self.environment
+            .language_server(directory, &input, &dependencies)
+            .map_err(|e| e.to_string())
+    }
+
     fn acquire_dependencies(
         &self,
         package: &Path,

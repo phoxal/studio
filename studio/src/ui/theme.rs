@@ -76,6 +76,7 @@ impl ThemeColor {
     }
 }
 
+pub const GRAPH_CANVAS: ThemeColor = ThemeColor::rgb(0xeff2f5, 0x1b1f26);
 pub const CANVAS: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
 pub const SURFACE: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
 pub const CHROME: ThemeColor = ThemeColor::rgb(0xedf0f4, 0x191c22);

@@ -615,6 +615,47 @@ fn cargo_metadata_on(
     )
 }
 
+/// Check the saved definition and its Rust contracts through the CLI and Studio's common builder.
+pub(crate) fn check_definition(
+    source: &Path,
+    cancel: &AtomicBool,
+    progress: impl Fn(Option<crate::linux_setup::Stage>),
+) -> Result<Vec<CargoOutput>, String> {
+    let root = crate::resolution::resolve(source)?;
+    if root.root().kind() == crate::source::Kind::Component
+        && let Some(manifest) = phoxal_project::rust_manifest(&root.entry, root.root())
+    {
+        let (output, inputs) = check_driver_source(&root.entry, &manifest, cancel, progress)?;
+        if inputs.changed() {
+            return Err("The Driver source changed during the check. Check again.".into());
+        }
+        return Ok(vec![output]);
+    }
+    let mut outputs = Vec::new();
+    if let Some(output) = composition::check(&root, cancel, &progress)? {
+        let done = !output.success
+            || output.truncated
+            || !matches!(root.root().definition(), Definition::Scenario(setup) if setup.program.is_some());
+        outputs.push(output);
+        if done {
+            return Ok(outputs);
+        }
+    }
+    let ProgramProject::Staged {
+        manifest,
+        lease: _lease,
+    } = program_project(source, None, cancel)?
+    else {
+        return Err("Check a Driver through its Component or workspace manifest.".into());
+    };
+    outputs.push(check_relocated_program(
+        manifest.parent().ok_or("Missing prepared Cargo package")?,
+        cancel,
+        |stage| progress(Some(stage)),
+    )?);
+    Ok(outputs)
+}
+
 pub(crate) fn check_relocated_program(
     directory: &Path,
     cancel: &AtomicBool,
@@ -710,6 +751,7 @@ pub(crate) struct DriverApplication {
     executable: String,
     discovery_commands: u32,
     compiled_manifests: Vec<(PathBuf, PathBuf)>,
+    runtime_inventory: composition::RuntimeInventory,
 }
 
 pub(crate) struct ApplicationProgram<'a> {
@@ -846,6 +888,58 @@ fn check_managed_package(
     let builder = environment.prepare(metadata, &cache, cancel)?;
     let output = builder.check(directory, binary, &inputs, &cache, cancel)?;
     Ok((output, inputs))
+}
+
+/// Capture the same packages, generated bindings and locked offline dependencies used by Check.
+pub(crate) fn language_server(
+    owner: &Path,
+    directory: &Path,
+    progress: &crate::software_check::CheckProgress,
+    cancel: &AtomicBool,
+) -> Result<(Command, PathBuf, ReviewedInputs), String> {
+    let root = crate::resolution::resolve(owner)?;
+    let source = phoxal_project::rust_manifest(&root.entry, root.root())
+        .ok_or("This definition has no Rust package.")?;
+    managed_check_readiness()?.prepare(cancel, |stage| progress.update(Some(stage)))?;
+    progress.update(None);
+    let environment =
+        linux_environment::CheckEnvironment::open(linux_environment::Profile::Virtual)?;
+    let _lease = lease(cancel)?;
+    let mut manifest = linked_application_manifest(
+        "language",
+        [("authored", source.as_path(), None)],
+        &program_bindings(&root),
+    )?;
+    manifest["dependencies"]["phoxal"]
+        .as_table_like_mut()
+        .unwrap()
+        .remove("features");
+    if root.root().kind() == crate::source::Kind::Component {
+        for member in ["hardware", "simulation"] {
+            let path = source.with_file_name(member);
+            if path.join("Cargo.toml").is_file() {
+                let member_manifest = read_manifest(&path.join("Cargo.toml"))?;
+                let name = member_manifest["package"]["name"]
+                    .as_str()
+                    .ok_or("Missing Driver package name.")?;
+                manifest["dependencies"][member]["path"] =
+                    toml_edit::value(path.to_str().ok_or("Non-UTF-8 Driver path.")?);
+                manifest["dependencies"][member]["package"] = toml_edit::value(name);
+            }
+        }
+    }
+    let (package, _) = generated_package("language", manifest, "")?;
+    let (output, _) = cargo_metadata_on(&package, Some(environment.cargo_target()), cancel)?;
+    if !output.success || output.truncated {
+        return Err(output.diagnostics());
+    }
+    let metadata = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("Invalid Cargo metadata: {e}"))?;
+    let inputs = CheckedInputs::capture(&metadata)?;
+    let cache = crate::bindings::artifact_directory()?.join("software-checks");
+    let builder = environment.prepare(&metadata, &cache, cancel)?;
+    let command = builder.language_server(directory, &package, &inputs, &cache, cancel)?;
+    Ok((command, package, inputs.reviewed_files()?))
 }
 
 pub(crate) fn managed_check_readiness() -> Result<LinuxReadiness, String> {
@@ -1186,6 +1280,12 @@ pub(crate) fn driver_application<'a>(
         }
         factories.push(selected.factory.as_str().to_owned());
     }
+    let runtime_inventory = composition::RuntimeInventory::append(&mut code, &port_types, routes);
+    let retain_inventory = if runtime_inventory.retained() {
+        "std::hint::black_box(&PHOXAL_PORTS);"
+    } else {
+        ""
+    };
     if uses_component_provider {
         code.push_str(mapping::DRIVER);
     }
@@ -1249,6 +1349,7 @@ pub(crate) fn driver_application<'a>(
         }
         code.push_str("])\n}\n");
         writeln!(code, "fn main() -> std::io::Result<()> {{
+            {retain_inventory}
             let application = create_application().map_err(|error| std::io::Error::other(format!(\"cannot initialize Host: {{error:?}}\")))?;
             serve_vm(application)
         }}").expect("writing to a String");
@@ -1303,6 +1404,7 @@ pub(crate) fn driver_application<'a>(
         executable,
         discovery_commands,
         compiled_manifests,
+        runtime_inventory,
     })
 }
 
@@ -1335,15 +1437,19 @@ pub(crate) struct CargoOutput {
     pub truncated: bool,
 }
 impl CargoOutput {
+    pub(crate) fn compiler_messages(&self) -> impl Iterator<Item = serde_json::Value> + '_ {
+        self.stdout.split(|byte| *byte == b'\n').filter_map(|line| {
+            let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+            (value["reason"] == "compiler-message").then_some(value)
+        })
+    }
+
     /// Cargo's artifact records are build metadata, not actionable compiler diagnostics.
     pub(crate) fn diagnostics(&self) -> String {
         let mut rendered = String::new();
         let mut truncated = self.truncated;
-        for line in self.stdout.split(|byte| *byte == b'\n') {
-            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
-                && value["reason"] == "compiler-message"
-                && let Some(text) = value["message"]["rendered"].as_str()
-            {
+        for value in self.compiler_messages() {
+            if let Some(text) = value["message"]["rendered"].as_str() {
                 append_output(&mut rendered, text, &mut truncated);
             }
         }
@@ -1381,13 +1487,7 @@ impl BuildFailure {
         let mut diagnostics = Vec::new();
         let mut rendered = String::new();
         let mut truncated = output.truncated;
-        for line in output.stdout.split(|byte| *byte == b'\n') {
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
-                continue;
-            };
-            if value["reason"] != "compiler-message" {
-                continue;
-            }
+        for value in output.compiler_messages() {
             let message = &value["message"];
             if let Some(text) = message["rendered"].as_str() {
                 append_output(&mut rendered, text, &mut truncated);
@@ -1581,6 +1681,7 @@ pub fn prepare(
     step_ns: u64,
     cancel: &AtomicBool,
     report: Option<&std::sync::mpsc::SyncSender<PreparationUpdate>>,
+    free: bool,
 ) -> Result<Prepared, String> {
     plan.require_valid()?;
     let mut linux = plan
@@ -1595,7 +1696,7 @@ pub fn prepare(
                 .map_err(|error| format!("Computing Host {origin}: {error}"))
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
-    let routes_by_host = composition::runtime_links(root, &plan)?;
+    let routes_by_host = composition::runtime_links(root, &plan, free)?;
     let empty_routes = composition::Routing::default();
     let mut hosts = BTreeMap::new();
     let composition = HostComposition::new(root, graph, &plan);
@@ -1621,6 +1722,7 @@ pub fn prepare(
             executable,
             discovery_commands,
             compiled_manifests,
+            runtime_inventory,
         } = composition.application(&drivers, routes, cancel)?;
         let backend = linux
             .remove(origin)
@@ -1749,6 +1851,7 @@ pub fn prepare(
         if cancel.load(Ordering::Acquire) {
             return Err("Preparation cancelled".into());
         }
+        let live_ports = Arc::new(runtime_inventory.read(&bytes, &drivers)?);
         let executable_digest = Sha256::digest(&bytes).into();
         let executable_size = bytes.len();
         let runtime_image = vm.environment.image_directory();
@@ -1870,6 +1973,7 @@ pub fn prepare(
             Artifact {
                 image,
                 local_links: routes.links.clone().into(),
+                live_ports,
                 provenance,
                 executable_digest,
                 executable_size,

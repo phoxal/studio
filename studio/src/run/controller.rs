@@ -20,6 +20,7 @@ pub(crate) struct ViewportGrab {
 }
 
 pub struct Controller {
+    pub(crate) live_controls: crate::run_ui::LiveControls,
     pub(super) worker: Worker,
     pub state: Readout,
     job: Option<Job<Box<Simulation>>>,
@@ -54,6 +55,7 @@ pub enum PlaybackAction {
 impl Default for Controller {
     fn default() -> Self {
         Self {
+            live_controls: Default::default(),
             worker: Worker::new(),
             state: Readout::default(),
             job: None,

@@ -29,6 +29,7 @@ pub(in crate::workbench) struct Draft {
     from: String,
     to: String,
     focus: bool,
+    seeded: bool,
     check_on_open: bool,
     review_on_open: bool,
     reviewing_existing: bool,
@@ -47,6 +48,7 @@ impl Draft {
             from: original.map_or_else(String::new, |connection| connection.from.to_string()),
             to: original.map_or_else(String::new, |connection| connection.to.to_string()),
             focus: true,
+            seeded: false,
             check_on_open: false,
             review_on_open: false,
             reviewing_existing: false,
@@ -69,6 +71,8 @@ impl Draft {
     ) {
         self.from = output.to_string();
         self.to = input.map(ToString::to_string).unwrap_or_default();
+        self.focus = false;
+        self.seeded = true;
         self.check_on_open = true;
     }
 
@@ -186,6 +190,7 @@ pub(in crate::workbench) fn edit_row(
     editable: bool,
 ) -> Option<Draft> {
     let ports = PortChoices::for_system(editor, connections, draft.original.as_ref());
+    let discover = editable && software_check::displayed_inventory(editor).is_none();
     let primary = widgets::button::action_size(ui, "Confirm and Connect");
     let close = widgets::button::action_size(ui, "Close Draft");
     let spacing = ui.spacing().item_spacing;
@@ -197,34 +202,61 @@ pub(in crate::workbench) fn edit_row(
     let body_height = (ui.available_height() - footer_height - spacing.y - theme::GAP).max(0.);
     let scroll_id = ui.make_persistent_id(("connection-draft", &draft.id));
     let body = |ui: &mut egui::Ui| {
-        ui.add_enabled_ui(editable, |ui| {
-            let from = endpoint_field(
-                ui,
-                editor,
-                Direction::Output,
-                &mut draft.from,
-                &ports.outputs,
-                draft.focus && editable,
-            );
-            let to = endpoint_field(
-                ui,
-                editor,
-                Direction::Input,
-                &mut draft.to,
-                &ports.inputs,
-                false,
-            );
-            draft.focus = false;
-            if from || to {
-                draft.error = None;
-                draft.review_on_open = false;
-                draft.reviewing_existing = false;
-                semantic::cancel(editor);
+        if discover {
+            software_check::validate_action_named(ui, editor, "Discover ports");
+        }
+        let seeded = draft.seeded;
+        if seeded {
+            ui.weak("Output");
+            ui.label(&draft.from);
+            if !draft.to.is_empty() {
+                ui.weak("Input");
+                if let Some(input) = PortReference::parse(draft.to.trim()) {
+                    ui.label(endpoint_label(editor, &input))
+                        .on_hover_text(&draft.to);
+                } else {
+                    ui.label(&draft.to);
+                }
             }
-            if from {
-                draft.check_on_open = false;
-            }
-        });
+        }
+        let mut fields = |ui: &mut egui::Ui| {
+            ui.add_enabled_ui(editable, |ui| {
+                let from = endpoint_field(
+                    ui,
+                    editor,
+                    Direction::Output,
+                    &mut draft.from,
+                    &ports.outputs,
+                    draft.focus && editable,
+                );
+                let to = endpoint_field(
+                    ui,
+                    editor,
+                    Direction::Input,
+                    &mut draft.to,
+                    &ports.inputs,
+                    false,
+                );
+                draft.focus = false;
+                if from || to {
+                    draft.error = None;
+                    draft.review_on_open = false;
+                    draft.reviewing_existing = false;
+                    semantic::cancel(editor);
+                }
+                if from {
+                    draft.check_on_open = PortReference::parse(draft.from.trim())
+                        .is_some_and(|port| ports.outputs.0.contains_key(&port));
+                }
+            });
+        };
+        if seeded {
+            egui::CollapsingHeader::new("Edit endpoints")
+                .id_salt(scroll_id)
+                .show(ui, fields);
+        } else {
+            fields(ui);
+        }
         let mut action = (Approval::Nominal, false);
         let mut checking = false;
         if editable {
@@ -373,7 +405,10 @@ pub(in crate::workbench) fn edit_row(
         }
         if apply.clicked() {
             match draft.apply(editor, source, connections, action.0) {
-                Ok(()) => return None,
+                Ok(()) => {
+                    editor.select(draft.id.clone());
+                    return None;
+                }
                 Err(error) => draft.error = Some(error),
             }
         }
@@ -517,14 +552,21 @@ fn compatible_inputs(
         return Ok(false);
     }
     let can_check = can_check && !query.candidates.is_empty();
-    if widgets::button::action(
-        ui,
-        "Find Compatible Inputs",
-        widgets::Action::Ordinary,
-        can_check,
-    )
-    .on_hover_text("Check the available input types against this output with the Rust compiler.")
-    .clicked()
+    let verified = matches!(
+        status,
+        Some(compatibility::Status::Compatible(_) | compatibility::Status::Rechecking(_))
+    );
+    if !verified
+        && widgets::button::action(
+            ui,
+            "Find Compatible Inputs",
+            widgets::Action::Ordinary,
+            can_check,
+        )
+        .on_hover_text(
+            "Check the available input types against this output with the Rust compiler.",
+        )
+        .clicked()
         || *start_check && can_check
     {
         *start_check = false;
@@ -544,51 +586,64 @@ fn compatible_inputs(
         Some(
             compatibility::Status::Compatible(ports) | compatibility::Status::Rechecking(ports),
         ) => {
-            let picker = ui.make_persistent_id("compatible-input-search");
-            let selected = PortReference::parse(input.trim());
-            let selected_label = selected
-                .as_ref()
-                .filter(|input| ports.contains(input))
-                .map_or_else(
-                    || "Choose a verified input".into(),
-                    |port| endpoint_label(editor, port),
-                );
-            widgets::form::stacked_choice(
-                ui,
-                "checked-compatible-inputs",
-                "Compatible inputs",
-                &selected_label,
-                |ui| {
-                    let mut search = ui
-                        .data(|data| data.get_temp::<String>(picker))
-                        .unwrap_or_default();
-                    widgets::text_field::search(
-                        ui,
-                        &mut search,
-                        "Find an input",
-                        "Search compatible inputs",
+            if !rechecking && input.trim().is_empty() {
+                let mut external = ports.iter().filter(|port| port.owner != query.output.owner);
+                let preferred = match (external.next(), external.next()) {
+                    (Some(only), None) => Some(only),
+                    _ if ports.len() == 1 => ports.first(),
+                    _ => None,
+                };
+                if let Some(port) = preferred {
+                    *input = port.to_string();
+                }
+            }
+            if ports.len() > 1 || !ports.iter().any(|port| port.to_string() == input.trim()) {
+                let picker = ui.make_persistent_id("compatible-input-search");
+                let selected = PortReference::parse(input.trim());
+                let selected_label = selected
+                    .as_ref()
+                    .filter(|input| ports.contains(input))
+                    .map_or_else(
+                        || "Choose a verified input".into(),
+                        |port| endpoint_label(editor, port),
                     );
-                    ui.data_mut(|data| data.insert_temp(picker, search.clone()));
-                    let search = search.trim().to_lowercase();
-                    for port in &ports {
-                        let path = port.to_string();
-                        let label = endpoint_label(editor, port);
-                        if !label.to_lowercase().contains(&search)
-                            && !path.to_lowercase().contains(&search)
-                        {
-                            continue;
+                widgets::form::stacked_choice(
+                    ui,
+                    "checked-compatible-inputs",
+                    "Compatible inputs",
+                    &selected_label,
+                    |ui| {
+                        let mut search = ui
+                            .data(|data| data.get_temp::<String>(picker))
+                            .unwrap_or_default();
+                        widgets::text_field::search(
+                            ui,
+                            &mut search,
+                            "Find an input",
+                            "Search compatible inputs",
+                        );
+                        ui.data_mut(|data| data.insert_temp(picker, search.clone()));
+                        let search = search.trim().to_lowercase();
+                        for port in &ports {
+                            let path = port.to_string();
+                            let label = endpoint_label(editor, port);
+                            if !label.to_lowercase().contains(&search)
+                                && !path.to_lowercase().contains(&search)
+                            {
+                                continue;
+                            }
+                            if ui
+                                .selectable_label(input == &path, &label)
+                                .on_hover_text(&path)
+                                .clicked()
+                            {
+                                *input = path;
+                                ui.close();
+                            }
                         }
-                        if ui
-                            .selectable_label(input == &path, &label)
-                            .on_hover_text(&path)
-                            .clicked()
-                        {
-                            *input = path;
-                            ui.close();
-                        }
-                    }
-                },
-            );
+                    },
+                );
+            }
             let verified =
                 PortReference::parse(input.trim()).is_some_and(|input| ports.contains(&input));
             if rechecking {

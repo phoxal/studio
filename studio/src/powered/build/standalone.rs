@@ -214,6 +214,7 @@ impl Build {
             self.step_ns,
             cancel,
             report,
+            false,
         )?
         .hosts
         .into_iter();

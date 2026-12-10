@@ -2063,52 +2063,14 @@ fn check(
                     .into(),
             );
         }
-        let root = crate::resolution::resolve(source)?;
-        if root.root().kind() == crate::source::Kind::Component
-            && let Some(driver) = root
-                .root()
-                .definition()
-                .integration()
-                .and_then(|integration| integration.driver.as_ref())
-        {
-            let manifest = root
-                .entry
-                .parent()
-                .ok_or("The Component has no source folder.")?
-                .join(&driver.manifest);
-            let (output, inputs) =
-                build::check_driver_source(&root.entry, &manifest, &cancel, report_check_progress)?;
-            if inputs.changed() {
-                return Err("The Driver source changed during the check. Check again.".into());
-            }
+        let outputs = build::check_definition(source, &cancel, report_check_progress)?;
+        let mut passed = true;
+        for output in outputs {
             writeln!(std::io::stderr(), "{}", output.diagnostics())
                 .map_err(|error| error.to_string())?;
-            return Ok(output.success);
+            passed &= output.success && !output.truncated;
         }
-        let has_scenario_program = matches!(
-            root.root().definition(),
-            crate::source::Definition::Scenario(scenario) if scenario.program.is_some()
-        );
-        match build::composition::check(&root, &cancel, &report_check_progress)? {
-            Some(output) if !has_scenario_program || !output.success => output,
-            composition => {
-                if let Some(output) = composition {
-                    writeln!(std::io::stderr(), "{}", output.diagnostics())
-                        .map_err(|error| error.to_string())?;
-                }
-                let build::ProgramProject::Staged {
-                    manifest,
-                    lease: _lease,
-                } = build::program_project(source, None, &cancel)?
-                else {
-                    return Err(
-                        "Check a Driver through its Component or workspace manifest.".into(),
-                    );
-                };
-                let directory = manifest.parent().ok_or("Missing prepared Cargo package")?;
-                build::check_relocated_program(directory, &cancel, report_build_environment)?
-            }
-        }
+        return Ok(passed);
     };
     writeln!(std::io::stderr(), "{}", output.diagnostics()).map_err(|error| error.to_string())?;
     Ok(output.success)

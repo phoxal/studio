@@ -21,7 +21,14 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
                     spacing.interact_size = egui::vec2(0., 20.);
                     spacing.button_padding = egui::vec2(5., 1.);
 
-                    show_preferences(ui, editor);
+                    if super::source_editor::visible(editor, activity::Activity::current(editor)) {
+                        if let Some((line, column)) = super::source_editor::cursor(editor) {
+                            ui.small(format!("Ln {line}, Col {column}"));
+                        }
+                        ui.small("UTF-8");
+                    } else {
+                        show_preferences(ui, editor);
+                    }
                     ui.separator();
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         show_console_button(ui, editor);
@@ -269,6 +276,8 @@ fn items(ctx: &egui::Context, editor: &mut Editor) -> Vec<Item> {
         let saved_scenario = editor.reuse.saved_scenario && !editor.dirty();
         let text = if saved_scenario {
             "Scenario saved"
+        } else if super::source_editor::visible(editor, activity::Activity::current(editor)) {
+            "Definition valid"
         } else {
             "Source valid"
         };

@@ -141,7 +141,10 @@ pub(super) fn transaction_with_removals(
                 .map(|s| digest(s.as_bytes()))
                 .unwrap_or_else(|| "absent".into());
             if current(path)? != before {
-                return Err("source changed before save; keep draft and resolve conflict".into());
+                return Err(format!(
+                    "{} changed before save. The draft is retained.",
+                    path.display()
+                ));
             }
             let tag = format!("{}-{index}", std::process::id());
             let entry = Entry {

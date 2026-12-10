@@ -1532,3 +1532,74 @@ fn graph_labels_two_unlabeled_copies_of_the_same_driver_by_occurrence() {
         assert_eq!(editor.selected().unwrap().as_str(), occurrence);
     }
 }
+
+#[test]
+fn add_controller_opens_its_source_and_save_keeps_it_with_the_system() {
+    let (dir, mut editor) = fixture();
+    let owner = editor.active.clone().unwrap();
+    let before = std::fs::read_to_string(&owner).unwrap();
+    let ctx = crate::ui_qualification::context();
+    activate(&ctx, &mut editor, "Develop");
+    activate(&ctx, &mut editor, "Add Controller");
+    let source = dir
+        .path()
+        .join("controller/src/lib.rs")
+        .canonicalize()
+        .unwrap();
+    assert!(
+        editor
+            .session
+            .as_ref()
+            .unwrap()
+            .rust_buffers()
+            .contains_key(&source)
+    );
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), before);
+    assert!(editor.dirty());
+    let session = editor.session.as_mut().unwrap();
+    assert!(session.add_rust_controller().is_err());
+    let authored = std::fs::read_to_string(&source).unwrap() + "\n// Authored controller logic.\n";
+    session.edit_rust_file(&source, authored.clone()).unwrap();
+    session.save().unwrap();
+    assert!(session.undo().unwrap());
+    assert!(
+        session
+            .root()
+            .definition()
+            .integration()
+            .unwrap()
+            .controller
+            .is_none()
+    );
+    session.add_rust_controller().unwrap();
+    session.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), authored);
+    let reopened = DocumentSession::open(owner).unwrap();
+    assert!(
+        reopened
+            .root()
+            .definition()
+            .integration()
+            .unwrap()
+            .controller_program()
+            .is_some()
+    );
+}
+
+#[test]
+fn add_controller_preserves_an_existing_unattached_package() {
+    let (dir, mut editor) = fixture();
+    let package = dir.path().join("controller");
+    std::fs::create_dir(&package).unwrap();
+    let manifest = package.join("Cargo.toml");
+    std::fs::write(&manifest, "[package]\nname = \"existing\"\n").unwrap();
+    let session = editor.session.as_mut().unwrap();
+    let previous = session.root().digest();
+    assert!(session.add_rust_controller().is_err());
+    assert_eq!(session.root().digest(), previous);
+    assert_eq!(
+        std::fs::read_to_string(manifest).unwrap(),
+        "[package]\nname = \"existing\"\n"
+    );
+    assert!(!package.join("src").exists());
+}

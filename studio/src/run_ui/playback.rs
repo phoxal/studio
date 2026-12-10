@@ -123,6 +123,7 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
                 editor.fail(error);
             }
         }
+        super::live_controls::toggle(ui, editor);
         let capture_restart = run_options(ui, editor, stale, blocked);
         crate::scenario_ui::setup_runner_action(ui, editor);
         let capture_status = capture_outdated(editor, stale);

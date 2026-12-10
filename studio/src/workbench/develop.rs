@@ -61,6 +61,19 @@ pub(super) struct State {
 }
 
 impl State {
+    fn connect(
+        &mut self,
+        editor: &mut Editor,
+        ctx: &egui::Context,
+        document: &SourceDocument,
+        output: Option<&crate::source::PortReference>,
+        input: Option<&crate::source::PortReference>,
+    ) {
+        super::restore_work_area(editor);
+        self.select(editor, ctx, Selection::NewConnection);
+        connections::begin_add(ctx, editor, document, output, input);
+    }
+
     fn select(&mut self, editor: &mut Editor, ctx: &egui::Context, selection: Selection) {
         let object = match &selection {
             Selection::Connection(id) => Some(id.as_str()),
@@ -221,6 +234,50 @@ fn heading(ui: &mut egui::Ui, text: &str) {
     );
 }
 
+fn add_controller_action(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) {
+    let ready = editor.editable() && editor.recovery.is_none() && !editor.edit_in_progress();
+    let action = widgets::button::icon_action(
+        ui,
+        Icon::Plus,
+        "Add Controller",
+        widgets::Action::Ordinary,
+        ready,
+    )
+    .on_hover_text("Create the System’s Rust Controller and open its source.")
+    .on_disabled_hover_text("Finish the current edit before adding a Controller.");
+    if !action.clicked() {
+        return;
+    }
+    if let Err(error) = create_controller(editor, state, ui.ctx()) {
+        editor.fail(error);
+    }
+}
+
+fn create_controller(
+    editor: &mut Editor,
+    state: &mut State,
+    ctx: &egui::Context,
+) -> Result<(), String> {
+    let owner = editor.active.clone().ok_or("Open a System first.")?;
+    if editor
+        .session
+        .as_ref()
+        .is_none_or(|session| session.entry != owner)
+    {
+        editor.open_in_tab(crate::app::Intent::Open(owner.clone()))?;
+    }
+    editor.verify_write_owner()?;
+    let manifest = editor
+        .session
+        .as_mut()
+        .ok_or("The System is closed.")?
+        .add_rust_controller()?;
+    editor.refresh()?;
+    editor.persist_recovery()?;
+    state.select(editor, ctx, Selection::Node(NodeKey::Controller));
+    super::source_editor::open(editor, &owner, &manifest)
+}
+
 fn software_commands(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) {
     if editor.editable() {
         if system::behaviors::menu(ui, editor) {
@@ -321,13 +378,14 @@ fn toolbar(
                     {
                         state.inspector_collapsed = false;
                     }
-                    if !state.table {
+                    if !state.table && (!composition.nodes.is_empty() || state.filters.active()) {
                         state.filters.menu(ui, &state.selection, &composition);
                     }
                     if editor.editable()
+                        && !composition.nodes.is_empty()
                         && widgets::button::toolbar_icon(
                             ui,
-                            Icon::Plus,
+                            Icon::Connect,
                             "Add connection",
                             "Choose an output and compatible input.",
                             None,
@@ -335,11 +393,15 @@ fn toolbar(
                         )
                         .clicked()
                     {
-                        super::restore_work_area(editor);
-                        state.select(editor, ui.ctx(), Selection::NewConnection);
-                        connections::begin_add(ui.ctx(), editor, doc, None, None);
+                        state.connect(editor, ui.ctx(), doc, None, None);
                     }
                     ui.separator();
+                    if (state.browser_collapsed || maximized)
+                        && editor.editable()
+                        && composition.node(&NodeKey::Controller).is_none()
+                    {
+                        add_controller_action(ui, editor, state);
+                    }
                     software_commands(ui, editor, state);
                     if let Some((label, color)) = crate::software_check::validation_status(editor) {
                         let needed = widgets::button::action_size(ui, label).x;
@@ -469,7 +531,11 @@ fn graph_workspace(
         (&mut state.graph, composition)
     };
     let action = egui::CentralPanel::default()
-        .frame(widgets::surface::Surface::Canvas.frame())
+        .frame(
+            widgets::surface::Surface::Canvas
+                .frame()
+                .fill(theme::GRAPH_CANVAS.color()),
+        )
         .show(ui, |ui| {
             graph::show(
                 ui,
@@ -484,8 +550,19 @@ fn graph_workspace(
     let canvas = graph_state
         .viewport
         .expect("the graph allocated its canvas");
-    if inspector_visible {
-        WorkspacePanel::Inspector.show(
+    let empty_overview = composition.nodes.is_empty()
+        && state.selection == Selection::Composition
+        && crate::software_check::validation_status(editor).is_none();
+    if inspector_visible && !empty_overview {
+        let panel = if matches!(
+            state.selection,
+            Selection::NewConnection | Selection::Connection(_)
+        ) {
+            WorkspacePanel::Inspector
+        } else {
+            WorkspacePanel::GraphInspector
+        };
+        panel.show(
             ui.ctx(),
             canvas,
             egui::Id::new("development-inspector"),
@@ -494,6 +571,19 @@ fn graph_workspace(
         );
     }
     match action {
+        Some(graph::Action::Open(key)) => {
+            state.select(editor, ui.ctx(), Selection::Node(key.clone()));
+            if let Some(owner) = composition.node(&key).and_then(|node| node.source.as_ref())
+                && let Some(document) = editor
+                    .resolved
+                    .as_ref()
+                    .and_then(|r| r.definitions.get(owner))
+                && let Some(manifest) = phoxal_project::rust_manifest(owner, &document.document)
+                && let Err(error) = crate::code_editor::open(editor, owner, &manifest)
+            {
+                editor.fail(error);
+            }
+        }
         Some(graph::Action::Select(selection)) => state.select(editor, ui.ctx(), selection),
         Some(graph::Action::Connect { output, input })
             if editor.editable() && !editor.edit_in_progress() =>
@@ -502,9 +592,7 @@ fn graph_workspace(
             if let Some(output) = diagram.reference(&output, Direction::Output) {
                 let input =
                     input.and_then(|endpoint| diagram.reference(&endpoint, Direction::Input));
-                super::restore_work_area(editor);
-                state.select(editor, ui.ctx(), Selection::NewConnection);
-                connections::begin_add(ui.ctx(), editor, doc, Some(&output), input.as_ref());
+                state.connect(editor, ui.ctx(), doc, Some(&output), input.as_ref());
             }
         }
         _ => {}

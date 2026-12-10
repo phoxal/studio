@@ -300,6 +300,30 @@ pub(super) fn inspector(
     if connection.confirmation.is_some() {
         ui.weak("Semantic confirmation recorded");
     }
+    let simulate = crate::workbench::activity::Phase::Simulate;
+    let save = editor.source_dirty() && !editor.untitled();
+    let label = if save {
+        "Save and test in simulation"
+    } else {
+        "Test in simulation"
+    };
+    if widgets::button::icon_action(
+        ui,
+        crate::ui::icons::Icon::Play,
+        label,
+        widgets::Action::Ordinary,
+        simulate.available(editor),
+    )
+    .on_hover_text("Exercise the saved System through its public Controller.")
+    .clicked()
+    {
+        if save && let Err(error) = editor.save() {
+            editor.fail(error);
+        } else {
+            simulate.select(editor);
+        }
+        return true;
+    }
     if !editor.editable() {
         return true;
     }

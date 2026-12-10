@@ -1,4 +1,4 @@
-//! Edit common Rust payload shapes inline and retain JSON input for structured values.
+//! Editors for the declared Rust Controller payload shapes.
 
 use bevy_egui::egui;
 use serde_json::{Number, Value};
@@ -8,15 +8,43 @@ use crate::ui::widgets;
 pub(super) enum Payload {
     Unit,
     Boolean(Option<bool>),
-    Integer { signed: bool, input: String },
-    Number { unit: Option<String>, input: String },
+    Integer {
+        signed: bool,
+        input: String,
+    },
+    Number {
+        unit: Option<String>,
+        input: String,
+    },
     Text(String),
     Record(Vec<(String, Payload)>),
-    Json { shape: &'static str, input: String },
+    Optional {
+        enabled: bool,
+        value: Box<Payload>,
+    },
+    Tuple(Vec<Payload>),
+    Sequence {
+        fixed: bool,
+        schema: Value,
+        items: Vec<Payload>,
+    },
+    Enum {
+        selected: Option<usize>,
+        variants: Vec<(String, Payload)>,
+    },
+    Unsupported,
 }
 
 impl Payload {
     pub fn from_schema(schema: &Value) -> Self {
+        Self::bounded(schema, &mut 256)
+    }
+
+    fn bounded(schema: &Value, remaining: &mut usize) -> Self {
+        let Some(next) = remaining.checked_sub(1) else {
+            return Self::Unsupported;
+        };
+        *remaining = next;
         let input = String::new();
         match schema["type"].as_str() {
             Some("unit") => Self::Unit,
@@ -35,18 +63,54 @@ impl Payload {
                     .as_object()
                     .into_iter()
                     .flatten()
-                    .map(|(name, shape)| (name.clone(), Self::from_schema(shape)))
+                    .map(|(name, shape)| (name.clone(), Self::bounded(shape, remaining)))
                     .collect(),
             ),
-            shape => Self::Json {
-                shape: match shape {
-                    Some("enum") => "JSON variant",
-                    Some("sequence" | "tuple") => "JSON array",
-                    Some("optional") => "JSON value or null",
-                    _ => "JSON value",
-                },
-                input,
+            Some("optional") => Self::Optional {
+                enabled: false,
+                value: Box::new(Self::bounded(&schema["item"], remaining)),
             },
+            Some("tuple") => Self::Tuple(
+                schema["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|schema| Self::bounded(schema, remaining))
+                    .collect(),
+            ),
+            Some("sequence") => {
+                let item = &schema["item"];
+                let length = schema["length"].as_u64();
+                if length.is_some_and(|length| length > 64) {
+                    return Self::Unsupported;
+                }
+                Self::Sequence {
+                    fixed: length.is_some(),
+                    schema: item.clone(),
+                    items: (0..length.unwrap_or_default())
+                        .map(|_| Self::bounded(item, remaining))
+                        .collect(),
+                }
+            }
+            Some("enum") => Self::Enum {
+                selected: None,
+                variants: schema["variants"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, shape)| {
+                        (
+                            name.clone(),
+                            if shape.is_null() {
+                                Self::Unit
+                            } else {
+                                Self::bounded(shape, remaining)
+                            },
+                        )
+                    })
+                    .collect(),
+            },
+            _ => Self::Unsupported,
         }
     }
 
@@ -72,7 +136,25 @@ impl Payload {
                     .map(|(name, field)| Some((name.clone(), field.value()?)))
                     .collect::<Option<_>>()?,
             ),
-            Self::Json { input, .. } => serde_json::from_str(input).ok()?,
+            Self::Optional { enabled, value } => {
+                if *enabled {
+                    value.value()?
+                } else {
+                    Value::Null
+                }
+            }
+            Self::Tuple(items) | Self::Sequence { items, .. } => {
+                Value::Array(items.iter().map(Self::value).collect::<Option<_>>()?)
+            }
+            Self::Enum { selected, variants } => {
+                let (tag, payload) = variants.get((*selected)?)?;
+                if matches!(payload, Self::Unit) {
+                    Value::String(tag.clone())
+                } else {
+                    serde_json::json!({ tag: payload.value()? })
+                }
+            }
+            Self::Unsupported => return None,
         })
     }
 
@@ -136,7 +218,56 @@ impl Payload {
                     });
                 }
             }
-            Self::Json { shape, input } => field_text(ui, label, input, shape),
+            Self::Optional { enabled, value } => {
+                ui.checkbox(enabled, format!("Include {label}"));
+                if *enabled {
+                    value.field(ui, label);
+                }
+            }
+            Self::Tuple(items) => {
+                for (i, item) in items.iter_mut().enumerate() {
+                    ui.push_id(i, |ui| item.field(ui, &format!("{label} {}", i + 1)));
+                }
+            }
+            Self::Sequence {
+                fixed,
+                schema,
+                items,
+            } => {
+                for (i, item) in items.iter_mut().enumerate() {
+                    ui.push_id(i, |ui| item.field(ui, &format!("{label} {}", i + 1)));
+                }
+                if !*fixed {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(items.len() < 64, egui::Button::new("Add item"))
+                            .clicked()
+                        {
+                            items.push(Self::from_schema(schema));
+                        }
+                        if ui
+                            .add_enabled(!items.is_empty(), egui::Button::new("Remove last"))
+                            .clicked()
+                        {
+                            items.pop();
+                        }
+                    });
+                }
+            }
+            Self::Enum { selected, variants } => {
+                let chosen = selected.map_or("Choose a variant", |i| variants[i].0.as_str());
+                widgets::form::choice(ui, "enum", label, chosen, |ui| {
+                    for (i, (name, _)) in variants.iter().enumerate() {
+                        ui.selectable_value(selected, Some(i), name);
+                    }
+                });
+                if let Some(i) = selected {
+                    ui.push_id(*i, |ui| variants[*i].1.field(ui, label));
+                }
+            }
+            Self::Unsupported => {
+                ui.weak("This payload shape is unavailable in Studio.");
+            }
         }
     }
 }

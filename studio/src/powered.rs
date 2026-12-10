@@ -63,6 +63,7 @@ pub(crate) struct ArtifactProvenance {
 pub struct Artifact {
     image: application::Image,
     local_links: Arc<[build::composition::Link]>,
+    live_ports: Arc<BTreeMap<Scope, Vec<build::composition::CheckedPort>>>,
     pub(crate) provenance: ArtifactProvenance,
     pub executable_digest: [u8; 32],
     pub executable_size: usize,
@@ -117,6 +118,7 @@ pub struct Prepared {
     pub plan: Plan,
     pub hosts: BTreeMap<Origin, Artifact>,
     pub step_ns: u64,
+    pub(crate) live_catalog: Arc<Vec<build::composition::LivePort>>,
     scenario_ports: BTreeMap<phoxal::model::identity::ObjectId, ScenarioPort>,
     power_systems: BTreeMap<Consumer, Scope>,
 }
@@ -146,6 +148,7 @@ impl Prepared {
             .collect();
         let prepared = Self {
             plan,
+            live_catalog: Arc::new(build::composition::live_catalog(root, &hosts)),
             hosts,
             step_ns,
             scenario_ports: build::composition::scenario_ports(root)?,

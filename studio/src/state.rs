@@ -367,6 +367,8 @@ pub struct Recovery {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     project_roots: BTreeSet<PathBuf>,
     files: Vec<RecoveryFile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rust_files: BTreeMap<PathBuf, (PathBuf, String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     component_removals: Vec<RecoveryComponentRemoval>,
 }
@@ -421,7 +423,8 @@ pub fn dirty(session: &DocumentSession) -> bool {
 }
 
 pub(crate) fn source_dirty(session: &DocumentSession) -> bool {
-    session.pending_component_removals().next().is_some()
+    session.rust_buffers().values().any(|f| f.dirty())
+        || session.pending_component_removals().next().is_some()
         || session.files().values().any(|source| source.is_dirty())
 }
 impl Recovery {
@@ -496,6 +499,17 @@ impl Recovery {
             .collect();
         let recovery = Self {
             key: key.to_path_buf(),
+            rust_files: session
+                .rust_buffers()
+                .iter()
+                .filter(|(_, f)| f.dirty())
+                .map(|(path, f)| {
+                    (
+                        path.clone(),
+                        (f.owner.clone(), f.baseline.clone(), f.text.clone()),
+                    )
+                })
+                .collect(),
             project_roots: session.project_roots().map(Path::to_path_buf).collect(),
             files,
             component_removals: session
@@ -562,6 +576,9 @@ impl Recovery {
                 ));
             }
             ordered = deferred;
+        }
+        for (path, (owner, baseline, text)) in &self.rust_files {
+            session.restore_rust_file(owner, path, baseline, text)?;
         }
         for record in &self.component_removals {
             session.restore_component_removal(&record.path, &record.baseline)?;

@@ -230,16 +230,17 @@ fn surface<R>(
         .sense(egui::Sense::click_and_drag())
         .show(ctx, |ui| {
             ui.set_max_size(bounds.size());
+            let frame = widgets::surface::Surface::Floating.frame().inner_margin(9.);
+            let painter = ui.painter().clone();
+            let shadow = painter.add(egui::Shape::Noop);
             ui.set_clip_rect(ui.clip_rect().intersect(bounds));
-            let panel = widgets::surface::Surface::Floating
-                .frame()
-                .corner_radius(4)
-                .inner_margin(9.)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    body(ui)
-                });
-            (panel.response.rect.intersect(bounds), panel.inner)
+            let panel = frame.shadow(egui::epaint::Shadow::NONE).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                body(ui)
+            });
+            let rect = panel.response.rect.intersect(bounds);
+            painter.set(shadow, frame.shadow.as_shape(rect, frame.corner_radius));
+            (rect, panel.inner)
         })
         .inner
 }
@@ -249,6 +250,7 @@ pub(crate) enum WorkspacePanel {
     SketchPalette,
     Inspector,
     SceneInspector,
+    GraphInspector,
     FitInspector { beside_orientation: bool },
     CadTask(f32),
 }
@@ -303,6 +305,7 @@ impl WorkspacePanel {
             Self::SketchPalette => "sketch-palette-overlay",
             Self::Inspector => "design-inspector",
             Self::SceneInspector => "scene-environment-overlay",
+            Self::GraphInspector => "software-graph-inspector",
             Self::FitInspector { .. } => "design-inspector-fit",
             Self::CadTask(_) => CAD_TASK,
         }
@@ -312,6 +315,7 @@ impl WorkspacePanel {
         matches!(
             self,
             Self::SceneInspector
+                | Self::GraphInspector
                 | Self::FitInspector { .. }
                 | Self::CadTask(_)
                 | Self::SketchPalette
@@ -331,18 +335,20 @@ impl WorkspacePanel {
 
     fn anchor(self, area: egui::Rect, size: egui::Vec2) -> egui::Pos2 {
         match self {
-            Self::SketchPalette | Self::SceneInspector | Self::FitInspector { .. } => {
-                egui::pos2(area.right() - size.x, area.top())
-            }
+            Self::SketchPalette
+            | Self::SceneInspector
+            | Self::GraphInspector
+            | Self::FitInspector { .. } => egui::pos2(area.right() - size.x, area.top()),
             Self::Inspector | Self::CadTask(_) => area.max - size,
         }
     }
 
     fn resize_direction(self) -> egui::Vec2 {
         match self {
-            Self::SketchPalette | Self::SceneInspector | Self::FitInspector { .. } => {
-                egui::vec2(-1., 1.)
-            }
+            Self::SketchPalette
+            | Self::SceneInspector
+            | Self::GraphInspector
+            | Self::FitInspector { .. } => egui::vec2(-1., 1.),
             Self::Inspector | Self::CadTask(_) => egui::vec2(-1., -1.),
         }
     }
@@ -380,6 +386,7 @@ impl WorkspacePanel {
                     .min(height_limit.max(176.));
                 egui::vec2(width, height)
             }
+            Self::GraphInspector => egui::vec2(260., area.height()),
             Self::SceneInspector => egui::vec2(360., area.height()),
             Self::FitInspector { .. } => egui::vec2(332., area.height()),
             Self::CadTask(_) => unreachable!(),
@@ -399,7 +406,7 @@ impl WorkspacePanel {
             let beside = egui::pos2(orientation.left() - PANEL_GAP - size.x, area.top());
             let position = if placement.position.is_some() {
                 origin + offset
-            } else if matches!(self, Self::SketchPalette) {
+            } else if matches!(self, Self::SketchPalette | Self::GraphInspector) {
                 origin
             } else if matches!(
                 self,

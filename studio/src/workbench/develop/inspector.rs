@@ -9,7 +9,15 @@ pub(super) fn show(
     composition: &Composition,
     state: &mut State,
 ) {
-    widgets::panel_header::section(ui, "Inspector", |ui| {
+    let title = if matches!(
+        state.selection,
+        Selection::Controller | Selection::Node(NodeKey::Controller) | Selection::PublicMapping(_)
+    ) {
+        "Controller"
+    } else {
+        "Inspector"
+    };
+    widgets::panel_header::section(ui, title, |ui| {
         if widgets::button::toolbar_icon(
             ui,
             Icon::PanelRight,
@@ -73,24 +81,20 @@ pub(super) fn show(
                 }
             }
             Selection::Controller | Selection::Node(NodeKey::Controller) | Selection::PublicMapping(_) => {
-                heading(ui, "Controller");
                 match &integration.controller {
                     Some(Controller::Program(program)) => {
-                        ui.weak(format!("Rust program · {}", program.id));
-                        ui.add_space(theme::GAP);
-                        ui.strong("Implementation");
-                        ui.weak(if editor.editable() {
-                            "System Rust package"
-                        } else {
-                            "System Rust package · Read-only"
-                        });
-                        if editor.editable() && let Some(owner) = editor.active.clone() {
-                            code_action(
-                                ui,
-                                editor,
-                                &owner,
-                                &owner.with_file_name("controller").join("Cargo.toml"),
-                            );
+                        if let crate::source::ProgramCode::Controller(entry) = &program.code {
+                            ui.weak(entry).on_hover_text(format!("System occurrence · {}", program.id));
+                        }
+                        if let Some(owner) = editor.active.clone()
+                            && let Some(manifest) = phoxal_project::rust_manifest(&owner, doc)
+                            && widgets::button::icon_action(ui, Icon::FileCode, "Open Code", widgets::Action::Ordinary, true).clicked()
+                            && let Err(error) = super::super::source_editor::open(editor, &owner, &manifest)
+                        {
+                            editor.fail(error);
+                        }
+                        if let Some(node) = composition.node(&NodeKey::Controller) {
+                            wiring(ui, editor, doc, state, node);
                         }
                         system::program_settings::show(ui, editor, doc.digest(), program);
                         validation(ui, editor);
@@ -115,7 +119,11 @@ pub(super) fn show(
                         }
                     }
                     None => {
-                        ui.weak("This System has no public Controller.");
+                        if editor.editable() {
+                            super::add_controller_action(ui, editor, state);
+                        } else {
+                            ui.weak("This System has no public Controller.");
+                        }
                     }
                 }
             }
@@ -153,18 +161,14 @@ pub(super) fn show(
                             ui.strong("Implementation");
                             let library = crate::documents::catalog_source(owner);
                             let manifest = owner.with_file_name(&driver.manifest);
-                            if definition.editable && !library {
-                                ui.weak("Component Rust package")
-                                    .on_hover_text(manifest.display().to_string());
-                                code_action(ui, editor, owner, &manifest);
+                            ui.weak(if library {
+                                "Library Rust package · Read-only"
+                            } else if definition.editable {
+                                "Component Rust package"
                             } else {
-                                ui.weak(if library {
-                                    "Library Rust package · Read-only"
-                                } else {
-                                    "Linked Component · Read-only"
-                                })
-                                .on_hover_text(manifest.display().to_string());
-                            }
+                                "Linked Component"
+                            }).on_hover_text(manifest.display().to_string());
+                            code_action(ui, editor, owner, &manifest);
                         }
                         if let Some(path) = RelativeOccurrencePath::from_instances(instances) {
                             crate::integration_ui::occurrence_driver::show(
@@ -179,6 +183,7 @@ pub(super) fn show(
                     NodeKey::Controller => {}
                 }
                 if !editing {
+                    wiring(ui, editor, doc, state, node);
                     if !node.ports.is_empty() {
                         ui.add_space(theme::GAP);
                         egui::CollapsingHeader::new(format!("Ports ({})", node.ports.len()))
@@ -215,6 +220,78 @@ pub(super) fn show(
                 crate::software_check::report(ui, editor);
             }
         });
+}
+
+fn wiring(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    doc: &SourceDocument,
+    state: &mut State,
+    node: &Node,
+) {
+    use crate::software_check;
+    use phoxal::port::Direction;
+
+    if !editor.editable() {
+        return;
+    }
+    ui.add_space(theme::GAP);
+    ui.separator();
+    ui.strong("System wiring");
+    if software_check::displayed_inventory(editor).is_none() {
+        software_check::validate_action_named(ui, editor, "Discover ports");
+        return;
+    }
+    let mut has_ports = false;
+    let public = |port: &Port| node.key == NodeKey::Controller && port.path.starts_with("public.");
+    for port in node
+        .ports
+        .iter()
+        .filter(|port| port.connectable && !public(port))
+    {
+        has_ports = true;
+        if port.direction == Some(Direction::Output) {
+            let label = format!("Connect {}", port.path);
+            if widgets::button::icon_action(
+                ui,
+                Icon::Connect,
+                &label,
+                widgets::Action::Ordinary,
+                !editor.edit_in_progress(),
+            )
+            .on_hover_text(format!(
+                "{} · Find compatible inputs",
+                port.contract_label()
+            ))
+            .clicked()
+                && let Some(output) = node.reference(port)
+            {
+                state.connect(editor, ui.ctx(), doc, Some(&output), None);
+            }
+        } else {
+            ui.label(format!("{} · Input", port.path))
+                .on_hover_text("Choose an output on the source to connect this input.");
+        }
+    }
+    if !has_ports {
+        ui.weak(if node.key == NodeKey::Controller {
+            "Declare a port on Ports to wire this Controller. Ports.public is available in simulation."
+        } else {
+            "No ports available for System wiring."
+        });
+    }
+    if node.ports.iter().any(public) {
+        ui.collapsing("Simulation interface", |ui| {
+            for port in node.ports.iter().filter(|port| public(port)) {
+                ui.label(format!(
+                    "{} · {}",
+                    port.path.trim_start_matches("public."),
+                    port.contract_label()
+                ));
+            }
+        });
+    }
+    ui.add_space(theme::GAP);
 }
 
 fn show_ports(ui: &mut egui::Ui, node: &Node) {

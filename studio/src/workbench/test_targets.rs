@@ -65,12 +65,20 @@ pub(super) fn scenario_picker(button: &egui::Response, editor: &mut Editor) {
         let retained = editor.saved_simulation_entries();
         let current = editor.session.as_ref().map(|session| session.entry.clone());
         widgets::submenu::separator(ui);
+        let subject = editor
+            .simulation_parent()
+            .or(editor.active.as_deref())
+            .map(Path::to_owned);
         let scenarios = &mut editor
             .activity
             .local_scenarios
             .get_or_insert_with(|| {
                 LocalScenarios(LocalScenarioLoad::Loading(Job::spawn(move |cancel| {
-                    read_local_scenarios(&directory, &cancel)
+                    let mut items = read_local_scenarios(&directory, &cancel)?;
+                    if let Some(subject) = subject {
+                        add_project_scenarios(&mut items, &subject, &cancel);
+                    }
+                    Ok(items)
                 })))
             })
             .0;
@@ -158,6 +166,52 @@ pub(super) fn scenario_picker(button: &egui::Response, editor: &mut Editor) {
     });
 }
 
+fn add_project_scenarios(items: &mut Vec<LocalScenario>, subject: &Path, cancel: &AtomicBool) {
+    let Some(directory) = phoxal_tooling::project::directory(subject) else {
+        return;
+    };
+    let manifest = directory.join(phoxal_tooling::project::MANIFEST);
+    let targets = match read_targets(&manifest, cancel) {
+        Ok(targets) => targets,
+        Err(problem) => {
+            items.push(LocalScenario {
+                path: manifest,
+                name: "Project Scenarios".into(),
+                problem: Some(problem),
+            });
+            return;
+        }
+    };
+    for target in targets
+        .into_iter()
+        .filter(|target| target.kind == Kind::Scenario)
+    {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        if items.iter().any(|local| local.path == target.path) {
+            continue;
+        }
+        let problem = match crate::resolution::resolve(&target.path) {
+            Ok(root)
+                if root
+                    .occurrences
+                    .iter()
+                    .any(|occurrence| occurrence.source == subject) =>
+            {
+                None
+            }
+            Ok(_) => continue,
+            Err(error) => Some(error),
+        };
+        items.push(LocalScenario {
+            path: target.path,
+            name: target.name,
+            problem,
+        });
+    }
+}
+
 fn read_local_scenarios(
     directory: &Path,
     cancel: &AtomicBool,
@@ -208,6 +262,26 @@ fn read_local_scenarios(
 #[cfg(test)]
 mod local_tests {
     use super::*;
+
+    #[test]
+    fn project_scenarios_follow_the_subject_and_preserve_local_entries() {
+        let directory = crate::scenario::qualification::fixture();
+        let root = directory.path().canonicalize().unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut items = Vec::new();
+        add_project_scenarios(&mut items, &root.join("system.xml"), &cancel);
+        let scenario = root.join("scenario.xml");
+        assert!(
+            items
+                .iter()
+                .any(|item| item.path == scenario && item.problem.is_none())
+        );
+        add_project_scenarios(&mut items, &root.join("system.xml"), &cancel);
+        assert_eq!(items.iter().filter(|item| item.path == scenario).count(), 1);
+        let mut other = Vec::new();
+        add_project_scenarios(&mut other, &root.join("parcel/component.xml"), &cancel);
+        assert!(other.iter().all(|item| item.path != scenario));
+    }
 
     #[test]
     fn scenarios_menu_reads_saved_packages_in_name_order() {

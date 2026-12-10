@@ -173,6 +173,7 @@ pub enum Edit {
     SetFrame(SceneFrame),
     SetProgram(TestProgram),
     SetTemplate(SourceLink),
+    ClearTemplate,
     SetSpawnTemplate(SpawnTemplate),
     SetPlacementOverride(PlacementOverride),
     SetCategory(String),
@@ -189,6 +190,10 @@ pub enum Edit {
     SetConnection(Connection),
     SetWire(super::Wire),
     AddScenarioConnection(ScenarioConnection),
+    AddControllerProgram {
+        id: ObjectId,
+        entry: String,
+    },
     AddControllerExport(PortExport),
     SetDriver(Option<Driver>),
     SetDriverConfiguration {
@@ -1903,6 +1908,17 @@ impl SourceDocument {
                     self.syntax().append_child(0, &record)?
                 }
             }
+            Edit::ClearTemplate => {
+                let Some(index) = self
+                    .syntax()
+                    .elements()
+                    .iter()
+                    .position(|element| element.name() == "template")
+                else {
+                    return Ok(self.clone());
+                };
+                self.syntax().remove_element(index)?
+            }
             Edit::SetSpawnTemplate(template) => {
                 if self.kind() != Kind::Scenario {
                     return Err(self
@@ -2492,6 +2508,26 @@ impl SourceDocument {
                 name,
                 value,
             } => return self.set_program_setting(program, name, value.as_ref()),
+            Edit::AddControllerProgram { id, entry } => {
+                let syntax = self.syntax();
+                if self.kind() != Kind::System {
+                    return Err(syntax.diagnostic(0, "A Rust Controller belongs to a System"));
+                }
+                if syntax
+                    .elements()
+                    .iter()
+                    .any(|e| e.parent() == Some(0) && e.name() == "controller")
+                {
+                    return Err(syntax.diagnostic(0, "This System already has a Controller"));
+                }
+                if let Some(i) = self.object_element(id.as_str()) {
+                    return Err(syntax.diagnostic(i, format!("{id} is already in use")));
+                }
+                syntax.append_child(
+                    0,
+                    &format!("<controller id=\"{id}\" entry=\"{}\"/>", escape(entry)),
+                )?
+            }
             Edit::AddControllerExport(export) => return self.add_controller_export(export),
             Edit::SetWire(wire) => {
                 if self.kind() != Kind::System {

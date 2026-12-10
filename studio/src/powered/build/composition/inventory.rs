@@ -72,6 +72,35 @@ pub(crate) enum PayloadShape {
 }
 
 impl PayloadShape {
+    pub(crate) fn controller_schema(&self) -> serde_json::Value {
+        use serde_json::{Value, json};
+        match self {
+            Self::Unit => json!({"type": "unit"}),
+            Self::Boolean => json!({"type": "boolean"}),
+            Self::Integer { bits, signed } => {
+                json!({"type": "integer", "bits": bits, "signed": signed})
+            }
+            Self::Float { bits } => json!({"type": "float", "bits": bits}),
+            Self::Quantity(unit) => json!({"type": "quantity", "unit": unit}),
+            Self::Text => json!({"type": "string"}),
+            Self::Optional(item) => json!({"type": "optional", "item": item.controller_schema()}),
+            Self::Sequence { length, item } => {
+                json!({"type": "sequence", "length": length, "item": item.controller_schema()})
+            }
+            Self::Tuple(items) => {
+                json!({"type": "tuple", "items": items.iter().map(Self::controller_schema).collect::<Vec<_>>()})
+            }
+            Self::Record(fields) => {
+                json!({"type": "record", "fields": fields.iter().map(|(key, ty)| (key.clone(), ty.controller_schema())).collect::<serde_json::Map<_, _>>()})
+            }
+            Self::Enum(variants) => {
+                json!({"type": "enum", "variants": variants.iter().map(|(key, ty)| (key.clone(), ty.as_ref().map_or(Value::Null, Self::controller_schema))).collect::<serde_json::Map<_, _>>()})
+            }
+            Self::Camera { rgb } => json!({"type": "camera", "rgb": rgb}),
+            Self::Unknown => Value::Null,
+        }
+    }
+
     pub(crate) fn label(&self) -> String {
         match self {
             Self::Unit => "Unit".into(),

@@ -219,18 +219,144 @@ fn public_port<'a>(
     }
 }
 
-/// Resolve an independent System's authored public address within a free Scene.
-pub(in crate::powered) fn live_port(
+pub(crate) struct LivePort {
+    pub target: String,
+    pub scope: Scope,
+    pub path: String,
+    pub contract: phoxal_host::management::hardware::PublicControllerPort,
+}
+
+pub(in crate::powered) fn live_catalog(
     root: &ResolvedRoot,
-    occurrence: &str,
-    port: &PortPath,
-) -> Result<(Scope, PortPath), String> {
-    if root.root().kind() != Kind::Scene {
-        return Err("Live Controller access requires a free Scene Run.".into());
+    hosts: &BTreeMap<Origin, crate::powered::Artifact>,
+) -> Vec<LivePort> {
+    use phoxal::port::Delivery;
+    use phoxal_host::management::hardware::{
+        ControllerDelivery, ControllerPortKind, PublicControllerPort,
+    };
+
+    let mut catalog = Vec::new();
+    for occurrence in &root.occurrences {
+        let Some(address) = RelativeOccurrencePath::from_instances(&occurrence.path.instances)
+        else {
+            continue;
+        };
+        let document = &root.definitions[&occurrence.source].document;
+        let Some(integration) = document.definition().integration() else {
+            continue;
+        };
+        let mut add = |name: &str, scope: &Scope, path: &str| {
+            let Some((artifact, port)) = hosts.values().find_map(|host| {
+                let port = host
+                    .live_ports
+                    .get(scope)?
+                    .iter()
+                    .find(|port| port.reference.port.as_str() == path)?;
+                Some((host, port))
+            }) else {
+                return;
+            };
+            let kind = match (port.kind, port.direction) {
+                ("Command", Direction::Input) => ControllerPortKind::Command,
+                ("State", Direction::Output) => ControllerPortKind::State,
+                ("Event", Direction::Output) => ControllerPortKind::Event,
+                _ => return,
+            };
+            let delivery = match port.command_delivery {
+                Some(Delivery::Command) => Some(ControllerDelivery::Discrete),
+                Some(Delivery::Continuous) => Some(ControllerDelivery::Continuous),
+                _ => None,
+            };
+            if kind == ControllerPortKind::Command {
+                let Some(slot) = artifact
+                    .slots
+                    .iter()
+                    .position(|slot| &slot.driver.scope == scope)
+                else {
+                    return;
+                };
+                if delivery.is_none()
+                    || artifact
+                        .local_links
+                        .iter()
+                        .any(|link| link.to == slot && link.input.as_str() == path)
+                {
+                    return;
+                }
+            }
+            if matches!(
+                port.payload.shape,
+                PayloadShape::Camera { .. } | PayloadShape::Unknown
+            ) {
+                return;
+            }
+            catalog.push(LivePort {
+                target: format!("{address}.{name}"),
+                scope: scope.clone(),
+                path: path.into(),
+                contract: PublicControllerPort {
+                    name: name.into(),
+                    kind,
+                    delivery,
+                    payload: port.payload.shape.controller_schema(),
+                },
+            });
+        };
+        match &integration.controller {
+            Some(Controller::Program(program)) => {
+                let mut scope = occurrence.path.instances.clone();
+                let Ok(id) = InstanceId::new(program.id.as_str()) else {
+                    continue;
+                };
+                scope.push(id);
+                for port in hosts
+                    .values()
+                    .filter_map(|host| host.live_ports.get(&scope))
+                    .flatten()
+                {
+                    let path = port.reference.port.as_str();
+                    if port.public
+                        && let Some(name) = path.strip_prefix("public.")
+                    {
+                        add(name, &scope, path);
+                    }
+                }
+            }
+            Some(Controller::Exports(exports)) => {
+                for export in exports {
+                    if let Ok(endpoint) = public_port(root, occurrence, &export.port) {
+                        add(
+                            export.port.as_str(),
+                            &endpoint.scope,
+                            endpoint.port.as_str(),
+                        );
+                    }
+                }
+            }
+            None if document.kind() == Kind::Component => {
+                let Definition::Assembly(component) = document.definition() else {
+                    continue;
+                };
+                for mapping in &component.simulation_mappings {
+                    for port in hosts
+                        .values()
+                        .filter_map(|host| host.live_ports.get(&occurrence.path.instances))
+                        .flatten()
+                    {
+                        if port.public && port.reference.port == mapping.port {
+                            add(
+                                mapping.port.as_str(),
+                                &occurrence.path.instances,
+                                mapping.port.as_str(),
+                            );
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
     }
-    let system = root.scene_controller(occurrence)?;
-    let target = public_port(root, system, port)?;
-    Ok((target.scope, target.port))
+    catalog
 }
 
 /// Captured destinations for the public links admitted by one Scenario.
@@ -276,6 +402,7 @@ fn mapped_endpoint(root: &ResolvedRoot, endpoint: &ResolvedPort<'_>, direction: 
 pub(in crate::powered) fn runtime_links(
     root: &ResolvedRoot,
     plan: &Plan,
+    free: bool,
 ) -> Result<BTreeMap<Origin, Routing>, String> {
     let mut slots = BTreeMap::new();
     let mut counts = BTreeMap::<&Origin, usize>::new();
@@ -344,7 +471,7 @@ pub(in crate::powered) fn runtime_links(
             });
         }
     }
-    if let Definition::Scenario(scenario) = root.root().definition() {
+    if !free && let Definition::Scenario(scenario) = root.root().definition() {
         for connection in &scenario.connections {
             let occurrence = root.scene_controller(connection.controller.owner.as_str())?;
             let endpoint = public_port(root, occurrence, &connection.controller.port)?;
@@ -385,16 +512,26 @@ pub(in crate::powered) fn runtime_links(
                 routes.writers.push(external);
             }
         }
-    } else if root.root().kind() == Kind::Scene {
+    } else if root.root().kind().is_world() {
         for occurrence in &root.occurrences {
-            if occurrence.path.instances.len() != 1 {
+            let document = &root.definitions[&occurrence.source].document;
+            let definition = document.definition();
+            let Some(integration) = definition.integration() else {
                 continue;
-            }
-            let definition = root.definitions[&occurrence.source].document.definition();
-            let Some(controller) = definition
-                .integration()
-                .and_then(|system| system.controller.as_ref())
-            else {
+            };
+            let Some(controller) = &integration.controller else {
+                if root.definitions[&occurrence.source].document.kind() == Kind::Component
+                    && let Definition::Assembly(component) = definition
+                    && let Some(&(host, slot)) = slots.get(&occurrence.path.instances)
+                {
+                    let live = &mut hosts.entry(host.clone()).or_default().live_ports;
+                    for mapping in &component.simulation_mappings {
+                        let route = (slot, Some(mapping.port.clone()));
+                        if !live.contains(&route) {
+                            live.push(route);
+                        }
+                    }
+                }
                 continue;
             };
             match controller {
@@ -430,7 +567,67 @@ pub(in crate::powered) fn runtime_links(
             }
         }
     }
+    for routes in hosts.values_mut() {
+        routes.live_ports.sort();
+        routes.live_ports.dedup();
+    }
     Ok(hosts)
+}
+
+pub(super) struct RuntimeInventory(Vec<inventory::Declaration<'static>>);
+
+impl RuntimeInventory {
+    pub(super) fn append(code: &mut String, types: &[Option<String>], routes: &Routing) -> Self {
+        let declarations = types
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, ty)| {
+                if !routes.live_ports.iter().any(|(index, _)| *index == slot) {
+                    return None;
+                }
+                Some(inventory::Declaration {
+                    owner: RelativeOccurrencePath::parse(&format!("slot-{slot}")).unwrap(),
+                    rust_ports: ty.clone()?,
+                    rust_program: None,
+                    mappings: None,
+                })
+            })
+            .collect::<Vec<_>>();
+        if !declarations.is_empty() {
+            inventory::append(code, &declarations);
+        }
+        Self(declarations)
+    }
+
+    pub(super) fn read(
+        self,
+        bytes: &[u8],
+        drivers: &[crate::resources::DriverInstance],
+    ) -> Result<BTreeMap<Scope, Vec<CheckedPort>>, String> {
+        if self.0.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let section = super::port_inventory_artifact::read_executable_ports(bytes)?;
+        let inventory = inventory::parse(&section, &self.0)?;
+        let mut result = BTreeMap::<_, Vec<_>>::new();
+        for port in inventory.ports {
+            let slot = port
+                .reference
+                .owner
+                .first()
+                .as_str()
+                .strip_prefix("slot-")
+                .and_then(|index| index.parse::<usize>().ok())
+                .and_then(|index| drivers.get(index))
+                .ok_or("Unknown Controller slot in the captured Host.")?;
+            result.entry(slot.scope.clone()).or_default().push(port);
+        }
+        Ok(result)
+    }
+
+    pub(super) fn retained(&self) -> bool {
+        !self.0.is_empty()
+    }
 }
 
 pub(super) fn public_contract(code: &mut String, ports: &str) {

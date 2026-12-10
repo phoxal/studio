@@ -66,14 +66,14 @@ struct Pending {
 }
 
 #[derive(Clone, Default)]
-struct CheckProgress(Arc<Mutex<Option<Stage>>>);
+pub(crate) struct CheckProgress(Arc<Mutex<Option<Stage>>>);
 
 impl CheckProgress {
-    fn stage(&self) -> Option<Stage> {
+    pub(crate) fn stage(&self) -> Option<Stage> {
         *self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    fn update(&self, stage: Option<Stage>) {
+    pub(crate) fn update(&self, stage: Option<Stage>) {
         *self.0.lock().unwrap_or_else(|error| error.into_inner()) = stage;
         crate::preparation::wake();
     }
@@ -240,7 +240,7 @@ pub(crate) fn displayed_settings<'a>(
     Some(displayed_inventory(editor)?.settings.get(&owner)?)
 }
 
-fn displayed_inventory(editor: &mut Editor) -> Option<&composition::Inventory> {
+pub(crate) fn displayed_inventory(editor: &mut Editor) -> Option<&composition::Inventory> {
     matching_success(editor, true)?
         .inventory
         .as_ref()?
@@ -419,6 +419,10 @@ fn start(editor: &mut Editor, target: Target, document: Arc<SourceDocument>) {
 }
 
 pub(crate) fn validate_action(ui: &mut egui::Ui, editor: &mut Editor) {
+    validate_action_named(ui, editor, "Validate");
+}
+
+pub(crate) fn validate_action_named(ui: &mut egui::Ui, editor: &mut Editor, label: &str) {
     let Some((target, document)) = Target::document(editor) else {
         return;
     };
@@ -441,7 +445,7 @@ pub(crate) fn validate_action(ui: &mut egui::Ui, editor: &mut Editor) {
     } else if widgets::button::icon_action(
         ui,
         crate::ui::icons::Icon::Check,
-        "Validate",
+        label,
         widgets::Action::Ordinary,
         editor.editable()
             && !editor.edit_in_progress()

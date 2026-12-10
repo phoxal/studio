@@ -21,6 +21,7 @@ mod inspection;
 #[cfg(test)]
 mod inspection_qualification;
 mod joint_features;
+mod live_controls;
 mod physical_capabilities;
 mod playback;
 pub(crate) mod readiness;
@@ -28,6 +29,9 @@ pub(crate) use build_result::{available as build_output_available, open as open_
 pub(crate) use inspection::{
     Inspection, analysis_content, capture_structure, close_inspection, dock_visible, motion_speed,
     open_inspection,
+};
+pub(crate) use live_controls::{
+    LiveControls, visible as controller_visible, window as controller_window,
 };
 pub(crate) use playback::{panel as transport, source_lifecycle};
 

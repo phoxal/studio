@@ -281,10 +281,10 @@ fn toolchain() -> io::Result<Vec<u8>> {
     Ok(toolchain.stdout)
 }
 
-fn cargo() -> Command {
+fn tool(name: &str) -> Command {
     let mut cargo = unprivileged();
     cargo
-        .arg(format!("{TOOLCHAIN}/cargo"))
+        .arg(format!("{TOOLCHAIN}/{name}"))
         .env_clear()
         .env("PATH", format!("{TOOLCHAIN}:/usr/bin:/bin"))
         .env("HOME", CARGO_HOME)
@@ -293,6 +293,8 @@ fn cargo() -> Command {
         .env("CARGO_TERM_COLOR", "never");
     cargo
 }
+
+fn cargo() -> Command { tool("cargo") }
 
 fn prepare_dependencies() -> io::Result<ResultData> {
     let job = mount_input()?;
@@ -437,6 +439,24 @@ fn copy_resolution_inputs(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn mount_build_disks() -> io::Result<()> {
+    wait_for_disk(DEPENDENCY_DISK, "the offline Cargo dependency disk")?;
+    invoke(
+        "/usr/bin/mount",
+        &[
+            "-t",
+            "ext4",
+            "-o",
+            "ro,noload,nodev,nosuid",
+            DEPENDENCY_DISK,
+            DEPENDENCIES,
+        ],
+    )?;
+    fs::create_dir(TARGET_DIR)?;
+    mount_writable_disk(CACHE, TARGET_DIR)?;
+    Ok(())
+}
+
 fn build() -> io::Result<ResultData> {
     let job = mount_input()?;
     let mut lines = job.lines();
@@ -444,6 +464,17 @@ fn build() -> io::Result<ResultData> {
         .next()
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("missing Cargo workspace"))?;
+    if Path::new(INPUT).join("language-server").is_file() {
+        use std::os::unix::process::CommandExt as _;
+        expose_sources(&workspace)?;
+        mount_build_disks()?;
+        fs::copy(CARGO_CONFIG, Path::new(CARGO_HOME).join("config.toml"))?;
+        return Err(tool("rust-analyzer")
+            .current_dir(&workspace)
+            .env("CARGO_TARGET_DIR", TARGET_DIR)
+            .env("CARGO_NET_OFFLINE", "true")
+            .exec());
+    }
     let binary = lines
         .next()
         .ok_or_else(|| io::Error::other("missing Cargo target selector"))?;
@@ -481,20 +512,7 @@ fn build() -> io::Result<ResultData> {
         None
     };
     expose_sources(&workspace)?;
-    wait_for_disk(DEPENDENCY_DISK, "the offline Cargo dependency disk")?;
-    invoke(
-        "/usr/bin/mount",
-        &[
-            "-t",
-            "ext4",
-            "-o",
-            "ro,noload,nodev,nosuid",
-            DEPENDENCY_DISK,
-            DEPENDENCIES,
-        ],
-    )?;
-    fs::create_dir(TARGET_DIR)?;
-    mount_writable_disk(CACHE, TARGET_DIR)?;
+    mount_build_disks()?;
     let toolchain = toolchain()?;
     let mut cargo = cargo();
     cargo

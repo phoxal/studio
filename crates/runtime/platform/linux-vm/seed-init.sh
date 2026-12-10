@@ -40,7 +40,7 @@ if [ -f "$payload/phoxal-build" ]; then
     chmod 755 rustup-init
     release=$(cat "$payload/toolchain")
     RUSTUP_HOME="$scratch/rustup" CARGO_HOME="$scratch/cargo" RUSTUP_INIT_SKIP_PATH_CHECK=yes \
-        ./rustup-init -y --profile minimal --default-toolchain "$release" --no-modify-path
+        ./rustup-init -y --profile minimal --component rust-analyzer,rustfmt,rust-src --default-toolchain "$release" --no-modify-path
     mv "$scratch/rustup/toolchains/$release-aarch64-unknown-linux-gnu" /opt/phoxal-rust
     /opt/phoxal-rust/bin/rustc --version
     cd /

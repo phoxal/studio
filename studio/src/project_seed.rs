@@ -1,7 +1,7 @@
 //! Publish a Project manifest and its first authored definition as one save.
 
 use crate::{
-    behavior_package::{starter_definition, starter_rust_files},
+    behavior_package,
     documents::DocumentSession,
     source::{Kind, SCHEMA_VERSION},
 };
@@ -51,29 +51,11 @@ pub(crate) fn save(session: &mut DocumentSession, kind: Kind, name: &str) -> Res
         "<project schema=\"{SCHEMA_VERSION}\" uid=\"{project_uid}\" name=\"{}\" entry=\"{entry}\">\n  <definition path=\"{entry}\"/>\n</project>\n",
         escape(name),
     );
-    let mut files = vec![(manifest, manifest_text.into_bytes())];
-    let mut draft = session.clone();
-    let created_src = if kind == Kind::Behavior {
+    let files = vec![(manifest, manifest_text.into_bytes())];
+    if kind == Kind::Behavior {
         require_new_path(&package.join("Cargo.toml"))?;
-        let definition = starter_definition(uid, &root.name)?;
-        draft.replace_source(&session.entry, &definition)?;
-        files.extend(starter_rust_files(package, uid));
-        let src = package.join("src");
-        fs::create_dir(&src)
-            .map_err(|error| format!("Cannot reserve {}: {error}", src.display()))?;
-        Some(src)
+        behavior_package::seed(session, &uid.clone(), &root.name.clone(), files)
     } else {
-        None
-    };
-    if let Err(error) = draft.save_with_new_files(files) {
-        if let Some(src) = created_src
-            && !draft.has_pending_save()
-            && src.canonicalize().ok().as_ref() == Some(&src)
-        {
-            let _ = fs::remove_dir(src);
-        }
-        return Err(format!("Could not save the Project: {error}"));
+        session.save_with_new_files(files)
     }
-    *session = draft;
-    Ok(())
 }

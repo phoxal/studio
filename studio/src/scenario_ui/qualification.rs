@@ -1371,9 +1371,9 @@ fn failed_preparation_exposes_recovery_for_background_and_viewport_tests() {
     assert!(labels.contains_key("Copy diagnostic"));
     assert!(labels.keys().any(|text| text.contains(diagnostic)));
     click(&ctx, &mut editor, "Open test code…");
-    assert!(crate::code_editor::busy(&editor));
-    assert!(results_showing(&editor));
-    crate::workbench::cancel_native_dialog(&mut editor, "code-editor");
+    crate::code_editor::poll(&mut editor);
+    assert!(!results_showing(&editor));
+    assert!(editor.error.is_none(), "{:?}", editor.error);
 
     open_program(&mut editor, ObjectId::new("settle").unwrap());
     click(&ctx, &mut editor, "Run in Viewport");

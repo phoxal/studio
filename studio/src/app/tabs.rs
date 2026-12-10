@@ -414,6 +414,7 @@ impl Editor {
         self.materials = None;
         self.temporary_reference = None;
         self.viewport_hover = None;
+        crate::workbench::source_editor::suspend(self);
         let workspace = Workspace::park(self);
         self.tabs.parked.push(Tab {
             entry,
@@ -455,7 +456,7 @@ impl Editor {
         true
     }
 
-    pub(super) fn open_in_tab(&mut self, intent: Intent) -> Result<(), String> {
+    pub(crate) fn open_in_tab(&mut self, intent: Intent) -> Result<(), String> {
         let entry = intent.open_path().map(|path| {
             self.tabs
                 .simulations

@@ -1861,7 +1861,9 @@ fn driver_section(
                         )
                     };
                     if action
-                        .on_hover_text("Open the Driver’s Cargo project in your preferred editor.")
+                        .on_hover_text(
+                            "Edit the Driver’s shared API, hardware, and simulation source.",
+                        )
                         .clicked()
                         && let Err(error) = crate::integration_ui::open_driver(editor)
                     {

@@ -17,6 +17,7 @@ mod design_targets;
 mod develop;
 pub(crate) mod file_actions;
 mod free_simulation;
+pub(crate) mod source_editor;
 pub(crate) use free_simulation::select_scene as select_simulation_scene;
 mod header;
 pub(crate) use header::{work_name, work_name_matches};
@@ -458,6 +459,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         overlay.shown = design_overlay::Panels::default();
     }
     let structure_visible = model_visible
+        && !crate::run_ui::controller_visible(editor)
         && !setting_geometry
         && !maximized
         && !crate::construction::sketch::browser_hidden(editor);
@@ -474,11 +476,13 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         structure::sidebar(&mut root, editor);
     }
     header::simulation_context(&mut root, editor);
-    let design_toolbar = activity == activity::Activity::Design
+    let source_visible = source_editor::visible(editor, activity);
+    let design_toolbar = !source_visible
+        && activity == activity::Activity::Design
         && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind().is_world()));
     if setting_geometry {
         design_setting_geometry::toolbar(&mut root, editor);
-    } else if !design_toolbar || editor.design_draft.is_some() {
+    } else if !source_visible && (!design_toolbar || editor.design_draft.is_some()) {
         command_bar(&mut root, editor, activity, hardware);
     }
     if test_workspace {
@@ -500,6 +504,10 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                 #[cfg(unix)]
                 if hardware {
                     test_hardware::show(ui, editor);
+                    return;
+                }
+                if source_visible {
+                    source_editor::show(ui, editor);
                     return;
                 }
                 if develop::active(editor, activity) {
@@ -529,6 +537,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
             if model.width() < 1. || model.height() < 1. {
                 return;
             }
+            crate::run_ui::controller_window(ctx, editor);
             if !maximized
                 && activity != activity::Activity::Test
                 && editor.console
@@ -958,6 +967,9 @@ fn command_bar(
 }
 
 pub(crate) fn history_available(editor: &Editor, redo: bool) -> bool {
+    if source_editor::visible(editor, activity::Activity::current(editor)) {
+        return source_editor::history_available(editor, redo);
+    }
     editor.editable()
         && !crate::scenario_ui::visual_active(editor)
         && if let Some(available) = crate::construction::sketch::history::available(editor, redo) {
@@ -975,6 +987,10 @@ pub(crate) fn history_available(editor: &Editor, redo: bool) -> bool {
         }
 }
 fn history(editor: &mut Editor, redo: bool) {
+    if source_editor::visible(editor, activity::Activity::current(editor)) {
+        source_editor::history(editor, redo);
+        return;
+    }
     if crate::scenario_ui::visual_active(editor) {
         editor.fail("Return to setup before undoing authored source changes".into());
         return;
