@@ -3,46 +3,28 @@ use crate::{
     app::Editor,
     preparation::Job,
     state::{Appearance, Preferences},
-    ui::{icons::Icon, modal, theme, typography, widgets},
+    ui::{icons::Icon, theme, typography, widgets},
 };
 use bevy_egui::egui;
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Category {
-    #[default]
-    Interface,
-    Viewport,
-    Measurements,
-    Files,
-}
-impl Category {
-    const ALL: [Self; 4] = [
-        Self::Interface,
-        Self::Viewport,
-        Self::Measurements,
-        Self::Files,
-    ];
-    fn label(self) -> &'static str {
-        match self {
-            Self::Interface => "Interface",
-            Self::Viewport => "Viewport",
-            Self::Measurements => "Measurements",
-            Self::Files => "Files & editors",
-        }
-    }
-    fn icon(self) -> Icon {
-        match self {
-            Self::Interface => Icon::Settings,
-            Self::Viewport => Icon::Focus,
-            Self::Measurements => Icon::Move,
-            Self::Files => Icon::FileCode,
-        }
-    }
-}
+mod pages;
+use pages::Page;
+
 #[derive(Clone, PartialEq)]
 struct Values {
     appearance: Appearance,
+    mass_unit: crate::state::MassUnit,
+    build_output_on_start: bool,
+    console_capacity: usize,
+    interface: crate::state::Interface,
+    view: crate::state::ViewDefaults,
+    sketch: crate::state::SketchDisplay,
+    reopen_last: bool,
+    show_recents: bool,
+    translation_snap: f64,
+    angular_snap: f64,
+    sort: crate::state::WorkSort,
     orbit: f32,
     pan: f32,
     navigation: crate::state::NavigationInput,
@@ -60,6 +42,17 @@ impl From<&Preferences> for Values {
     fn from(p: &Preferences) -> Self {
         Self {
             appearance: p.appearance,
+            mass_unit: p.mass_unit,
+            build_output_on_start: p.build_output_on_start,
+            console_capacity: p.console_capacity,
+            interface: p.interface,
+            sketch: p.sketch_display,
+            reopen_last: p.reopen_last,
+            show_recents: p.show_recents,
+            translation_snap: p.translation_snap,
+            angular_snap: p.angular_snap,
+            sort: p.work_sort,
+            view: p.view_defaults,
             orbit: p.orbit_sensitivity,
             pan: p.pan_sensitivity,
             navigation: p.navigation_input,
@@ -76,26 +69,78 @@ impl From<&Preferences> for Values {
     }
 }
 impl Values {
-    fn reset_page(&mut self, category: Category, defaults: Self) {
-        match category {
-            Category::Interface => self.appearance = defaults.appearance,
-            Category::Viewport => {
-                self.orbit = defaults.orbit;
-                self.pan = defaults.pan;
+    fn update_view(&self, before: &Values, view: &mut crate::camera::View) {
+        if self.view.grid != before.view.grid {
+            view.grid = self.view.grid;
+            view.design_grid = self.view.grid;
+        }
+        if self.view.axes != before.view.axes {
+            view.world_axes = self.view.axes;
+        }
+        if self.view.joints != before.view.joints {
+            view.joint_markers = self.view.joints;
+        }
+        if self.view.capabilities != before.view.capabilities {
+            view.capability_frames = self.view.capabilities;
+        }
+        if self.view.contacts != before.view.contacts {
+            view.contact_marks = self.view.contacts;
+        }
+        if self.view.mass_centers != before.view.mass_centers {
+            view.mass_centers = self.view.mass_centers;
+        }
+    }
+
+    fn reset_page(&mut self, page: Page, defaults: Self) {
+        match page {
+            Page::Appearance => {
+                self.appearance = defaults.appearance;
+                self.interface = defaults.interface;
+            }
+            Page::General => {
+                self.reopen_last = defaults.reopen_last;
+                self.show_recents = defaults.show_recents;
+                self.sort = defaults.sort;
+            }
+            Page::Viewport => {
+                self.view.grid = defaults.view.grid;
+                self.view.axes = defaults.view.axes;
+                self.view.grid_intensity = defaults.view.grid_intensity;
+                self.view.background = defaults.view.background;
+            }
+            Page::Navigation => {
                 self.navigation = defaults.navigation;
+                self.orbit = defaults.orbit;
                 self.zoom = defaults.zoom;
+                self.pan = defaults.pan;
                 self.invert_x = defaults.invert_x;
                 self.invert_y = defaults.invert_y;
             }
-            Category::Measurements => {
+            Page::Modeling => {
+                self.sketch = defaults.sketch;
+                self.translation_snap = defaults.translation_snap;
+                self.angular_snap = defaults.angular_snap;
+            }
+            Page::Units => {
                 self.unit = defaults.unit;
                 self.angle = defaults.angle;
+                self.mass_unit = defaults.mass_unit;
                 self.decimals = defaults.decimals;
             }
-            Category::Files => {
-                self.location = defaults.location;
+            Page::Editors => {
                 self.editor = defaults.editor;
                 self.solid_editor = defaults.solid_editor;
+            }
+            Page::Build => self.build_output_on_start = defaults.build_output_on_start,
+            Page::Diagnostics => self.console_capacity = defaults.console_capacity,
+            Page::Projects => self.location = defaults.location,
+            Page::Simulation => {
+                self.view.joints = defaults.view.joints;
+                self.view.capabilities = defaults.view.capabilities;
+            }
+            Page::Physics => {
+                self.view.contacts = defaults.view.contacts;
+                self.view.mass_centers = defaults.view.mass_centers;
             }
         }
     }
@@ -116,6 +161,11 @@ impl Values {
         {
             return Err("Choose metres or millimetres and up to 8 decimal places.".into());
         }
+        if !(1e-12..=1e6).contains(&self.translation_snap)
+            || !(0.001..=180.).contains(&self.angular_snap)
+        {
+            return Err("Choose positive snap increments and a rotation of up to 180°.".into());
+        }
         let path = self.location.trim();
         if path.is_empty()
             || path.contains('\0')
@@ -129,6 +179,17 @@ impl Values {
         self.validate()?;
         let mut next = preferences.clone();
         next.appearance = self.appearance;
+        next.mass_unit = self.mass_unit;
+        next.build_output_on_start = self.build_output_on_start;
+        next.console_capacity = self.console_capacity;
+        next.interface = self.interface;
+        next.sketch_display = self.sketch;
+        next.reopen_last = self.reopen_last;
+        next.show_recents = self.show_recents;
+        next.translation_snap = self.translation_snap;
+        next.angular_snap = self.angular_snap;
+        next.work_sort = self.sort;
+        next.view_defaults = self.view;
         next.orbit_sensitivity = self.orbit;
         next.pan_sensitivity = self.pan;
         next.navigation_input = self.navigation;
@@ -161,8 +222,7 @@ enum Choice {
 #[derive(Default)]
 pub struct State {
     draft: Option<Draft>,
-    category: Category,
-    search: String,
+    category: Page,
     picker: Option<Job<Option<PathBuf>>>,
     before_reset: Option<Values>,
 }
@@ -171,8 +231,7 @@ pub(crate) fn open(editor: &mut Editor) {
 }
 
 pub(crate) fn open_measurements(editor: &mut Editor) {
-    editor.settings_ui.category = Category::Measurements;
-    editor.settings_ui.search.clear();
+    editor.settings_ui.category = Page::Units;
     open(editor);
 }
 
@@ -231,152 +290,144 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         );
     }
     let mut apply = false;
+    let mut accept = false;
     let mut close = false;
     let mut choose = None;
     widgets::dialog::show(ctx, "settings", "Phoxal Settings", |ui| {
-        widgets::dialog::header(
-            ui,
-            Icon::Settings,
-            "Studio preferences",
-            "Applies across documents",
+        let bounds = ui.available_rect_before_wrap();
+        let body = bounds.with_max_y(bounds.bottom() - 57.);
+        let sidebar = body.with_max_x(body.left() + 192.);
+        ui.painter().rect_filled(sidebar, 0., theme::CHROME.color());
+        let mut nav = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("settings-navigation")
+                .max_rect(sidebar.shrink2(egui::vec2(12., 14.))),
         );
-        let short = ui.available_width() < 650.
-            || ctx
-                .data(|d| d.get_temp::<f32>(egui::Id::new("native-modal-max-height")))
-                .is_some_and(|h| h < 420.);
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - if short { 208. } else { 38. }).max(72.);
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, theme::CONTROL_HEIGHT),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    widgets::text_field::search(
-                        ui,
-                        &mut state.search,
-                        "Filter settings",
-                        "Search settings",
-                    );
-                },
-            );
-            if short {
-                egui::ComboBox::from_id_salt("settings-category")
-                    .width(156.)
-                    .selected_text(state.category.label())
-                    .show_ui(ui, |ui| {
-                        for category in Category::ALL {
-                            if ui
-                                .selectable_value(&mut state.category, category, category.label())
-                                .clicked()
-                            {
-                                state.search.clear();
-                            }
-                        }
-                    })
-                    .response
-                    .widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::ComboBox,
-                            true,
-                            "Settings category",
-                        )
-                    });
-            }
-            let reset = widgets::button::toolbar_icon(
-                ui,
-                Icon::Reset,
-                "Reset settings…",
-                "Reset this page or all settings.",
-                None,
-                true,
-            );
-            widgets::submenu::popup(&reset, |ui| reset_menu(ui, &mut state));
-        });
-        ui.add_space(8.);
-        modal::body_reserving(ui, "settings-content", 88., |ui| {
-            if short {
-                settings_content(ui, &mut state, &mut choose, units_locked);
-            } else {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(180., 0.),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new("Preferences")
-                                    .small()
-                                    .color(theme::SECONDARY.color()),
-                            );
-                            ui.add_space(8.);
-                            for category in Category::ALL {
-                                let selected =
-                                    state.category == category && state.search.trim().is_empty();
-                                let response = widgets::button::list_action(
-                                    ui,
-                                    category.icon(),
-                                    category.label(),
-                                    true,
-                                );
-                                ui.ctx().accesskit_node_builder(response.id, |n| {
-                                    n.set_selected(selected)
-                                });
-                                if selected {
-                                    ui.painter().rect_stroke(
-                                        response.rect,
-                                        theme::BUTTON_RADIUS,
-                                        egui::Stroke::new(1.5, theme::ACCENT.color()),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                }
-                                if response.clicked() {
-                                    state.category = category;
-                                    state.search.clear();
-                                }
-                                ui.add_space(4.);
-                            }
-                        },
-                    );
-                    ui.add_space(20.);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 0.),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| settings_content(ui, &mut state, &mut choose, units_locked),
-                    );
-                });
-            }
-        });
-        let draft = state.draft.as_mut().unwrap();
+        egui::ScrollArea::vertical()
+            .id_salt("pages")
+            .show(&mut nav, |ui| pages::sidebar(ui, &mut state.category));
+        ui.painter().vline(
+            sidebar.right(),
+            body.y_range(),
+            egui::Stroke::new(1., theme::DIVIDER.color()),
+        );
+        let page_rect = body
+            .with_min_x(sidebar.right() + 1.)
+            .shrink2(egui::vec2(20., 12.));
+        let mut page = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(state.category)
+                .max_rect(page_rect),
+        );
+        page.set_clip_rect(page_rect);
+        // Reserve the scrollbar gutter on every page so fields stay aligned when switching.
+        let form_width = page.available_width() - page.spacing().scroll.allocated_width();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(&mut page, |ui| {
+                ui.set_max_width(form_width);
+                pages::content(
+                    ui,
+                    state.category,
+                    &mut state.draft.as_mut().unwrap().values,
+                    &mut choose,
+                    units_locked,
+                );
+            });
+        let draft = state.draft.as_ref().unwrap();
         let validation = draft.values.validate().and_then(|()| {
             if units_locked
                 && (draft.values.angle != editor.preferences.angle_unit
-                    || draft.values.unit != editor.preferences.length_unit)
+                    || draft.values.unit != editor.preferences.length_unit
+                    || draft.values.mass_unit != editor.preferences.mass_unit)
             {
                 Err("Apply or cancel property drafts before changing measurement units.".into())
             } else {
                 Ok(())
             }
         });
-        if let Some(error) = draft.error.as_ref().or_else(|| validation.as_ref().err()) {
-            ui.colored_label(theme::ERROR.color(), error);
-        } else if let Some(notice) = &draft.notice {
-            ui.weak(notice);
-        }
         let dirty = draft.values != draft.baseline;
-        let actions = widgets::dialog::Footer {
-            accept: "Apply",
-            enabled: dirty && validation.is_ok() && state.picker.is_none(),
-            dismiss: if dirty { "Cancel" } else { "Done" },
-            remove: None,
+        let enabled = validation.is_ok() && state.picker.is_none();
+        let error = draft
+            .error
+            .as_ref()
+            .or_else(|| validation.as_ref().err())
+            .cloned();
+        let message = error.as_ref().or(draft.notice.as_ref()).cloned();
+        let footer = bounds.with_min_y(body.bottom());
+        ui.painter().hline(
+            footer.x_range(),
+            footer.top(),
+            egui::Stroke::new(1., theme::DIVIDER.color()),
+        );
+        let mut bar = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(footer.shrink2(egui::vec2(16., 8.)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        bar.spacing_mut().item_spacing.x = 8.;
+        let reset = widgets::button::icon_action(
+            &mut bar,
+            Icon::Reset,
+            "Restore Defaults",
+            widgets::Action::Toolbar,
+            true,
+        );
+        widgets::submenu::popup(&reset, |ui| reset_menu(ui, &mut state));
+        bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            accept = widgets::button::action_with_min_width(
+                ui,
+                "OK",
+                widgets::Action::Primary,
+                enabled,
+                76.,
+            )
+            .clicked();
+            apply = widgets::button::action_with_min_width(
+                ui,
+                "Apply",
+                widgets::Action::Ordinary,
+                dirty && enabled,
+                76.,
+            )
+            .clicked();
+            close = widgets::button::action_with_min_width(
+                ui,
+                "Cancel",
+                widgets::Action::Ordinary,
+                true,
+                76.,
+            )
+            .clicked();
+            if let Some(message) = message {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&message).small().color(
+                        if error.is_some() {
+                            theme::ERROR.color()
+                        } else {
+                            theme::SECONDARY.color()
+                        },
+                    ))
+                    .truncate(),
+                )
+                .on_hover_text(message);
+            }
+        });
+        if accept && !dirty {
+            close = true;
+            accept = false;
         }
-        .show(ui);
-        apply = actions.accept;
-        close = actions.dismiss;
+        ui.advance_cursor_after_rect(bounds);
     });
-    if apply {
+    if apply || accept {
         let draft = state.draft.as_mut().unwrap();
         match draft.values.apply(&mut editor.preferences) {
             Ok(()) => {
                 editor.preferences.configure_view(&mut editor.view);
+                draft.values.update_view(&draft.baseline, &mut editor.view);
+                close |= accept;
                 draft.baseline = draft.values.clone();
+                state.before_reset = None;
                 draft.error = None;
                 draft.notice = Some("Settings applied.".into());
             }
@@ -411,16 +462,14 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
 fn reset_menu(ui: &mut egui::Ui, state: &mut State) {
     ui.set_min_width(200.);
     let draft = state.draft.as_mut().unwrap();
-    let reset_page = state.category != Category::Interface
-        && state.search.trim().is_empty()
-        && widgets::submenu::command(
-            ui,
-            Icon::Reset,
-            "Reset this page",
-            "",
-            true,
-            "Restore defaults for this category in the current draft.",
-        );
+    let reset_page = widgets::submenu::command(
+        ui,
+        Icon::Reset,
+        "Reset this page",
+        "",
+        true,
+        "Restore this page’s defaults in the current draft.",
+    );
     let reset_all = widgets::submenu::command(
         ui,
         Icon::Reset,
@@ -429,7 +478,7 @@ fn reset_menu(ui: &mut egui::Ui, state: &mut State) {
         true,
         "Restore defaults for every category in the current draft.",
     );
-    if reset_page || reset_all {
+    if reset_all || reset_page {
         state.before_reset = Some(draft.values.clone());
         let defaults = Values::from(&Preferences::default());
         if reset_all {
@@ -455,358 +504,6 @@ fn reset_menu(ui: &mut egui::Ui, state: &mut State) {
         draft.notice = None;
         draft.error = None;
         ui.close();
-    }
-}
-
-fn field(
-    ui: &mut egui::Ui,
-    category: Category,
-    label: &str,
-    help: &str,
-    query: &str,
-    control: impl FnOnce(&mut egui::Ui, egui::Id),
-) -> usize {
-    if !query.is_empty()
-        && !format!("{} {label} {help}", category.label())
-            .to_lowercase()
-            .contains(query)
-    {
-        return 0;
-    }
-    widgets::form::row(ui, label, help, control);
-    1
-}
-fn speed_control(
-    ui: &mut egui::Ui,
-    value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    label: egui::Id,
-) -> egui::Response {
-    ui.horizontal(|ui| {
-        let value_width = 72.;
-        ui.spacing_mut().slider_width =
-            (ui.available_width() - value_width - ui.spacing().item_spacing.x).max(24.);
-        let slider = ui
-            .add(egui::Slider::new(value, range.clone()).show_value(false))
-            .labelled_by(label);
-        let entry = ui
-            .add_sized(
-                [value_width, theme::CONTROL_HEIGHT],
-                egui::DragValue::new(value)
-                    .range(range)
-                    .speed(0.01)
-                    .max_decimals(2)
-                    .suffix("×"),
-            )
-            .labelled_by(label);
-        slider.union(entry)
-    })
-    .inner
-}
-fn settings_content(
-    ui: &mut egui::Ui,
-    state: &mut State,
-    choose: &mut Option<Choice>,
-    units_locked: bool,
-) {
-    let query = state.search.trim().to_lowercase();
-    let mut count = 0;
-    let values = &mut state.draft.as_mut().unwrap().values;
-    for category in Category::ALL {
-        if query.is_empty() && state.category != category {
-            continue;
-        }
-        // Categories and fields are explicit UI, not a registry or a second configuration owner.
-        if query.is_empty() {
-            ui.label(egui::RichText::new(category.label()).font(typography::semibold(17.)));
-            ui.add_space(16.);
-        }
-        match category {
-            Category::Interface => {
-                count += field(
-                    ui,
-                    category,
-                    "Appearance",
-                    "Apply a theme to Studio and the viewport, or follow the system appearance.",
-                    &query,
-                    |ui, label| {
-                        widgets::form::radio_options(
-                            ui,
-                            label,
-                            &mut values.appearance,
-                            &[
-                                (Appearance::System, "System"),
-                                (Appearance::Light, "Light"),
-                                (Appearance::Dark, "Dark"),
-                            ],
-                        );
-                    },
-                );
-                count += field(
-                    ui,
-                    category,
-                    "Display scale",
-                    "Studio follows the system display scale.",
-                    &query,
-                    |ui, label| {
-                        ui.add_enabled_ui(false, |ui| {
-                            widgets::form::radio_options(
-                                ui,
-                                label,
-                                &mut 100,
-                                &[
-                                    (75, "75%"),
-                                    (90, "90%"),
-                                    (100, "100%"),
-                                    (110, "110%"),
-                                    (125, "125%"),
-                                    (150, "150%"),
-                                ],
-                            );
-                        });
-                    },
-                );
-            }
-            Category::Viewport => {
-                count += field(
-                    ui,
-                    category,
-                    "Navigation input",
-                    "Trackpad: two fingers pan, Shift + two fingers orbit, pinch zoom. Mouse: wheel zoom, middle drag pan, right drag orbit.",
-                    &query,
-                    |ui, label| {
-                        widgets::form::combo(
-                            ui,
-                            "navigation-input",
-                            values.navigation.label(),
-                            |ui| {
-                                for value in crate::state::NavigationInput::ALL {
-                                    ui.selectable_value(
-                                        &mut values.navigation,
-                                        value,
-                                        value.label(),
-                                    )
-                                    .on_hover_text(value.help());
-                                }
-                            },
-                        )
-                        .labelled_by(label);
-                    },
-                );
-                count += field(
-                    ui,
-                    category,
-                    "Orbit speed",
-                    "How quickly dragging turns the camera around its focus.",
-                    &query,
-                    |ui, label| {
-                        let mut speed = values.orbit / 0.008;
-                        let response = speed_control(ui, &mut speed, 0.125..=6.25, label);
-                        if response.changed() {
-                            values.orbit = speed * 0.008;
-                        }
-                    },
-                );
-                count += field(
-                    ui,
-                    category,
-                    "Pan speed",
-                    "How quickly panning moves the camera's focus.",
-                    &query,
-                    |ui, label| {
-                        let mut speed = values.pan;
-                        let response = speed_control(ui, &mut speed, 0.25..=4., label);
-                        if response.changed() {
-                            values.pan = speed;
-                        }
-                    },
-                );
-                count += field(
-                    ui,
-                    category,
-                    "Zoom speed",
-                    "How quickly scrolling changes camera distance.",
-                    &query,
-                    |ui, label| {
-                        let mut speed = values.zoom / 0.002;
-                        let response = speed_control(ui, &mut speed, 0.05..=10., label);
-                        if response.changed() {
-                            values.zoom = speed * 0.002;
-                        }
-                    },
-                );
-                for (label, help, value, icon) in [
-                    (
-                        "Invert horizontal orbit",
-                        "Reverse the camera’s horizontal drag direction.",
-                        &mut values.invert_x,
-                        Icon::Rotate,
-                    ),
-                    (
-                        "Invert vertical orbit",
-                        "Reverse the camera’s vertical drag direction.",
-                        &mut values.invert_y,
-                        Icon::Rotate,
-                    ),
-                ] {
-                    if query.is_empty()
-                        || format!("{} {label} {help}", category.label())
-                            .to_lowercase()
-                            .contains(&query)
-                    {
-                        count += 1;
-                        ui.push_id(label, |ui| {
-                            widgets::choice_card::SelectionRow {
-                                title: label,
-                                subtitle: help,
-                                detail: "",
-                                icon: Some(icon),
-                                enabled: true,
-                            }
-                            .show(ui, value);
-                        });
-                    }
-                }
-            }
-            Category::Measurements => {
-                count += field(
-                    ui,
-                    category,
-                    "Angle units",
-                    "Used for angular properties, rates and inspection. Source values remain radians.",
-                    &query,
-                    |ui, label| {
-                        ui.add_enabled_ui(!units_locked, |ui| {
-                            widgets::form::combo(
-                                ui,
-                                "settings-angle-unit",
-                                if values.angle == "rad" {
-                                    "Radians (rad)"
-                                } else {
-                                    "Degrees (°)"
-                                },
-                                |ui| {
-                                    ui.selectable_value(
-                                        &mut values.angle,
-                                        "deg".into(),
-                                        "Degrees (°)",
-                                    );
-                                    ui.selectable_value(
-                                        &mut values.angle,
-                                        "rad".into(),
-                                        "Radians (rad)",
-                                    );
-                                },
-                            )
-                            .labelled_by(label)
-                        })
-                        .response
-                        .on_disabled_hover_text(
-                            "Apply or cancel property drafts before changing angle units.",
-                        );
-                    },
-                );
-                count += field(
-                    ui,
-                    category,
-                    "Length units",
-                    "Used in authoring fields. Source quantities stay in canonical SI units.",
-                    &query,
-                    |ui, label| {
-                        let selected = if values.unit == "mm" {
-                            "Millimetres (mm)"
-                        } else {
-                            "Metres (m)"
-                        };
-                        widgets::form::combo(ui, "settings-unit", selected, |ui| {
-                            ui.selectable_value(&mut values.unit, "m".into(), "Metres (m)");
-                            ui.selectable_value(&mut values.unit, "mm".into(), "Millimetres (mm)");
-                        })
-                        .labelled_by(label);
-                    },
-                );
-                count += field(
-                    ui,
-                    category,
-                    "Decimal places",
-                    "Display precision for quantities. Design uses equivalent precision in metres and radians. Select a field to edit its exact value.",
-                    &query,
-                    |ui, label| {
-                        ui.add_sized(
-                            [ui.available_width(), theme::CONTROL_HEIGHT],
-                            egui::DragValue::new(&mut values.decimals).range(0..=8),
-                        )
-                        .labelled_by(label);
-                    },
-                );
-            }
-            Category::Files => {
-                count += field(
-                    ui,
-                    category,
-                    "New work folder",
-                    "Default location for new Systems, Scenes and Scenarios.",
-                    &query,
-                    |ui, label| {
-                        let response =
-                            widgets::text_field::with_action(ui, &mut values.location, "Browse…");
-                        response.field.labelled_by(label);
-                        if response.action.clicked() {
-                            *choose = Some(Choice::Folder);
-                        }
-                    },
-                );
-                for (purpose, title, help, selected, choice) in [
-                    (
-                        crate::code_editor::Purpose::Code,
-                        "Rust editor",
-                        "Application used when opening Driver and Scenario source code.",
-                        &values.editor,
-                        Choice::Editor,
-                    ),
-                    (
-                        crate::code_editor::Purpose::Solid,
-                        "Solid CAD tool",
-                        "Default application for Open in CAD.",
-                        &values.solid_editor,
-                        Choice::SolidEditor,
-                    ),
-                ] {
-                    count += field(ui, category, title, help, &query, |ui, label| {
-                        ui.horizontal_wrapped(|ui| {
-                            crate::code_editor::selected_application(
-                                ui,
-                                selected.as_ref(),
-                                purpose,
-                            )
-                            .labelled_by(label);
-                            if widgets::button::animated_icon_action(
-                                ui,
-                                if purpose == crate::code_editor::Purpose::Code {
-                                    Icon::FileCode
-                                } else {
-                                    Icon::Solid
-                                },
-                                if selected.is_some() {
-                                    "Change…"
-                                } else {
-                                    "Choose…"
-                                },
-                                true,
-                            )
-                            .on_hover_text("Choose and save the application used across Studio.")
-                            .clicked()
-                            {
-                                *choose = Some(choice);
-                            }
-                        });
-                    });
-                }
-            }
-        }
-    }
-    if count == 0 {
-        ui.weak("No matching settings. Try another name or category.");
     }
 }
 
@@ -877,6 +574,34 @@ mod tests {
     }
 
     #[test]
+    fn saved_defaults_reach_new_views_and_unrelated_edits_preserve_view_overrides() {
+        let (_, mut editor) = editor();
+        let baseline = Values::from(&editor.preferences);
+        let mut values = baseline.clone();
+        values.view.grid = false;
+        values.view.joints = true;
+        values.interface.accent = crate::state::Accent::Teal;
+        values.mass_unit = crate::state::MassUnit::Grams;
+        values.sketch.snap = false;
+        editor.view.world_axes = false;
+        values.apply(&mut editor.preferences).unwrap();
+        values.update_view(&baseline, &mut editor.view);
+        assert!(!editor.view.grid && !editor.view.world_axes && editor.view.joint_markers);
+        let saved: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&editor.preferences).unwrap()).unwrap();
+        let new_view = saved.view();
+        assert!(!new_view.grid && new_view.world_axes && new_view.joint_markers);
+        assert!(!saved.sketch_display.snap);
+        assert_eq!(saved.interface.accent, crate::state::Accent::Teal);
+        let ctx = egui::Context::default();
+        crate::ui::measurements(&ctx, &editor);
+        assert_eq!(crate::ui::quantity::preferred(&ctx, "kg", 1.), ("g", 0.001));
+        values.reset_page(Page::Viewport, baseline);
+        assert!(values.view.grid && values.view.joints);
+        assert!(!values.sketch.snap);
+    }
+
+    #[test]
     fn invalid_values_do_not_replace_preferences_and_native_close_discards_drafts() {
         let (_dir, mut editor) = editor();
         let before = serde_json::to_value(&editor.preferences).unwrap();
@@ -941,22 +666,13 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .nodes;
-            let scales: Vec<_> = nodes
-                .iter()
-                .filter_map(|(_, node)| {
-                    (node.role() == egui::accesskit::Role::RadioButton
-                        && node.label().is_some_and(|label| label.ends_with('%')))
-                    .then_some(node)
-                })
-                .collect();
-            assert!(!scales.is_empty());
-            assert!(scales.iter().all(|node| node.is_disabled()));
-            let selected: Vec<_> = scales
-                .iter()
-                .filter(|node| node.toggled() == Some(egui::accesskit::Toggled::True))
-                .filter_map(|node| node.label())
-                .collect();
-            assert_eq!(selected, ["100%"]);
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == egui::accesskit::Role::ComboBox
+                        && node.is_disabled()
+                        && node.value() == Some("100%"))
+            );
             output.drop_without_applying_deltas();
         }
     }
@@ -975,6 +691,61 @@ mod tests {
             },
             |_| show(ctx, editor),
         )
+    }
+
+    #[test]
+    fn settings_sliders_fill_the_value_column_and_unit_choices_have_separate_rows() {
+        use egui::accesskit::Role;
+        let (_dir, mut editor) = editor();
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("native-tool-window"), true);
+            d.insert_temp(egui::Id::new("native-modal-id"), "settings".to_owned());
+        });
+        for size in [egui::vec2(760., 460.), egui::vec2(1120., 690.)] {
+            let mut tracks = Vec::new();
+            for page in [Page::Viewport, Page::Navigation, Page::Units] {
+                editor.settings_ui.category = page;
+                frame(&ctx, &mut editor, size, vec![]).drop_without_applying_deltas();
+                let output = frame(&ctx, &mut editor, size, vec![]);
+                let nodes = &output
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes;
+                if page == Page::Units {
+                    let mut fields: Vec<_> = nodes
+                        .iter()
+                        .filter(|(_, n)| n.role() == Role::ComboBox)
+                        .map(|(_, n)| n.bounds().unwrap())
+                        .collect();
+                    fields.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+                    assert_eq!(fields.len(), 3);
+                    for pair in fields.windows(2) {
+                        assert_eq!(pair[0].x0, pair[1].x0);
+                        assert!(pair[1].y0 - pair[0].y1 >= 8., "{pair:?}");
+                    }
+                } else {
+                    tracks.extend(
+                        nodes
+                            .iter()
+                            .filter(|(_, n)| n.role() == Role::Slider)
+                            .map(|(_, n)| n.bounds().unwrap()),
+                    );
+                }
+                output.drop_without_applying_deltas();
+            }
+            assert_eq!(tracks.len(), 4);
+            for track in &tracks {
+                assert!((tracks[0].x0 - track.x0).abs() <= 1.);
+                assert!((tracks[0].x1 - track.x1).abs() <= 1., "{tracks:?}");
+                assert!(track.x1 - track.x0 >= f64::from(size.x) - 490., "{track:?}");
+                assert!(track.x1 < f64::from(size.x) - 72.);
+            }
+        }
     }
 
     #[test]
@@ -997,7 +768,7 @@ mod tests {
             });
             let size = egui::vec2(900., 720.);
             frame(&parent, &mut editor, size, vec![]).drop_without_applying_deltas();
-            editor.settings_ui.category = Category::Files;
+            editor.settings_ui.category = Page::Editors;
             let original_pan = editor.preferences.pan_sensitivity;
             editor.settings_ui.draft.as_mut().unwrap().values.pan = original_pan * 2.;
             match purpose {
@@ -1104,7 +875,7 @@ mod tests {
         editor.preferences.solid_editor = Some(crate::code_editor::Configuration::Application(
             "/Applications/Blender.app".into(),
         ));
-        editor.settings_ui.category = Category::Files;
+        editor.settings_ui.category = Page::Editors;
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
         ctx.enable_accesskit();
@@ -1131,12 +902,8 @@ mod tests {
         ));
     }
     #[test]
-    fn search_reaches_other_categories_and_narrow_layout_keeps_actions_accessible() {
-        for size in [
-            egui::vec2(900., 720.),
-            egui::vec2(560., 400.),
-            egui::vec2(420., 300.),
-        ] {
+    fn sidebar_and_footer_stay_accessible_at_the_minimum_size() {
+        for size in [egui::vec2(900., 720.), egui::vec2(760., 460.)] {
             let (_dir, mut editor) = editor();
             let ctx = egui::Context::default();
             crate::ui::install(&ctx);
@@ -1147,7 +914,7 @@ mod tests {
                 d.insert_temp(egui::Id::new("native-modal-max-height"), size.y);
             });
             frame(&ctx, &mut editor, size, vec![]).drop_without_applying_deltas();
-            editor.settings_ui.search = "rust editor".into();
+            editor.settings_ui.category = Page::Editors;
             let out = frame(&ctx, &mut editor, size, vec![]);
             let nodes = out
                 .platform_output
@@ -1170,7 +937,7 @@ mod tests {
             );
             assert!(nodes.iter().any(|(_, n)| n.label() == Some("Choose…")));
             assert!(!nodes.iter().any(|(_, n)| n.label() == Some("Orbit speed")));
-            for label in ["Done", "Apply"] {
+            for label in ["Cancel", "Apply", "OK", "Restore Defaults"] {
                 let node = &nodes
                     .iter()
                     .find(|(_, n)| n.label() == Some(label))
@@ -1186,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_done_cancel_and_apply_follow_the_last_applied_navigation_preference() {
+    fn settings_ok_cancel_and_apply_follow_the_last_applied_navigation_preference() {
         let (_dir, mut editor) = editor();
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
@@ -1209,8 +976,8 @@ mod tests {
             nodes
         };
         let clean = nodes(&mut editor);
-        assert!(clean.iter().any(|(_, n)| n.label() == Some("Done")));
-        assert!(!clean.iter().any(|(_, n)| n.label() == Some("Cancel")));
+        assert!(clean.iter().any(|(_, n)| n.label() == Some("OK")));
+        assert!(clean.iter().any(|(_, n)| n.label() == Some("Cancel")));
         editor.settings_ui.draft.as_mut().unwrap().values.navigation =
             crate::state::NavigationInput::Trackpad;
         let dirty = nodes(&mut editor);
@@ -1241,7 +1008,7 @@ mod tests {
         assert!(
             nodes(&mut editor)
                 .iter()
-                .any(|(_, n)| n.label() == Some("Done"))
+                .any(|(_, n)| n.label() == Some("OK"))
         );
         editor.settings_ui.draft.as_mut().unwrap().values.navigation =
             crate::state::NavigationInput::Mouse;

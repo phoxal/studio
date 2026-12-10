@@ -31,6 +31,7 @@ pub use observation::{
     BatteryStep, ComputingStep, DriverEvent, DriverLog, EncoderSample, HostFault, LightOutput,
     Observation, PhysicalSamples, Reading, SystemPowerStep, VacuumStep,
 };
+use std::time::Instant;
 pub(crate) mod scenario;
 pub use build::BuildFailure;
 
@@ -297,6 +298,8 @@ pub struct State {
     prepared: Prepared,
     execution: phoxal::model::identity::ExecutionIdentity,
     sensor_seed: u64,
+    pub(crate) direct: Option<crate::run::live_inspector::Lease>,
+    pub(crate) live_tuning: crate::run::live_inspector::Tuning,
     pending_encoders: measurement::Pending<EncoderSample>,
     pending_imus: measurement::Pending<phoxal::physical::ImuSample>,
     pending_perception: measurement::Pending<driver::SampleValue>,
@@ -715,6 +718,8 @@ impl State {
             prepared: prepared.clone(),
             execution: execution.clone(),
             sensor_seed,
+            direct: None,
+            live_tuning: Default::default(),
             pending_encoders: Default::default(),
             pending_imus: Default::default(),
             pending_perception: Default::default(),
@@ -889,7 +894,23 @@ impl State {
             }
         }
     }
+    fn directly_lit(&self, address: &Address) -> bool {
+        self.direct.as_ref().is_some_and(|lease| {
+            lease.address == *address
+                && lease.action == crate::run::live_inspector::Direct::Illuminate
+                && Instant::now() < lease.until
+        })
+    }
+
+    pub(crate) fn cancel_direct(&mut self) {
+        self.direct = None;
+        self.refresh_outputs(self.now_ns);
+    }
+
     pub fn light_request(&self, address: &Address) -> Option<(bool, u64)> {
+        if self.directly_lit(address) {
+            return Some((true, self.now_ns.saturating_add(self.prepared.step_ns)));
+        }
         self.held
             .get(address)
             .filter(|v| v.kind == ResourceKind::Light && self.now_ns < v.valid_until_ns)
@@ -915,13 +936,18 @@ impl State {
     fn refresh_outputs(&mut self, now: u64) {
         let plan = &self.prepared.plan;
         let batteries = &self.observation.batteries;
+        let direct = self.direct.as_ref().filter(|lease| {
+            lease.action == crate::run::live_inspector::Direct::Illuminate
+                && Instant::now() < lease.until
+        });
         for (address, output) in &mut self.observation.lights {
             output.powered = has_power(plan, batteries, &Consumer::Physical(address.scope.clone()));
             let request = self
                 .held
                 .get(address)
                 .filter(|r| r.kind == ResourceKind::Light);
-            output.request_active = request.is_some_and(|r| now < r.valid_until_ns);
+            output.request_active = direct.is_some_and(|lease| &lease.address == address)
+                || request.is_some_and(|r| now < r.valid_until_ns);
             // A request ending at this boundary still funded the completed interval.
             // The next step needs its own strictly current request before emitting.
             let completed_at_deadline = output.valid_until_ns == now
@@ -946,10 +972,12 @@ impl State {
     }
     /// Retire binary output authority while retaining completed interval work.
     pub fn retire_outputs(&mut self) {
+        self.direct = None;
         self.held.retain(|_, v| is_motor(v.kind));
         self.refresh_outputs(self.now_ns);
     }
     pub fn retire(&mut self, reason: &str) {
+        self.direct = None;
         let hosts = self.hosts.keys().cloned().collect::<Vec<_>>();
         for host in hosts {
             self.fault(&host, reason.into());
@@ -1190,26 +1218,41 @@ impl State {
                     object: joint.id.clone(),
                 };
                 let powered = self.physical_power(scope);
-                let sample = (powered && now.is_multiple_of(encoder.period_ns)).then(|| {
-                    let truth = samples.joints.get(&address)?;
-                    let [value] = measurement::model(
-                        &encoder.measurement,
-                        &address,
-                        self.sensor_seed,
-                        now / encoder.period_ns,
-                        [truth.position],
-                    );
-                    let quantized = if encoder.resolution > 0. {
-                        (value / encoder.resolution).round() * encoder.resolution
-                    } else {
-                        value
-                    };
-                    let [value] = measurement::saturate([quantized], encoder.measurement.range);
-                    (value.is_finite() && truth.velocity.is_finite()).then_some(EncoderSample {
-                        position: value,
-                        velocity: truth.velocity,
-                    })
-                });
+                use crate::run::live_inspector::Setting;
+                let period = self
+                    .live_tuning
+                    .values
+                    .get(&address)
+                    .and_then(|values| values.get(&Setting::EncoderPeriod))
+                    .map_or(encoder.period_ns, |value| {
+                        (value * 1e6).round().max(1.) as u64
+                    });
+                let resolution =
+                    self.live_tuning
+                        .get(&address, Setting::EncoderResolution, encoder.resolution);
+                let sample = (powered
+                    && (now == 0
+                        || now / period > now.saturating_sub(self.prepared.step_ns) / period))
+                    .then(|| {
+                        let truth = samples.joints.get(&address)?;
+                        let [value] = measurement::model(
+                            &encoder.measurement,
+                            &address,
+                            self.sensor_seed,
+                            now / period,
+                            [truth.position],
+                        );
+                        let quantized = if resolution > 0. {
+                            (value / resolution).round() * resolution
+                        } else {
+                            value
+                        };
+                        let [value] = measurement::saturate([quantized], encoder.measurement.range);
+                        (value.is_finite() && truth.velocity.is_finite()).then_some(EncoderSample {
+                            position: value,
+                            velocity: truth.velocity,
+                        })
+                    });
                 measurement::update(
                     &mut self.observation.encoders,
                     &mut self.pending_encoders,

@@ -59,13 +59,8 @@ impl Preview {
         self.show_with_placeholder(ui, path, Some(icon));
     }
 
-    fn show_with_placeholder(
-        &mut self,
-        ui: &mut egui::Ui,
-        path: &Path,
-        icon: Option<crate::ui::icons::Icon>,
-    ) {
-        let theme = if ui.visuals().dark_mode {
+    pub(crate) fn update(&mut self, ctx: &egui::Context, path: &Path) {
+        let theme = if ctx.theme() == egui::Theme::Dark {
             egui::Theme::Dark
         } else {
             egui::Theme::Light
@@ -90,10 +85,30 @@ impl Preview {
         if let Some(result) = self.pending.as_mut().and_then(|pending| pending.job.poll()) {
             self.pending = None;
             self.result = Some(result.map(|image| {
-                ui.ctx()
-                    .load_texture("library-model-preview", image, egui::TextureOptions::LINEAR)
+                ctx.load_texture("library-model-preview", image, egui::TextureOptions::LINEAR)
             }));
         }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn texture(&self) -> Option<egui::TextureId> {
+        self.result
+            .as_ref()?
+            .as_ref()
+            .ok()
+            .map(egui::TextureHandle::id)
+    }
+
+    fn show_with_placeholder(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &Path,
+        icon: Option<crate::ui::icons::Icon>,
+    ) {
+        self.update(ui.ctx(), path);
 
         let width = ui.available_width().min(416.);
         let size = egui::vec2(

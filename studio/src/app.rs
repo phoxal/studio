@@ -423,6 +423,7 @@ pub struct Editor {
     pub session: Option<DocumentSession>,
     tabs: tabs::Tabs,
     scenario_save_parent: Option<PathBuf>,
+    pub(crate) scenario_save_prompt: bool,
     pub(crate) design_draft: Option<crate::assembly_ui::design::Draft>,
     write_owner: Option<AuthoringLease>,
     pub resolved: Option<ResolvedRoot>,
@@ -536,6 +537,7 @@ impl Editor {
             session: None,
             tabs: Default::default(),
             scenario_save_parent: None,
+            scenario_save_prompt: false,
             design_draft: None,
             write_owner: None,
             resolved: None,
@@ -2030,11 +2032,12 @@ impl Editor {
             self.begin_first_save(Some(FirstSaveAction::CreateScenario));
             return;
         }
+        if self.source_dirty() {
+            self.scenario_save_prompt = true;
+            return;
+        }
         let origin = (|| {
             let source = self.active.clone().ok_or("Open a definition first.")?;
-            if self.source_dirty() {
-                return Err("Save the definition before referencing it in a Scenario.".into());
-            }
             let document = self.document().ok_or("Open a definition first.")?;
             let kind = document.kind();
             if !kind.is_assembly() && kind != Kind::Scene {
@@ -2093,20 +2096,14 @@ impl Editor {
                 })
             } else {
                 let document = crate::resolution::read_source(&origin.source)?;
-                let mut placement = crate::try_system::primary_placement(
-                    &session.package,
-                    &origin.source,
-                    &document,
-                    origin.package.as_deref(),
-                )?;
-                if origin.kind == Kind::Component {
-                    new_files = crate::try_system::stage_scenario_component(
+                let crate::try_system::ScenarioSubject { placement, files } =
+                    crate::try_system::scenario_subject(
                         &session.package,
-                        &mut placement,
                         &origin.source,
                         &document,
+                        origin.package.as_deref(),
                     )?;
-                }
+                new_files = files;
                 Edit::AddInclude(placement)
             };
             session.apply(&session.entry.clone(), &[edit])?;
@@ -2376,33 +2373,24 @@ impl Editor {
         let current = self.active.clone().ok_or("no active source")?;
         let session = self.session.as_ref().ok_or("no root")?;
         let root = self.resolved.as_ref().ok_or("source is unresolved")?;
-        let owner = if current == session.entry
-            && let crate::source::Definition::Scenario(scenario) = session.root().definition()
-            && scenario
-                .participants
-                .first()
-                .is_none_or(|subject| &subject.id != child)
-        {
-            &root
-                .world
-                .as_ref()
-                .ok_or("Choose a Scene first")?
-                .environment_source
-        } else {
-            &current
-        };
         let mut scope = self.occurrence.clone();
         scope.push(child.clone());
-        let occurrence = root
-            .occurrences
-            .iter()
-            .find(|o| {
-                o.path.instances == scope
-                    && o.declaration
-                        .as_ref()
-                        .is_some_and(|(source, id)| source == owner && id == child)
-            })
-            .ok_or("child source is unresolved; inspect its diagnostic")?;
+        let occurrence =
+            root.occurrences
+                .iter()
+                .find(|o| {
+                    o.path.instances == scope
+                        && o.declaration.as_ref().is_some_and(|(source, id)| {
+                            id == child
+                                && (source == &current
+                                    || current == session.entry
+                                        && session.root().kind() == Kind::Scenario
+                                        && root.world.as_ref().is_some_and(|world| {
+                                            source == &world.environment_source
+                                        }))
+                        })
+                })
+                .ok_or("child source is unresolved; inspect its diagnostic")?;
         let mut visit = Visit {
             kind: self.document().ok_or("No active definition")?.kind(),
             source: current,
@@ -3055,7 +3043,15 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
         objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, marker);
     }
     let mut app = App::new();
-    app.insert_resource(Editor::empty(Preferences::load()))
+    let preferences = Preferences::load();
+    let path = path.or_else(|| {
+        preferences
+            .recents
+            .first()
+            .filter(|p| preferences.reopen_last && p.is_file())
+            .cloned()
+    });
+    app.insert_resource(Editor::empty(preferences))
         .insert_resource(StartupScreen(Some(StartupLaunch {
             path,
             visible_since: None,
@@ -3094,6 +3090,7 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
             },
         })
         .insert_resource(WinitSettings::desktop_app())
+        .add_systems(Update, configure_console_history)
         .add_systems(Startup, background_wake)
         .add_systems(
             PostUpdate,
@@ -3158,6 +3155,14 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
             .add_systems(Update, crate::native_menu::events);
     }
     app.run()
+}
+
+fn configure_console_history(editor: Res<Editor>, mut capacity: Local<Option<usize>>) {
+    let count = editor.preferences.console_capacity;
+    if *capacity != Some(count) {
+        crate::diagnostics::application_log().set_capacity(count);
+        *capacity = Some(count);
+    }
 }
 
 fn background_wake(proxy: Res<EventLoopProxyWrapper>) {

@@ -188,6 +188,7 @@ fn render(
     for (surface, mut context) in &mut contexts {
         let ctx = context.get_mut();
         super::super::measurements(ctx, &editor);
+        crate::ui::theme::configure(ctx, editor.preferences.interface);
         panels::install(ctx, &editor.preferences.panel_layouts);
         if editor.native_utility_focus.as_deref() == Some(&surface.route) {
             crate::workbench::native_actions(ctx, &mut editor, &mut clipboard);

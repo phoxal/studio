@@ -1815,7 +1815,9 @@ pub fn update_camera(
             &mut gizmos,
             &editor.view,
             f64::from(rect.width() / rect.height().max(1.)),
-            grid_visible,
+            grid_visible.then_some(
+                f32::from(editor.preferences.view_defaults.grid_intensity.min(100)) / 50.,
+            ),
             axes_visible,
             if section_active { 0.30 } else { 1. },
         );

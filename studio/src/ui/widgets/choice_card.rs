@@ -323,12 +323,12 @@ fn selection_surface(
     let hover = ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         enabled && response.hovered(),
-        0.12,
+        theme::motion_time(ui.ctx(), 0.12),
     );
     let press = ui.ctx().animate_bool_with_time(
         response.id.with("press"),
         enabled && response.is_pointer_button_down_on(),
-        0.07,
+        theme::motion_time(ui.ctx(), 0.07),
     );
     let base = if !framed {
         egui::Color32::TRANSPARENT

@@ -1,12 +1,16 @@
-use crate::{app::Editor, state::Appearance};
+use crate::{
+    app::Editor,
+    state::{Accent, Appearance, Interface},
+};
 use bevy::{
     prelude::*,
     window::{PrimaryWindow, WindowTheme, WindowThemeChanged},
 };
 use bevy_egui::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 // Studio chrome, viewport and native task windows share the resolved appearance.
+static ACCENT_INDEX: AtomicU8 = AtomicU8::new(0);
 static DARK: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn is_dark() -> bool {
@@ -39,6 +43,7 @@ pub(crate) fn apply_appearance(
             Some(WindowTheme::Dark) | None => egui::Theme::Dark,
         },
     };
+    ACCENT_INDEX.store(editor.preferences.interface.accent as u8, Ordering::Relaxed);
     DARK.store(theme == egui::Theme::Dark, Ordering::Relaxed);
     // bevy_egui consumes RawInput for each pass and does not supply a system theme.
     for mut input in &mut inputs {
@@ -46,8 +51,15 @@ pub(crate) fn apply_appearance(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccentRole {
+    Foreground,
+    Selection,
+}
+
 #[derive(Clone, Copy)]
 pub struct ThemeColor {
+    accent_role: Option<AccentRole>,
     light: Color32,
     dark: Color32,
 }
@@ -59,12 +71,36 @@ impl ThemeColor {
         }
 
         Self {
+            accent_role: None,
             light: color(light),
             dark: color(dark),
         }
     }
 
     fn for_theme(self, appearance: egui::Theme) -> Color32 {
+        if let Some(role) = self.accent_role {
+            let accent = Accent::ALL[usize::from(ACCENT_INDEX.load(Ordering::Relaxed))];
+            if accent != Accent::Blue {
+                let color = accent_color(accent, appearance);
+                return if role == AccentRole::Selection {
+                    (if appearance == egui::Theme::Dark {
+                        SURFACE.dark
+                    } else {
+                        SURFACE.light
+                    })
+                    .lerp_to_gamma(
+                        color,
+                        if appearance == egui::Theme::Dark {
+                            0.22
+                        } else {
+                            0.16
+                        },
+                    )
+                } else {
+                    color
+                };
+            }
+        }
         match appearance {
             egui::Theme::Light => self.light,
             egui::Theme::Dark => self.dark,
@@ -72,12 +108,37 @@ impl ThemeColor {
     }
 
     pub fn color(self) -> Color32 {
-        if is_dark() { self.dark } else { self.light }
+        self.for_theme(if is_dark() {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        })
     }
 }
 
-pub const GRAPH_CANVAS: ThemeColor = ThemeColor::rgb(0xeff2f5, 0x1b1f26);
+pub(crate) fn selected_button() -> Color32 {
+    accent_color(
+        Accent::ALL[usize::from(ACCENT_INDEX.load(Ordering::Relaxed))],
+        egui::Theme::Light,
+    )
+}
+
+pub(crate) fn accent_color(accent: Accent, appearance: egui::Theme) -> Color32 {
+    let (light, dark) = match accent {
+        Accent::Blue => (0x2459b4, 0x80acff),
+        Accent::Violet => (0x7044af, 0xb49aec),
+        Accent::Rose => (0xa53967, 0xe59bbd),
+        Accent::Orange => (0x9b4919, 0xf2ab7b),
+        Accent::Gold => (0x82600e, 0xe6c269),
+        Accent::Green => (0x397142, 0x92d6a0),
+        Accent::Teal => (0x16716b, 0x72ded3),
+        Accent::Slate => (0x526479, 0xb5c4d6),
+    };
+    ThemeColor::rgb(light, dark).for_theme(appearance)
+}
+
 pub const CANVAS: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
+pub const GRAPH_CANVAS: ThemeColor = ThemeColor::rgb(0xeff2f5, 0x1b1f26);
 pub const SURFACE: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
 pub const CHROME: ThemeColor = ThemeColor::rgb(0xedf0f4, 0x191c22);
 pub const STRUCTURE: ThemeColor = ThemeColor::rgb(0xf7f8fa, 0x22262e);
@@ -88,16 +149,28 @@ pub const STRUCTURE_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
 pub const ANALYSIS_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
 pub const PROPERTIES_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
 pub const RAISED: ThemeColor = ThemeColor::rgb(0xe7ebf0, 0x2b3039);
-pub const TREE_SELECTION: ThemeColor = ThemeColor::rgb(0xdce8fb, 0x263a58);
-pub const SELECTED: ThemeColor = ThemeColor::rgb(0xdce8fb, 0x263a58);
+pub const TREE_SELECTION: ThemeColor = ThemeColor {
+    accent_role: Some(AccentRole::Selection),
+    ..ThemeColor::rgb(0xdce8fb, 0x263a58)
+};
+pub const SELECTED: ThemeColor = ThemeColor {
+    accent_role: Some(AccentRole::Selection),
+    ..ThemeColor::rgb(0xdce8fb, 0x263a58)
+};
 pub const TEXT: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
 pub const SECONDARY: ThemeColor = ThemeColor::rgb(0x535e6d, 0xadb6c2);
-pub const ACCENT: ThemeColor = ThemeColor::rgb(0x2459b4, 0x80acff);
+pub const ACCENT: ThemeColor = ThemeColor {
+    accent_role: Some(AccentRole::Foreground),
+    ..ThemeColor::rgb(0x2459b4, 0x80acff)
+};
 pub(crate) const SKETCH_LINK: ThemeColor = ThemeColor::rgb(0x693c92, 0xc6a0fa);
 pub const DIVIDER: ThemeColor = ThemeColor::rgb(0xd5dae2, 0x373f4b);
 pub const BORDER: ThemeColor = ThemeColor::rgb(0x8993a2, 0x7c8999);
 pub const DISABLED: ThemeColor = ThemeColor::rgb(0x727a86, 0xa2a8b1);
-pub const FOCUS: ThemeColor = ThemeColor::rgb(0x2459b4, 0x80acff);
+pub const FOCUS: ThemeColor = ThemeColor {
+    accent_role: Some(AccentRole::Foreground),
+    ..ThemeColor::rgb(0x2459b4, 0x80acff)
+};
 pub const SUCCESS: ThemeColor = ThemeColor::rgb(0x23633d, 0x88d4a3);
 pub const WARNING: ThemeColor = ThemeColor::rgb(0x754d08, 0xefca78);
 pub const DESTRUCTIVE: ThemeColor = ThemeColor::rgb(0xfbe6e7, 0x553039);
@@ -105,10 +178,12 @@ pub const ERROR: ThemeColor = ThemeColor::rgb(0x9c2832, 0xffacad);
 pub const INPUT: ThemeColor = ThemeColor::rgb(0xffffff, 0x2b3039);
 pub const HOVER: ThemeColor = ThemeColor::rgb(0xe2e6eb, 0x2e343d);
 pub const VIEWPORT_SURFACE: ThemeColor = ThemeColor {
+    accent_role: None,
     light: Color32::from_rgba_unmultiplied_const(247, 248, 250, 245),
     dark: Color32::from_rgba_unmultiplied_const(33, 37, 43, 245),
 };
 pub const VIEWPORT_EDGE: ThemeColor = ThemeColor {
+    accent_role: None,
     light: Color32::from_rgba_unmultiplied_const(42, 53, 68, 85),
     dark: Color32::from_rgba_unmultiplied_const(226, 232, 240, 76),
 };
@@ -134,6 +209,86 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_style_of(egui::Theme::Light, style(egui::Theme::Light));
     ctx.set_style_of(egui::Theme::Dark, style(egui::Theme::Dark));
     ctx.set_theme(egui::ThemePreference::System);
+}
+
+pub(crate) fn configure(ctx: &egui::Context, interface: Interface) {
+    let key = egui::Id::new("studio-interface");
+    let previous = ctx
+        .data(|d| d.get_temp::<Interface>(key))
+        .unwrap_or_default();
+    if previous == interface {
+        return;
+    }
+    for appearance in [egui::Theme::Light, egui::Theme::Dark] {
+        ctx.style_mut_of(appearance, |style| {
+            if previous.comfortable != interface.comfortable {
+                style.spacing.item_spacing = if interface.comfortable {
+                    egui::vec2(8., 7.)
+                } else {
+                    egui::Vec2::splat(GAP)
+                };
+                style.spacing.interact_size.y = if interface.comfortable {
+                    32.
+                } else {
+                    CONTROL_HEIGHT
+                };
+            }
+            if previous.tooltips != interface.tooltips {
+                let defaults = egui::style::Interaction::default();
+                style.interaction.tooltip_delay = if interface.tooltips {
+                    defaults.tooltip_delay
+                } else {
+                    f32::INFINITY
+                };
+                style.interaction.tooltip_grace_time = if interface.tooltips {
+                    defaults.tooltip_grace_time
+                } else {
+                    0.
+                };
+            }
+            if previous.reduce_motion != interface.reduce_motion {
+                style.scroll_animation = if interface.reduce_motion {
+                    egui::style::ScrollAnimation::none()
+                } else {
+                    egui::style::ScrollAnimation::default()
+                };
+            }
+            if previous.accent != interface.accent {
+                set_accent(&mut style.visuals, appearance);
+            }
+        });
+    }
+    ctx.data_mut(|d| d.insert_temp(key, interface));
+}
+
+fn interface(ctx: &egui::Context) -> Interface {
+    ctx.data(|d| d.get_temp::<Interface>(egui::Id::new("studio-interface")))
+        .unwrap_or_default()
+}
+
+pub(crate) fn motion_time(ctx: &egui::Context, seconds: f32) -> f32 {
+    if interface(ctx).reduce_motion {
+        0.
+    } else {
+        seconds
+    }
+}
+
+pub(crate) fn tooltips(ctx: &egui::Context) -> bool {
+    interface(ctx).tooltips
+}
+
+pub(crate) fn toolbar_labels(ctx: &egui::Context) -> bool {
+    interface(ctx).toolbar_labels
+}
+
+fn set_accent(v: &mut egui::Visuals, appearance: egui::Theme) {
+    v.hyperlink_color = ACCENT.for_theme(appearance);
+    v.selection.bg_fill = SELECTED.for_theme(appearance);
+    v.selection.stroke = Stroke::new(1., FOCUS.for_theme(appearance));
+    v.widgets.active.bg_fill = SELECTED.for_theme(appearance);
+    v.widgets.active.weak_bg_fill = SELECTED.for_theme(appearance);
+    v.widgets.active.bg_stroke = Stroke::new(1., ACCENT.for_theme(appearance));
 }
 
 fn style(appearance: egui::Theme) -> egui::Style {
@@ -170,11 +325,8 @@ fn style(appearance: egui::Theme) -> egui::Style {
     v.faint_bg_color = RAISED.for_theme(appearance);
     v.code_bg_color = CANVAS.for_theme(appearance);
     v.weak_text_color = Some(SECONDARY.for_theme(appearance));
-    v.hyperlink_color = ACCENT.for_theme(appearance);
     v.warn_fg_color = WARNING.for_theme(appearance);
     v.error_fg_color = ERROR.for_theme(appearance);
-    v.selection.bg_fill = SELECTED.for_theme(appearance);
-    v.selection.stroke = Stroke::new(1., FOCUS.for_theme(appearance));
     v.window_corner_radius = CornerRadius::same(DIALOG_RADIUS);
     v.menu_corner_radius = CornerRadius::same(BUTTON_RADIUS);
     v.window_stroke = Stroke::new(1., DIVIDER.for_theme(appearance));
@@ -194,9 +346,7 @@ fn style(appearance: egui::Theme) -> egui::Style {
     v.widgets.hovered.bg_fill = HOVER.for_theme(appearance);
     v.widgets.hovered.weak_bg_fill = HOVER.for_theme(appearance);
     v.widgets.hovered.bg_stroke = Stroke::new(1., BORDER.for_theme(appearance));
-    v.widgets.active.bg_fill = SELECTED.for_theme(appearance);
-    v.widgets.active.weak_bg_fill = SELECTED.for_theme(appearance);
-    v.widgets.active.bg_stroke = Stroke::new(1., ACCENT.for_theme(appearance));
+    set_accent(v, appearance);
     v.widgets.noninteractive.bg_fill = SURFACE.for_theme(appearance);
     v.widgets.noninteractive.weak_bg_fill = SURFACE.for_theme(appearance);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1., DIVIDER.for_theme(appearance));

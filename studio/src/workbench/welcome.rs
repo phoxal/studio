@@ -36,6 +36,7 @@ pub(crate) struct State {
     publishing: Option<Job<PathBuf>>,
     notice: Option<String>,
     preview: Option<(PathBuf, FileStamp, crate::library_ui::preview::Preview)>,
+    card_previews: BTreeMap<PathBuf, (FileStamp, crate::library_ui::preview::Preview)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -221,7 +222,12 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
             ui.add_enabled_ui(
                 editor.picker.is_none() && editor.new_root.is_none() && !state.busy(),
                 |ui| {
-                    action = content(ui, &mut state, &editor.preferences.recents);
+                    action = content(
+                        ui,
+                        &mut state,
+                        &editor.preferences.recents,
+                        editor.preferences.show_recents,
+                    );
                 },
             );
         });
@@ -369,7 +375,12 @@ fn navigation(ui: &mut egui::Ui, state: &mut State, sidebar: bool) -> Option<Act
     action
 }
 
-fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Action> {
+fn content(
+    ui: &mut egui::Ui,
+    state: &mut State,
+    paths: &[PathBuf],
+    show_recents: bool,
+) -> Option<Action> {
     let mut action = if ui.available_width() >= 720. {
         egui::Panel::left("welcome-navigation")
             .exact_size(224.)
@@ -401,12 +412,16 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
     let ui = &mut body;
     ui.set_width(width);
     ui.label(egui::RichText::new("Home").font(typography::semibold(typography::PAGE_TITLE)));
+    if !show_recents {
+        return action;
+    }
     if paths.is_empty() {
         ui.add_space(8.);
         ui.weak("Opened documents appear here.");
         return action;
     }
     ui.add_space(12.);
+    let recents = paths;
     let paths = ordered(state, paths);
     let query = state.search.trim().to_lowercase();
     if query.is_empty()
@@ -414,10 +429,18 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
         && ui.available_width() >= 525.
         && ui.available_height() >= 355.
     {
-        let featured = paths.iter().find(|path| {
-            let entry = &state.entries[*path];
-            entry.available && entry.kind.is_some_and(|kind| kind != Kind::Behavior)
-        });
+        let featured = recents
+            .iter()
+            .find(|path| {
+                let entry = &state.entries[*path];
+                entry.available
+                    && state
+                        .metadata
+                        .get(*path)
+                        .and_then(WorkMetadata::last_opened)
+                        .is_some()
+            })
+            .or_else(|| recents.iter().find(|path| state.entries[*path].available));
         if let Some(path) = featured
             && let Some(open) = featured_document(ui, state, path)
         {
@@ -539,6 +562,44 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
                 && (query.is_empty() || matches_query(state, path, &query))
         })
         .collect();
+    if !state.list_view {
+        let eligible: Vec<_> = matches
+            .iter()
+            .filter_map(|path| {
+                let entry = &state.entries[*path];
+                entry.kind.filter(|kind| *kind != Kind::Behavior)?;
+                Some((*path, entry.stamp.source?))
+            })
+            .take(12)
+            .collect();
+        state
+            .card_previews
+            .retain(|path, preview| eligible.contains(&(path, preview.0)));
+        for (path, (_, preview)) in &mut state.card_previews {
+            preview.update(ui.ctx(), path);
+        }
+        let busy = state
+            .preview
+            .as_ref()
+            .is_some_and(|(_, _, preview)| preview.pending())
+            || state
+                .card_previews
+                .values()
+                .any(|(_, preview)| preview.pending());
+        if !busy
+            && let Some((path, stamp)) = eligible.into_iter().find(|(path, _)| {
+                !state.card_previews.contains_key(*path)
+                    && state
+                        .preview
+                        .as_ref()
+                        .is_none_or(|(featured, _, _)| featured != *path)
+            })
+        {
+            let mut preview = crate::library_ui::preview::Preview::default();
+            preview.update(ui.ctx(), path);
+            state.card_previews.insert(path.clone(), (stamp, preview));
+        }
+    }
     ui.add_space(8.);
     if !state
         .selected
@@ -570,6 +631,12 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
         let tile_width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
         let mut document = |ui: &mut egui::Ui, path: &PathBuf| {
             let entry = &state.entries[path];
+            let duplicate = matches
+                .iter()
+                .filter(|other| state.entries[**other].title == entry.title)
+                .take(2)
+                .count()
+                > 1;
             let kind = kind_label(entry.kind);
             ui.push_id(path, |ui| {
                 let meta = state.metadata.get(path).cloned().unwrap_or_default();
@@ -578,7 +645,7 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
                 } else {
                     entry.title.clone()
                 };
-                let location = if columns > 1 && entry.available {
+                let location = if columns > 1 && entry.available && !duplicate {
                     kind.to_owned()
                 } else {
                     subtitle(path, entry)
@@ -629,6 +696,26 @@ fn content(ui: &mut egui::Ui, state: &mut State, paths: &[PathBuf]) -> Option<Ac
                     },
                 )
                 .on_hover_text(path.display().to_string());
+                if !state.list_view && ui.is_rect_visible(response.rect) {
+                    let featured = state
+                        .preview
+                        .as_ref()
+                        .filter(|(source, _, _)| source == path)
+                        .map(|(_, _, preview)| preview);
+                    let card = state.card_previews.get(path).map(|(_, preview)| preview);
+                    if let Some(texture) = featured.or(card).and_then(|preview| preview.texture()) {
+                        let rect = egui::Rect::from_center_size(
+                            egui::pos2(response.rect.left() + 30., response.rect.center().y),
+                            egui::vec2(38., 38.),
+                        );
+                        ui.painter().image(
+                            texture,
+                            rect,
+                            egui::Rect::from_x_y_ranges(0.23..=0.77, 0.02..=0.98),
+                            egui::Color32::WHITE,
+                        );
+                    }
+                }
                 if entry.available
                     && (response.clicked()
                         || !egui::Popup::is_any_open(ui.ctx())
@@ -927,7 +1014,10 @@ mod tests {
                     },
                     |root| {
                         egui::CentralPanel::default().show(root, |ui| {
-                            assert!(content(ui, &mut state, std::slice::from_ref(&path)).is_none());
+                            assert!(
+                                content(ui, &mut state, std::slice::from_ref(&path), true)
+                                    .is_none()
+                            );
                             assert_eq!(
                                 state.selected.as_ref(),
                                 (query == "robot").then_some(&path)
@@ -1035,7 +1125,7 @@ mod tests {
                     },
                     |root| {
                         egui::CentralPanel::default().show(root, |ui| {
-                            content(ui, &mut state, std::slice::from_ref(&path));
+                            content(ui, &mut state, std::slice::from_ref(&path), true);
                         });
                     },
                 );
@@ -1130,7 +1220,7 @@ mod tests {
                 },
                 |root| {
                     egui::CentralPanel::default().show(root, |ui| {
-                        action = content(ui, &mut state, std::slice::from_ref(&path));
+                        action = content(ui, &mut state, std::slice::from_ref(&path), true);
                     });
                 },
             );
@@ -1248,7 +1338,7 @@ mod tests {
                     },
                     |root| {
                         egui::CentralPanel::default().show(root, |ui| {
-                            content(ui, &mut state, &paths);
+                            content(ui, &mut state, &paths, true);
                         });
                     },
                 );

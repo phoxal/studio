@@ -469,6 +469,9 @@ fn fit_groups(groups: &mut [ToolbarGroup], available: f32) -> bool {
 }
 
 fn tool_width(ui: &egui::Ui, label: &str, menu: bool) -> f32 {
+    if !theme::toolbar_labels(ui.ctx()) {
+        return if menu { 42. } else { 34. };
+    }
     (command_text(ui, label, theme::TEXT.color()).size().x + if menu { 22. } else { 10. }).max(43.)
 }
 
@@ -667,6 +670,7 @@ fn labeled_tool(
 ) -> egui::Response {
     let text = command_text(ui, label, theme::TEXT.color());
     let width = tool_width(ui, label, menu);
+    let show_label = theme::toolbar_labels(ui.ctx());
     let label_size = text.size();
     let gap = 2.;
     widgets::button::toolbar_glyph(
@@ -677,6 +681,17 @@ fn labeled_tool(
         enabled,
         egui::vec2(width, TOOL_HEIGHT),
         |painter, center, color| {
+            if !show_label {
+                glyph(
+                    painter,
+                    center - egui::vec2(if menu { 3. } else { 0. }, 0.),
+                    color,
+                );
+                if menu {
+                    chevron(painter, center + egui::vec2(14., 0.), color);
+                }
+                return;
+            }
             let top = center.y - (CAD_ICON_SIZE + gap + label_size.y) / 2.;
             glyph(
                 painter,

@@ -24,6 +24,84 @@ use crate::{
 
 use state::Action;
 
+use phoxal::model::identity::DefinitionUid;
+use std::path::{Path, PathBuf};
+
+#[derive(Default)]
+pub(super) struct Benches {
+    selected: Option<Bench>,
+    owner: Option<PathBuf>,
+    scan: Option<crate::preparation::Job<Vec<Bench>>>,
+    known: Vec<Bench>,
+}
+
+struct Bench {
+    path: PathBuf,
+    name: String,
+    detail: String,
+}
+
+fn read_bench(path: &Path, source: &Path, uid: &DefinitionUid) -> Result<Bench, String> {
+    let root = crate::resolution::resolve(path)?;
+    root.require_valid()?;
+    let matching: Vec<_> = root
+        .occurrences
+        .iter()
+        .filter(|item| item.source == source && &item.definition == uid)
+        .map(|item| root.occurrence_name(item).to_owned())
+        .collect();
+    if root.root().kind() != crate::source::Kind::System || matching.is_empty() {
+        return Err("Choose a saved System that references this Component.".into());
+    }
+    let host = root.system_host(&[]).map_or_else(
+        || "No execution Host".to_owned(),
+        |host| format!("Host {}", host.capability),
+    );
+    let detail = format!("{} · {host}", matching.join(", "));
+    Ok(Bench {
+        name: root.root().header().name.clone(),
+        path: root.entry,
+        detail,
+    })
+}
+
+impl Benches {
+    fn update(&mut self, source: &Path, uid: &DefinitionUid, recents: &[PathBuf]) {
+        if self.owner.as_deref() != Some(source) {
+            self.owner = Some(source.into());
+            self.selected = None;
+            self.known.clear();
+            let beside = source.with_file_name(crate::source::Kind::System.entry());
+            let paths: Vec<_> = std::iter::once(beside)
+                .chain(recents.iter().take(24).cloned())
+                .collect();
+            let (source, uid) = (source.to_path_buf(), uid.clone());
+            self.scan = Some(crate::preparation::Job::spawn(move |cancel| {
+                let mut known = Vec::new();
+                for path in paths {
+                    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    if crate::resolution::read_source(&path)
+                        .is_ok_and(|document| document.kind() == crate::source::Kind::System)
+                        && let Ok(bench) = read_bench(&path, &source, &uid)
+                        && !known
+                            .iter()
+                            .any(|existing: &Bench| existing.path == bench.path)
+                    {
+                        known.push(bench);
+                    }
+                }
+                Ok(known)
+            }));
+        }
+        if let Some(result) = self.scan.as_mut().and_then(|job| job.poll()) {
+            self.scan = None;
+            self.known = result.unwrap_or_default();
+        }
+    }
+}
+
 pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     let content_width = (ui.available_width() - 48.).clamp(0., 1072.);
     use crate::source::Kind;
@@ -31,29 +109,23 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     let component = editor
         .document()
         .filter(|document| document.kind() == Kind::Component);
-    if let Some(component) = &component {
+    if let Some((source, uid)) = editor
+        .active
+        .clone()
+        .zip(component.as_ref().and_then(|doc| doc.header().uid.clone()))
+    {
+        editor
+            .activity
+            .component_hardware
+            .update(&source, &uid, &editor.preferences.recents);
         let picker = &mut editor.activity.component_hardware_picker;
         if let Some(result) = picker.as_mut().and_then(|job| job.poll()) {
             *picker = None;
-            let resolved = result.and_then(|path| {
-                path.map(|path| {
-                    let root = crate::resolution::resolve(path)?;
-                    root.require_valid()?;
-                    if root.root().kind() != Kind::System
-                        || !root.occurrences.iter().any(|occurrence| {
-                            component.header().uid.as_ref() == Some(&occurrence.definition)
-                                && editor.active.as_ref() == Some(&occurrence.source)
-                        })
-                    {
-                        return Err("Choose a saved System that references this Component.".into());
-                    }
-                    let name = root.root().header().name.clone();
-                    Ok((root.entry, name))
-                })
-                .transpose()
-            });
-            match resolved {
-                Ok(Some(bench)) => editor.activity.component_hardware_system = Some(bench),
+            match result.and_then(|path| {
+                path.map(|path| read_bench(&path, &source, &uid))
+                    .transpose()
+            }) {
+                Ok(Some(bench)) => editor.activity.component_hardware.selected = Some(bench),
                 Ok(None) => {}
                 Err(error) => editor.fail(error),
             }
@@ -62,9 +134,10 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     let system = if component.is_some() {
         editor
             .activity
-            .component_hardware_system
+            .component_hardware
+            .selected
             .as_ref()
-            .map(|(path, _)| path.clone())
+            .map(|bench| bench.path.clone())
     } else {
         editor.active.clone().filter(|_| !editor.untitled())
     };
@@ -157,13 +230,13 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                                 for column in &mut *columns {
                                     column.spacing_mut().item_spacing.x = spacing;
                                 }
-                                host(&mut columns[0], &mut state);
-                                separate(&mut columns[0]);
+                                commands(&mut columns[0], &mut state);
+                                host(&mut columns[1], &mut state);
+                                separate(&mut columns[1]);
                                 candidate(&mut columns[0], editor, &mut state, system.as_deref());
                                 separate(&mut columns[0]);
                                 readiness(&mut columns[0], &mut state, editor.dirty());
                                 execution(&mut columns[1], &mut state, editor.dirty());
-                                commands(&mut columns[1], &mut state);
                             });
                         });
                     } else {
@@ -185,24 +258,52 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
 fn component_bench(ui: &mut egui::Ui, editor: &mut Editor, state: &State) {
     let picker_open = editor.activity.component_hardware_picker.is_some();
     let ready = !picker_open && !state.locks_navigation() && state.can_act();
-    let bench = editor.activity.component_hardware_system.as_ref();
+    let benches = &mut editor.activity.component_hardware;
+    let bench = benches.selected.as_ref();
+    let mut selected = None;
     let choose = widgets::surface::Surface::Card.frame().inner_margin(16.).show(ui, |ui| {
         ui.set_width(ui.available_width().min(534.));
-        if let Some((path, name)) = bench {
+        if let Some(Bench { path, name, detail }) = bench {
             ui.weak("Bench System");
             ui.add(egui::Label::new(egui::RichText::new(name).font(ui::typography::semibold(16.)))
                 .truncate()).on_hover_text(path.display().to_string());
+            ui.weak(detail);
         } else {
                 ui.label(egui::RichText::new("Test on hardware").font(ui::typography::semibold(22.)));
                 ui.label("Choose a saved System with this Component, an execution Host, and device connections.");
         }
         ui.add_space(8.);
+        if benches.scan.is_some() {
+            ui.label("Finding recent bench Systems…");
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        for item in &benches.known {
+            if bench.is_some_and(|active| active.path == item.path) {
+                continue;
+            }
+            if widgets::button::list_action(ui, ui::icons::Icon::System, &item.name, ready)
+                .on_hover_text(format!("{}\n{}", item.detail, item.path.display())).clicked()
+            {
+                selected = Some(item.path.clone());
+            }
+        }
         widgets::button::icon_action(ui, ui::icons::Icon::Folder,
                 if bench.is_some() { "Change bench System…" } else { "Choose bench System…" },
             if bench.is_some() { Button::Ordinary } else { Button::Primary }, ready)
             .on_disabled_hover_text(if picker_open { "The file picker is open." } else { "Wait for the current hardware operation to finish." })
             .clicked()
     }).inner;
+    if let Some(path) = selected
+        && let Some((source, uid)) = editor
+            .active
+            .as_ref()
+            .zip(editor.document().and_then(|doc| doc.header().uid.clone()))
+    {
+        match read_bench(&path, source, &uid) {
+            Ok(bench) => editor.activity.component_hardware.selected = Some(bench),
+            Err(error) => editor.fail(error),
+        }
+    }
     if choose {
         editor.activity.component_hardware_picker = Some(crate::dialogs::pick_file(
             "Choose a saved System containing this Component",

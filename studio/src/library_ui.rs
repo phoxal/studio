@@ -480,7 +480,7 @@ impl PhysicalFacts {
             }
         }
         if let Some(mass) = self.mass_kg {
-            widgets::inspector::readout(ui, "Authored mass", &ui::quantity::compact(mass, 3), "kg");
+            widgets::inspector::numeric_readout(ui, "Authored mass", mass, "kg");
         }
         if let Some([capacity, power, voltage]) = battery {
             for (label, value, unit) in [

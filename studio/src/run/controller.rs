@@ -98,6 +98,23 @@ impl Controller {
         });
     }
 
+    pub(crate) fn tune(
+        &self,
+        identity: ExecutionIdentity,
+        address: Address,
+        changes: Vec<(super::live_inspector::Setting, Option<f64>)>,
+    ) -> Result<(), String> {
+        self.worker.send(Command::Tune(identity, address, changes))
+    }
+
+    pub(crate) fn direct(
+        &self,
+        identity: ExecutionIdentity,
+        request: Option<(Address, super::live_inspector::Direct, Instant)>,
+    ) -> Result<(), String> {
+        self.worker.send(Command::Direct(identity, request))
+    }
+
     pub(crate) fn host_mode(&self) -> HostMode {
         self.state
             .prepared

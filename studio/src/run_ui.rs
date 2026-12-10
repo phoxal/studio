@@ -22,13 +22,14 @@ mod inspection;
 mod inspection_qualification;
 mod joint_features;
 mod live_controls;
+mod live_inspector;
 mod physical_capabilities;
 mod playback;
 pub(crate) mod readiness;
 pub(crate) use build_result::{available as build_output_available, open as open_build_output};
 pub(crate) use inspection::{
-    Inspection, analysis_content, capture_structure, close_inspection, dock_visible, motion_speed,
-    open_inspection,
+    Inspection, analysis_content, capture_structure, close_inspection, dock_visible,
+    inspect_marker, motion_speed, open_inspection,
 };
 pub(crate) use live_controls::{
     LiveControls, visible as controller_visible, window as controller_window,
@@ -94,10 +95,36 @@ pub(crate) fn start_scenario_play(editor: &mut Editor) -> Result<(), String> {
     start(editor, crate::powered::HostMode::LinuxVm)
 }
 
-pub(crate) fn keep_scenario_poses(editor: &mut Editor) -> Result<(), String> {
-    use crate::source::{Definition, Edit, Placement, PlacementOverride};
+fn retainable_poses(
+    editor: &Editor,
+) -> impl Iterator<Item = (&crate::resolution::Occurrence, crate::source::Pose)> {
+    editor
+        .displayed_capture()
+        .into_iter()
+        .flat_map(|(capture, observation)| {
+            capture
+                .root
+                .occurrences
+                .iter()
+                .filter_map(move |occurrence| {
+                    if occurrence.path.instances.len() != 1
+                        || !matches!(occurrence.placement, crate::source::Placement::Free)
+                    {
+                        return None;
+                    }
+                    let primary = capture.graph.primary(&occurrence.path.instances).ok()?;
+                    let pose = observation.poses.get(&primary.body)?;
+                    let initial_body = capture.graph.bodies.get(&primary.body)?.pose;
+                    let local = crate::mechanics::relative(initial_body, occurrence.pose);
+                    Some((occurrence, crate::mechanics::compose(*pose, local)))
+                })
+        })
+}
 
-    let (capture, observation) = editor
+pub(crate) fn keep_scenario_poses(editor: &mut Editor) -> Result<(), String> {
+    use crate::source::{Definition, Edit, PlacementOverride};
+
+    let (capture, _) = editor
         .displayed_capture()
         .ok_or("Play the Scenario before keeping its positions.")?;
     if source_changed(editor) {
@@ -107,22 +134,8 @@ pub(crate) fn keep_scenario_poses(editor: &mut Editor) -> Result<(), String> {
         return Err("Open a Scenario first.".into());
     };
     let mut edits = Vec::new();
-    for occurrence in &capture.root.occurrences {
-        let [id] = occurrence.path.instances.as_slice() else {
-            continue;
-        };
-        if !matches!(occurrence.placement, Placement::Free) {
-            continue;
-        }
-        let Ok(primary) = capture.graph.primary(&occurrence.path.instances) else {
-            continue;
-        };
-        let Some(pose) = observation.poses.get(&primary.body) else {
-            continue;
-        };
-        let initial_body = capture.graph.bodies[&primary.body].pose;
-        let local = crate::mechanics::relative(initial_body, occurrence.pose);
-        let pose = crate::mechanics::compose(*pose, local);
+    for (occurrence, pose) in retainable_poses(editor) {
+        let id = &occurrence.path.instances[0];
         if scenario
             .participants
             .iter()

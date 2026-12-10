@@ -92,7 +92,8 @@ fn totals(value: crate::source::MassProperties) -> Totals {
 #[derive(Clone)]
 struct Tuning {
     revision: phoxal::model::identity::SourceDigest,
-    mass_g: String,
+    mass_text: String,
+    mass_unit: &'static str,
     center: [String; 3],
     length_unit: &'static str,
 }
@@ -176,24 +177,26 @@ fn tune(
         ui.weak(format!("Apply a mass override to {label}. Other Solids keep their current mass and inertia."));
         let key = ui.id().with(&document.header().uid);
         let (unit, factor) = crate::construction::length_display(editor);
+        let (mass_unit, mass_factor) = crate::ui::quantity::preferred(ui.ctx(), "g", 0.001);
         let mut draft = ui.data(|data| data.get_temp::<Tuning>(key))
-            .filter(|tuning| tuning.revision == document.digest() && tuning.length_unit == unit)
+            .filter(|tuning| tuning.revision == document.digest() && tuning.length_unit == unit && tuning.mass_unit == mass_unit)
             .unwrap_or_else(|| Tuning {
                 revision: document.digest(),
-                mass_g: (total.mass * 1000.).to_string(),
+                mass_text: (total.mass / mass_factor).to_string(),
+                mass_unit,
                 center: total.center.map(|value| (value / factor).to_string()),
                 length_unit: unit,
             });
-        let mut spec = widgets::numeric::Spec::new("g", 0.01);
+        let mut spec = widgets::numeric::Spec::new(mass_unit, 0.00001 / mass_factor);
         spec.show_unit = true;
         spec.trim_trailing_zeros = true;
         spec.precision = 4;
-        spec.hard_range = Some(f64::MIN_POSITIVE..=1e15);
+        spec.hard_range = Some(f64::MIN_POSITIVE..=1e12 / mass_factor);
         ui.label("Target mass");
-        let mass_edit = widgets::numeric::show(ui, ui.id().with("target-mass"), "Target mass", None, &mut draft.mass_g, &spec, ui.available_width());
+        let mass_edit = widgets::numeric::show(ui, ui.id().with("target-mass"), "Target mass", None, &mut draft.mass_text, &spec, ui.available_width());
         let mut submit = mass_edit.apply && !mass_edit.drag_stopped;
         let mut discard = mass_edit.cancel;
-        let target_mass = spec.parse(&draft.mass_g);
+        let target_mass = spec.parse(&draft.mass_text);
         spec.unit = unit;
         spec.hard_range = Some(-1000. / factor..=1000. / factor);
         ui.label("Target center in Component");
@@ -204,12 +207,12 @@ fn tune(
             discard |= edit.cancel;
         }
         let center = draft.center.each_ref().map(|value| spec.parse(value));
-        let result = if let (Ok(grams), [Ok(x), Ok(y), Ok(z)]) = (target_mass, center) {
+        let result = if let (Ok(mass), [Ok(x), Ok(y), Ok(z)]) = (target_mass, center) {
             let center = [x * factor, y * factor, z * factor];
-            if [x, y, z] == total.center.map(|value| value / factor) && grams == total.mass * 1000. {
+            if [x, y, z] == total.center.map(|value| value / factor) && mass == total.mass / mass_factor {
                 Ok(None)
             } else {
-                adjust_mass(editor, primary, total, grams / 1000., center).map(Some)
+                adjust_mass(editor, primary, total, mass * mass_factor, center).map(Some)
             }
         } else {
             Err("Enter a positive mass and valid center coordinates.".into())

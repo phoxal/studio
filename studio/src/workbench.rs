@@ -366,6 +366,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
     }
     search::shortcuts(ctx, editor);
     ui::install(ctx);
+    ui::theme::configure(ctx, editor.preferences.interface);
     crate::cache_ui::show(ctx, editor);
     let mut root = egui::Ui::new(
         ctx.clone(),
@@ -677,7 +678,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                     let markers_blocked = markers::show(
                         ui,
                         editor,
-                        !controls_blocked && ui.is_enabled() && ctx.input(|i| i.focused),
+                        ui.is_enabled() && ctx.input(|i| i.focused),
                     );
                     navigation::viewport_scroll(
                         ui,
@@ -726,7 +727,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                         && markers::show(
                             ui,
                             editor,
-                            !capturing && !controls_blocked && ui.is_enabled() && ctx.input(|i| i.focused),
+                            !capturing && ui.is_enabled() && ctx.input(|i| i.focused),
                         );
                     if workspace(editor)
                         && !capturing
@@ -1477,6 +1478,35 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 editor.error = None;
             }
         });
+    } else if editor.scenario_save_prompt {
+        let response =
+            widgets::dialog::show(ctx, "save-and-simulate", "Save and open Scenario", |ui| {
+                widgets::dialog::header(
+                    ui,
+                    Icon::Save,
+                    "Save and open Scenario",
+                    "The setup will reference this saved definition.",
+                );
+                let actions = widgets::dialog::Footer {
+                    accept: "Save and open Scenario",
+                    enabled: true,
+                    dismiss: "Cancel",
+                    remove: None,
+                }
+                .show(ui);
+                if actions.accept {
+                    editor.scenario_save_prompt = false;
+                    match editor.save() {
+                        Ok(()) => editor.new_scenario_from_active(),
+                        Err(error) => editor.fail(error),
+                    }
+                } else if actions.dismiss {
+                    editor.scenario_save_prompt = false;
+                }
+            });
+        if response.should_close() {
+            editor.scenario_save_prompt = false;
+        }
     } else if let Some(new) = &mut editor.new_root {
         let mut intent = None;
         let mut cancel = false;

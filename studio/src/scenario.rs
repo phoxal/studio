@@ -171,25 +171,23 @@ impl ExecutedCapture {
         let Definition::Scenario(scenario) = root.root().definition() else {
             return Err("A Scenario capture is required to export Scenario artifacts.".into());
         };
-        let subject = scenario
-            .participants
-            .first()
-            .ok_or("Choose a System subject in the Scenario before exporting artifacts.")?;
-        let scope = std::slice::from_ref(&subject.id);
-        let occurrence = root
-            .system_owner(scope)
-            .filter(|occurrence| subject.expected_uid.as_ref() == Some(&occurrence.definition))
-            .ok_or("The captured Scenario subject does not match the selected System UID.")?;
-        let host = root
-            .system_host(scope)
-            .ok_or("The captured Scenario subject has no selected Computing Host.")?;
-        let artifact = self
-            .scene
-            .powered
-            .hosts
-            .get(host)
-            .ok_or("The selected subject Host has no executable in this Scenario capture.")?;
-        Ok((occurrence, host, artifact))
+        let mut eligible = scenario.participants.iter().filter_map(|subject| {
+            let scope = std::slice::from_ref(&subject.id);
+            let occurrence = root.system_owner(scope)?;
+            if subject.expected_uid.as_ref() != Some(&occurrence.definition) {
+                return None;
+            }
+            let host = root.system_host(scope)?;
+            let artifact = self.scene.powered.hosts.get(host)?;
+            Some((occurrence, host, artifact))
+        });
+        let subject = eligible.next().ok_or(
+            "Include a System with a captured Host application before exporting artifacts.",
+        )?;
+        if eligible.next().is_some() {
+            return Err("Artifact export requires exactly one Scenario participant with a captured Host application.".into());
+        }
+        Ok(subject)
     }
 
     /// Check a canonical destination against every local Rust input recorded in the report.

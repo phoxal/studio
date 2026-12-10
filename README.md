@@ -20,6 +20,10 @@ Use the disk icon next to Undo and Redo, or press **Command-S** on macOS, to sav
 The amber dot marks applied changes that still need to be saved.
 On macOS, the native **File** menu also offers document commands.
 Click a unit in the status bar to open the settings that control it.
+Open **Settings** from Home or press **Command-,** on macOS to change Studio preferences across documents.
+Use the sidebar for appearance, navigation, Sketch and transform snapping, external editors, build output, simulation overlays, diagnostics, and new work locations.
+**Apply** saves changes and keeps Settings open, **OK** saves and closes, and **Cancel** discards changes made since the last Apply.
+**Restore Defaults** can reset the selected page or the full Settings draft.
 
 Choose **Simulate** from a Component or System to open Quick simulation in its tab.
 Use the caret in the tab to choose a local Scenario, a Project Scenario that includes this definition, or Quick simulation.
@@ -33,6 +37,11 @@ Choose **Play** to interact with the simulation, or **Run Test** to execute the 
 A Scenario keeps its own participant placements and overrides for its linked Scene.
 A new Scenario uses default ground until you choose a Scene.
 Scenarios created from Home use `~/phoxal/scenarios` as the default save location.
+In Play, **Controller** shows the selected System or Component's Rust commands, state, and events.
+Use **View → Joint markers** and **View → Capability markers** to select simulation details in the **Simulation Inspector**.
+Simulation settings apply immediately and survive a playback reset.
+**Reset to defaults** restores the selected model's authored values.
+Direct simulation commands, such as illuminating an LED or driving an actuator, act on the simulated capability while held.
 Open **Hardware** to test a saved System on an authorized Development Host.
 A Component can choose a bench System that references it and supplies the Host and device configuration.
 

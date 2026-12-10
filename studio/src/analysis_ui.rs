@@ -214,7 +214,7 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
     let limits = maximum.min(280.)..=maximum;
     let mut sizes = panels::layout(root.ctx(), PANEL_ROUTE)
         .size
-        .unwrap_or([360., 445.]);
+        .unwrap_or([398., 445.]);
     let size = sizes[0].clamp(*limits.start(), *limits.end());
     let resized = panels::dock_resize(root, id, edge, size, limits);
     if let Some(size) = resized {
@@ -266,7 +266,14 @@ fn content(ui: &mut egui::Ui, editor: &mut Editor, detached: bool) {
     ui.spacing_mut().item_spacing.y = 6.;
     let compact = ui.available_width() < 260.;
     ui.horizontal(|ui| {
-        ui.heading(egui::RichText::new("Run data").color(theme::ANALYSIS_HEADING.color()));
+        ui.heading(
+            egui::RichText::new(if crate::scenario_ui::visual_active(editor) {
+                "Run data"
+            } else {
+                "Simulation Inspector"
+            })
+            .color(theme::ANALYSIS_HEADING.color()),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if !detached
                 && widgets::button::toolbar_icon(

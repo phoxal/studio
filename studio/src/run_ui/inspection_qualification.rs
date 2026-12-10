@@ -350,7 +350,7 @@ fn run_data_and_console_can_open_together_in_either_order() {
     let both_visible = |editor: &mut crate::app::Editor| {
         let labels = frame(&ctx, editor, vec![]);
         assert!(
-            labels.contains_key("Run data"),
+            labels.contains_key("Simulation Inspector"),
             "the attached Console hid Run data"
         );
         assert!(
@@ -358,13 +358,19 @@ fn run_data_and_console_can_open_together_in_either_order() {
             "opening Run data hid the Console"
         );
         assert!(labels.contains_key("Console"));
-        assert!(labels["Run data"].x >= editor.canvas.right());
+        assert!(labels["Simulation Inspector"].x >= editor.canvas.right());
         assert!(labels["Filter messages"].y > editor.canvas.bottom());
         let console = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("app-console"))
             .unwrap()
             .outer_rect;
         assert_eq!(console.x_range(), ctx.viewport_rect().x_range());
-        assert!(labels["Run data"].y < console.top());
+        let inspector =
+            egui::containers::panel::PanelState::load(&ctx, egui::Id::new("runtime-analysis"))
+                .unwrap()
+                .outer_rect;
+        assert!((inspector.bottom() - editor.canvas.bottom()).abs() < 1.);
+        assert!(inspector.bottom() < labels["Pause"].y);
+        assert!(labels["Pause"].y < console.top());
     };
 
     open_run_data(&mut editor);
@@ -375,7 +381,7 @@ fn run_data_and_console_can_open_together_in_either_order() {
     both_visible(&mut editor);
     click(&ctx, &mut editor, "Current issues");
     let problems = frame(&ctx, &mut editor, vec![]);
-    assert!(problems.contains_key("Run data"));
+    assert!(problems.contains_key("Simulation Inspector"));
     assert!(problems.contains_key("No current issues."));
     assert!(!problems.contains_key("Filter messages"));
     assert!(editor.run.inspector.logs);
@@ -387,14 +393,14 @@ fn run_data_and_console_can_open_together_in_either_order() {
 
     click(&ctx, &mut editor, "Close analysis");
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(!labels.contains_key("Run data"));
+    assert!(!labels.contains_key("Simulation Inspector"));
     assert!(labels.contains_key("Filter messages"));
     open_run_data(&mut editor);
     both_visible(&mut editor);
     assert!(!editor.run.inspector.logs);
     click(&ctx, &mut editor, "Console");
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Run data"));
+    assert!(labels.contains_key("Simulation Inspector"));
     assert!(!labels.contains_key("Filter messages"));
     assert!(!labels.contains_key("Current issues"));
     assert_eq!(editor.run.inspector.selection, Some(select));
@@ -441,7 +447,7 @@ fn analysis_can_resize_open_charts_and_detach_without_losing_the_selection() {
     let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 800.));
     assert!(labels["Frame all"].x < panel("runtime-analysis").left());
     assert!(labels["Frame selection"].x < panel("runtime-analysis").left());
-    assert!(labels["Run data"].x >= panel("runtime-analysis").left());
+    assert!(labels["Simulation Inspector"].x >= panel("runtime-analysis").left());
     assert!((labels["Pause"].y - labels["Paused"].y).abs() < 12.);
     let captured = editor.run.state.observation.as_ref().unwrap().clone();
     editor.view.distance = crate::camera::MIN_DISTANCE;

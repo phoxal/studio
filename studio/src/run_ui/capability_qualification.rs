@@ -232,6 +232,9 @@ fn unpowered_capability_inspection_shows_unavailable_contact_and_imu_samples() {
     }
     editor.run.inspector.selection = Some(Selection::Light(address("led")));
     let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
+    assert!(labels.contains_key("No simulation power"));
+    click(&ctx, &mut editor, "Light details");
+    let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Admitted request"));
     assert!(labels.contains_key("None"));
     assert!(!labels.contains_key("Retired or expired"));

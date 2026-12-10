@@ -20,6 +20,10 @@ fn is_library_browser(id: &str) -> bool {
     matches!(id, LIBRARY_ROUTE | crate::library_ui::SCENE_PICKER_ROUTE)
 }
 
+fn uses_viewport_height(id: &str) -> bool {
+    id == "settings" || is_library_browser(id)
+}
+
 #[derive(Clone, PartialEq)]
 struct Request {
     id: String,
@@ -64,6 +68,7 @@ pub(crate) fn task_owns_input(editor: &Editor) -> bool {
         || editor.cache.open
         || crate::code_editor::busy(editor)
         || editor.new_root.is_some()
+        || editor.scenario_save_prompt
         || editor.pending.is_some()
         || editor.error.is_some()
         || editor.recovery.is_some()
@@ -152,7 +157,7 @@ fn show_owned(
             .frame(
                 egui::Frame::NONE
                     .fill(theme::SURFACE.color())
-                    .inner_margin(24),
+                    .inner_margin(if id == "settings" { 0 } else { 24 }),
             )
             .show(
                 &mut egui::Ui::new(
@@ -328,7 +333,7 @@ fn size(id: &str) -> (u32, u32) {
         "new-root" => (560, 590),
         "work-discoveries" => (620, 540),
         "work-task" => (580, 410),
-        "settings" => (900, 500),
+        "settings" => (1120, 690),
         crate::project_settings::ROUTE => (680, 480),
         "cache-manager" => (580, 530),
         "code-editor" => (580, 570),
@@ -339,7 +344,7 @@ fn size(id: &str) -> (u32, u32) {
 /// Content-sized opening and manual resizing have separate owners.
 fn minimum(id: &str) -> Vec2 {
     match id {
-        "settings" => Vec2::new(600., 360.),
+        "settings" => Vec2::new(760., 460.),
         crate::project_settings::ROUTE => Vec2::new(460., 340.),
         crate::integration_ui::BOM_ROUTE => Vec2::new(520., 340.),
         crate::release::ui::ROUTE => Vec2::new(480., 390.),
@@ -361,7 +366,7 @@ fn minimum(id: &str) -> Vec2 {
         _ => Vec2::new(420., 200.),
     }
 }
-fn library_space(owner: Entity, window: &Window) -> Vec2 {
+fn available_browser_space(owner: Entity, window: &Window) -> Vec2 {
     let available = window.resolution.size() - Vec2::splat(48.);
     #[cfg(target_os = "macos")]
     let available = native_window(owner)
@@ -707,16 +712,25 @@ fn sync(
                 })
                 .or_else(|| windows.iter().find(|(_, _, primary)| primary.is_some()));
             let maximum = parent
-                .filter(|_| is_library_browser(&request.id))
+                .filter(|_| uses_viewport_height(&request.id))
                 .map_or(Vec2::splat(f32::INFINITY), |(entity, window, _)| {
-                    library_space(entity, window)
+                    available_browser_space(entity, window)
                 });
-            let minimum = minimum(&request.id).min(maximum);
+            let minimum = if request.id == "settings" {
+                minimum(&request.id)
+            } else {
+                minimum(&request.id).min(maximum)
+            };
             let (width, height) = size(&request.id);
             let preferred = Vec2::new(width as f32, height as f32)
-                .max(minimum.ceil())
-                .min(maximum);
+                .min(maximum)
+                .max(minimum.ceil());
             let (width, height) = (preferred.x as u32, preferred.y as u32);
+            let resize_limit = if request.id == "settings" {
+                Vec2::splat(f32::INFINITY)
+            } else {
+                maximum
+            };
             let position = parent_position(parent.map(|(_, window, _)| window), width, height);
             let window = commands
                 .spawn(Window {
@@ -731,8 +745,8 @@ fn sync(
                     resize_constraints: WindowResizeConstraints {
                         min_width: minimum.x,
                         min_height: minimum.y,
-                        max_width: maximum.x,
-                        max_height: maximum.y,
+                        max_width: resize_limit.x,
+                        max_height: resize_limit.y,
                     },
                     visible: false,
                     focused: false,
@@ -788,7 +802,7 @@ fn sync(
         if ctx
             .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("native-modal-refit")))
             .unwrap_or(false)
-            && !is_library_browser(&request.id)
+            && !uses_viewport_height(&request.id)
         {
             let fitted = (height * ctx.zoom_factor()).ceil().clamp(
                 task.resize_constraints.min_height,
@@ -812,7 +826,7 @@ fn sync(
             }
         }
         // The Library presents a resizable browser whose panes fit its viewport.
-        let (fitted_height, maximum) = if is_library_browser(&request.id) {
+        let (fitted_height, maximum) = if uses_viewport_height(&request.id) {
             (task.resolution.height(), task.resize_constraints.max_height)
         } else {
             (height * ctx.zoom_factor(), maximum)
@@ -1008,6 +1022,7 @@ fn render(
     };
     let ctx = context.get_mut();
     super::install(ctx);
+    theme::configure(ctx, editor.preferences.interface);
     super::measurements(ctx, &editor);
     task_context(
         ctx,
@@ -1079,7 +1094,7 @@ fn discard_owner_shortcuts(ctx: &egui::Context) {
 }
 fn task_context(ctx: &egui::Context, id: &str, owner_height: f32, measuring: bool) {
     // Context access inside data_mut would recursively acquire its write lock.
-    let maximum = if measuring && !is_library_browser(id) {
+    let maximum = if measuring && !uses_viewport_height(id) {
         (owner_height - 96.).clamp(240., 900.) / ctx.zoom_factor()
     } else {
         ctx.viewport_rect().height()
@@ -1926,19 +1941,31 @@ mod tests {
     fn native_modal_scaled_context_prepares_before_render_without_recursive_locking() {
         let ctx = egui::Context::default();
         ctx.set_zoom_factor(1.25);
-        ctx.run_ui(egui::RawInput::default(), |_| {
-            task_context(&ctx, "settings", 816., true)
-        })
-        .drop_without_applying_deltas();
-        assert_eq!(
-            ctx.data(|d| d.get_temp::<f32>(egui::Id::new("native-modal-max-height"))),
-            Some(576.)
-        );
-        assert_eq!(
-            ctx.data(|d| d.get_temp::<String>(egui::Id::new("native-modal-id")))
-                .as_deref(),
-            Some("settings")
-        );
+        let viewport = egui::vec2(1000., 650.);
+        for route in ["new-root", "settings"] {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |_| task_context(&ctx, route, 816., true),
+            )
+            .drop_without_applying_deltas();
+            let expected = if route == "settings" {
+                ctx.viewport_rect().height()
+            } else {
+                576.
+            };
+            assert_eq!(
+                ctx.data(|d| d.get_temp::<f32>(egui::Id::new("native-modal-max-height"))),
+                Some(expected)
+            );
+            assert_eq!(
+                ctx.data(|d| d.get_temp::<String>(egui::Id::new("native-modal-id")))
+                    .as_deref(),
+                Some(route)
+            );
+        }
     }
     #[test]
     fn disclosure_fit_measures_natural_content_without_an_oversized_visible_viewport() {

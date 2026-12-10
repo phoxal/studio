@@ -26,7 +26,8 @@ pub(super) fn linked_scene(editor: &Editor) -> Option<(std::path::PathBuf, Strin
     let root = editor.resolved.as_ref()?;
     let path = &root.world.as_ref()?.environment_source;
     let source = root.definitions.get(path)?;
-    Some((path.clone(), source.document.header().name.clone()))
+    (source.document.kind() == Kind::Scene)
+        .then(|| (path.clone(), source.document.header().name.clone()))
 }
 
 pub(super) fn open_linked_scene(editor: &mut Editor, path: std::path::PathBuf) {
@@ -397,7 +398,14 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                     authoring_setup(editor).then_some(system_add as fn(&mut egui::Ui, &mut Editor)),
                     |ui, editor| {
                         if template_instances.is_empty() {
-                            ui.weak("Add a Component or System to this setup.");
+                            let add = widgets::button::dropdown_action(
+                                ui,
+                                Icon::Plus,
+                                "Add participant",
+                                widgets::Action::Primary,
+                                editor.editable(),
+                            );
+                            widgets::submenu::popup(&add, |ui| system_add(ui, editor));
                         }
                         for (id, name, kind) in &template_instances {
                             let object = ObjectId::new(id.as_str()).unwrap();
@@ -560,6 +568,11 @@ fn environment_row(
                 .truncate(),
         );
         label.on_hover_text(detail.as_deref().unwrap_or(name));
+        if linked.is_none()
+            && let Some(reference) = &detail
+        {
+            ui.colored_label(theme::ERROR.color(), reference);
+        }
         if editor.editable() {
             ui.add_space(4.);
             let change = widgets::button::dropdown_action(
@@ -605,6 +618,25 @@ fn environment_row(
                     )
                 {
                     open_linked_scene(editor, path.clone());
+                    ui.close();
+                }
+                if scenario.template.is_some()
+                    && widgets::submenu::command(
+                        ui,
+                        Icon::Scene,
+                        "Use default ground",
+                        "",
+                        scenario.overrides.is_empty(),
+                        if scenario.overrides.is_empty() {
+                            "Remove the linked Scene."
+                        } else {
+                            "Remove Scenario placement overrides before unlinking the Scene."
+                        },
+                    )
+                {
+                    if let Err(error) = editor.apply(&[crate::source::Edit::ClearTemplate]) {
+                        editor.fail(error);
+                    }
                     ui.close();
                 }
                 if widgets::submenu::command(

@@ -52,6 +52,7 @@ pub fn measurements(ctx: &egui::Context, editor: &crate::app::Editor) {
             egui::Id::new("display-length-unit"),
             editor.length_unit().to_owned(),
         );
+        d.insert_temp(egui::Id::new("display-mass-unit"), preferences.mass_unit);
         d.insert_temp(egui::Id::new("display-decimals"), preferences.decimals);
     });
 }

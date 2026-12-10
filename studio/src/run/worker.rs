@@ -21,6 +21,15 @@ pub enum Command {
     Pacing(Pacing),
     InspectContacts(Option<Address>),
     Grab(ExecutionIdentity, Option<GrabSpec>),
+    Tune(
+        ExecutionIdentity,
+        Address,
+        Vec<(super::live_inspector::Setting, Option<f64>)>,
+    ),
+    Direct(
+        ExecutionIdentity,
+        Option<(Address, super::live_inspector::Direct, Instant)>,
+    ),
     PublicPort {
         identity: ExecutionIdentity,
         call: crate::powered::live::Call,
@@ -225,7 +234,9 @@ impl Worker {
                                     | Command::Resume(id)
                                     | Command::Step(id)
                                     | Command::Reset(id)
-                                    | Command::Grab(id, _) => id,
+                                    | Command::Grab(id, _)
+                                    | Command::Tune(id, ..)
+                                    | Command::Direct(id, _) => id,
                                     _ => unreachable!(),
                                 };
                                 if current.as_ref() != Some(expected) {
@@ -270,6 +281,10 @@ impl Worker {
                                             return Err(error);
                                         }
                                     };
+                                    if let Some(active) = &simulation {
+                                        replacement.powered.live_tuning =
+                                            active.powered.live_tuning.clone();
+                                    }
                                     replacement.observe();
                                     simulation = Some(replacement);
                                     if state.mode == Mode::Faulted {
@@ -285,6 +300,7 @@ impl Worker {
                                 match command {
                                     Command::Pause(_) => {
                                         sim.powered.retire_live();
+                                        sim.powered.cancel_direct();
                                         state.mode = Mode::Paused;
                                     }
                                     Command::Resume(_) => {
@@ -300,6 +316,17 @@ impl Worker {
                                             sim.record_boundary(false);
                                         }
                                     }
+                                    Command::Tune(_, address, changes) => {
+                                        sim.tune(address, changes)?;
+                                        state.observation =
+                                            Some(Arc::new(sim.visual_observation()));
+                                    }
+                                    Command::Direct(_, request)
+                                        if state.mode == Mode::Running || request.is_none() =>
+                                    {
+                                        sim.lease(request)?;
+                                    }
+                                    Command::Direct(..) => {}
                                     Command::Grab(_, spec) => {
                                         if let Some(spec) = &spec {
                                             let now = sim.tick * sim.prepared.environment.step_ns;

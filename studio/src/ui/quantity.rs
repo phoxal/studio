@@ -109,6 +109,17 @@ fn decimal_duration(ns: u64, unit_ns: u64, precision: usize, min_decimals: usize
 
 /// Display conversion only. All callers retain their canonical domain values.
 pub fn preferred<'a>(ctx: &bevy_egui::egui::Context, unit: &'a str, factor: f64) -> (&'a str, f64) {
+    if matches!(unit, "kg" | "g") {
+        use crate::state::MassUnit;
+        let preference = ctx
+            .data(|d| d.get_temp::<MassUnit>(bevy_egui::egui::Id::new("display-mass-unit")))
+            .unwrap_or_default();
+        return match (preference, unit) {
+            (MassUnit::Grams, "kg") => ("g", factor * 0.001),
+            (MassUnit::Kilograms, "g") => ("kg", factor * 1000.),
+            _ => (unit, factor),
+        };
+    }
     if let Some(source) = match unit {
         "m" => Some(1.),
         "cm" => Some(0.01),

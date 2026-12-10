@@ -747,3 +747,58 @@ fn captions_do_not_show_through_panels_and_return_as_soon_as_the_panel_closes() 
     assert_eq!(editor.document().unwrap().digest(), source);
     assert!(editor.view == camera);
 }
+
+#[test]
+fn the_led_marker_accepts_the_first_click_after_leaving_the_simulation_browser() {
+    use crate::{run::qualification_support, ui_qualification};
+    use std::{path::Path, sync::atomic::AtomicBool};
+
+    let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures/workbench/marker-review/scene.xml");
+    let prepared = crate::run::Prepared::capture(&scene, &AtomicBool::new(false)).unwrap();
+    let mut editor = qualification_support::editor(prepared);
+    super::super::activity::Activity::Test.select(&mut editor);
+    editor.view.capability_frames = true;
+    let ctx = ui_qualification::context();
+    ui_qualification::frame(&ctx, &mut editor, vec![]);
+    let labels = ui_qualification::frame(&ctx, &mut editor, vec![]);
+    let browser = labels["Scene Browser"];
+    let hovered = frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(browser)]);
+    let marker = hovered
+        .iter()
+        .find(|node| {
+            node.label().is_some_and(|label| {
+                label.starts_with("Viewport ") && label.ends_with("· Indicator Light")
+            })
+        })
+        .expect("an LED capability marker in the viewport");
+    let bounds = marker.bounds().unwrap();
+    let at = egui::pos2(
+        ((bounds.x0 + bounds.x1) * 0.5) as f32,
+        ((bounds.y0 + bounds.y1) * 0.5) as f32,
+    );
+    assert!(
+        !marker.is_disabled(),
+        "A pointer over the Browser disabled a separate viewport marker"
+    );
+
+    for pressed in [true, false] {
+        ui_qualification::frame(
+            &ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(
+        matches!(&editor.run.inspector.selection, Some(Selection::Light(address)) if address.object.as_str()=="led")
+    );
+    assert!(editor.run.inspector.open);
+}

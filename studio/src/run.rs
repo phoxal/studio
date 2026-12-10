@@ -33,6 +33,7 @@ mod energy_qualification;
 #[path = "../../tests/support/glb.rs"]
 pub(crate) mod glb_fixture;
 mod intervention;
+pub(crate) mod live_inspector;
 mod occurrence;
 mod physics;
 #[cfg(test)]
@@ -91,6 +92,7 @@ pub struct Observation {
     pub actuation: BTreeMap<Address, ActuationStep>,
     pub brakes: BTreeMap<Address, BrakeStep>,
     pub charging: BTreeMap<Address, charging::Step>,
+    pub(crate) tuning: live_inspector::Tuning,
 }
 #[derive(Clone)]
 pub(crate) struct RuntimeBody {
@@ -996,6 +998,21 @@ impl Simulation {
         };
         self.powered
             .boundary(root, &samples, &demand, now, self.identity.generation.get())?;
+        let direct = self
+            .powered
+            .direct
+            .clone()
+            .filter(|lease| Instant::now() < lease.until);
+        let motor_target = |address: &Address| {
+            direct
+                .as_ref()
+                .filter(|lease| &lease.address == address)
+                .and_then(|lease| match lease.action {
+                    live_inspector::Direct::Velocity(value) => Some((MotorMode::Velocity, value)),
+                    live_inspector::Direct::Effort(value) => Some((MotorMode::Effort, value)),
+                    live_inspector::Direct::Illuminate => None,
+                })
+        };
         let mut available = self.powered.activity_budgets(&demand, step_s);
         let mut motor_headroom_w = BTreeMap::<crate::resources::Origin, f64>::new();
         let power = &self.powered.plan().system_power;
@@ -1004,7 +1021,8 @@ impl Simulation {
                 .joint
                 .as_ref()
                 .and_then(|joint| joint.actuation.as_ref())
-                && self.powered.motor_target(&constraint.address).is_some()
+                && (motor_target(&constraint.address).is_some()
+                    || self.powered.motor_target(&constraint.address).is_some())
                 && let Some(supply) = power.get(&constraint.address.scope)
             {
                 *motor_headroom_w.entry(supply.clone()).or_default() +=
@@ -1025,7 +1043,10 @@ impl Simulation {
                 continue;
             };
             let previous = self.actuation.get(&constraint.address).copied();
-            let target = self.powered.motor_target(&constraint.address);
+            let tuned = self.powered.live_tuning.joint(&constraint.address, joint);
+            let joint = tuned.as_ref().unwrap_or(joint);
+            let target = motor_target(&constraint.address)
+                .or_else(|| self.powered.motor_target(&constraint.address));
             if joint.actuation.is_some() {
                 self.actuation.insert(
                     constraint.address.clone(),
@@ -1077,7 +1098,7 @@ impl Simulation {
                             ((value - coordinate) * model.position_gain)
                                 .clamp(-actuation.maximum_speed, actuation.maximum_speed)
                         } else {
-                            value
+                            value.clamp(-actuation.maximum_speed, actuation.maximum_speed)
                         };
                         let error = velocity - speed;
                         let previous_integral = previous
@@ -1242,8 +1263,13 @@ impl Simulation {
                     object: light.id.clone(),
                 };
                 let request = self.powered.light_request(&address);
+                let power_w = self.powered.live_tuning.get(
+                    &address,
+                    live_inspector::Setting::LightPower,
+                    light.power_w,
+                );
                 let powered = self.powered.physical_power(&address.scope);
-                let full_energy = light.power_w * step_s;
+                let full_energy = power_w * step_s;
                 if !full_energy.is_finite() || full_energy <= 0. {
                     return Err(
                         "Indicator activity energy cannot be represented at the captured step"
@@ -1256,7 +1282,7 @@ impl Simulation {
                         .saturating_sub(now)
                         .min(self.prepared.environment.step_ns);
                     let consumer = crate::resources::Consumer::Physical(address.scope.clone());
-                    energy_j = light.power_w * (active_ns as f64 / 1e9);
+                    energy_j = power_w * (active_ns as f64 / 1e9);
                     if let Some(supply) = self.powered.plan().power.get(&consumer) {
                         let budget = available
                             .get_mut(supply)
@@ -1581,6 +1607,37 @@ impl Simulation {
                         f64::from(requested),
                     );
                 }
+                if let Some(model) =
+                    self.prepared
+                        .graph
+                        .assembly(&address.scope)
+                        .and_then(|component| {
+                            component
+                                .lights
+                                .iter()
+                                .find(|light| light.id == address.object)
+                        })
+                {
+                    if let Some(beam) = model.beam {
+                        let cd = self.powered.live_tuning.get(
+                            address,
+                            live_inspector::Setting::LightIntensity,
+                            beam.peak_cd,
+                        );
+                        signal(
+                            SignalGroup::InputsAndOutputs,
+                            entity.clone(),
+                            "Emitted intensity (cd)",
+                            cd * output.mean_output,
+                        );
+                    }
+                    signal(
+                        SignalGroup::Power,
+                        entity.clone(),
+                        "Light power (W)",
+                        output.energy_j / (output.duration_ns as f64 / 1e9),
+                    );
+                }
                 signal(
                     SignalGroup::InputsAndOutputs,
                     entity,
@@ -1866,7 +1923,12 @@ impl Simulation {
             .assembly(&light.scope)
             .and_then(|system| system.lights.iter().find(|l| l.id == light.object))
             .ok_or("The captured Light is unavailable")?;
-        let beam = model.beam.ok_or("The captured Light has no beam")?;
+        let mut beam = model.beam.ok_or("The captured Light has no beam")?;
+        beam.peak_cd = self.powered.live_tuning.get(
+            light,
+            live_inspector::Setting::LightIntensity,
+            beam.peak_cd,
+        );
         let mut truth = phoxal::scenario::LightTruth {
             on: self
                 .powered_observation()
@@ -2016,6 +2078,7 @@ impl Simulation {
             actuation: self.actuation.clone(),
             brakes: self.brakes.clone(),
             charging: self.charging.clone(),
+            tuning: self.powered.live_tuning.clone(),
         }
     }
     pub fn visual_observation(&self) -> Observation {

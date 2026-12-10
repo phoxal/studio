@@ -122,3 +122,72 @@ fn signal_entity(selection: &Selection, prepared: &Prepared) -> String {
     }
     exact_entity(selection).unwrap_or_default()
 }
+
+pub(super) fn capability(
+    ui: &mut egui::Ui,
+    observation: &crate::run::Observation,
+    address: &crate::assembly::Address,
+    selection: &Selection,
+) {
+    let Some(trace) = &observation.trace else {
+        return;
+    };
+    let patterns: [&[&str]; 2] = match selection {
+        Selection::Joint(_) => [&["Joint angle", "Joint position"], &["Joint speed"]],
+        Selection::Actuation(_) => [&["Joint speed"], &["Applied torque", "Applied force"]],
+        Selection::Encoder(_) => [&["Encoder reading"], &["Joint angle", "Joint position"]],
+        Selection::Brake(_) => [&["Brake torque", "Brake force"], &["Joint speed"]],
+        Selection::Light(_) => [&["Emitted intensity"], &["Light power"]],
+        _ => return,
+    };
+    let entity = address.to_string();
+    let mut series = patterns.map(|_| (String::new(), Vec::new()));
+    {
+        let recent = trace
+            .recent
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let since = observation.time_ns.saturating_sub(6_000_000_000);
+        let mut next = 0;
+        for frame in recent
+            .frames
+            .iter()
+            .skip(recent.frames.partition_point(|frame| frame.time_ns < since))
+        {
+            if frame.step.is_none() || (frame.time_ns < next && frame.time_ns < observation.time_ns)
+            {
+                continue;
+            }
+            next = frame.time_ns.saturating_add(32_000_000);
+            for signal in frame
+                .signals
+                .iter()
+                .filter(|signal| signal.entity == entity)
+            {
+                for (prefixes, (label, points)) in patterns.iter().zip(&mut series) {
+                    if prefixes
+                        .iter()
+                        .any(|prefix| signal.label.starts_with(prefix))
+                        && signal.reading.as_ref().is_none_or(|reading| {
+                            reading.validity == phoxal::physical::Validity::Fresh
+                        })
+                    {
+                        if label.is_empty() {
+                            label.clone_from(&signal.label);
+                        }
+                        points.push((frame.time_ns, signal.value));
+                    }
+                }
+            }
+        }
+    }
+    if series.iter().all(|(_, points)| points.is_empty()) {
+        return;
+    }
+    ui.columns(2, |columns| {
+        for (column, (label, points)) in columns.iter_mut().zip(&series) {
+            crate::ui::controller::trend(column, label, points);
+        }
+    });
+    ui.separator();
+}

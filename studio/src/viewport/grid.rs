@@ -167,7 +167,7 @@ pub(super) fn draw(
     gizmos: &mut Gizmos,
     view: &View,
     aspect: f64,
-    grid: bool,
+    grid: Option<f32>,
     axes: bool,
     opacity: f32,
 ) {
@@ -186,8 +186,11 @@ pub(super) fn draw(
             axis_segments(view, aspect, axis, &mut emit);
         }
     }
-    if grid {
-        lines(view, emit);
+    if let Some(intensity) = grid {
+        lines(view, |mut line| {
+            line.alpha = line.alpha.map(|alpha| alpha * intensity);
+            emit(line);
+        });
     }
 }
 

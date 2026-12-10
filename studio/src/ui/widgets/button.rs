@@ -70,7 +70,7 @@ pub fn status_link(
         help.into()
     };
     theme::focus(ui, &response);
-    if response.has_focus() {
+    if theme::tooltips(ui.ctx()) && response.has_focus() {
         response.show_tooltip_text(&help);
     }
     response.on_hover_text(help)
@@ -300,7 +300,11 @@ pub(crate) fn toolbar_glyph(
     glyph: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
 ) -> egui::Response {
     let response = toolbar_glyph_button(ui, label, selected, enabled, size, glyph);
-    if response.has_focus() && !response.clicked() && !egui::Popup::is_any_open(ui.ctx()) {
+    if theme::tooltips(ui.ctx())
+        && response.has_focus()
+        && !response.clicked()
+        && !egui::Popup::is_any_open(ui.ctx())
+    {
         response.show_tooltip_text(help);
     }
     response.on_hover_text(help).on_disabled_hover_text(help)
@@ -414,7 +418,7 @@ pub fn toolbar_count(
         "{label} · {count}\n{} these messages",
         if selected { "Hide" } else { "Show" }
     );
-    if response.has_focus() {
+    if theme::tooltips(ui.ctx()) && response.has_focus() {
         response.show_tooltip_text(&help);
     }
     response.on_hover_text(help)
@@ -851,12 +855,12 @@ pub fn animated_icon_action(
     let hover = ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
         enabled && response.hovered(),
-        0.12,
+        theme::motion_time(ui.ctx(), 0.12),
     );
     let press = ui.ctx().animate_bool_with_time(
         response.id.with("press"),
         enabled && response.is_pointer_button_down_on(),
-        0.07,
+        theme::motion_time(ui.ctx(), 0.07),
     );
     let fill = egui::Color32::from(
         egui::Rgba::from(theme::RAISED.color()) * (1. - hover)

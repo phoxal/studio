@@ -81,7 +81,8 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
                 review
             })
             .inner;
-        if let Some(pace) = widgets::transport::pace(ui, editor.run.state.pacing, true)
+        if !scenario_playback(editor)
+            && let Some(pace) = widgets::transport::pace(ui, editor.run.state.pacing, true)
             && let Err(error) = editor.run.pacing(pace)
         {
             editor.fail(error);
@@ -90,30 +91,22 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
             let ready = matches!(editor.run.state.mode, Mode::Running | Mode::Paused)
                 && !editor.run.preparing
                 && !editor.run.state.resetting;
-            if widgets::button::icon_action(
-                ui,
-                Icon::Reset,
-                "Restart",
-                widgets::Action::Ordinary,
-                ready,
-            )
-            .on_hover_text("Return to the captured starting setup.")
-            .clicked()
-                && let Err(error) = editor.run.action(PlaybackAction::Reset)
-            {
-                editor.fail(error);
-            }
+            let pose_count = super::retainable_poses(editor).count();
             if editor.editable()
                 && widgets::button::icon_action(
                     ui,
                     Icon::Check,
-                    "Keep current poses",
+                    "Use poses in Setup",
                     widgets::Action::Ordinary,
-                    ready && !stale && !editor.edit_in_progress(),
+                    ready && !stale && pose_count > 0 && !editor.edit_in_progress(),
                 )
-                .on_hover_text("Use these poses as the starting setup and return to Setup.")
+                .on_hover_text(format!(
+                    "Update {pose_count} starting placements and return to Setup."
+                ))
                 .on_disabled_hover_text(if stale {
                     "Restart with changes before keeping poses."
+                } else if pose_count == 0 {
+                    "This run has no free participant poses to retain."
                 } else {
                     FINISH_EDIT
                 })
@@ -281,6 +274,20 @@ fn controls(ui: &mut egui::Ui, editor: &mut Editor, setup_blocked: bool) -> Opti
     {
         editor.fail(error);
     }
+    if scenario_playback(editor)
+        && retained
+        && control(
+            ui,
+            Icon::Reset,
+            "Restart",
+            ready && matches!(mode, Mode::Running | Mode::Paused),
+            false,
+            "Return to the captured starting setup.",
+        )
+        && let Err(error) = editor.run.action(PlaybackAction::Reset)
+    {
+        editor.fail(error);
+    }
     (play.clicked() && setup_blocked).then_some(play.id)
 }
 fn run_options(
@@ -295,12 +302,29 @@ fn run_options(
         Icon::Settings,
         "Run options",
         widgets::Action::Ordinary,
-        retained || super::inspection::capture(editor).is_some(),
+        scenario_playback(editor) || retained || super::inspection::capture(editor).is_some(),
     )
     .on_disabled_hover_text("Start a simulation to make run data and playback actions available.");
     let mut restart = false;
     widgets::submenu::popup(&button, |ui| {
         super::inspection::capture_menu(ui, editor);
+        if scenario_playback(editor) {
+            widgets::submenu::section(ui, "Playback speed");
+            for (pace, label) in [
+                (crate::run::Pacing::Realtime, "Realtime"),
+                (crate::run::Pacing::Fast, "Fast"),
+            ] {
+                if ui
+                    .selectable_label(editor.run.state.pacing == pace, label)
+                    .clicked()
+                {
+                    if let Err(error) = editor.run.pacing(pace) {
+                        editor.fail(error);
+                    }
+                    ui.close();
+                }
+            }
+        }
         if !scenario_playback(editor)
             && widgets::submenu::command(
                 ui,

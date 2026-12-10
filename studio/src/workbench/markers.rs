@@ -620,6 +620,8 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, interactive: bool) -> bool {
         let group = members.len() > 1;
         let marker = &members[0].0;
         let selected = selected(editor, marker);
+        // A pointer over a different surface must not remove this marker's
+        // click sense for the next frame, when the pointer can be over the marker.
         let response = ui.interact(
             rect,
             ui.id()
@@ -643,6 +645,11 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, interactive: bool) -> bool {
                 format!("Viewport {label}"),
             )
         });
+        let response = if interactive || group {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            response
+        };
         let highlighted = selected || response.hovered() || response.has_focus();
         let color = if highlighted {
             theme::ACCENT.color()
@@ -680,7 +687,14 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, interactive: bool) -> bool {
         ));
         theme::focus(ui, &response);
         if highlighted {
-            let caption = if group {
+            let caption = if !group && crate::viewport::runtime(editor) {
+                marker
+                    .name
+                    .rsplit(" / ")
+                    .next()
+                    .unwrap_or(&marker.name)
+                    .to_owned()
+            } else if group {
                 label.clone()
             } else {
                 marker
@@ -825,9 +839,7 @@ pub fn show(ui: &mut egui::Ui, editor: &mut Editor, interactive: bool) -> bool {
     }
     if let Some(marker) = activate {
         if crate::viewport::runtime(editor) {
-            crate::run_ui::inspector_mut(editor).selection = Some(marker.selection);
-            editor.revision = editor.revision.wrapping_add(1);
-            crate::run_ui::open_inspection(editor);
+            crate::run_ui::inspect_marker(editor, marker.selection);
         } else {
             if let Some(section) = match marker.kind {
                 "Actuation" => Some("joint-actuation"),

@@ -39,7 +39,7 @@ pub(crate) struct State {
     #[cfg(unix)]
     pub(super) hardware: super::test_hardware::State,
     #[cfg(unix)]
-    pub(super) component_hardware_system: Option<(std::path::PathBuf, String)>,
+    pub(super) component_hardware: super::test_hardware::Benches,
     #[cfg(unix)]
     pub(super) component_hardware_picker:
         Option<crate::preparation::Job<Option<std::path::PathBuf>>>,

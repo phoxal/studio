@@ -326,14 +326,51 @@ pub(crate) struct StagedPreview {
 pub(crate) fn stage_saved_preview(
     source: &crate::resolution::ResolvedRoot,
 ) -> Result<StagedPreview, String> {
-    stage_preview(
-        preview_directory()?,
-        &source.entry,
-        source.root(),
-        None,
-        None,
-        true,
-    )
+    let directory = tempfile::Builder::new()
+        .prefix("phoxal-run-assembly-")
+        .tempdir()
+        .map_err(|error| error.to_string())?;
+    let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes())
+        .map_err(|error| error.to_string())?;
+    let mut session = DocumentSession::create(
+        directory.path(),
+        Kind::Scenario,
+        uid,
+        &source.root().header().name,
+    )?;
+    let ScenarioSubject { placement, files } =
+        scenario_subject(&session.package, &source.entry, source.root(), None)?;
+    let subject = placement.id.clone();
+    session.apply(&session.entry.clone(), &[Edit::AddInclude(placement)])?;
+    session.save_with_new_files(files)?;
+    let root = session.resolve()?;
+    root.require_valid()?;
+    Ok(StagedPreview {
+        directory,
+        root,
+        subject,
+        environment: Some("Default ground".to_owned()),
+    })
+}
+
+pub(crate) struct ScenarioSubject {
+    pub(crate) placement: Include,
+    pub(crate) files: Vec<(PathBuf, Vec<u8>)>,
+}
+
+pub(crate) fn scenario_subject(
+    package: &Path,
+    source: &Path,
+    document: &SourceDocument,
+    owner: Option<&Path>,
+) -> Result<ScenarioSubject, String> {
+    let mut placement = primary_placement(package, source, document, owner)?;
+    let files = if document.kind() == Kind::Component {
+        stage_scenario_component(package, &mut placement, source, document)?
+    } else {
+        Vec::new()
+    };
+    Ok(ScenarioSubject { placement, files })
 }
 
 fn preview_directory() -> Result<tempfile::TempDir, String> {
@@ -583,7 +620,7 @@ pub(crate) fn stage_component_system(
 }
 
 /// Provide a simulation-only Host for an independently placed powered Component.
-pub(crate) fn stage_scenario_component(
+fn stage_scenario_component(
     package: &Path,
     placement: &mut Include,
     source: &Path,

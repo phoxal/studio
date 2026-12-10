@@ -35,6 +35,15 @@ pub(crate) fn open_inspection(editor: &mut Editor) {
     inspection.open = true;
 }
 
+pub(crate) fn inspect_marker(editor: &mut Editor, selection: Selection) {
+    open_inspection(editor);
+    let inspector = inspector_mut(editor);
+    inspector.selection = Some(selection);
+    inspector.logs = false;
+    inspector.execution = false;
+    editor.revision = editor.revision.wrapping_add(1);
+}
+
 pub(crate) fn close_inspection(editor: &mut Editor) {
     inspector_mut(editor).open = false;
     editor.revision = editor.revision.wrapping_add(1);
@@ -424,6 +433,9 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
         ui.weak("Captured run · Read only");
     }
     ui.separator();
+    if !inspector(editor).logs && !inspector(editor).execution {
+        super::live_inspector::selection_header(ui, editor, &prepared);
+    }
     let selection = inspector(editor).selection.clone();
     let token = (
         observation.identity.clone(),
@@ -529,8 +541,15 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
             {
                 frame_mount(editor, constraint, &observation);
             }
+            super::live_inspector::show(ui, editor, &prepared, &observation, selection, !scripted);
             super::charts::add_to_plot(ui, editor, &prepared, &observation, selection);
-            readings(ui, editor, &prepared, &observation, selection, mode);
+            if !scripted && matches!(selection, Selection::Light(_)) {
+                ui.collapsing("Light details", |ui| {
+                    readings(ui, editor, &prepared, &observation, selection, mode);
+                });
+            } else {
+                readings(ui, editor, &prepared, &observation, selection, mode);
+            }
             if (scripted || crate::try_system::active(editor))
                 && let Some(occurrence) = prepared.root.occurrences.iter().find(|occurrence| {
                     occurrence.path.instances == selection.scope() && !selection.scope().is_empty()

@@ -373,6 +373,9 @@ fn start(editor: &mut Editor, selection: Selection, setup: Option<linux_setup::S
     });
     let state = &mut editor.software_check.build;
     state.reconcile_owner(Some(&selection.system.owner));
+    if editor.preferences.build_output_on_start {
+        state.output = Some(selection.clone());
+    }
     state.pending = Some(Pending {
         selection,
         job,

@@ -1012,7 +1012,7 @@ fn recent_signals_survive_pause_and_stop_while_authored_setup_stays_editable() {
     let paused = draw(&ctx, &mut editor, size);
     assert!(paused.contains_key("Step"));
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-    assert!(labels.contains_key("Run data"));
+    assert!(labels.contains_key("Simulation Inspector"));
     assert_eq!(editor.run.state.mode, Mode::Paused);
 
     click(&ctx, &mut editor, size, "Stop");

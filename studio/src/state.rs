@@ -41,6 +41,104 @@ impl NavigationInput {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub(crate) enum Accent {
+    #[default]
+    Blue,
+    Violet,
+    Rose,
+    Orange,
+    Gold,
+    Green,
+    Teal,
+    Slate,
+}
+
+impl Accent {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Blue,
+        Self::Violet,
+        Self::Rose,
+        Self::Orange,
+        Self::Gold,
+        Self::Green,
+        Self::Teal,
+        Self::Slate,
+    ];
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Violet => "Violet",
+            Self::Rose => "Rose",
+            Self::Orange => "Orange",
+            Self::Gold => "Gold",
+            Self::Green => "Green",
+            Self::Teal => "Teal",
+            Self::Slate => "Slate",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MassUnit {
+    #[default]
+    Automatic,
+    Grams,
+    Kilograms,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Interface {
+    pub accent: Accent,
+    pub comfortable: bool,
+    pub toolbar_labels: bool,
+    pub tooltips: bool,
+    pub reduce_motion: bool,
+}
+
+impl Default for Interface {
+    fn default() -> Self {
+        Self {
+            accent: Accent::Blue,
+            comfortable: false,
+            toolbar_labels: true,
+            tooltips: true,
+            reduce_motion: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ViewDefaults {
+    pub background: Appearance,
+    pub grid: bool,
+    pub grid_intensity: u8,
+    pub axes: bool,
+    pub joints: bool,
+    pub capabilities: bool,
+    pub contacts: bool,
+    pub mass_centers: bool,
+}
+
+impl Default for ViewDefaults {
+    fn default() -> Self {
+        Self {
+            background: Appearance::System,
+            grid: true,
+            grid_intensity: 50,
+            axes: true,
+            joints: false,
+            capabilities: false,
+            contacts: false,
+            mass_centers: false,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -55,6 +153,13 @@ pub struct Preferences {
     pub console_height: f32,
     pub panel_layouts: crate::ui::panels::Layouts,
     pub(crate) appearance: Appearance,
+    pub(crate) mass_unit: MassUnit,
+    pub(crate) build_output_on_start: bool,
+    pub(crate) console_capacity: usize,
+    pub(crate) interface: Interface,
+    pub(crate) view_defaults: ViewDefaults,
+    pub(crate) reopen_last: bool,
+    pub(crate) show_recents: bool,
     pub pan_sensitivity: f32,
     pub navigation_input: NavigationInput,
     pub invert_orbit_x: bool,
@@ -103,7 +208,7 @@ impl Default for ProjectExplorer {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct SketchDisplay {
     pub dimensions: bool,
@@ -154,6 +259,13 @@ impl Default for Preferences {
             console_height: 180.,
             panel_layouts: Default::default(),
             appearance: Appearance::default(),
+            mass_unit: MassUnit::default(),
+            build_output_on_start: false,
+            console_capacity: 500,
+            interface: Interface::default(),
+            view_defaults: ViewDefaults::default(),
+            reopen_last: false,
+            show_recents: true,
             pan_sensitivity: 1.,
             navigation_input: NavigationInput::default(),
             invert_orbit_x: false,
@@ -355,7 +467,17 @@ impl Preferences {
         view.invert_y = self.invert_orbit_y;
     }
     pub fn view(&self) -> View {
-        let mut view = View::default();
+        let defaults = self.view_defaults;
+        let mut view = View {
+            grid: defaults.grid,
+            design_grid: defaults.grid,
+            world_axes: defaults.axes,
+            joint_markers: defaults.joints,
+            capability_frames: defaults.capabilities,
+            contact_marks: defaults.contacts,
+            mass_centers: defaults.mass_centers,
+            ..View::default()
+        };
         self.configure_view(&mut view);
         view
     }

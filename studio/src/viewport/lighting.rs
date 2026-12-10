@@ -202,10 +202,12 @@ pub(crate) fn update_world(
     let world = world_lighting(&editor, runtime(&editor));
     let changed = state.world != Some(world);
     let theme = view.theme_override.as_ref().map_or_else(
-        || {
-            contexts
+        || match editor.preferences.view_defaults.background {
+            crate::state::Appearance::System => contexts
                 .single_mut()
-                .map_or(Theme::Dark, |mut context| context.get_mut().theme())
+                .map_or(Theme::Dark, |mut context| context.get_mut().theme()),
+            crate::state::Appearance::Light => Theme::Light,
+            crate::state::Appearance::Dark => Theme::Dark,
         },
         |theme| theme.0,
     );
@@ -280,7 +282,16 @@ pub(super) fn lights_on_body(
                 &address.to_string(),
                 light.pose,
                 light.color,
-                light.beam,
+                light.beam.map(|mut beam| {
+                    if running && let Some(observation) = observation {
+                        beam.peak_cd = observation.tuning.get(
+                            &address,
+                            crate::run::live_inspector::Setting::LightIntensity,
+                            beam.peak_cd,
+                        );
+                    }
+                    beam
+                }),
                 on,
             );
         }
