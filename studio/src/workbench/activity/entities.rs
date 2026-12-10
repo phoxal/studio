@@ -166,6 +166,10 @@ fn active_phase(editor: &Editor, kind: Kind) -> Phase {
 }
 
 pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Editor) {
+    const BUTTON_SIZE: f32 = 44.;
+    const SIDE_PADDING: i8 = 9;
+    const ICON_SIZE: f32 = 21.;
+
     let Some(kind) = editor
         .simulation_parent_kind()
         .or_else(|| current_kind(editor))
@@ -177,108 +181,72 @@ pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Edit
     } else {
         active_phase(editor, kind)
     };
-    let id = egui::Id::new("activity-labels");
-    let expanded = root.data(|data| data.get_temp::<bool>(id).unwrap_or_default());
     egui::Panel::left("document-activity-rail")
-        .exact_size(if expanded { 148. } else { 42. })
+        .exact_size(BUTTON_SIZE + 2. * f32::from(SIDE_PADDING))
         .frame(
             widgets::surface::Surface::Chrome
                 .frame()
-                .inner_margin(egui::Margin::symmetric(5, 6)),
+                .inner_margin(egui::Margin::symmetric(SIDE_PADDING, 10)),
         )
         .show(root, |ui| {
             let rect = ui.max_rect();
             ui.painter().vline(
-                rect.right() + 4.,
+                rect.right() + f32::from(SIDE_PADDING) - 1.,
                 rect.y_range(),
                 egui::Stroke::new(1., theme::DIVIDER.color()),
             );
-            ui.spacing_mut().item_spacing.y = 4.;
-            if rail_button(
-                ui,
-                Icon::PanelLeft,
-                if expanded {
-                    "Hide activity labels"
-                } else {
-                    "Show activity labels"
-                },
-                if expanded { "Hide labels" } else { "" },
-                None,
-                true,
-            )
-            .clicked()
-            {
-                ui.data_mut(|data| data.insert_temp(id, !expanded));
-                ui.ctx().request_repaint();
-            }
-            ui.add_space(3.);
+            ui.spacing_mut().item_spacing.y = 10.;
             let blocker = navigation_blocker(editor);
             for &option in phases(editor, kind) {
                 let active = option == phase;
                 let enabled = active || (blocker.is_none() && option.enabled(editor));
-                if rail_button(
+                let label = if option == Phase::Hardware && phase == Phase::Develop {
+                    "Hardware Test"
+                } else {
+                    option.label()
+                };
+                let response = widgets::button::toolbar_glyph_button(
                     ui,
-                    option.icon(),
-                    if option == Phase::Hardware && phase == Phase::Develop {
-                        "Hardware Test"
-                    } else {
-                        option.label()
-                    },
-                    if expanded { option.label() } else { "" },
+                    label,
                     Some(active),
                     enabled,
-                )
-                .on_disabled_hover_text(blocker.unwrap_or("Unavailable for this document."))
-                .clicked()
-                    && !active
-                {
+                    egui::Vec2::splat(BUTTON_SIZE),
+                    |painter, center, color| {
+                        ui::icons::paint_sized(painter, center, option.icon(), color, ICON_SIZE);
+                        if active {
+                            painter.vline(
+                                center.x - BUTTON_SIZE / 2. + 1.,
+                                (center.y - 10.)..=(center.y + 10.),
+                                egui::Stroke::new(2., theme::ACCENT.color()),
+                            );
+                        }
+                    },
+                );
+                let mut tooltip = if enabled {
+                    egui::Tooltip::for_enabled(&response)
+                } else {
+                    egui::Tooltip::for_disabled(&response)
+                };
+                tooltip.popup = tooltip
+                    .popup
+                    .align(egui::RectAlign::RIGHT)
+                    .gap(f32::from(SIDE_PADDING) + 4.)
+                    .frame(
+                        egui::Frame::popup(ui.style())
+                            .inner_margin(egui::Margin::symmetric(12, 7))
+                            .corner_radius(10),
+                    );
+                tooltip.show(|ui| {
+                    ui.label(egui::RichText::new(label).strong());
+                    if !enabled {
+                        ui.label(blocker.unwrap_or("Unavailable for this document."));
+                    }
+                });
+                if response.clicked() && !active {
                     option.select(editor);
                 }
             }
         });
-}
-
-fn rail_button(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    text: &str,
-    selected: Option<bool>,
-    enabled: bool,
-) -> egui::Response {
-    let font = ui::typography::semibold(13.);
-    let galley = (!text.is_empty()).then(|| {
-        ui.painter()
-            .layout_no_wrap(text.into(), font, theme::TEXT.color())
-    });
-    let size = egui::vec2(ui.available_width(), 34.);
-    widgets::button::toolbar_glyph(
-        ui,
-        label,
-        label,
-        selected,
-        enabled,
-        size,
-        |painter, center, color| {
-            let x = if galley.is_none() {
-                center.x
-            } else {
-                center.x - size.x / 2. + 16.
-            };
-            ui::icons::paint(painter, egui::pos2(x, center.y), icon, color);
-            if let Some(galley) = galley {
-                let y = center.y - galley.size().y / 2.;
-                painter.galley_with_override_text_color(egui::pos2(x + 15., y), galley, color);
-            }
-            if selected == Some(true) {
-                painter.vline(
-                    center.x - size.x / 2. + 1.,
-                    (center.y - 9.)..=(center.y + 9.),
-                    egui::Stroke::new(2., theme::ACCENT.color()),
-                );
-            }
-        },
-    )
 }
 
 pub(in crate::workbench) fn simulation_phases(ui: &mut egui::Ui, editor: &mut Editor) {

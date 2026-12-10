@@ -277,6 +277,21 @@ pub(crate) fn toolbar_glyph(
     size: egui::Vec2,
     glyph: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
 ) -> egui::Response {
+    let response = toolbar_glyph_button(ui, label, selected, enabled, size, glyph);
+    if response.has_focus() && !response.clicked() && !egui::Popup::is_any_open(ui.ctx()) {
+        response.show_tooltip_text(help);
+    }
+    response.on_hover_text(help).on_disabled_hover_text(help)
+}
+
+pub(crate) fn toolbar_glyph_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: Option<bool>,
+    enabled: bool,
+    size: egui::Vec2,
+    glyph: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
+) -> egui::Response {
     let response = ui
         .scope(|ui| {
             let v = &mut ui.style_mut().visuals;
@@ -308,10 +323,7 @@ pub(crate) fn toolbar_glyph(
         },
     );
     theme::focus(ui, &response);
-    if response.has_focus() && !response.clicked() && !egui::Popup::is_any_open(ui.ctx()) {
-        response.show_tooltip_text(help);
-    }
-    response.on_hover_text(help).on_disabled_hover_text(help)
+    response
 }
 
 /// Compact filter toggle with an icon, count and accessible label.
