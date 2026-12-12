@@ -83,10 +83,10 @@ fn scene_panels_keep_environment_fields_and_framing_inside_the_canvas() {
 
     let narrow = egui::vec2(900., 640.);
     let nodes = draw(&ctx, &mut editor, narrow);
-    assert!(nodes.contains_key("Hide Scene Browser") && nodes.contains_key("Hide Inspector"));
-    click(&ctx, &mut editor, narrow, "Hide Scene Browser");
+    assert!(nodes.contains_key("Hide Browser") && nodes.contains_key("Hide Inspector"));
+    click(&ctx, &mut editor, narrow, "Hide Browser");
     assert!(draw(&ctx, &mut editor, narrow).contains_key("Done"));
-    click(&ctx, &mut editor, narrow, "Show Scene Browser");
+    click(&ctx, &mut editor, narrow, "Show Browser");
     assert!(draw(&ctx, &mut editor, desktop).contains_key("Hide Inspector"));
 
     click(&ctx, &mut editor, desktop, "Hide Inspector");
@@ -157,7 +157,7 @@ fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
     assert!(crate::scene_ui::has_spatial_draft(&editor));
     click(&ctx, &mut editor, size, "Cancel");
     click(&ctx, &mut editor, size, "Environment");
-    click(&ctx, &mut editor, size, system);
+    click(&ctx, &mut editor, size, "Open Robot in a new tab");
     click(&ctx, &mut editor, size, "Develop");
     let nodes = draw(&ctx, &mut editor, size);
     assert!(!nodes.contains_key("Gravity Z"));
@@ -165,7 +165,7 @@ fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
     click(&ctx, &mut editor, size, "Back in navigation");
     click(&ctx, &mut editor, size, "Back in navigation");
     let nodes = draw(&ctx, &mut editor, size);
-    assert!(nodes.contains_key("Environment") && nodes.contains_key("Hide Scene Browser"));
+    assert!(nodes.contains_key("Environment") && nodes.contains_key("Hide Browser"));
     assert_eq!(editor.document().unwrap().digest(), before);
 }
 
@@ -193,7 +193,7 @@ fn console_spans_the_window_in_simulation_and_hardware() {
     );
     crate::workbench::activity::show_test(&mut editor);
     click(&ctx, &mut editor, size, "Console");
-    click(&ctx, &mut editor, size, "Hardware");
+    click(&ctx, &mut editor, size, "Hardware Test");
     assert_console(&mut editor);
 }
 
@@ -216,7 +216,7 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
     let labels = draw(&ctx, &mut editor, size);
     let browser = crate::ui_qualification::structure_rect(&ctx);
     assert!(browser.right() <= editor.canvas.left() + 1.);
-    assert!(labels.contains_key("Hide Scene Browser"));
+    assert!(labels.contains_key("Hide Browser"));
     assert!(
         labels.contains_key(
             "Scene · A deliberately long Scene name for the compact shared workspace header"
@@ -270,7 +270,7 @@ fn opening_run_data_preserves_the_camera_and_capture() {
     click(&ctx, &mut editor, size, "Run options");
     click(&ctx, &mut editor, size, "View run data");
     let nodes = draw(&ctx, &mut editor, size);
-    assert!(nodes.contains_key("Close analysis") && nodes.contains_key("Hide Scene Browser"));
+    assert!(nodes.contains_key("Close analysis") && nodes.contains_key("Hide Browser"));
     assert!(nodes.contains_key("Frame all") && !nodes.contains_key("Frame selection"));
     assert_eq!(editor.frame_request, before);
     assert!(editor.view == camera);
@@ -280,11 +280,11 @@ fn opening_run_data_preserves_the_camera_and_capture() {
 
     let compact = egui::vec2(948., 640.);
     let nodes = draw(&ctx, &mut editor, compact);
-    assert!(nodes.contains_key("Hide Scene Browser") && nodes.contains_key("Close analysis"));
+    assert!(nodes.contains_key("Hide Browser") && nodes.contains_key("Close analysis"));
     assert!(editor.canvas.width() >= 360.);
     click(&ctx, &mut editor, compact, "Close analysis");
     let nodes = draw(&ctx, &mut editor, compact);
-    assert!(nodes.contains_key("Hide Scene Browser") && !nodes.contains_key("Close analysis"));
+    assert!(nodes.contains_key("Hide Browser") && !nodes.contains_key("Close analysis"));
     assert_eq!(editor.run.state.mode, Mode::Paused);
     assert_eq!(editor.run.state.observation.as_ref().unwrap().tick, tick);
 }
@@ -387,12 +387,7 @@ fn empty_scene_intro_uses_the_existing_placement_flow() {
     assert!(draw(&ctx, &mut editor, size).contains_key("Add a participant"));
     click(&ctx, &mut editor, size, "Add a participant");
     let menu = draw(&ctx, &mut editor, size);
-    for label in [
-        "From Library…",
-        "Design a Component",
-        "Use existing Component or System…",
-        "Box",
-    ] {
+    for label in ["From Library…", "Create Component…", "From File…", "Box"] {
         assert!(!menu[label].1, "{label} should be available");
     }
     click(&ctx, &mut editor, size, "Box");
@@ -915,8 +910,8 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
             };
             let header = panel("document-tabs");
             assert!(
-                (50. ..=53.).contains(&header.height()),
-                "the tab strip should fit both text lines at {size:?}: {header:?}"
+                (header.height() - 54.).abs() < 1.,
+                "the single-line tab strip should stay 54 pt high at {size:?}: {header:?}"
             );
             assert!(!nodes.contains_key("Hardware"));
             let top = header.bottom();
@@ -1071,14 +1066,14 @@ fn scene_design_round_trip_restarts_from_an_unsaved_component() {
         click(&ctx, &mut editor, size, "Design");
         wait(&mut editor, |e| e.run.state.mode == Mode::Paused);
         let design = draw(&ctx, &mut editor, size);
-        assert!(design.contains_key("Hide Scene Browser"), "{design:?}");
+        assert!(design.contains_key("Hide Browser"), "{design:?}");
         assert!(design.contains_key("Preview Scene"));
         assert!(!design.contains_key("Play"));
         assert!(!crate::viewport::runtime(&editor));
 
         editor.view.yaw = 0.94;
         click(&ctx, &mut editor, size, "Add");
-        click(&ctx, &mut editor, size, "Design a Component");
+        click(&ctx, &mut editor, size, "Create Component…");
         let source = editor.active.clone().unwrap();
         assert_ne!(source, scene);
         assert!(crate::viewport::modeling_context::visible(&editor));

@@ -17,7 +17,6 @@ const DEVELOP_KINDS: &[Kind] = &[
 #[derive(Clone)]
 pub(super) struct Location {
     root: PathBuf,
-    root_kind: Kind,
     visit: Visit,
     parents: Vec<Visit>,
     frame_on_return: bool,
@@ -29,7 +28,6 @@ impl Location {
         let kind = editor.document()?.kind();
         Some(Self {
             root: session.entry.clone(),
-            root_kind: session.root().kind(),
             visit: Visit {
                 source: editor.active.clone()?,
                 kind,
@@ -64,7 +62,10 @@ impl Location {
                 .ok_or_else(|| "This occurrence is no longer available in the Project.".to_owned())
         };
         if !same_root {
-            editor.select_project_workspace_target_checked(&self.root, &[self.root_kind], check)?;
+            if let Some(root) = editor.tab_root(&self.root) {
+                check(root)?;
+            }
+            editor.activate_document(Intent::Open(self.root.clone()))?;
         }
         let root = editor.resolved.as_ref().ok_or("Source is unresolved.")?;
         check(root)?;
@@ -86,9 +87,8 @@ impl Location {
                             )
                     })
             });
-        if same_root
-            && (editor.active.as_ref() != Some(&self.visit.source)
-                || editor.occurrence != self.visit.occurrence)
+        if editor.active.as_ref() != Some(&self.visit.source)
+            || editor.occurrence != self.visit.occurrence
         {
             enter_scope(editor, &self.visit.occurrence)?;
         }
@@ -128,29 +128,15 @@ pub(in crate::workbench) fn project_manifest(editor: &Editor) -> Option<&Path> {
     if editor.has_scene_return() || crate::try_system::owns_session(editor) {
         return None;
     }
-    let manifest = &editor
-        .project_presentation
-        .as_ref()?
-        .project
-        .as_ref()?
-        .manifest;
-    (editor.session.as_ref()?.recovery_key() == manifest
-        && !phoxal_project::catalog_source(manifest))
-    .then_some(manifest)
+    let manifest = editor.session.as_ref()?.project_manifest()?;
+    (!phoxal_project::catalog_source(manifest)).then_some(manifest)
 }
 
-pub(super) fn switch_to(editor: &mut Editor, destination: Activity) -> Result<(), String> {
-    switch_activity(editor, destination, true)
-}
-
-pub(super) fn switch_here(editor: &mut Editor, destination: Activity) -> Result<(), String> {
-    switch_activity(editor, destination, false)
-}
-
-fn switch_activity(
+/// Activity changes stay on the current definition and occurrence.
+/// Only explicit entity and test-target navigation may replace them.
+pub(in crate::workbench) fn switch_here(
     editor: &mut Editor,
     destination: Activity,
-    route_workspace: bool,
 ) -> Result<(), String> {
     let previous = Activity::current(editor);
     if previous == destination {
@@ -171,60 +157,36 @@ fn switch_activity(
     }
     // Record the authored location only after restoring its own camera.
     let parked = previous == Activity::Test && crate::scenario_ui::park_for_workspace(editor);
-    let location = Location::current(editor);
-    let visit = location
-        .clone()
-        .map(|location| EntityVisit::new(editor, location));
-    let remembered = (!route_workspace)
-        .then(|| {
-            editor
-                .activity
-                .entity_navigation
-                .recent_matching(location.as_ref()?, destination)
-                .cloned()
-        })
-        .flatten();
-    let transition = if route_workspace {
-        route(editor, destination)
-    } else {
-        remembered
-            .as_ref()
-            .map_or(Ok(()), |visit| visit.location.clone().restore(editor))
-    };
-    if let Err(error) = transition {
+    let visit = EntityVisit::current(editor);
+    let remembered = visit.as_ref().and_then(|current| {
+        editor
+            .navigation
+            .recent_matching(&current.location, destination)
+            .cloned()
+    });
+    if let Some(target) = &remembered
+        && let Err(error) = target.location.clone().restore(editor)
+    {
         if parked {
             crate::scenario_ui::resume_for_workspace(editor);
         }
         return Err(error);
     }
     if let Some(visit) = visit {
-        if route_workspace {
-            if previous.kinds().contains(&visit.location.visit.kind) {
-                editor.activity.locations.insert(previous, visit.location);
-            }
-        } else {
-            editor.activity.entity_navigation.record(visit);
-        }
+        editor.navigation.record(visit);
     }
     if destination == Activity::Develop {
         crate::scene_ui::cancel(editor);
     }
-    if route_workspace {
-        destination.select(editor);
-    } else {
-        enter_activity(editor, destination, remembered.as_ref());
-    }
+    enter_activity(editor, destination, remembered.as_ref());
     if previous == Activity::Test && Activity::current(editor) != Activity::Test {
         editor.run.pause_for_authoring()?;
-    }
-    if route_workspace && destination == Activity::Test && !super::hardware_active(editor) {
-        crate::scenario_ui::resume_for_workspace(editor);
     }
     Ok(())
 }
 
 #[derive(Clone)]
-pub(super) struct EntityVisit {
+pub(crate) struct EntityVisit {
     activity: Activity,
     location: Location,
     #[cfg(unix)]
@@ -241,13 +203,13 @@ impl EntityVisit {
         }
     }
 
-    fn current(editor: &Editor) -> Option<Self> {
+    pub(crate) fn current(editor: &Editor) -> Option<Self> {
         Some(Self::new(editor, Location::current(editor)?))
     }
 }
 
 #[derive(Default)]
-pub(super) struct EntityNavigation {
+pub(crate) struct EntityNavigation {
     back: Vec<EntityVisit>,
     forward: Vec<EntityVisit>,
     recent: Vec<EntityVisit>,
@@ -264,7 +226,13 @@ impl EntityNavigation {
         })
     }
 
-    fn record(&mut self, visit: EntityVisit) {
+    pub(crate) fn forget(&mut self, entry: &Path) {
+        for visits in [&mut self.back, &mut self.forward, &mut self.recent] {
+            visits.retain(|v| v.location.root != entry);
+        }
+    }
+
+    pub(crate) fn record(&mut self, visit: EntityVisit) {
         self.remember(&visit);
         self.back.push(visit);
         if self.back.len() > 32 {
@@ -283,18 +251,8 @@ impl EntityNavigation {
         self.recent.truncate(16);
     }
 
-    pub(super) fn can_move(&self, forward: bool) -> bool {
+    pub(in crate::workbench) fn can_move(&self, forward: bool) -> bool {
         !(if forward { &self.forward } else { &self.back }).is_empty()
-    }
-
-    pub(super) fn has_entity_history(&self, editor: &Editor) -> bool {
-        let Some(session) = &editor.session else {
-            return false;
-        };
-        self.back.iter().chain(&self.forward).any(|visit| {
-            visit.location.root != session.entry
-                || visit.location.visit.occurrence != editor.occurrence
-        })
     }
 
     pub(super) fn has_context_visit(&self, editor: &Editor) -> bool {
@@ -311,7 +269,7 @@ impl EntityNavigation {
 }
 
 pub(super) fn navigate_entity_history(editor: &mut Editor, forward: bool) -> Result<(), String> {
-    let history = &editor.activity.entity_navigation;
+    let history = &editor.navigation;
     let target = (if forward {
         &history.forward
     } else {
@@ -329,7 +287,7 @@ pub(super) fn navigate_entity_history(editor: &mut Editor, forward: bool) -> Res
         }
         return Err(error);
     }
-    let history = &mut editor.activity.entity_navigation;
+    let history = &mut editor.navigation;
     if forward {
         history.forward.pop();
         if let Some(visit) = previous {
@@ -356,43 +314,21 @@ pub(in crate::workbench) fn open_entity(
         return Ok(());
     }
     require_entity_navigation(editor)?;
-    let remembered = editor
-        .activity
-        .entity_navigation
-        .recent
-        .iter()
-        .find(|visit| visit.location.root == path && visit.location.visit.occurrence.is_empty())
-        .cloned();
-    let parked = leave_test_for_navigation(editor)?;
-    let old_visit = EntityVisit::current(editor);
-    let (result, activity) = if let Some(saved) = &remembered {
-        (saved.location.clone().restore(editor), saved.activity)
-    } else {
-        let result = if editor
-            .session
-            .as_ref()
-            .is_some_and(|session| session.entry == path)
-        {
-            enter_scope(editor, &[])
-        } else {
-            editor.select_project_workspace_target(path, &[kind])
-        };
-        (result, Activity::first_activity(kind))
-    };
-    if let Err(error) = result {
-        if parked {
-            crate::scenario_ui::resume_for_workspace(editor);
+    if editor.session.as_ref().is_some_and(|s| s.entry == path) {
+        let previous = EntityVisit::current(editor);
+        enter_scope(editor, &[])?;
+        if let Some(visit) = previous {
+            editor.navigation.record(visit);
         }
-        return Err(error);
+        return Ok(());
     }
-    if let Some(visit) = old_visit {
-        editor.activity.entity_navigation.record(visit);
+    if !editor.has_document_tab(path) && crate::resolution::read_source(path)?.kind() != kind {
+        return Err("The definition changed. Refresh the Project and try again.".into());
     }
-    enter_activity(editor, activity, remembered.as_ref());
-    Ok(())
+    editor.open_in_tab(Intent::Open(path.to_owned()))
 }
 
-pub(in crate::workbench) fn open_occurrence(
+pub(crate) fn open_occurrence(
     editor: &mut Editor,
     occurrence: &phoxal::model::identity::InstanceId,
 ) -> Result<(), String> {
@@ -400,7 +336,6 @@ pub(in crate::workbench) fn open_occurrence(
     let mut scope = editor.occurrence.clone();
     scope.push(occurrence.clone());
     if !crate::try_system::active(editor)
-        && project_manifest(editor).is_none()
         && editor.design_draft.is_none()
         && let Some(source) = editor
             .resolved
@@ -411,9 +346,21 @@ pub(in crate::workbench) fn open_occurrence(
                     .find(|item| item.path.instances == scope)
             })
             .map(|item| item.source.clone())
+        && (editor.has_document_tab(&source)
+            || !editor
+                .session
+                .as_ref()
+                .and_then(|s| s.files().get(&source))
+                .is_some_and(|s| s.is_dirty()))
     {
-        editor.request(Intent::Open(source));
-        return Ok(());
+        let kind = editor
+            .resolved
+            .as_ref()
+            .and_then(|r| r.definitions.get(&source))
+            .ok_or("Missing source definition.")?
+            .document
+            .kind();
+        return open_entity(editor, &source, kind);
     }
     let parked = leave_test_for_navigation(editor)?;
     let previous = EntityVisit::current(editor);
@@ -429,7 +376,7 @@ pub(in crate::workbench) fn open_occurrence(
         } else {
             Activity::Design
         };
-        editor.activity.entity_navigation.record(previous);
+        editor.navigation.record(previous);
         enter_activity(editor, activity, None);
     }
     Ok(())
@@ -469,70 +416,23 @@ fn enter_activity(editor: &mut Editor, activity: Activity, _visit: Option<&Entit
     }
 }
 
-fn route(editor: &mut Editor, destination: Activity) -> Result<(), String> {
-    let active_root = editor.session.as_ref().map(|session| &session.entry);
-    let remembered = editor.activity.locations.get(&destination);
-    // A standalone world shares the same session and uses the same workspace visits.
-    if let Some(location) = remembered.filter(|location| Some(&location.root) == active_root) {
-        return location.clone().restore(editor);
-    }
-    if destination == Activity::Test
-        && editor
-            .session
-            .as_ref()
-            .is_some_and(|session| session.root().kind().is_world())
-        && !editor.occurrence.is_empty()
-        && remembered.is_none()
-    {
-        return enter_scope(editor, &[]);
-    }
-    let Some(manifest) = project_manifest(editor) else {
-        return Ok(());
-    };
-    let compatible = editor
-        .document()
-        .is_some_and(|doc| destination.kinds().contains(&doc.kind()));
-    if compatible && remembered.is_none() {
-        return Ok(());
-    }
-    let project = phoxal_tooling::project::Project::open(manifest)?;
-    if let Some(location) =
-        remembered.filter(|location| project.definitions.contains(&location.root))
-    {
-        return location.clone().restore(editor);
-    }
-    if compatible {
-        return Ok(());
-    }
-    let default = match destination {
-        Activity::Design | Activity::Develop => project.system.as_ref().or_else(|| {
-            project.definitions.iter().find(|path| {
-                crate::resolution::read_source(path)
-                    .is_ok_and(|doc| destination.kinds().contains(&doc.kind()))
-            })
-        }),
-        Activity::Test => Some(&project.entry).filter(|path| {
-            crate::resolution::read_source(path).is_ok_and(|doc| doc.kind().is_world())
-        }),
-    };
-    if let Some(path) = default {
-        editor.select_project_workspace_target(path, destination.kinds())?;
-    }
-    Ok(())
-}
-
 pub(in crate::workbench) fn open_test_target(
     editor: &mut Editor,
     path: &Path,
 ) -> Result<(), String> {
     require_test_target(editor, path)?;
+    if editor.session.as_ref().is_none_or(|s| s.entry != path) {
+        let kind = crate::resolution::read_source(path)?.kind();
+        if !WORLDS.contains(&kind) {
+            return Err("Choose a Scene or Scenario.".into());
+        }
+        open_entity(editor, path, kind)?;
+        enter_activity(editor, Activity::Test, None);
+        return Ok(());
+    }
     let parked = crate::scenario_ui::park_for_workspace(editor);
     let previous = Activity::current(editor);
     let visit = EntityVisit::current(editor);
-    let same_root = editor
-        .session
-        .as_ref()
-        .is_some_and(|session| session.entry == path);
     let remembered = editor
         .activity
         .locations
@@ -543,10 +443,8 @@ pub(in crate::workbench) fn open_test_target(
         && let Some(location) = remembered
     {
         location.restore(editor)
-    } else if same_root {
-        enter_scope(editor, &[])
     } else {
-        editor.select_project_workspace_target(path, WORLDS)
+        enter_scope(editor, &[])
     };
     if let Err(error) = result {
         if parked {
@@ -555,7 +453,7 @@ pub(in crate::workbench) fn open_test_target(
         return Err(error);
     }
     if let Some(visit) = visit
-        && (previous != Activity::Test || !same_root || !visit.location.visit.occurrence.is_empty())
+        && (previous != Activity::Test || !visit.location.visit.occurrence.is_empty())
     {
         if previous.kinds().contains(&visit.location.visit.kind) {
             editor
@@ -563,7 +461,7 @@ pub(in crate::workbench) fn open_test_target(
                 .locations
                 .insert(previous, visit.location.clone());
         }
-        editor.activity.entity_navigation.record(visit);
+        editor.navigation.record(visit);
     }
     enter_activity(editor, Activity::Test, None);
     Ok(())
@@ -613,7 +511,13 @@ pub(in crate::workbench) fn open_authored_target(
                 crate::run_ui::release_viewport(editor)?;
             }
         } else {
-            editor.select_project_workspace_target_checked(root, destination.kinds(), &check)?;
+            if let Some(parked) = editor.tab_root(root) {
+                check(parked)?;
+            } else {
+                let mut candidate = editor.session.clone().ok_or("Open a Project first.")?;
+                check(&candidate.select_project_root(root, destination.kinds())?)?;
+            }
+            editor.activate_document(Intent::Open(root.to_owned()))?;
             check(editor.resolved.as_ref().ok_or("Source is unresolved.")?)?;
         }
         let remembered = editor
@@ -646,13 +550,7 @@ pub(in crate::workbench) fn open_authored_target(
                 .is_some_and(|session| session.entry != visit.location.root)
             || editor.occurrence != visit.location.visit.occurrence)
     {
-        if previous.kinds().contains(&visit.location.visit.kind) {
-            editor
-                .activity
-                .locations
-                .insert(previous, visit.location.clone());
-        }
-        editor.activity.entity_navigation.record(visit);
+        editor.navigation.record(visit);
     }
     destination.select(editor);
     if previous == Activity::Test && destination != Activity::Test {
@@ -683,7 +581,7 @@ mod tests {
     use phoxal::model::identity::InstanceId;
 
     #[test]
-    fn activity_only_navigation_does_not_expose_back_or_forward() {
+    fn activity_history_uses_the_same_back_and_forward_controls() {
         let project = crate::scenario::qualification::fixture();
         let session = DocumentSession::open(project.path().join("system.xml")).unwrap();
         let mut editor = Editor::testing(session);
@@ -692,8 +590,8 @@ mod tests {
         assert_eq!(Activity::current(&editor), Activity::Develop);
 
         let labels = crate::ui_qualification::frame(&ctx, &mut editor, Vec::new());
-        assert!(!labels.contains_key("Back in navigation"));
-        assert!(!labels.contains_key("Forward in navigation"));
+        assert!(labels.contains_key("Back in navigation"));
+        assert!(labels.contains_key("Forward in navigation"));
 
         for forward in [false, true] {
             let shortcut = super::super::history_shortcut(forward);
@@ -708,7 +606,14 @@ mod tests {
                     modifiers: shortcut.modifiers,
                 }],
             );
-            assert_eq!(Activity::current(&editor), Activity::Develop);
+            assert_eq!(
+                Activity::current(&editor),
+                if forward {
+                    Activity::Develop
+                } else {
+                    Activity::Design
+                }
+            );
         }
     }
 
@@ -743,10 +648,8 @@ mod tests {
         assert_eq!(Activity::current(&editor), Activity::Design);
         navigate_entity_history(&mut editor, false).unwrap();
         assert_eq!(Activity::current(&editor), Activity::Develop);
-        assert_eq!(
-            editor.occurrence.as_slice(),
-            std::slice::from_ref(&occurrence)
-        );
+        assert!(editor.occurrence.is_empty());
+        assert_eq!(editor.active.as_ref(), Some(&component));
         assert_eq!(editor.view.yaw, 0.56);
         assert_eq!(editor.document().unwrap().header().name, "Edited parcel");
         navigate_entity_history(&mut editor, false).unwrap();
@@ -764,47 +667,56 @@ mod tests {
         assert_eq!(editor.active.as_ref(), Some(&scenario));
         assert_eq!(Activity::current(&editor), Activity::Test);
         assert_eq!(editor.view.yaw, 0.24);
-        assert!(editor.source_dirty());
+        assert!(!editor.source_dirty());
+        assert!(
+            editor
+                .document_tabs()
+                .iter()
+                .any(|tab| tab.path == component && tab.dirty)
+        );
         assert_eq!(std::fs::read(component).unwrap(), source);
     }
 
     #[test]
-    fn project_workspaces_restore_their_own_target_occurrence_and_camera() {
+    fn explicit_test_target_keeps_the_edited_occurrence_in_history() {
+        let folder = crate::scenario::qualification::fixture();
+        let path = folder.path().canonicalize().unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(path.join("system.xml")).unwrap());
+        editor.sync_project_presentation();
+        editor.enter(&InstanceId::new("geometry").unwrap()).unwrap();
+        editor.select(ObjectId::new("body").unwrap());
+        editor.view.yaw = 0.71;
+        open_test_target(&mut editor, &path.join("scenario.xml")).unwrap();
+        editor.view.yaw = 0.23;
+        navigate_entity_history(&mut editor, false).unwrap();
+        assert_eq!(editor.document().unwrap().kind(), Kind::Component);
+        assert_eq!(editor.occurrence[0].as_str(), "geometry");
+        assert_eq!(editor.selected().unwrap().as_str(), "body");
+        assert_eq!(editor.view.yaw, 0.71);
+        navigate_entity_history(&mut editor, true).unwrap();
+        assert_eq!(editor.active.as_ref(), Some(&path.join("scenario.xml")));
+        assert_eq!(editor.view.yaw, 0.23);
+    }
+
+    #[test]
+    fn switching_activities_never_substitutes_another_project_definition() {
         let folder = crate::scenario::qualification::fixture();
         let path = folder.path().canonicalize().unwrap();
         let system = path.join("system.xml");
         let component = path.join("parcel/component.xml");
-        let scenario = path.join("scenario.xml");
         let mut editor = Editor::testing(DocumentSession::open(&system).unwrap());
         editor.sync_project_presentation();
-        switch_to(&mut editor, Activity::Develop).unwrap();
-        switch_to(&mut editor, Activity::Design).unwrap();
+        switch_here(&mut editor, Activity::Develop).unwrap();
+        switch_here(&mut editor, Activity::Design).unwrap();
         editor.select_design_target(&component).unwrap();
         editor.view.yaw = 0.87;
-        switch_to(&mut editor, Activity::Develop).unwrap();
-        assert_eq!(editor.active.as_ref(), Some(&system));
-        switch_to(&mut editor, Activity::Design).unwrap();
+        switch_here(&mut editor, Activity::Develop).unwrap();
+        assert_eq!(editor.active.as_ref(), Some(&component));
+        editor.view.yaw = 0.42;
+        switch_here(&mut editor, Activity::Design).unwrap();
         assert_eq!(editor.active.as_ref(), Some(&component));
         assert_eq!(editor.view.yaw, 0.87);
-
-        editor.select_design_target(&system).unwrap();
-        editor
-            .enter(&phoxal::model::identity::InstanceId::new("geometry").unwrap())
-            .unwrap();
-        editor.select(ObjectId::new("body").unwrap());
-        editor.view.yaw = 0.71;
-        switch_to(&mut editor, Activity::Test).unwrap();
-        assert_eq!(editor.document().unwrap().kind(), Kind::Scene);
-        open_test_target(&mut editor, &scenario).unwrap();
-        editor.view.yaw = 0.23;
-        switch_to(&mut editor, Activity::Design).unwrap();
-        assert_eq!(editor.document().unwrap().kind(), Kind::Component);
-        assert_eq!(editor.occurrence[0].as_str(), "geometry");
-        assert_eq!(editor.selected().unwrap().as_str(), "body");
-        assert_eq!(editor.history.len(), 1);
-        assert_eq!(editor.view.yaw, 0.71);
-        switch_to(&mut editor, Activity::Test).unwrap();
-        assert_eq!(editor.active.as_ref(), Some(&scenario));
-        assert_eq!(editor.view.yaw, 0.23);
+        switch_here(&mut editor, Activity::Develop).unwrap();
+        assert_eq!(editor.view.yaw, 0.42);
     }
 }

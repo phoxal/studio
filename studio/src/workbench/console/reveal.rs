@@ -410,7 +410,7 @@ mod tests {
         );
         assert!(!editor.source_dirty());
         assert!(crate::mechanism_edit::cancel(&mut editor));
-        Activity::Test.switch_to(&mut editor);
+        activity::open_test_target(&mut editor, &scene).unwrap();
         assert_eq!(editor.active.as_deref(), Some(scene.as_path()));
         assert_eq!(editor.view.yaw, 0.91);
     }

@@ -79,6 +79,202 @@ fn activate_control(
 }
 
 #[test]
+fn creating_a_behavior_in_develop_registers_the_package_with_its_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let uid = phoxal::model::identity::DefinitionUid::from_bytes([32; 16]).unwrap();
+    let mut session = DocumentSession::create(dir.path(), Kind::System, uid, "Bench").unwrap();
+    crate::project_seed::save(&mut session, Kind::System, "Bench").unwrap();
+    let manifest = dir.path().join("project.xml").canonicalize().unwrap();
+    let mut editor = Editor::testing(DocumentSession::open(session.entry.clone()).unwrap());
+    let ctx = crate::ui_qualification::context();
+    activate(&ctx, &mut editor, "Develop");
+    activate(&ctx, &mut editor, "Add to Behaviors");
+    activate(&ctx, &mut editor, "Create Behavior…");
+    frame(
+        &ctx,
+        &mut editor,
+        Some(egui::Event::Text("Review Signal".into())),
+    );
+    activate(&ctx, &mut editor, "Create and Save");
+    let project = phoxal_tooling::project::Project::open(&manifest).unwrap();
+    let path = manifest
+        .parent()
+        .unwrap()
+        .join("behaviors/review-signal/behavior.xml");
+    assert!(project.definitions.contains(&path));
+    let saved = DocumentSession::open(&session.entry).unwrap();
+    assert_eq!(
+        saved
+            .root()
+            .definition()
+            .integration()
+            .unwrap()
+            .behaviors
+            .len(),
+        1
+    );
+    assert!(
+        frame(&ctx, &mut editor, None)
+            .iter()
+            .any(|(_, n)| n.label() == Some("Review Signal"))
+    );
+    activate(&ctx, &mut editor, "Undo");
+    assert!(
+        editor
+            .document()
+            .unwrap()
+            .definition()
+            .integration()
+            .unwrap()
+            .behaviors
+            .is_empty()
+    );
+    assert!(path.exists());
+}
+
+#[test]
+fn browser_search_reports_empty_and_escape_restores_each_document() {
+    fn verify(editor: &mut Editor) {
+        let ctx = crate::ui_qualification::context();
+        let before = editor.document().unwrap().digest();
+        let entry = editor.active.clone();
+        let contains = |editor: &mut Editor, text: &str| {
+            frame(&ctx, editor, None)
+                .iter()
+                .any(|(_, n)| n.label() == Some(text) || n.value() == Some(text))
+        };
+        activate(&ctx, editor, "Search Browser");
+        frame(&ctx, editor, Some(egui::Event::Text("nomatch999".into())));
+        assert!(contains(editor, "No matching objects"), "{entry:?}");
+        frame(
+            &ctx,
+            editor,
+            Some(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }),
+        );
+        assert!(!contains(editor, "No matching objects"));
+        assert!(!contains(editor, "Filter Browser"));
+        assert_eq!(editor.active, entry);
+        assert_eq!(editor.document().unwrap().digest(), before);
+    }
+    let (dir, mut editor) = fixture();
+    verify(&mut editor);
+    Activity::Develop.select(&mut editor);
+    verify(&mut editor);
+    let ctx = crate::ui_qualification::context();
+    activate(&ctx, &mut editor, "Open Indicator in a new tab");
+    crate::code_editor::poll(&mut editor);
+    assert_eq!(editor.document().unwrap().kind(), Kind::Behavior);
+    verify(&mut editor);
+    drop(editor);
+    let mut component =
+        Editor::testing(DocumentSession::open(dir.path().join("component/component.xml")).unwrap());
+    verify(&mut component);
+    Activity::Develop.select(&mut component);
+    verify(&mut component);
+    let worlds = crate::scenario::qualification::fixture();
+    for file in ["scene.xml", "scenario.xml"] {
+        let mut world = Editor::testing(DocumentSession::open(worlds.path().join(file)).unwrap());
+        Activity::Design.select(&mut world);
+        verify(&mut world);
+    }
+}
+
+#[test]
+fn reciprocal_view_links_retain_selection_and_history_reuses_the_source_tab() {
+    let (_directory, mut editor) = fixture();
+    let ctx = crate::ui_qualification::context();
+    let system = editor.active.clone().unwrap();
+    for action in ["Develop", "Host", "Show Hardware"] {
+        activate(&ctx, &mut editor, action);
+    }
+    assert_eq!(editor.activity.develop.page, Page::Hardware);
+    assert_eq!(editor.activity.develop.selection, Selection::Host);
+    activate(&ctx, &mut editor, "Indicator");
+    assert_eq!(editor.activity.develop.page, Page::Hardware);
+    let target = editor.activity.develop.selection.clone();
+    activate(&ctx, &mut editor, "Show Software");
+    assert_eq!(editor.activity.develop.page, Page::Software);
+    assert_eq!(editor.activity.develop.selection, target);
+    activate(&ctx, &mut editor, "Open in new tab");
+    crate::code_editor::poll(&mut editor);
+    let behavior = editor.active.clone().unwrap();
+    assert_ne!(system, behavior);
+    activate(&ctx, &mut editor, "Back in navigation");
+    assert_eq!(editor.active.as_ref(), Some(&system));
+    assert_eq!(editor.activity.develop.selection, target);
+    activate(&ctx, &mut editor, "Forward in navigation");
+    assert_eq!(editor.active.as_ref(), Some(&behavior));
+    assert_eq!(editor.document_tabs().len(), 2);
+    activate(&ctx, &mut editor, "Back in navigation");
+    editor.close_document_tab(&behavior);
+    assert_eq!(editor.document_tabs().len(), 1);
+    assert!(!editor.navigation.can_move(true));
+}
+
+#[test]
+fn browser_groups_indent_children_and_share_a_cancellable_behavior_task() {
+    let (_directory, mut editor) = fixture();
+    let before = editor.document().unwrap().digest();
+    let ctx = crate::ui_qualification::context();
+    activate(&ctx, &mut editor, "Develop");
+    for width in [1024., 1440.] {
+        let size = egui::vec2(width, 800.);
+        frame_at_size(&ctx, &mut editor, size, None);
+        let nodes = frame_at_size(&ctx, &mut editor, size, None);
+        let bounds = |name: &str| {
+            nodes
+                .iter()
+                .find_map(|(_, n)| (n.label() == Some(name)).then(|| n.bounds()).flatten())
+                .unwrap_or_else(|| panic!("Missing {name}"))
+        };
+        for (parent, child) in [
+            ("Behaviors", "Indicator"),
+            ("Drivers", "Button and indicator"),
+        ] {
+            assert!(bounds(child).x0 >= bounds(parent).x0 + 14., "{child}");
+            assert!(bounds(child).y0 >= bounds(parent).y1);
+        }
+        assert!(bounds("Add to Behaviors").x0 >= bounds("Behaviors").x1);
+    }
+    activate(&ctx, &mut editor, "Collapse Behaviors");
+    activate(&ctx, &mut editor, "Hide Inspector");
+    activate(&ctx, &mut editor, "Add to Behaviors");
+    activate(&ctx, &mut editor, "Create Behavior…");
+    assert!(!editor.preferences.inspector_hidden);
+    assert!(!editor.activity.develop.behaviors_collapsed);
+    frame(
+        &ctx,
+        &mut editor,
+        Some(egui::Event::Text("Draft name".into())),
+    );
+    activate(&ctx, &mut editor, "Drivers");
+    activate(&ctx, &mut editor, "Add to Behaviors");
+    assert!(
+        frame(&ctx, &mut editor, None)
+            .iter()
+            .any(|(_, n)| n.value() == Some("Draft name"))
+    );
+    activate(&ctx, &mut editor, "Cancel");
+    activate(&ctx, &mut editor, "Inspect Behavior Indicator");
+    assert!(matches!(
+        editor.activity.develop.selection,
+        Selection::Node(NodeKey::Behavior(_))
+    ));
+    assert_eq!(editor.document().unwrap().digest(), before);
+    activate(&ctx, &mut editor, "Hide Browser");
+    activate(&ctx, &mut editor, "Add Behavior");
+    activate(&ctx, &mut editor, "Create Behavior…");
+    activate(&ctx, &mut editor, "Cancel");
+    assert!(!editor.source_dirty());
+}
+
+#[test]
 fn graph_panels_keep_node_positions_and_restore_the_workspace() {
     let (_directory, mut editor) = fixture();
     let before = editor.document().unwrap().digest();
@@ -97,8 +293,8 @@ fn graph_panels_keep_node_positions_and_restore_the_workspace() {
     let initial = graph_node(&mut editor);
     for action in [
         "Hide Inspector",
-        "Hide Development Browser",
-        "Show Development Browser",
+        "Hide Browser",
+        "Show Browser",
         "Show Inspector",
         "Maximize Work Area",
     ] {
@@ -106,12 +302,11 @@ fn graph_panels_keep_node_positions_and_restore_the_workspace() {
         assert_eq!(graph_node(&mut editor), initial, "{action} moved the graph");
     }
     let labels = frame(&ctx, &mut editor, None);
-    assert!(labels.iter().all(|(_, node)| {
-        !matches!(
-            node.label(),
-            Some("Hide Inspector" | "Hide Development Browser")
-        )
-    }));
+    assert!(
+        labels
+            .iter()
+            .all(|(_, node)| { !matches!(node.label(), Some("Hide Inspector" | "Hide Browser")) })
+    );
     activate(&ctx, &mut editor, "Indicator · Behavior · indicator");
     assert!(crate::workbench::work_area_maximized(&editor));
     activate(&ctx, &mut editor, "Restore Work Area");
@@ -126,6 +321,239 @@ fn graph_panels_keep_node_positions_and_restore_the_workspace() {
     activate(&ctx, &mut editor, "Graph");
     assert_eq!(graph_node(&mut editor), initial);
     assert_eq!(editor.document().unwrap().digest(), before);
+}
+
+#[test]
+fn development_views_keep_the_same_selection_panels_and_graph_camera() {
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let (_directory, mut editor) = fixture();
+        let ctx = crate::ui_qualification::context();
+        ctx.set_theme(theme);
+        let before = editor.document().unwrap().digest();
+        for action in ["Develop", "Indicator · Behavior · indicator", "Zoom in"] {
+            activate(&ctx, &mut editor, action);
+        }
+        let selection = editor.activity.develop.selection.clone();
+        assert!(matches!(selection, Selection::Node(NodeKey::Behavior(_))));
+        let bounds = |editor: &mut Editor, label: &str| {
+            frame_at_size(&ctx, editor, egui::vec2(1280., 720.), None)
+                .into_iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some(label))
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        let home = bounds(&mut editor, "Home");
+        let system_label = format!("System · {}", editor.document().unwrap().header().name);
+        let document = bounds(&mut editor, &system_label);
+        assert!(
+            home.x1 < document.x0,
+            "Home and document must have separate hit targets: {home:?} {document:?}"
+        );
+        let browser = crate::ui_qualification::structure_rect(&ctx);
+        let software = bounds(&mut editor, "Software");
+        assert!(
+            f64::from(browser.right()) <= software.x0 && f64::from(browser.top()) <= software.y0
+        );
+        let viewport = bounds(&mut editor, "Frame all");
+        assert!(
+            software.y1 <= viewport.y0,
+            "toolbar clipped by viewport: {software:?} {viewport:?}"
+        );
+        let node = bounds(&mut editor, "Indicator · Behavior · indicator");
+        let panels = |editor: &mut Editor| {
+            ["Hide Browser", "Hide Inspector"].map(|label| bounds(editor, label))
+        };
+        let initial = panels(&mut editor);
+        for action in ["Table", "Hardware", "Software", "Graph"] {
+            activate(&ctx, &mut editor, action);
+            assert_eq!(panels(&mut editor), initial, "{action}");
+            assert_eq!(editor.activity.develop.selection, selection);
+        }
+        assert_eq!(
+            bounds(&mut editor, "Indicator · Behavior · indicator"),
+            node
+        );
+        for action in [
+            "Hide Inspector",
+            "Composition",
+            "Hardware",
+            "Software",
+            "Indicator · Behavior · indicator",
+        ] {
+            activate(&ctx, &mut editor, action);
+            assert!(editor.preferences.inspector_hidden);
+        }
+        assert_eq!(editor.document().unwrap().digest(), before);
+    }
+}
+
+#[test]
+fn quick_divider_drags_resize_both_panels_and_survive_view_changes() {
+    let (_directory, mut editor) = fixture();
+    let ctx = crate::ui_qualification::context();
+    activate(&ctx, &mut editor, "Develop");
+    let draw = |editor: &mut Editor, events| {
+        crate::ui_qualification::frame_size(&ctx, editor, events, egui::vec2(1280., 720.))
+    };
+    let browser = egui::Id::new("structure");
+    let inspector = workspace::inspector_id(&editor);
+    let rect = |id| {
+        egui::containers::panel::PanelState::load(&ctx, id)
+            .unwrap()
+            .outer_rect
+    };
+    draw(&mut editor, vec![]);
+    let left = rect(browser);
+    let right = rect(inspector);
+    for (start, delta) in [(left.right_center(), 46.), (right.left_center(), -40.)] {
+        let end = start + egui::vec2(delta, 0.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(start),
+                button(start, true),
+                egui::Event::PointerMoved(end),
+                button(end, false),
+            ],
+        );
+        draw(&mut editor, vec![]);
+    }
+    for action in [
+        "Table",
+        "Hardware",
+        "Software",
+        "Graph",
+        "Hide Inspector",
+        "Show Inspector",
+    ] {
+        activate(&ctx, &mut editor, action);
+        draw(&mut editor, vec![]);
+        assert_eq!(rect(browser).width(), left.width() + 46., "{action}");
+        assert_eq!(rect(inspector).width(), right.width() + 40., "{action}");
+    }
+}
+
+#[test]
+fn simulation_from_a_connection_returns_to_the_selected_table_row() {
+    let (_directory, mut editor) = fixture();
+    let system = editor.active.clone().unwrap();
+    let ctx = crate::ui_qualification::context();
+    for action in [
+        "Develop",
+        "Connection observe_button",
+        "Table",
+        "Test in simulation",
+    ] {
+        activate(&ctx, &mut editor, action);
+    }
+    assert!(editor.quick_simulation(), "{:?}", editor.error);
+    assert_eq!(editor.simulation_parent(), Some(system.as_path()));
+    assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
+    activate(&ctx, &mut editor, "Develop");
+    assert_eq!(editor.active.as_ref(), Some(&system));
+    assert!(editor.activity.develop.table);
+    assert_eq!(editor.selected().unwrap().as_str(), "observe_button");
+    assert!(matches!(
+        editor.activity.develop.selection,
+        Selection::Connection(_)
+    ));
+}
+
+#[test]
+fn a_new_connection_stays_in_the_inspector_across_representations() {
+    let (_directory, mut editor) = fixture();
+    let ctx = crate::ui_qualification::context();
+    activate(&ctx, &mut editor, "Develop");
+    for action in ["Add connection", "Table", "Hardware", "Software", "Graph"] {
+        activate(&ctx, &mut editor, action);
+        assert!(editor.activity.develop.connection.is_some(), "{action}");
+        assert_eq!(editor.activity.develop.selection, Selection::NewConnection);
+    }
+    activate(&ctx, &mut editor, "Cancel");
+    assert!(editor.activity.develop.connection.is_none());
+    assert!(!editor.dirty());
+}
+
+#[test]
+fn reusable_source_has_its_own_tab_and_keeps_unsaved_text_and_cursor() {
+    let (_directory, mut editor) = fixture();
+    let system = editor.active.clone().unwrap();
+    let ctx = crate::ui_qualification::context();
+    for action in [
+        "Develop",
+        "Indicator · Behavior · indicator",
+        "Table",
+        "Hardware",
+    ] {
+        activate(&ctx, &mut editor, action);
+        assert_eq!(editor.active.as_ref(), Some(&system));
+    }
+    let selection = editor.activity.develop.selection.clone();
+    let width = crate::ui_qualification::structure_rect(&ctx).width();
+    activate(&ctx, &mut editor, "Open in new tab");
+    crate::code_editor::poll(&mut editor);
+    frame(&ctx, &mut editor, None);
+    let behavior = editor.active.clone().unwrap();
+    assert_eq!(editor.document().unwrap().kind(), Kind::Behavior);
+    let labels = frame(&ctx, &mut editor, None);
+    assert!(
+        !labels
+            .iter()
+            .any(|(_, node)| node.label() == Some("Develop"))
+    );
+    for label in [
+        "Browser",
+        "Search Browser",
+        "Hide Browser",
+        "Inspector",
+        "USED BY",
+    ] {
+        assert!(
+            labels
+                .iter()
+                .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label)),
+            "missing {label}"
+        );
+    }
+    assert_eq!(crate::ui_qualification::structure_rect(&ctx).width(), width);
+    let file = behavior.with_file_name("src/lib.rs");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    crate::ui_qualification::focus_text_input(&ctx, &mut editor, &saved);
+    frame(
+        &ctx,
+        &mut editor,
+        Some(egui::Event::Text("// Draft".into())),
+    );
+    let cursor = crate::workbench::source_editor::cursor(&editor).unwrap();
+    activate(&ctx, &mut editor, "Go to tab");
+    assert_eq!(editor.active.as_ref(), Some(&system));
+    frame(&ctx, &mut editor, None);
+    assert_eq!(editor.activity.develop.selection, selection);
+    assert_eq!(editor.activity.develop.page, Page::Hardware);
+    assert!(editor.activity.develop.table);
+    activate(&ctx, &mut editor, "Go to Indicator tab");
+    assert_eq!(editor.active.as_ref(), Some(&behavior));
+    assert_eq!(editor.document_tabs().len(), 2);
+    frame(&ctx, &mut editor, None);
+    assert_eq!(
+        crate::workbench::source_editor::cursor(&editor),
+        Some(cursor)
+    );
+    assert!(
+        editor.session.as_ref().unwrap().rust_buffers()[&file]
+            .text
+            .contains("// Draft")
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), saved);
 }
 
 #[test]
@@ -144,6 +572,25 @@ fn component_develop_leaves_its_solid_inspector_in_design() {
     assert!(has(&mut editor, "Position & Rotation"));
     activate(&ctx, &mut editor, "Develop");
     assert!(has(&mut editor, "Configure Driver"));
+    let browser = crate::ui_qualification::structure_rect(&ctx);
+    activate(&ctx, &mut editor, "Source");
+    let nodes = frame(&ctx, &mut editor, None);
+    let bounds = |name: &str| {
+        nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some(name))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("missing {name}"))
+    };
+    assert!(bounds("Driver").x1 <= bounds("Source").x0);
+    assert!(bounds("Source").x1 <= bounds("Find in file").x0);
+    assert_eq!(crate::ui_qualification::structure_rect(&ctx), browser);
+    activate(&ctx, &mut editor, "Driver");
+    assert!(has(&mut editor, "Configure Driver"));
+    assert!(!has(&mut editor, "Find in file"));
     assert!(!has(&mut editor, "Position & Rotation"));
     activate(&ctx, &mut editor, "Design");
     assert!(has(&mut editor, "Position & Rotation"));
@@ -252,7 +699,7 @@ fn library_system_keeps_inspection_available_in_both_develop_pages() {
             "{label}: {behavior:?}"
         );
     }
-    assert!(!behavior.iter().any(|entry| entry == "Open Code…"));
+    assert!(!behavior.iter().any(|entry| entry == "Open Code"));
     activate(&ctx, &mut editor, "Left DDSM115");
     let driver = labels(&mut editor);
     for label in [
@@ -781,6 +1228,25 @@ fn repeated_drivers_show_occurrence_names_and_keep_stable_port_addresses() {
         assert_eq!(port.to_string(), address);
     }
     assert_eq!(editor.document().unwrap().digest(), digest);
+
+    activate(&ctx, &mut editor, "Open Left controls in a new tab");
+    crate::code_editor::poll(&mut editor);
+    assert_eq!(editor.document().unwrap().kind(), Kind::Component);
+    activate(&ctx, &mut editor, "Design");
+    let component = editor.active.clone();
+    let system = editor.parked_systems().next().unwrap().entry.clone();
+    editor.request(crate::app::Intent::Open(system));
+    let labels = frame(&ctx, &mut editor, None);
+    for label in ["Go to Left controls tab", "Go to Right controls tab"] {
+        assert!(
+            labels.iter().any(|(_, node)| node.label() == Some(label)),
+            "missing {label}"
+        );
+    }
+    activate(&ctx, &mut editor, "Go to Right controls tab");
+    assert_eq!(editor.active, component);
+    assert_eq!(Activity::current(&editor), Activity::Design);
+    assert_eq!(editor.document_tabs().len(), 2);
 }
 
 #[test]
@@ -918,14 +1384,10 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     assert!(bounds("Bench board").any(|name| {
         (name.x0 - endpoint.x0).abs() <= 1. && name.y0 < endpoint.y0 && endpoint.y0 - name.y0 < 24.
     }));
-    for label in [
-        "Graph",
-        "Table",
-        "Behaviors",
-        "Add connection",
-        "Play",
-        "Stop",
-    ] {
+    for label in ["Behaviors", "Drivers", "Hide Inspector", "Hide Browser"] {
+        assert!(has(label), "missing persistent control {label}");
+    }
+    for label in ["Graph", "Table", "Add connection", "Play", "Stop"] {
         assert!(!has(label), "{label} belongs to a different view");
     }
     assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
@@ -947,6 +1409,27 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     assert!(!editor.source_dirty());
 
     activate(&ctx, &mut editor, "Hardware");
+    // The interface inventory is below Host setup and virtualizes its rows.
+    let scroll_to_interfaces = |editor: &mut Editor| {
+        frame(
+            &ctx,
+            editor,
+            Some(egui::Event::PointerMoved(egui::pos2(640., 580.))),
+        );
+        for _ in 0..10 {
+            frame(
+                &ctx,
+                editor,
+                Some(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Move,
+                    delta: egui::vec2(0., -80.),
+                    modifiers: egui::Modifiers::NONE,
+                }),
+            );
+        }
+    };
+    scroll_to_interfaces(&mut editor);
     activate(&ctx, &mut editor, "Connect bench.spare");
     let draft = frame(&ctx, &mut editor, None);
     assert!(draft.iter().any(|(_, node)| {
@@ -973,6 +1456,7 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     }));
     assert_eq!(editor.document().unwrap().digest(), original);
 
+    scroll_to_interfaces(&mut editor);
     activate(&ctx, &mut editor, "Connect bench.usb");
     let no_peer = frame(&ctx, &mut editor, None);
     assert!(no_peer.iter().any(|(_, node)| {
@@ -1009,6 +1493,7 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     activate(&ctx, &mut editor, "Cancel");
     assert_eq!(editor.document().unwrap().digest(), original);
 
+    scroll_to_interfaces(&mut editor);
     activate(
         &ctx,
         &mut editor,
@@ -1443,7 +1928,16 @@ fn a_composite_keeps_its_driver_paths_separate_across_workspace_changes() {
         editor.activity.develop.selection,
         Selection::Component(InstanceId::new("pair").unwrap())
     );
-    activate(&ctx, &mut editor, "pair / second · pair/second");
+    let doc = editor.document().unwrap();
+    let composition = Composition::read(&mut editor, &doc);
+    let nested = composition
+        .nodes
+        .iter()
+        .find(|n| n.display_title() == "pair / second")
+        .unwrap();
+    assert_eq!(nested.detail(), "Button and indicator");
+    assert_eq!(nested.subtitle, "Driver · Button and indicator");
+    activate(&ctx, &mut editor, "Inspect Driver pair / second");
     activate(&ctx, &mut editor, "Design");
     assert_eq!(editor.selected().unwrap().as_str(), "pair");
     activate(&ctx, &mut editor, "Develop");
@@ -1540,7 +2034,31 @@ fn add_controller_opens_its_source_and_save_keeps_it_with_the_system() {
     let before = std::fs::read_to_string(&owner).unwrap();
     let ctx = crate::ui_qualification::context();
     activate(&ctx, &mut editor, "Develop");
+    activate(&ctx, &mut editor, "Table");
     activate(&ctx, &mut editor, "Add Controller");
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), before);
+    assert!(!editor.source_dirty());
+    activate(&ctx, &mut editor, "Create Controller");
+    assert_eq!(editor.active.as_ref(), Some(&owner));
+    assert!(
+        !frame(&ctx, &mut editor, None)
+            .iter()
+            .any(|(_, node)| node.label() == Some("Open Code"))
+    );
+    activate(&ctx, &mut editor, "Software");
+    assert!(editor.activity.develop.table);
+    assert!(!editor.activity.source_shown);
+    activate(&ctx, &mut editor, "Controller code");
+    crate::code_editor::poll(&mut editor);
+    assert!(editor.activity.source_shown);
+    activate(&ctx, &mut editor, "Hardware");
+    assert_eq!(editor.activity.develop.page, Page::Hardware);
+    assert!(!editor.activity.source_shown);
+    activate(&ctx, &mut editor, "Software");
+    assert!(editor.activity.develop.table);
+    activate(&ctx, &mut editor, "Open Code");
+    crate::code_editor::poll(&mut editor);
+    assert!(editor.activity.source_shown);
     let source = dir
         .path()
         .join("controller/src/lib.rs")

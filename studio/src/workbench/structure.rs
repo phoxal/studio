@@ -6,6 +6,15 @@ const MAX_WIDTH: f32 = 480.;
 const REVEAL_ON_REOPEN: &str = "structure-reveal-on-reopen";
 
 pub(super) fn sidebar(root: &mut egui::Ui, editor: &mut Editor) {
+    let reveal = take_reveal(root);
+    panel(root, editor, |ui, editor| browser(ui, editor, reveal));
+}
+
+pub(super) fn panel(
+    root: &mut egui::Ui,
+    editor: &mut Editor,
+    contents: impl FnOnce(&mut egui::Ui, &mut Editor),
+) {
     use ui::panels::{DOCKED_PROPERTIES_MIN_WORKSPACE, ResizeEdge, dock_grip, dock_resize};
 
     let available = root.available_width();
@@ -20,7 +29,7 @@ pub(super) fn sidebar(root: &mut egui::Ui, editor: &mut Editor) {
                 .max(MIN_WIDTH),
         );
     }
-    let reveal_current = take_reveal(root);
+
     let mut width = editor.preferences.structure_width.clamp(MIN_WIDTH, maximum);
     if let Some(resized) = dock_resize(
         root,
@@ -33,6 +42,8 @@ pub(super) fn sidebar(root: &mut egui::Ui, editor: &mut Editor) {
         editor.preferences.structure_width = resized;
     }
     let panel = egui::Panel::left("structure")
+        .show_separator_line(false)
+        .resizable(false)
         .exact_size(width)
         .frame(
             widgets::surface::Surface::Structure
@@ -44,7 +55,7 @@ pub(super) fn sidebar(root: &mut egui::Ui, editor: &mut Editor) {
                     bottom: 8,
                 }),
         )
-        .show(root, |ui| browser(ui, editor, reveal_current));
+        .show(root, |ui| contents(ui, editor));
     dock_grip(root, panel.response.rect, ResizeEdge::Right);
 }
 
@@ -63,6 +74,9 @@ pub(super) fn browser(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bo
         return;
     }
     heading(ui, editor, false);
+    if super::activity::design_active(editor) {
+        super::component_properties::button(ui, editor);
+    }
     if crate::construction::sketch::active(editor) {
         ui.disable();
     }
@@ -81,79 +95,99 @@ pub(super) fn browser(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bo
     }
 }
 
-fn title_for_document(editor: &Editor) -> &'static str {
-    let Some(document) = editor.document() else {
-        return "Structure";
-    };
-    match document.kind() {
-        Kind::System => "Assembly Browser",
-        Kind::Scene => "Scene Browser",
-        Kind::Scenario if !scene::authoring_setup(editor) => "Live simulation",
-        Kind::Scenario => "Scenario Setup",
-        Kind::Component if document.is_composite_component() => "Assembly Browser",
-        Kind::Component => "Component Browser",
-        _ => "Structure",
-    }
-}
-
 pub(super) fn collapsed(editor: &Editor) -> bool {
-    if editor
-        .document()
-        .is_some_and(|document| document.kind() == Kind::Scenario)
-    {
-        editor.activity.scenario_browser_hidden
-    } else {
-        editor.preferences.structure_collapsed
-    }
+    editor.preferences.structure_collapsed
 }
 
 pub(super) fn set_collapsed(editor: &mut Editor, collapsed: bool) {
-    if editor
-        .document()
-        .is_some_and(|document| document.kind() == Kind::Scenario)
-    {
-        editor.activity.scenario_browser_hidden = collapsed;
-    } else {
-        editor.preferences.structure_collapsed = collapsed;
-    }
+    editor.preferences.structure_collapsed = collapsed;
 }
 
-pub(crate) fn heading(ui: &mut egui::Ui, editor: &mut Editor, retained: bool) {
-    let sketch_editing = crate::construction::sketch::drawing_active(editor);
-    let title = title_for_document(editor);
-    widgets::panel_header::section(ui, title, |ui| {
-        if !sketch_editing
+pub(crate) fn heading(ui: &mut egui::Ui, editor: &mut Editor, retained: bool) -> String {
+    let query = browser_header(ui, editor, |editor| set_collapsed(editor, true));
+    if retained {
+        ui.weak("Last run");
+    }
+    query
+}
+
+pub(super) fn browser_header(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    hide: impl FnOnce(&mut Editor),
+) -> String {
+    let key = key(editor);
+    let mut state = ui.data_mut(|d| d.get_temp_mut_or_default::<State>(key).clone());
+    let mut focus = false;
+    widgets::panel_header::section(ui, "Browser", |ui| {
+        if !crate::construction::sketch::drawing_active(editor)
             && widgets::button::toolbar_icon(
                 ui,
                 Icon::PanelLeft,
-                &format!("Hide {title}"),
-                "Hide the browser.",
+                "Hide Browser",
+                "Hide the Browser",
                 None,
                 true,
             )
             .clicked()
         {
-            set_collapsed(editor, true);
+            hide(editor);
             ui.ctx().request_repaint();
         }
-        if !retained && super::activity::design_active(editor) {
-            super::component_properties::button(ui, editor);
-        }
-        if retained {
-            ui.weak("Last run");
+        if widgets::button::toolbar_icon(
+            ui,
+            Icon::Search,
+            "Search Browser",
+            "Search the Browser",
+            Some(state.searching),
+            true,
+        )
+        .clicked()
+        {
+            state.searching = !state.searching;
+            focus = state.searching;
         }
     });
+    let was_filtered = !state.query.is_empty();
+    if state.searching {
+        let field = widgets::text_field::search_framed(
+            ui,
+            &mut state.query,
+            "Filter Browser",
+            "Search…",
+            egui::Frame::NONE
+                .fill(theme::CANVAS.color())
+                .stroke(egui::Stroke::new(1., theme::DIVIDER.color()))
+                .corner_radius(7)
+                .inner_margin(egui::Margin::symmetric(8, 0)),
+        );
+        if focus {
+            field.request_focus();
+        }
+        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.searching = false;
+        }
+        ui.add_space(6.);
+    }
+    if !state.searching {
+        state.query.clear();
+    }
+    if was_filtered && state.query.is_empty() {
+        state.reveal = editor.selected().cloned();
+    }
+    let query = state.query.trim().to_lowercase();
+    ui.data_mut(|d| d.insert_temp(key, state));
+    query
 }
 
 pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
-    let title = title_for_document(editor);
     if collapsed(editor)
         && !work_area_maximized(editor)
         && has_model_viewport(editor)
         && widgets::button::toolbar_icon(
             ui,
             Icon::PanelLeft,
-            &format!("Show {title}"),
+            "Show Browser",
             "Show the browser.",
             None,
             true,
@@ -164,12 +198,6 @@ pub(super) fn restore_control(ui: &mut egui::Ui, editor: &mut Editor) {
         ui.data_mut(|data| data.insert_temp(egui::Id::new(REVEAL_ON_REOPEN), true));
         ui.ctx().request_repaint();
     }
-}
-
-fn divide(ui: &mut egui::Ui) {
-    ui.add_space(8.);
-    ui.separator();
-    ui.add_space(6.);
 }
 
 pub(super) fn collection(
@@ -196,17 +224,19 @@ pub(super) fn collection(
                     .filter(|battery| battery.body.is_none())
                     .count(),
         ),
-        ("Components" | "Systems", definition) => Some(definition.children().len()),
+        ("Components" | "Systems" | "Participants", definition) => {
+            Some(definition.children().len())
+        }
         ("Connections", definition) => definition.integration().map(|i| i.attachments.len()),
         ("Frames", Definition::Scene(scene)) => Some(scene.frames.len()),
         _ => None,
     };
     let sketch_editing = crate::construction::sketch::drawing_active(editor);
-    let browser = title_for_document(editor);
+    let component = doc.kind() == Kind::Component && !doc.is_composite_component();
     let id = ui.make_persistent_id(("structure-group", &editor.active, title, sketch_editing));
-    let default_open = match (title, browser, sketch_editing, doc.definition()) {
+    let default_open = match (title, component, sketch_editing, doc.definition()) {
         ("Connections", _, _, _) => false,
-        ("Sketches", "Component Browser", false, Definition::Assembly(component))
+        ("Sketches", true, false, Definition::Assembly(component))
             if !component.solids.is_empty()
                 && component
                     .sketches
@@ -215,14 +245,12 @@ pub(super) fn collection(
         {
             false
         }
-        _ => count != Some(0) || (browser == "Structure" && !scene::active(editor)),
+        _ => count != Some(0) || (doc.kind() == Kind::Behavior && !scene::active(editor)),
     };
     let empty_heading = count == Some(0)
-        && matches!(
-            (browser, title, sketch_editing),
-            ("Assembly Browser", "Components", _)
-                | ("Component Browser", "Sketches" | "Solids", false)
-        );
+        && ((title == "Components"
+            && (doc.kind() == Kind::System || doc.is_composite_component()))
+            || (component && matches!(title, "Sketches" | "Solids") && !sketch_editing));
     let mut state = (!empty_heading).then(|| {
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
@@ -237,57 +265,59 @@ pub(super) fn collection(
         }
         state
     });
-    let header = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            let actions = f32::from(u8::from(add.is_some()));
-            let width = ui.available_width() - 34. * actions;
-            let expanded = state.as_ref().map(|state| state.is_open());
-            let heading = widgets::tree::section_heading(ui, title, count, expanded, width);
-            if heading.clicked()
-                && let Some(state) = &mut state
-            {
-                state.toggle(ui);
-            }
-            if let Some(add) = add {
-                let action = widgets::button::toolbar_icon(
-                    ui,
-                    Icon::Plus,
-                    &format!("Add to {title}"),
-                    &format!("Add to {title}"),
-                    None,
-                    editor.editable(),
-                );
-                widgets::submenu::popup(&action, |ui| add(ui, editor));
-            }
-        })
-        .response;
-    let body = state
-        .and_then(|mut state| state.show_body_indented(&header, ui, |ui| contents(ui, editor)));
     let icon = match title {
         "Sketches" => Icon::Sketch,
         "Capabilities" => Icon::Hardware,
         "Solids" => Icon::Solid,
         "Joints" => Icon::Joint,
-        "Components" | "Systems" => Icon::System,
+        "Components" => Icon::definition(Kind::Component),
+        "Systems" => Icon::definition(Kind::System),
         "Connections" => Icon::Connect,
         "Tests" => Icon::FileCode,
         "Frames" | "Scene Frames" | "Mounts" => Icon::Transform,
         "Resources" | "Materials" => Icon::Settings,
         _ => Icon::System,
     };
+    let header = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            let expanded = state.as_ref().map(|s| s.is_open());
+            if widgets::tree::disclosure(ui, title, expanded) && let Some(s) = &mut state {
+                s.toggle(ui);
+            }
+            let selected = matches!(&editor.activity.panels.preview, Some(workspace::Preview::Collection(name, _)) if name == title);
+            let detail = count.map(|n| n.to_string()).unwrap_or_default();
+            if widgets::tree::branch(ui, icon, title, &detail, selected, add.is_some()).clicked() {
+                workspace::inspect(editor, workspace::Preview::Collection(title.into(), add));
+            }
+            if let Some(add) = add {
+                let action = widgets::tree::add(ui, title, editor.editable());
+                widgets::submenu::popup(&action, |ui| add(ui, editor));
+            }
+        })
+        .response;
+    let body = state.and_then(|mut state| {
+        state.show_body_unindented(ui, |ui| {
+            widgets::tree::children(ui, id, |ui| contents(ui, editor));
+        })
+    });
     widgets::tree::remember_branch(ui, title, icon, &header, body.map(|b| b.response.rect));
     ui.add_space(6.);
 }
 
 #[derive(Clone, Default)]
 struct State {
+    searching: bool,
     query: String,
     selected: Option<ObjectId>,
     reveal: Option<ObjectId>,
 }
 fn key(editor: &Editor) -> egui::Id {
-    egui::Id::new(("structure-navigation", &editor.active))
+    egui::Id::new((
+        "structure-navigation",
+        &editor.active,
+        activity::Activity::current(editor),
+    ))
 }
 fn document(editor: &Editor) -> Option<std::sync::Arc<crate::source::SourceDocument>> {
     if crate::run_ui::scene_visible(editor) && editor.run.state.mode != crate::run::Mode::Stopped {
@@ -411,6 +441,63 @@ pub(super) fn rows(
         })
         .collect()
 }
+pub(super) fn inspect_collection(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    title: &str,
+    add: Option<fn(&mut egui::Ui, &mut Editor)>,
+) {
+    let Some(doc) = document(editor) else {
+        return;
+    };
+    workspace::identity(ui, title, doc.kind(), &doc.header().name);
+    if let Some(add) = add {
+        let response = widgets::button::icon_action(
+            ui,
+            Icon::Plus,
+            &format!("Add to {title}"),
+            widgets::Action::Ordinary,
+            editor.editable(),
+        );
+        widgets::submenu::popup(&response, |ui| add(ui, editor));
+    }
+    if title == "Scene Frames" {
+        if let Some(scene) = editor.resolved.as_ref().and_then(|r| r.scene_document())
+            && let Some(world) = scene.definition().world()
+        {
+            ui.weak("Linked Scene · Read only");
+            for frame in &world.frames {
+                ui.label(scene.object_name(&frame.id));
+            }
+        }
+        return;
+    }
+    let rows = contextual_rows(editor, &doc)
+        .into_iter()
+        .filter(|row| group_contains(&doc, title, &row.0))
+        .collect::<Vec<_>>();
+    ui.add_space(theme::GAP);
+    if rows.is_empty() {
+        ui.weak(format!("No {} yet.", title.to_lowercase()));
+    }
+    for (id, name, context, icon) in rows {
+        if (widgets::tree::TreeRow {
+            label: &name,
+            icon,
+            icon_color: theme::SECONDARY.color(),
+            selected: false,
+            muted: false,
+        })
+        .show_wrapped(ui)
+        .on_hover_text(context)
+        .clicked()
+        {
+            editor.select(id);
+            object_editor::selection_clicked(editor);
+        }
+    }
+}
+
 fn contextual_rows(
     editor: &Editor,
     doc: &crate::source::SourceDocument,
@@ -431,8 +518,7 @@ fn contextual_rows(
     rows(doc, root, &editor.occurrence)
 }
 fn matches(query: &str, id: &ObjectId, name: &str, context: &str) -> bool {
-    let haystack = format!("{id} {name} {context}").to_lowercase();
-    query.split_whitespace().all(|term| haystack.contains(term))
+    workspace::matches(query, &format!("{id} {name} {context}"))
 }
 /// Returns true while filtered results replace the hierarchy.
 pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bool) -> bool {
@@ -459,22 +545,6 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bool)
     } else if reveal_current {
         state.reveal = selected;
     }
-    let was_filtered = !state.query.trim().is_empty();
-    widgets::text_field::search_framed(
-        ui,
-        &mut state.query,
-        &format!("Search {}", title_for_document(editor)),
-        "Search…",
-        egui::Frame::NONE
-            .fill(theme::CANVAS.color())
-            .stroke(egui::Stroke::new(1., theme::DIVIDER.color()))
-            .corner_radius(7)
-            .inner_margin(egui::Margin::symmetric(8, 0)),
-    );
-    if was_filtered && state.query.trim().is_empty() {
-        state.reveal = editor.selected().cloned();
-    }
-    divide(ui);
     let filtered = !state.query.trim().is_empty();
     ui.ctx()
         .data_mut(|d| d.insert_temp(key(editor), state.clone()));
@@ -487,18 +557,10 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bool)
         .filter(|row| matches(&query, &row.0, &row.1, &row.2))
         .collect();
     let count = results.len();
-    ui.weak(format!(
-        "{count} {}",
-        if count == 1 { "result" } else { "results" }
-    ));
-    egui::ScrollArea::vertical()
+    widgets::tree::results(ui, &query, |ui| {
+        egui::ScrollArea::vertical()
         .id_salt("structure-search-results")
         .show(ui, |ui| {
-            if count == 0 {
-                ui.add_space(12.);
-                ui.label("No matching objects");
-                ui.weak("Search by name, source, ownership, or type.");
-            }
             for (id, name, context, icon) in results {
                 if doc.materials().contains_key(&id) {
                     crate::ui::material::structure_row(ui, editor, &doc, &id);
@@ -517,6 +579,8 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bool)
                 }
             }
         });
+        count
+    });
     true
 }
 
@@ -592,7 +656,7 @@ pub(super) fn group_contains(
                     .iter()
                     .any(|mount| &mount.id == selected)
         }
-        ("Components" | "Systems", definition) => definition
+        ("Components" | "Systems" | "Participants", definition) => definition
             .children()
             .iter()
             .any(|child| owns(doc, &ObjectId::new(child.id.as_str()).unwrap(), selected)),
@@ -654,7 +718,7 @@ mod qualification {
         assert!(browser_rect(&ctx).contains(placed["First motor"]));
         assert!(editor.selected().is_none());
 
-        click(&ctx, &mut editor, "Components");
+        click(&ctx, &mut editor, "Collapse Components");
         editor
             .apply(&[Edit::AddInclude(Include {
                 id: InstanceId::new("second-motor").unwrap(),
@@ -665,7 +729,7 @@ mod qualification {
         let folded = frame(&ctx, &mut editor, vec![]);
         assert!(!folded.contains_key("First motor"));
         assert!(!folded.contains_key("Second motor"));
-        click(&ctx, &mut editor, "Components");
+        click(&ctx, &mut editor, "Expand Components");
         let reopened = frame(&ctx, &mut editor, vec![]);
         assert!(browser_rect(&ctx).contains(reopened["First motor"]));
         assert!(browser_rect(&ctx).contains(reopened["Second motor"]));
@@ -725,7 +789,7 @@ mod qualification {
         assert!(editor.selected().is_none());
         assert!(browser_rect(&ctx).contains(applied["adapter-plate"]));
         assert!(!applied.contains_key("Mounting face"));
-        click(&ctx, &mut editor, "Solids");
+        click(&ctx, &mut editor, "Collapse Solids");
         assert!(!frame(&ctx, &mut editor, vec![]).contains_key("adapter-plate"));
     }
 
@@ -785,7 +849,7 @@ mod qualification {
         let solid = frame(&ctx, &mut editor, vec![]);
         assert!(browser_rect(&ctx).contains(solid["Output shaft"]));
         assert!(!solid.contains_key("Section 1"));
-        click(&ctx, &mut editor, "Sketches");
+        click(&ctx, &mut editor, "Expand Sketches");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
 
         let tools = frame(&ctx, &mut editor, vec![]);
@@ -882,13 +946,13 @@ mod qualification {
         let before = editor.canvas;
         let clear_before = super::super::design_overlay::frame_rect(&editor);
         assert!(initial.contains_key("Name in this assembly"));
-        assert!(initial.contains_key("Search Assembly Browser"));
+        assert!(initial.contains_key("Search Browser"));
         assert!(initial.contains_key("Current issues"));
 
-        click(&ctx, &mut editor, "Hide Assembly Browser");
+        click(&ctx, &mut editor, "Hide Browser");
         let hidden = frame(&ctx, &mut editor, vec![]);
-        assert!(hidden.contains_key("Show Assembly Browser"));
-        assert!(!hidden.contains_key("Search Assembly Browser"));
+        assert!(hidden.contains_key("Show Browser"));
+        assert!(!hidden.contains_key("Search Browser"));
         assert!(hidden.contains_key("Name in this assembly"));
         assert!(hidden.contains_key("Current issues"));
         assert!(editor.canvas.left() < before.left() && editor.canvas.right() == before.right());
@@ -900,10 +964,10 @@ mod qualification {
         click(&ctx, &mut editor, "Maximize Work Area");
         click(&ctx, &mut editor, "Restore Work Area");
         assert!(editor.preferences.structure_collapsed);
-        click(&ctx, &mut editor, "Show Assembly Browser");
+        click(&ctx, &mut editor, "Show Browser");
         let reopened = frame(&ctx, &mut editor, vec![]);
-        assert!(reopened.contains_key("Hide Assembly Browser"));
-        assert!(reopened.contains_key("Search Assembly Browser"));
+        assert!(reopened.contains_key("Hide Browser"));
+        assert!(reopened.contains_key("Search Browser"));
         assert!(reopened.contains_key("Name in this assembly"));
         assert!(reopened.contains_key("Current issues"));
         assert_eq!(editor.selected(), Some(&selected));
@@ -921,8 +985,8 @@ mod qualification {
         let rect = browser_rect(&ctx);
         assert!((rect.width() - 480.).abs() < 1., "{rect:?}");
         assert!(rect.right() <= editor.canvas.left() + 1.);
-        click(&ctx, &mut editor, "Hide Assembly Browser");
-        click(&ctx, &mut editor, "Show Assembly Browser");
+        click(&ctx, &mut editor, "Hide Browser");
+        click(&ctx, &mut editor, "Show Browser");
         frame(&ctx, &mut editor, vec![]);
         assert!((browser_rect(&ctx).width() - rect.width()).abs() < 1.);
 
@@ -953,11 +1017,11 @@ mod qualification {
         frame(&ctx, &mut editor, vec![]);
         click(&ctx, &mut editor, "right");
         super::super::open_current_issues(&mut editor);
-        click(&ctx, &mut editor, "Hide Assembly Browser");
+        click(&ctx, &mut editor, "Hide Browser");
 
         let size = egui::vec2(1024., 640.);
         let controls = frame_size(&ctx, &mut editor, vec![], size);
-        let pos = controls["Show Assembly Browser"];
+        let pos = controls["Show Browser"];
         for pressed in [true, false] {
             frame_size(
                 &ctx,
@@ -1023,7 +1087,7 @@ mod qualification {
         let (_folder, mut editor) = Editor::testing_rover();
         let ctx = context();
         frame(&ctx, &mut editor, vec![]);
-        click(&ctx, &mut editor, "Components");
+        click(&ctx, &mut editor, "Collapse Components");
         assert!(!frame(&ctx, &mut editor, vec![]).contains_key("chassis"));
         editor.select(ObjectId::new("chassis").unwrap());
         let labels = frame(&ctx, &mut editor, vec![]);

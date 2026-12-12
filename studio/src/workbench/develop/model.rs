@@ -24,12 +24,17 @@ impl NodeKey {
         }
     }
 
-    pub(super) fn icon(&self) -> Icon {
+    pub(super) fn kind(&self) -> crate::source::Kind {
+        use crate::source::Kind;
         match self {
-            Self::Driver(_) => Icon::Driver,
-            Self::Behavior(_) => Icon::FileCode,
-            Self::Controller => Icon::System,
+            Self::Driver(_) => Kind::Component,
+            Self::Behavior(_) => Kind::Behavior,
+            Self::Controller => Kind::System,
         }
+    }
+
+    pub(super) fn icon(&self) -> Icon {
+        Icon::definition(self.kind())
     }
 }
 
@@ -72,6 +77,32 @@ pub(super) struct Node {
 impl Node {
     pub(super) fn display_title(&self) -> &str {
         self.occurrence_title.as_deref().unwrap_or(&self.title)
+    }
+
+    /// When a path disambiguates a reused Driver, show its source Component alongside it.
+    pub(super) fn detail(&self) -> &str {
+        match &self.key {
+            NodeKey::Driver(_) if self.occurrence_title.is_some() => &self.title,
+            NodeKey::Behavior(id)
+                if self.occurrence_title.is_none() && id.as_str() != self.title =>
+            {
+                id.as_str()
+            }
+            _ => "",
+        }
+    }
+
+    pub(super) fn inspection_help(&self) -> String {
+        let mut help = format!("{}\n{}", self.display_title(), self.subtitle);
+        if matches!(self.key, NodeKey::Driver(_))
+            && let Some(owner) = &self.owner
+        {
+            let path = owner.to_string();
+            if path != self.display_title() {
+                help.push_str(&format!("\n{path}"));
+            }
+        }
+        help
     }
 
     pub(super) fn exposes_public_mappings(&self) -> bool {
@@ -364,6 +395,9 @@ impl Composition {
         };
         for (node, occurrence_title) in nodes.iter_mut().zip(occurrence_titles) {
             node.occurrence_title = occurrence_title;
+            if node.occurrence_title.is_some() && matches!(node.key, NodeKey::Driver(_)) {
+                node.subtitle = format!("Driver · {}", node.title);
+            }
             node.ports.sort_by(|a, b| a.path.cmp(&b.path));
         }
         Self { nodes, edges }

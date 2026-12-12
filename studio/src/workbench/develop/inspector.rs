@@ -1,6 +1,39 @@
 use super::*;
 use crate::source::{Controller, RelativeOccurrencePath};
-use std::path::Path;
+
+fn reveal_action(ui: &mut egui::Ui, editor: &Editor, state: &mut State) {
+    let hardware = matches!(state.selection, Selection::Host | Selection::Wiring);
+    let (target, icon, label, intent) = if hardware {
+        (
+            Page::Hardware,
+            Icon::Hardware,
+            "Show Hardware",
+            Intent::Hardware,
+        )
+    } else {
+        (
+            Page::Software,
+            Icon::Connect,
+            "Show Software",
+            Intent::Software,
+        )
+    };
+    if target != state.page || super::super::source_editor::visible(editor, Activity::Develop) {
+        if widgets::button::icon_action(
+            ui,
+            icon,
+            label,
+            widgets::Action::Ordinary,
+            state.cable.is_none(),
+        )
+        .on_disabled_hover_text("Finish the cable edit first.")
+        .clicked()
+        {
+            state.intent = Some(intent);
+        }
+        ui.add_space(theme::GAP);
+    }
+}
 
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -9,44 +42,35 @@ pub(super) fn show(
     composition: &Composition,
     state: &mut State,
 ) {
-    let title = if matches!(
-        state.selection,
-        Selection::Controller | Selection::Node(NodeKey::Controller) | Selection::PublicMapping(_)
-    ) {
-        "Controller"
-    } else {
-        "Inspector"
-    };
-    widgets::panel_header::section(ui, title, |ui| {
-        if widgets::button::toolbar_icon(
-            ui,
-            Icon::PanelRight,
-            "Hide Inspector",
-            "Collapse the Inspector.",
-            None,
-            true,
-        )
-        .clicked()
-        {
-            state.inspector_collapsed = true;
-            ui.ctx().request_repaint();
-        }
-    });
     let Some(integration) = doc.definition().integration() else {
         return;
     };
     egui::ScrollArea::vertical()
-        .id_salt("software-inspector")
-        .show(ui, |ui| match state.selection.clone() {
+        .id_salt(("development-selection", &state.selection))
+        .show(ui, |ui| {
+        reveal_action(ui, editor, state);
+        match state.selection.clone() {
             Selection::Connection(_) | Selection::NewConnection => {
-                if !connections::edit_form(ui, editor, doc)
-                    && !connections::inspector(ui, editor, doc, composition)
+                if !connections::edit_form(ui, editor, doc, &mut state.connection)
+                    && !connections::inspector(ui, editor, doc, composition, state)
                 {
                     state.select(editor, ui.ctx(), Selection::Composition);
                 }
             }
             Selection::Behaviors => {
-                system::behaviors::manage(ui, editor, integration);
+                if system::behaviors::manage(ui, editor) {
+                    return;
+                }
+                heading(ui, "Behaviors");
+                if editor.editable() {
+                    super::behavior_menu(ui,editor,state,false);
+                }
+                if integration.behaviors.is_empty() {
+                    ui.weak("No Behaviors in this System.");
+                }
+                for node in composition.nodes.iter().filter(|n| matches!(n.key, NodeKey::Behavior(_))) {
+                    inspect_entry(ui,editor,state,node);
+                }
             }
             Selection::Drivers | Selection::Component(_) => {
                 let component = match &state.selection {
@@ -55,7 +79,7 @@ pub(super) fn show(
                 };
                 heading(ui, "Drivers");
                 if let Some(id) = &component {
-                    ui.weak(format!("Component · {id}"));
+                    ui.colored_label(theme::document(Kind::Component).color(),format!("Component · {id}"));
                 }
                 let mut drivers = composition.drivers(component.as_ref()).peekable();
                 if drivers.peek().is_none() {
@@ -66,41 +90,27 @@ pub(super) fn show(
                     });
                 }
                 for node in drivers {
-                    let label = format!(
-                        "{} · {}",
-                        node.display_title(),
-                        node.owner.as_ref().expect("Driver occurrence")
-                    );
-                    if ui
-                        .selectable_label(false, &label)
-                        .on_hover_text(&node.subtitle)
-                        .clicked()
-                    {
-                        state.select(editor, ui.ctx(), Selection::Node(node.key.clone()));
-                    }
+                    inspect_entry(ui,editor,state,node);
                 }
             }
             Selection::Controller | Selection::Node(NodeKey::Controller) | Selection::PublicMapping(_) => {
+                heading(ui, "Controller");
                 match &integration.controller {
                     Some(Controller::Program(program)) => {
                         if let crate::source::ProgramCode::Controller(entry) = &program.code {
-                            ui.weak(entry).on_hover_text(format!("System occurrence · {}", program.id));
-                        }
-                        if let Some(owner) = editor.active.clone()
-                            && let Some(manifest) = phoxal_project::rust_manifest(&owner, doc)
-                            && widgets::button::icon_action(ui, Icon::FileCode, "Open Code", widgets::Action::Ordinary, true).clicked()
-                            && let Err(error) = super::super::source_editor::open(editor, &owner, &manifest)
-                        {
-                            editor.fail(error);
+                            ui.colored_label(theme::document(Kind::System).color(),entry).on_hover_text(format!("System occurrence · {}", program.id));
                         }
                         if let Some(node) = composition.node(&NodeKey::Controller) {
+                            if !super::super::source_editor::visible(editor, Activity::Develop) {
+                                code_action(ui, editor, node);
+                            }
                             wiring(ui, editor, doc, state, node);
                         }
                         system::program_settings::show(ui, editor, doc.digest(), program);
                         validation(ui, editor);
                     }
                     Some(Controller::Exports(exports)) => {
-                        ui.weak("Public port mappings");
+                        ui.colored_label(theme::document(Kind::System).color(),"Public port mappings");
                         for export in exports {
                             ui.add_space(theme::GAP);
                             let name = export.port.as_str();
@@ -120,7 +130,12 @@ pub(super) fn show(
                     }
                     None => {
                         if editor.editable() {
-                            super::add_controller_action(ui, editor, state);
+                            ui.weak("Creates the Rust package on disk and opens its source. Save the System to keep the reference.");
+                            let ready = editor.recovery.is_none() && !editor.edit_in_progress();
+                            if widgets::button::action(ui,"Create Controller",widgets::Action::Primary,ready)
+                                .on_disabled_hover_text("Finish the current edit first.").clicked() {
+                                state.intent=Some(Intent::AddController);
+                            }
                         } else {
                             ui.weak("This System has no public Controller.");
                         }
@@ -133,7 +148,7 @@ pub(super) fn show(
                     return;
                 };
                 heading(ui, node.display_title());
-                ui.weak(&node.subtitle);
+                ui.colored_label(theme::document(key.kind()).color(), &node.subtitle);
                 ui.add_space(theme::GAP);
                 let program = match key {
                     NodeKey::Behavior(id) => integration.behaviors.iter().find(|program| &program.id == id),
@@ -168,7 +183,7 @@ pub(super) fn show(
                             } else {
                                 "Linked Component"
                             }).on_hover_text(manifest.display().to_string());
-                            code_action(ui, editor, owner, &manifest);
+                            code_action(ui, editor, node);
                         }
                         if let Some(path) = RelativeOccurrencePath::from_instances(instances) {
                             crate::integration_ui::occurrence_driver::show(
@@ -188,14 +203,18 @@ pub(super) fn show(
                         ui.add_space(theme::GAP);
                         egui::CollapsingHeader::new(format!("Ports ({})", node.ports.len()))
                             .id_salt(&node.key)
-                            .show(ui, |ui| show_ports(ui, node));
+                            .default_open(true)
+                            .show(ui, |ui| show_ports(ui, node, composition));
                     }
                     validation(ui, editor);
                 }
             }
+            Selection::Host | Selection::Wiring => {
+                hardware::inspect(ui, doc, state);
+            }
             Selection::Composition => {
                 heading(ui, &doc.header().name);
-                ui.weak("System");
+                ui.colored_label(theme::document(Kind::System).color(),"System");
                 ui.add_space(theme::SECTION_GAP);
                 for (label, value) in [
                     ("Behaviors", integration.behaviors.len()),
@@ -219,7 +238,7 @@ pub(super) fn show(
                 ui.add_space(theme::SECTION_GAP);
                 crate::software_check::report(ui, editor);
             }
-        });
+        }});
 }
 
 fn wiring(
@@ -294,13 +313,30 @@ fn wiring(
     ui.add_space(theme::GAP);
 }
 
-fn show_ports(ui: &mut egui::Ui, node: &Node) {
+fn show_ports(ui: &mut egui::Ui, node: &Node, composition: &Composition) {
     for port in &node.ports {
         ui.add_space(theme::GAP);
         ui.horizontal_wrapped(|ui| {
             ui.label(&port.path);
             ui.weak(port.contract_label());
         });
+        for edge in &composition.edges {
+            let (prefix, other) = if edge.from.0 == node.key && edge.from.1 == port.path {
+                ("To", &edge.to)
+            } else if edge.to.0 == node.key && edge.to.1 == port.path {
+                ("From", &edge.from)
+            } else {
+                continue;
+            };
+            if let Some(peer) = composition.node(&other.0) {
+                let relation = if matches!(edge.id, EdgeId::PublicMapping(_)) {
+                    "Public"
+                } else {
+                    prefix
+                };
+                ui.weak(format!("{relation} {} · {}", peer.display_title(), other.1));
+            }
+        }
         if let Some(payload) = &port.payload {
             ui.push_id((&node.key, &port.path), |ui| {
                 super::payload::show(ui, payload)
@@ -328,17 +364,47 @@ fn validation(ui: &mut egui::Ui, editor: &mut Editor) {
     });
 }
 
-fn code_action(ui: &mut egui::Ui, editor: &mut Editor, owner: &Path, manifest: &Path) {
+fn code_action(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
+    if matches!(node.key, NodeKey::Driver(_))
+        && let Some(path) = &node.source
+    {
+        workspace::source_tab(ui, editor, path, node.display_title(), None);
+        return;
+    }
     if widgets::button::icon_action(
         ui,
         Icon::FileCode,
-        "Open Code…",
+        "Open Code",
         widgets::Action::Ordinary,
         !crate::code_editor::launching(editor),
     )
     .clicked()
-        && let Err(error) = crate::code_editor::open(editor, owner, manifest)
     {
-        editor.fail(error);
+        open_source(editor, node);
+    }
+}
+
+fn inspect_entry(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, node: &Node) {
+    let row = widgets::tree::TreeRow {
+        label: node.display_title(),
+        icon: node.key.icon(),
+        selected: false,
+        icon_color: theme::SECONDARY.color(),
+        muted: false,
+    };
+    let response = if let Some(path) = &node.source {
+        let (row, open) = workspace::document_row(ui, editor, row, path);
+        if open || row.double_clicked() {
+            workspace::visit_source(editor, path);
+        }
+        row
+    } else {
+        row.editable_wrapped(ui, node.detail(), false).response
+    };
+    let label = format!("Inspect {} {}", node.key.label(), node.display_title());
+    ui.ctx()
+        .accesskit_node_builder(response.id, |item| item.set_label(label));
+    if response.on_hover_text(node.inspection_help()).clicked() {
+        state.select(editor, ui.ctx(), Selection::Node(node.key.clone()));
     }
 }

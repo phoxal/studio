@@ -924,7 +924,7 @@ fn paint_node(
         egui::StrokeKind::Inside,
     );
     if header.height() >= 8. && header.width() >= 28. {
-        let show_subtitle = scale >= 0.60;
+        let show_subtitle = scale >= 0.74;
         let show_icon = scale >= 0.36;
         if show_icon {
             icons::paint_sized(
@@ -951,14 +951,14 @@ fn paint_node(
             header_label(if show_subtitle { 15. } else { HEADER / 2. }),
             node.display_title(),
             None,
-            typography::semibold((14. * scale).max(10.5).min(header.height() - 1.)),
+            typography::semibold((14. * scale).max(12.).min(header.height() - 1.)),
             false,
             theme::TEXT.color(),
         );
         if show_subtitle {
             let subtitle =
                 if node.occurrence_title.is_some() && matches!(node.key, NodeKey::Driver(_)) {
-                    &node.title
+                    node.detail()
                 } else {
                     &node.subtitle
                 };
@@ -967,7 +967,7 @@ fn paint_node(
                 header_label(32.),
                 subtitle,
                 None,
-                egui::FontId::proportional((10.5 * scale).max(8.)),
+                egui::FontId::proportional((11. * scale).max(10.)),
                 false,
                 theme::SECONDARY.color(),
             );
@@ -1002,7 +1002,7 @@ fn paint_node(
                     row.max.x = rect.right() - 8. * scale;
                 }
             }
-            let show_contract = scale >= 0.75;
+            let show_contract = scale >= 0.92;
             let title = if show_contract {
                 row.translate(vec2(0., -5.6 * scale))
             } else {
@@ -1017,7 +1017,7 @@ fn paint_node(
                 } else {
                     None
                 },
-                egui::FontId::proportional((11. * scale).max(10.).min(row.height() + 1.)),
+                egui::FontId::proportional((12. * scale).max(11.).min(row.height() + 1.)),
                 right,
                 if active {
                     theme::ACCENT.color()
@@ -1031,7 +1031,7 @@ fn paint_node(
                     row.translate(vec2(0., 7.1 * scale)),
                     port.contract_label(),
                     None,
-                    egui::FontId::proportional((9.5 * scale).max(8.)),
+                    egui::FontId::proportional((10. * scale).max(10.)),
                     right,
                     theme::SECONDARY.color(),
                 );
@@ -1152,9 +1152,6 @@ fn node_tooltip(response: &egui::Response, node: &Node, placed: &PlacedNode, poi
             .at_pointer()
             .show(|ui| {
                 ui.strong(node.display_title());
-                if node.occurrence_title.is_some() {
-                    ui.label(&node.title);
-                }
                 ui.weak(&node.subtitle);
             });
     }

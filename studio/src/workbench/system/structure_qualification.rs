@@ -247,7 +247,7 @@ fn empty_structure_keeps_joint_discovery_and_optional_behavior_at_narrow_widths(
         let nodes = frame(&ctx, &mut editor, vec![]);
         let sidebar = sidebar_bounds(&ctx);
         for name in [
-            "Component Browser",
+            "Browser",
             "Solids",
             "Joints",
             "Add to Solids",
@@ -470,7 +470,7 @@ fn attachments_have_one_canonical_structure_row_with_both_readable_endpoints() {
     click(
         &ctx,
         &mut editor,
-        "Connections",
+        "Expand Connections",
         egui::PointerButton::Primary,
     );
     let output = ctx.run_ui(
@@ -716,9 +716,7 @@ fn scrolled_capabilities_keep_owner_context_and_return_without_changing_selectio
                 .collect::<Vec<_>>(),
             nodes.get("IMUs").and_then(|n| n.bounds()),
             nodes.get("Probe 43").and_then(|n| n.bounds()),
-            nodes
-                .get("Search Component Browser")
-                .and_then(|n| n.bounds())
+            nodes.get("Search Browser").and_then(|n| n.bounds())
         );
         for name in ["Scroll to Solids", "Scroll to Housing", "Scroll to IMUs"] {
             assert_horizontal_containment(sidebar, name, &nodes[name]);

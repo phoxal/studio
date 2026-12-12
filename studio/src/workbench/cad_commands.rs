@@ -138,7 +138,7 @@ impl Tool {
             ),
             Component => (
                 "Component",
-                Glyph(Icon::System),
+                Glyph(Icon::definition(Kind::Component)),
                 "Design a new Component or place an existing one.",
             ),
             SceneParticipant => (

@@ -292,8 +292,8 @@ impl Project {
         self.with_definition(before, planned_entry, definition)
     }
 
-    /// Register or retract Components published with an assembly source transaction.
-    pub fn with_component_changes(
+    /// Register Components and Behaviors or retract Components during an assembly save.
+    pub fn with_assembly_changes(
         &self,
         before: &str,
         additions: &[(&Path, &SourceDocument)],
@@ -346,8 +346,10 @@ impl Project {
         }
         let mut staged = Vec::with_capacity(additions.len());
         for &(path, document) in additions {
-            if document.kind() != Kind::Component {
-                return Err("Only Components can be registered by this transaction.".into());
+            if !matches!(document.kind(), Kind::Component | Kind::Behavior) {
+                return Err(
+                    "Only Components and Behaviors can be registered by this transaction.".into(),
+                );
             }
             let definition = self.staged_definition(path, document)?;
             let record = format!("  <definition path=\"{}\"/>", escape(definition.relative));
@@ -360,7 +362,7 @@ impl Project {
         let candidate = Self::parse_with_staged(&self.manifest, &after, &staged)?;
         if candidate.entry != self.entry || candidate.system != self.system {
             return Err(
-                "The Project's startup or System changed during Component registration.".into(),
+                "The Project's startup or System changed during assembly registration.".into(),
             );
         }
         Ok(after)

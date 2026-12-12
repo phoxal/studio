@@ -242,7 +242,7 @@ fn show_system(
                         browse = widgets::button::icon_action(
                             ui,
                             Icon::Folder,
-                            "Use Component from Library…",
+                            "From Library…",
                             widgets::Action::Ordinary,
                             true,
                         )

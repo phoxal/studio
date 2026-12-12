@@ -12,6 +12,14 @@ Open `robotics/controlled-rover/system.xml` to explore a System or `getting-star
 Home keeps recent documents and opens each definition in its own tab.
 Home stays fixed while the document tabs scroll.
 Use the close button inside a tab to close that document.
+The Back and Forward arrows beside Home retrace document and activity changes.
+Closing a document removes its visits from history.
+In **Project**, click a definition to inspect its location, then use **+ Tab** or double-click to open it.
+If the definition is already open, **→ Tab** returns to its current view.
+A filename distinguishes documents of the same type with identical names.
+Click a collection name to inspect its contents and use its chevron to expand or collapse the list.
+The **+** in **Project** creates a reusable definition.
+The **+** in the **Browser** works on the current document.
 The icons in the left activity rail change with the document type.
 Hover over an icon to see its activity name.
 The docked browser lists the current activity’s contents, and the tools sit above the viewport.
@@ -42,19 +50,49 @@ Use **View → Joint markers** and **View → Capability markers** to select sim
 Simulation settings apply immediately and survive a playback reset.
 **Reset to defaults** restores the selected model's authored values.
 Direct simulation commands, such as illuminating an LED or driving an actuator, act on the simulated capability while held.
-Open **Hardware** to test a saved System on an authorized Development Host.
+Choose **HW Test** on the activity rail to test a saved System on an authorized Development Host.
 A Component can choose a bench System that references it and supplies the Host and device configuration.
 
 The first managed run may prepare an isolated Linux environment.
 Progress and failures appear in the startup view and Build Output.
 Later runs reuse the prepared environment.
 
+## Develop a System
+
+Choose **Develop** on the left rail.
+Use **Software** to view the same connections as a **Graph** or **Table**.
+Choose **Hardware** to configure the Host, inspect resources, and connect physical interfaces.
+Changing views keeps the Browser and Inspector in place without starting a simulation or a device test.
+
+Tabs use a blue System icon, an orange Component cube, a purple Behavior file, a green Scene globe and a pink Scenario flask.
+The active tab has an underline, and each tab includes the document type as text.
+Click an item in the Browser or graph to inspect it.
+Beside a Behavior or Driver, **+ Tab** opens its source in a new document and **→ Tab** returns to the document already open.
+The Inspector spells these actions out as **Open in new tab** and **Go to tab**.
+Double-click a Behavior or Driver to open its source or resume its existing tab.
+Selecting something from another view keeps the viewport in place.
+Use **Show Hardware** or **Show Software** in the Inspector to switch views while keeping the selection.
+Return to the System tab to resume the previous view and selection, or choose **Go to tab** under **Used by** in the source Inspector.
+The Browser and the docked Inspector share their preferred widths and visibility across documents.
+Use **Search Browser** to filter the current list and press Escape in the search field to clear the filter.
+Drag the inner edge of either side panel to resize it, or hide it and use the matching toolbar button to bring it back.
+
 ## Edit Rust in Studio
 
 Create a Behavior from Home to start with a Rust package and its source editor.
-In a System’s Develop graph, double-click a Behavior or Driver to open its owning document.
-In a System, choose **Develop → Add Controller** to create its Rust package and start editing in the System tab.
-Use **Composition** to return to the graph, and double-click the Controller to reopen its code.
+In a Project, use **+** beside **Behaviors** in the Project panel to create a reusable definition and open its source.
+To add a Behavior to a System, choose **Develop** and click **+** beside **Behaviors** in the Browser.
+Choose **Create Behavior…** to create and attach a package, **From Project…** to reuse a definition, or **From Library…** to use a Library Behavior.
+Standalone Systems offer **From File…** for existing packages.
+**Create and Save** creates the Behavior package and saves applied System changes.
+When you add an existing Project Behavior, save the System to keep its reference.
+Selecting **Behaviors** shows the instances and the same **Add Behavior** menu in the Inspector.
+With the Browser hidden, **Add Behavior** is also available on the Software toolbar.
+Drivers come from the Components you place in Design.
+Select **Drivers** to inspect them.
+In a System, choose **Develop → Add Controller**, then **Create Controller** to write its Rust package and start editing in the System tab.
+Choose **Software**, **Hardware**, or **Controller code** at the start of the viewport toolbar to switch views.
+Double-click the Controller to reopen its code.
 Save the System to keep its Controller attachment.
 Select the Controller in **Develop** and choose **Discover ports** to load its Rust contracts.
 Choose **Connect** beside an output and select a compatible Behavior input or Component Driver input.
@@ -62,14 +100,22 @@ After connecting, **Save and test in simulation** opens the saved wiring in the 
 Press **Play** and use the **Controller** panel to send a public command and observe State or Events.
 For repeatable assertions, choose a saved Scenario and select **Run Test…** in Setup.
 Use **Open Code** on a Component to edit its Driver.
-In Scenario Setup, select **Test program** to edit the optional Rust assertions.
+Switch between **Driver** and **Source** in Component Develop, or **Scene setup** and **Test code** in a Scenario with a Rust test.
 
-The document browser lists source files and Cargo manifests, including the Driver’s shared API, hardware, and simulation packages.
+The Browser lists source files and Cargo manifests, including the Driver’s shared API, hardware, and simulation packages.
+Behavior documents use the full width for the Browser, editor, and Inspector because they have only one activity.
 Use **New Rust file** to create a module file in an existing source directory.
 Declare the module in Rust to include it in the crate.
-Select a port, setting, payload, or callback in the browser to jump to its declaration in the current file.
+Select a payload or callback in the Browser or a port or setting in the Inspector to jump to its declaration in the current file.
+Controller declarations appear together in the System Browser.
 Use **Find in file** or **Command-F** to search the open buffer, then select **Replace** to replace all matches.
 Open a Cargo manifest to browse its declared dependencies and jump to their entries.
+Use **Manage dependencies** in the Browser to add, change or remove simple registry version requirements in the current buffer.
+Edit detailed Cargo entries directly to preserve their features, source and options.
+The **SDK guide** describes the current package type.
+The Inspector shows instance overrides, the last validated contract when available and recent captured activity for matching occurrences in other open simulations.
+The **+** beside a file group starts a new Rust file in that package.
+**Create file** writes an empty file to disk immediately.
 Source tabs retain edits while you switch files and documents.
 Save writes the document’s applied XML and Rust changes together.
 Studio reloads clean files after an external edit and keeps conflicting drafts available for review.
@@ -80,6 +126,8 @@ Select a suggestion with the arrow keys and press Return or Tab to insert it.
 Analysis uses unsaved Rust buffers, and formatting leaves the result in the document for review and Save.
 Studio supplies rust-analyzer, rustfmt, and the standard-library source in its managed Linux VM.
 Progress, reference locations, and issues appear in the upper-right of the code area.
+Hover over an underlined compiler diagnostic or click its line number to go to the reported column.
+Editing the source hides outdated markers.
 Dismiss an issue after reviewing it.
 
 **Check** runs the saved definition through the same managed Rust checks as `phoxal-studio check`.

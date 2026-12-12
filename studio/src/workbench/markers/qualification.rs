@@ -762,7 +762,7 @@ fn the_led_marker_accepts_the_first_click_after_leaving_the_simulation_browser()
     let ctx = ui_qualification::context();
     ui_qualification::frame(&ctx, &mut editor, vec![]);
     let labels = ui_qualification::frame(&ctx, &mut editor, vec![]);
-    let browser = labels["Scene Browser"];
+    let browser = labels["Browser"];
     let hovered = frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(browser)]);
     let marker = hovered
         .iter()

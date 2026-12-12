@@ -58,7 +58,7 @@ impl Phase {
             Self::PreviewScene => "Preview Scene",
             Self::Configure => "Setup",
             Self::Run => "Play",
-            Self::Hardware => "Hardware",
+            Self::Hardware => "Hardware Test",
         }
     }
 
@@ -166,8 +166,8 @@ fn active_phase(editor: &Editor, kind: Kind) -> Phase {
 }
 
 pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Editor) {
-    const BUTTON_SIZE: f32 = 44.;
-    const SIDE_PADDING: i8 = 9;
+    const BUTTON_SIZE: f32 = 56.;
+    const SIDE_PADDING: i8 = 3;
     const ICON_SIZE: f32 = 21.;
 
     let Some(kind) = editor
@@ -176,12 +176,16 @@ pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Edit
     else {
         return;
     };
+    if phases(editor, kind).len() < 2 {
+        return;
+    }
     let phase = if editor.simulation_parent().is_some() {
         Phase::Simulate
     } else {
         active_phase(editor, kind)
     };
     egui::Panel::left("document-activity-rail")
+        .show_separator_line(false)
         .exact_size(BUTTON_SIZE + 2. * f32::from(SIDE_PADDING))
         .frame(
             widgets::surface::Surface::Chrome
@@ -189,22 +193,12 @@ pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Edit
                 .inner_margin(egui::Margin::symmetric(SIDE_PADDING, 10)),
         )
         .show(root, |ui| {
-            let rect = ui.max_rect();
-            ui.painter().vline(
-                rect.right() + f32::from(SIDE_PADDING) - 1.,
-                rect.y_range(),
-                egui::Stroke::new(1., theme::DIVIDER.color()),
-            );
-            ui.spacing_mut().item_spacing.y = 10.;
+            ui.spacing_mut().item_spacing.y = 5.;
             let blocker = navigation_blocker(editor);
             for &option in phases(editor, kind) {
                 let active = option == phase;
                 let enabled = active || (blocker.is_none() && option.enabled(editor));
-                let label = if option == Phase::Hardware && phase == Phase::Develop {
-                    "Hardware Test"
-                } else {
-                    option.label()
-                };
+                let label = option.label();
                 let response = widgets::button::toolbar_glyph_button(
                     ui,
                     label,
@@ -212,14 +206,25 @@ pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Edit
                     enabled,
                     egui::Vec2::splat(BUTTON_SIZE),
                     |painter, center, color| {
-                        ui::icons::paint_sized(painter, center, option.icon(), color, ICON_SIZE);
-                        if active {
-                            painter.vline(
-                                center.x - BUTTON_SIZE / 2. + 1.,
-                                (center.y - 10.)..=(center.y + 10.),
-                                egui::Stroke::new(2., theme::ACCENT.color()),
-                            );
-                        }
+                        let caption = match option {
+                            Phase::Hardware => "HW Test",
+                            Phase::PreviewScene => "Preview",
+                            _ => label,
+                        };
+                        ui::icons::paint_sized(
+                            painter,
+                            center - egui::vec2(0., 8.),
+                            option.icon(),
+                            color,
+                            ICON_SIZE,
+                        );
+                        painter.text(
+                            center + egui::vec2(0., 13.),
+                            egui::Align2::CENTER_CENTER,
+                            caption,
+                            egui::FontId::proportional(11.),
+                            color,
+                        );
                     },
                 );
                 let mut tooltip = if enabled {
@@ -345,7 +350,7 @@ pub(in crate::workbench) fn related_entities(ui: &mut egui::Ui, editor: &mut Edi
         if let Some((path, name)) = scene
             && widgets::submenu::command(
                 ui,
-                Icon::Scene,
+                Icon::definition(Kind::Scene),
                 &format!("Open Scene · {name}"),
                 "",
                 true,
@@ -379,14 +384,7 @@ fn kind_is_world(editor: &Editor) -> bool {
     current_kind(editor).is_some_and(Kind::is_world)
 }
 
-fn has_scoped_history(editor: &Editor) -> bool {
-    !editor.history.is_empty() || editor.activity.entity_navigation.has_entity_history(editor)
-}
-
 pub(in crate::workbench) fn scoped_history(ui: &mut egui::Ui, editor: &mut Editor) {
-    if !has_scoped_history(editor) {
-        return;
-    }
     let enabled = navigation_blocker(editor).is_none();
     let back = ui.ctx().format_shortcut(&history_shortcut(false));
     let forward = ui.ctx().format_shortcut(&history_shortcut(true));
@@ -396,8 +394,7 @@ pub(in crate::workbench) fn scoped_history(ui: &mut egui::Ui, editor: &mut Edito
         "Back in navigation",
         &format!("Return to the containing definition or previous workspace. {back}"),
         None,
-        enabled
-            && (!editor.history.is_empty() || editor.activity.entity_navigation.can_move(false)),
+        enabled && (!editor.history.is_empty() || editor.navigation.can_move(false)),
     )
     .clicked()
     {
@@ -409,7 +406,7 @@ pub(in crate::workbench) fn scoped_history(ui: &mut egui::Ui, editor: &mut Edito
         "Forward in navigation",
         &format!("Reopen the workspace you just left. {forward}"),
         None,
-        enabled && editor.activity.entity_navigation.can_move(true),
+        enabled && editor.navigation.can_move(true),
     )
     .clicked()
     {
@@ -427,10 +424,10 @@ pub(in crate::workbench) fn history_shortcut(forward: bool) -> egui::KeyboardSho
 }
 
 pub(in crate::workbench) fn move_history(editor: &mut Editor, forward: bool) {
-    if !has_scoped_history(editor) || navigation_blocker(editor).is_some() {
+    if navigation_blocker(editor).is_some() {
         return;
     }
-    let history = &editor.activity.entity_navigation;
+    let history = &editor.navigation;
     if !forward && !editor.history.is_empty() && !history.has_context_visit(editor) {
         editor.cancel_viewport_command();
         editor.back();

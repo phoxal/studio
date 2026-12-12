@@ -304,7 +304,7 @@ mod tests {
         let instance = |id| InstanceId::new(id).unwrap();
         assert_scope(&mut editor, "System · Robot", false);
         let scope = frame(&ctx, &mut editor, vec![]);
-        assert!(scope.contains_key("Assembly Browser"));
+        assert!(scope.contains_key("Browser"));
         assert!(!scope.contains_key("Design Target"));
         let open_definition = |editor: &mut Editor, choice| {
             let stop = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -315,10 +315,10 @@ mod tests {
             click(&ctx, editor, choice);
         };
         click(&ctx, &mut editor, "Show Project");
-        open_definition(&mut editor, "Plate, Project Component definition");
+        open_definition(&mut editor, "Open Plate in a new tab");
         assert!(editor.occurrence.is_empty());
         assert_scope(&mut editor, "Component · Plate", true);
-        open_definition(&mut editor, "Robot, Project System definition");
+        open_definition(&mut editor, "Go to Robot tab");
         assert_scope(&mut editor, "System · Robot", false);
         crate::assembly_ui::design::begin(&mut editor, "Mounting Bracket").unwrap();
         let draft_path = editor.active.clone().unwrap();
@@ -347,7 +347,7 @@ mod tests {
         editor.enter(&instance("plate")).unwrap();
         assert_scope(&mut editor, "Component · Plate", true);
         let controls = frame(&ctx, &mut editor, vec![]);
-        assert!(controls.contains_key("Component Browser"));
+        assert!(controls.contains_key("Browser"));
         assert!(!controls.contains_key("Done"));
         click(&ctx, &mut editor, "Back in navigation");
         assert_scope(&mut editor, "Component · Module", false);

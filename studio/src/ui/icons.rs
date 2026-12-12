@@ -2,12 +2,14 @@
 use bevy_egui::egui::{self, Color32, Pos2};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
+    Document(crate::source::Kind),
     Plus,
     Rename,
     Duplicate,
     Tags,
     PanelLeft,
     PanelRight,
+    Home,
     PopOut,
     Dock,
     Back,
@@ -88,12 +90,18 @@ pub enum Icon {
     JointFixed,
 }
 impl Icon {
-    pub fn definition(kind: crate::source::Kind) -> Self {
+    pub const fn definition(kind: crate::source::Kind) -> Self {
+        Self::Document(kind)
+    }
+
+    pub(crate) fn glyph(kind: crate::source::Kind) -> Self {
+        use crate::source::Kind;
         match kind {
-            crate::source::Kind::Component => Self::Hardware,
-            crate::source::Kind::System => Self::System,
-            crate::source::Kind::Scene => Self::Scene,
-            crate::source::Kind::Scenario | crate::source::Kind::Behavior => Self::FileCode,
+            Kind::Component => Self::Box,
+            Kind::System => Self::System,
+            Kind::Scene => Self::Scene,
+            Kind::Scenario => Self::Experiment,
+            Kind::Behavior => Self::FileCode,
         }
     }
 
@@ -121,6 +129,7 @@ impl Icon {
 
     fn name(self) -> &'static str {
         match self {
+            Self::Document(kind) => Self::glyph(kind).name(),
             Self::Plus => "plus",
             Self::More => "ellipsis-vertical",
             Self::Locate => "locate-fixed",
@@ -129,6 +138,7 @@ impl Icon {
             Self::Tags => "library",
             Self::PanelLeft => "panel-left",
             Self::PanelRight => "panel-right",
+            Self::Home => "workshop-home",
             Self::PopOut => "workshop-pop-out",
             Self::Dock => "workshop-dock",
             Self::Back => "arrow-left",
@@ -209,6 +219,7 @@ impl Icon {
     }
     fn svg(self) -> &'static [u8] {
         match self {
+            Self::Document(kind) => Self::glyph(kind).svg(),
             Self::Locate => include_bytes!("../../assets/lucide/locate-fixed.svg"),
             Self::More => include_bytes!("../../assets/lucide/ellipsis-vertical.svg"),
             Self::Plus => include_bytes!("../../assets/lucide/plus.svg"),
@@ -217,6 +228,7 @@ impl Icon {
             Self::Tags => include_bytes!("../../assets/lucide/library.svg"),
             Self::PanelLeft => include_bytes!("../../assets/lucide/panel-left.svg"),
             Self::PanelRight => include_bytes!("../../assets/lucide/panel-right.svg"),
+            Self::Home => include_bytes!("../../assets/workshop-home.svg"),
             Self::PopOut => include_bytes!("../../assets/workshop-pop-out.svg"),
             Self::Dock => include_bytes!("../../assets/workshop-dock.svg"),
             Self::Back => include_bytes!("../../assets/lucide/arrow-left.svg"),
@@ -312,6 +324,19 @@ pub fn paint(p: &egui::Painter, center: Pos2, icon: Icon, color: Color32) {
     paint_sized(p, center, icon, color, 16.);
 }
 pub(crate) fn paint_sized(p: &egui::Painter, center: Pos2, icon: Icon, color: Color32, size: f32) {
+    use super::theme;
+    // Reuse the glyph texture while keeping document identity independent of selection.
+    let (icon, color) = match icon {
+        Icon::Document(kind) => (
+            Icon::glyph(kind),
+            if color == theme::DISABLED.color() {
+                color
+            } else {
+                theme::document(kind).color()
+            },
+        ),
+        _ => (icon, color),
+    };
     let pixels = (size * p.ctx().pixels_per_point()).ceil().clamp(20., 160.) as u32;
     let id = egui::Id::new(("official-icon-texture", icon, pixels));
     let texture = p

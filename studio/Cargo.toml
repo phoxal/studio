@@ -42,6 +42,7 @@ winit = { version = "0.30", default-features = false }
 object = { version = "=0.39.1", default-features = false, features = ["read_core", "macho", "elf", "coff"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+semver = "1"
 flate2 = "=1.1.10"
 syn = { version = "2", features = ["full"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }

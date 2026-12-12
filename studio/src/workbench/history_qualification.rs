@@ -248,15 +248,12 @@ fn structure_add_accessible_names_identify_the_owner_group_and_preserve_menu_act
     for (kind, groups) in [
         (
             Kind::Component,
-            vec![("Solids", "Box"), ("Components", "Choose Component File…")],
+            vec![("Solids", "Box"), ("Components", "From File…")],
         ),
-        (Kind::System, vec![("Components", "Choose Component File…")]),
+        (Kind::System, vec![("Components", "From File…")]),
         (
             Kind::Scene,
-            vec![
-                ("Participants", "Use existing Component or System…"),
-                ("Participants", "Box"),
-            ],
+            vec![("Participants", "From File…"), ("Participants", "Box")],
         ),
     ] {
         let folder = tempfile::tempdir().unwrap();
@@ -283,7 +280,16 @@ fn structure_add_accessible_names_identify_the_owner_group_and_preserve_menu_act
             assert_eq!(node.role(), egui::accesskit::Role::Button);
             assert!(!node.is_disabled());
             // Traverse real focus and open the same menu without clicking a glyph.
+            let mut visited = Vec::new();
             for _ in 0..40 {
+                if let Some(id) = ctx.memory(|m| m.focused()) {
+                    visited.push(
+                        nodes
+                            .iter()
+                            .find(|(node_id, _)| id.accesskit_id() == *node_id)
+                            .and_then(|(_, node)| node.label()),
+                    );
+                }
                 if ctx
                     .memory(|m| m.focused())
                     .is_some_and(|id| id.accesskit_id() == *target)
@@ -298,7 +304,8 @@ fn structure_add_accessible_names_identify_the_owner_group_and_preserve_menu_act
             }
             assert!(
                 ctx.memory(|m| m.focused())
-                    .is_some_and(|id| id.accesskit_id() == *target)
+                    .is_some_and(|id| id.accesskit_id() == *target),
+                "Keyboard focus did not reach {kind:?}/{group}: {visited:?}"
             );
             frame(
                 &ctx,

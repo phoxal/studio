@@ -16,7 +16,8 @@ pub(super) struct Symbol {
 fn attribute<'a>(attrs: &'a [Attribute], name: &str) -> Option<&'a Attribute> {
     attrs.iter().find(|attr| {
         let path = &attr.path().segments;
-        path.len() == 2 && path[0].ident == "phoxal" && path[1].ident == name
+        attr.path().is_ident(name)
+            || path.len() == 2 && path[0].ident == "phoxal" && path[1].ident == name
     })
 }
 
@@ -93,7 +94,9 @@ impl Outline {
                     }
                     let group = if attribute(&item.attrs, "ports").is_some() {
                         "Ports"
-                    } else if attribute(&item.attrs, "settings").is_some() {
+                    } else if attribute(&item.attrs, "settings").is_some()
+                        || attribute(&item.attrs, "configuration").is_some()
+                    {
                         "Settings"
                     } else {
                         continue;
@@ -102,12 +105,32 @@ impl Outline {
                         for field in &fields.named {
                             if let Some(ident) = &field.ident {
                                 use quote::ToTokens as _;
-                                self.add(
-                                    group,
-                                    ident,
-                                    field.ty.to_token_stream().to_string(),
-                                    &field.attrs,
-                                );
+                                let mut detail = field
+                                    .ty
+                                    .to_token_stream()
+                                    .to_string()
+                                    .replace(" < ", "<")
+                                    .replace(" >", ">")
+                                    .replace(" :: ", "::")
+                                    .replace(" ,", ",");
+                                for attr in &field.attrs {
+                                    if let Meta::List(list) = &attr.meta
+                                        && let Some(key) = list.path.get_ident()
+                                        && matches!(
+                                            key.to_string().as_str(),
+                                            "setting" | "initial" | "range"
+                                        )
+                                    {
+                                        detail.push_str(&format!(
+                                            "\n{key} {}",
+                                            list.tokens
+                                                .to_string()
+                                                .replace(" :: ", "::")
+                                                .replace(" ,", ",")
+                                        ));
+                                    }
+                                }
+                                self.add(group, ident, detail, &field.attrs);
                             }
                         }
                     }

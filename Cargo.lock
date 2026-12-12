@@ -4758,7 +4758,7 @@ dependencies = [
 [[package]]
 name = "phoxal"
 version = "1.0.0-alpha.1"
-source = "git+https://github.com/phoxal/phoxal.git?rev=9f125b6c6fd7ba49821baccafe62629dd2e2d9f2#9f125b6c6fd7ba49821baccafe62629dd2e2d9f2"
+source = "git+https://github.com/phoxal/phoxal.git?rev=8694c1a767558e47a7632d618fab9ed9d7ac6ea9#8694c1a767558e47a7632d618fab9ed9d7ac6ea9"
 dependencies = [
  "phoxal-macros",
  "rustix 1.1.6",
@@ -4814,7 +4814,7 @@ dependencies = [
 [[package]]
 name = "phoxal-macros"
 version = "1.0.0-alpha.1"
-source = "git+https://github.com/phoxal/phoxal.git?rev=9f125b6c6fd7ba49821baccafe62629dd2e2d9f2#9f125b6c6fd7ba49821baccafe62629dd2e2d9f2"
+source = "git+https://github.com/phoxal/phoxal.git?rev=8694c1a767558e47a7632d618fab9ed9d7ac6ea9#8694c1a767558e47a7632d618fab9ed9d7ac6ea9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4875,6 +4875,7 @@ dependencies = [
  "rapier3d-f64",
  "rfd",
  "schemars 1.2.3",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

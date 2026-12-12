@@ -1,7 +1,7 @@
 //! System-local Behavior occurrences and their authored Rust packages.
 use super::*;
 use crate::preparation::Job;
-use crate::source::{Integration, ProgramCode, Reference};
+use crate::source::{ProgramCode, Reference};
 use phoxal::model::identity::SourceDigest;
 use phoxal_tooling::project::{self, Project};
 use std::{
@@ -150,7 +150,7 @@ fn editable(editor: &Editor) -> bool {
 }
 
 /// Returns true when the command starts a task in the Behaviors Inspector.
-pub(in crate::workbench) fn menu(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
+pub(in crate::workbench) fn menu(ui: &mut egui::Ui, editor: &mut Editor, compact: bool) -> bool {
     let Some((owner, document)) = editor.active.clone().zip(editor.document()) else {
         return false;
     };
@@ -159,17 +159,42 @@ pub(in crate::workbench) fn menu(ui: &mut egui::Ui, editor: &mut Editor) -> bool
     let manifest = (!editor.untitled())
         .then(|| project::directory(&owner).map(|folder| folder.join(project::MANIFEST)))
         .flatten();
-    let response = widgets::button::dropdown_action(
-        ui,
-        Icon::FileCode,
-        "Behavior",
-        widgets::Action::Ordinary,
-        editable,
-    )
-    .on_disabled_hover_text("Open an editable System and finish active edits to add a Behavior.");
     let key = task_key(editor, &owner);
+    let pending = ui
+        .data_mut(|data| data.get_temp::<Option<Task>>(key))
+        .flatten()
+        .is_some_and(|task| task.revision() == revision);
+    let response = if compact {
+        widgets::tree::add(ui, "Behaviors", editable)
+    } else {
+        widgets::button::dropdown_action(
+            ui,
+            Icon::Plus,
+            "Add Behavior",
+            widgets::Action::Ordinary,
+            editable,
+        )
+    }
+    .on_disabled_hover_text("Open an editable System and finish active edits to add a Behavior.");
+    if pending {
+        return response.on_hover_text("Resume adding a Behavior").clicked();
+    }
     let mut open_inspector = false;
     widgets::submenu::popup(&response, |ui| {
+        if widgets::submenu::command(
+            ui,
+            Icon::Plus,
+            "Create Behavior…",
+            "",
+            editable,
+            "Create a Rust package and add an occurrence to this System.",
+        ) {
+            ui.data_mut(|data| {
+                data.insert_temp(key, Some(Task::Create(CreateDraft::new(revision))))
+            });
+            open_inspector = true;
+            ui.close();
+        }
         if let Some(manifest) = manifest.as_ref() {
             if widgets::submenu::command(
                 ui,
@@ -218,31 +243,13 @@ pub(in crate::workbench) fn menu(ui: &mut egui::Ui, editor: &mut Editor) -> bool
             crate::library_ui::open_for_behavior(editor, owner.clone(), revision);
             ui.close();
         }
-        if widgets::submenu::command(
-            ui,
-            Icon::Plus,
-            "Create Behavior…",
-            "",
-            editable,
-            "Create a Rust package and add an occurrence to this System.",
-        ) {
-            ui.data_mut(|data| {
-                data.insert_temp(key, Some(Task::Create(CreateDraft::new(revision))))
-            });
-            open_inspector = true;
-            ui.close();
-        }
     });
     open_inspector
 }
 
-pub(in crate::workbench) fn manage(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    integration: &Integration,
-) {
+pub(in crate::workbench) fn manage(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     let Some((owner, document)) = editor.active.clone().zip(editor.document()) else {
-        return;
+        return false;
     };
     let key = task_key(editor, &owner);
     let task = ui
@@ -259,17 +266,12 @@ pub(in crate::workbench) fn manage(
             ui.strong("Behavior from Project");
             project_form(ui, editor, &owner, draft, editable).map(Task::Project)
         }
-        None => {
-            ui.strong("Behaviors");
-            if integration.behaviors.is_empty() {
-                ui.weak("Use the Behavior menu to add an occurrence.");
-            }
-            None
-        }
+        None => return false,
     };
     if task.is_some() {
         ui.data_mut(|data| data.insert_temp(key, task));
     }
+    true
 }
 
 fn project_form(
@@ -329,7 +331,7 @@ fn project_form(
                             title: &entry.name,
                             subtitle: &entry.relative,
                             detail: "",
-                            icon: None,
+                            icon: Some(Icon::definition(Kind::Behavior)),
                             enabled: editable,
                         };
                         if row
@@ -348,6 +350,7 @@ fn project_form(
     if let Some(error) = &draft.error {
         ui.colored_label(theme::ERROR.color(), error);
     }
+    ui.weak("Adds a reference. Save the System to keep it.");
     ui.horizontal_wrapped(|ui| {
         let can_add = editable && draft.selected.is_some();
         let add = widgets::button::action(ui, "Add Behavior", widgets::Action::Primary, can_add);
@@ -386,12 +389,12 @@ pub(in crate::workbench) fn inspect(
             document.definition(),
             Definition::Behavior { entry: Some(_) }
         )
-        .then(|| path.clone())
+        .then(|| (path.clone(), document.header().name.clone()))
     });
     ui.push_id(program.id.as_str(), |ui| {
         if !super::program_settings::editing(ui.ctx(), editor, program, revision) {
             ui.strong("Implementation");
-            if let Some(path) = source {
+            if let Some((path, name)) = source {
                 let library = matches!(&program.code, ProgramCode::Behavior(Reference::Library(_)))
                     || crate::documents::catalog_source(&path);
                 let folder = project::directory(&owner);
@@ -409,20 +412,7 @@ pub(in crate::workbench) fn inspect(
                     "Linked Rust package"
                 };
                 ui.weak(origin).on_hover_text(path.display().to_string());
-                if widgets::button::icon_action(
-                    ui,
-                    Icon::FileCode,
-                    "Open Behavior",
-                    widgets::Action::Ordinary,
-                    !crate::code_editor::launching(editor),
-                )
-                .on_hover_text(path.display().to_string())
-                .clicked()
-                    && let Err(error) =
-                        crate::code_editor::open(editor, &path, &path.with_file_name("Cargo.toml"))
-                {
-                    editor.fail(error);
-                }
+                crate::workbench::workspace::source_tab(ui, editor, &path, &name, None);
             } else {
                 ui.colored_label(theme::WARNING.color(), "Behavior source unavailable.");
             }
@@ -444,12 +434,12 @@ fn create_form(
                 name.request_focus();
                 draft.focus = false;
             }
-            let code = ui.checkbox(&mut draft.open_code, "Open Code after creation");
+            let code = ui.checkbox(&mut draft.open_code, "Open in a new tab after creation");
             if name.changed() || code.changed() {
                 draft.error = None;
             }
         });
-        ui.weak("Creates an ordinary Cargo package and saves applied source.");
+        ui.weak("Creates a Rust package, adds it to this System and saves applied changes.");
         if let Some(error) = &draft.error {
             ui.colored_label(theme::ERROR.color(), error);
         }
@@ -457,7 +447,7 @@ fn create_form(
             let name = draft.name.trim();
             let create = widgets::button::action(
                 ui,
-                "Create",
+                "Create and Save",
                 widgets::Action::Primary,
                 editable && !name.is_empty(),
             );

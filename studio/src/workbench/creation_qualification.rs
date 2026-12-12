@@ -432,7 +432,7 @@ fn in_context_creation_numbers_names_without_a_dialog_and_finishes_as_one_edit()
     let ctx = context();
     let begin = |editor: &mut Editor| {
         click(&ctx, editor, "Add to Components");
-        click(&ctx, editor, "Design a Component");
+        click(&ctx, editor, "Create Component…");
         let labels = frame(&ctx, editor, vec![]);
         assert!(labels.contains_key("Finish Component"));
         assert!(!labels.contains_key("New Component name"));

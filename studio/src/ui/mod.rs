@@ -104,7 +104,13 @@ pub(crate) fn startup(ctx: &egui::Context) {
                         .max_rect(card)
                         .layout(egui::Layout::top_down(egui::Align::Center)),
                     |ui| {
-                        wordmark_at_width(ui, 210.);
+                        let (logo, tint) = wordmark(ui.ctx());
+                        ui.add(
+                            egui::Image::new(&logo)
+                                .max_width(210.)
+                                .tint(tint)
+                                .alt_text("Phoxal"),
+                        );
                         ui.label(egui::RichText::new("STUDIO").font(typography::semibold(14.)));
                         ui.add_space(12.);
                         ui.spinner();
@@ -115,13 +121,9 @@ pub(crate) fn startup(ctx: &egui::Context) {
         );
 }
 
-pub(crate) fn wordmark(ui: &mut egui::Ui) {
-    wordmark_at_width(ui, 88.);
-}
-
-fn wordmark_at_width(ui: &mut egui::Ui, width: f32) {
+pub(crate) fn wordmark(ctx: &egui::Context) -> (egui::TextureHandle, egui::Color32) {
     let texture = brand_texture(
-        ui.ctx(),
+        ctx,
         "Phoxal wordmark",
         include_bytes!("../../assets/phoxal-wordmark-transparent.png"),
     );
@@ -130,12 +132,7 @@ fn wordmark_at_width(ui: &mut egui::Ui, width: f32) {
     } else {
         egui::Color32::from_gray(76)
     };
-    ui.add(
-        egui::Image::new(&texture)
-            .max_width(width)
-            .tint(tint)
-            .alt_text("Phoxal"),
-    );
+    (texture, tint)
 }
 
 fn brand_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {

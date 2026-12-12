@@ -5424,12 +5424,12 @@ fn captured_behavior_settings_and_woken_input_callbacks_reach_the_component() {
 use phoxal::{api::Error, port::EventOut};
 #[phoxal::ports]
 pub struct Ports { pub change: EventOut<bool> }
-pub struct Publisher(Ports);
+#[derive(phoxal::Initialize)]
+pub struct Publisher { ports: Ports }
 #[phoxal::behavior(ports = Ports)]
 impl Publisher {
-    fn new(ports: Self::Ports) -> Self { Self(ports) }
     #[phoxal::step(hz = 2)]
-    fn send(&mut self) -> Result<(), Error> { self.0.change.emit(true) }
+    fn send(&mut self) -> Result<(), Error> { self.ports.change.emit(true) }
 }
 "#,
     )
@@ -5462,8 +5462,7 @@ impl Blinker {
         Ok(Self { ports, on })
     }
     #[phoxal::on(trigger)]
-    async fn apply(&mut self, ctx: &Context) -> Result<(), Error> {
-        let event = self.ports.trigger.try_recv()?.ok_or(Error::InvalidFrame)?;
+    async fn apply(&mut self, event: phoxal::port::Stamped<bool>, ctx: &Context) -> Result<(), Error> {
         if !event.value || event.published_at >= ctx.now() { return Err(Error::InvalidFrame); }
         let mut first_poll = true;
         poll_fn(|cx| {

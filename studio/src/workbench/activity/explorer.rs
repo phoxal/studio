@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 const ID: &str = "project-explorer";
 const MIN_WIDTH: f32 = 188.;
 const MAX_WIDTH: f32 = 360.;
-const GROUPS: [(Kind, &str, Icon); 5] = [
-    (Kind::System, "System", Icon::System),
-    (Kind::Component, "Components", Icon::Solid),
-    (Kind::Scene, "Scenes", Icon::Scene),
-    (Kind::Scenario, "Scenarios", Icon::Experiment),
-    (Kind::Behavior, "Behaviors", Icon::FileCode),
+const GROUPS: [(Kind, &str); 5] = [
+    (Kind::System, "System"),
+    (Kind::Component, "Components"),
+    (Kind::Scene, "Scenes"),
+    (Kind::Scenario, "Scenarios"),
+    (Kind::Behavior, "Behaviors"),
 ];
 
 pub(in crate::workbench) fn reveal(editor: &mut Editor, kind: Kind) {
@@ -46,6 +46,7 @@ pub(in crate::workbench) fn show(root: &mut egui::Ui, editor: &mut Editor) {
         }
     };
     let panel = egui::Panel::left(ID)
+        .show_separator_line(false)
         .exact_size(width)
         .frame(
             widgets::surface::Surface::Structure
@@ -54,26 +55,27 @@ pub(in crate::workbench) fn show(root: &mut egui::Ui, editor: &mut Editor) {
         )
         .show(root, |ui| {
             header(ui, editor);
-            ui.separator();
             contents(ui, editor, &manifest)
         });
     dock_grip(root, panel.response.rect, ResizeEdge::Right);
-    match panel.inner {
-        Some(Choice::Open(path, kind)) => {
-            if let Err(error) = navigation::open_entity(editor, &path, kind) {
-                editor.fail(error);
-            }
-        }
-        Some(Choice::Create(Kind::Scenario)) => editor.begin_project_scenario(&manifest),
+    apply_choice(editor, &manifest, panel.inner);
+}
+
+fn apply_choice(editor: &mut Editor, manifest: &Path, choice: Option<Choice>) {
+    match choice {
+        Some(Choice::Inspect(preview)) => workspace::inspect(editor, preview),
+        Some(Choice::Open(path)) => editor.activity.panels.destination = Some(path),
+        Some(Choice::Create(Kind::Scenario)) => editor.begin_project_scenario(manifest),
         Some(Choice::Create(kind)) => {
-            crate::project_settings::create_resource(editor, &manifest, kind)
+            crate::project_settings::create_resource(editor, manifest, kind)
         }
         None => {}
     }
 }
 
 enum Choice {
-    Open(PathBuf, Kind),
+    Inspect(workspace::Preview),
+    Open(PathBuf),
     Create(Kind),
 }
 
@@ -116,20 +118,16 @@ pub(in crate::workbench) fn toggle(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 fn header(ui: &mut egui::Ui, editor: &mut Editor) {
-    egui::containers::Sides::new().height(35.).show(
-        ui,
-        |ui| ui.label(egui::RichText::new("Project").font(ui::typography::semibold(14.))),
-        |ui| {
-            widgets::button::toolbar_menu(
-                ui,
-                Icon::More,
-                "Project menu",
-                "Manage the open Project.",
-                true,
-                |ui| super::super::file_actions::project_menu(ui, editor),
-            )
-        },
-    );
+    widgets::panel_header::section(ui, "Project", |ui| {
+        widgets::button::toolbar_menu(
+            ui,
+            Icon::More,
+            "Project menu",
+            "Manage the open Project.",
+            true,
+            |ui| super::super::file_actions::project_menu(ui, editor),
+        );
+    });
     if let Some(name) = super::super::header::work_name(editor) {
         ui.add(egui::Label::new(egui::RichText::new(name).small().weak()).truncate())
             .on_hover_text(name);
@@ -153,12 +151,10 @@ fn contents(ui: &mut egui::Ui, editor: &mut Editor, manifest: &Path) -> Option<C
             return None;
         }
     };
+
     let blocked = entities::navigation_blocker(editor);
-    let writable = editor.can_save_work();
-    let session = editor.session.as_ref()?;
-    let selected = &session.entry;
     let focus = editor.activity.explorer_focus.take();
-    let preferences = &mut editor.preferences.project_explorer;
+    let mut preferences = editor.preferences.project_explorer.clone();
     let project_directory = manifest.parent().unwrap_or(manifest);
     let has_system = targets.iter().any(|target| target.kind == Kind::System);
     let mut action = None;
@@ -166,50 +162,30 @@ fn contents(ui: &mut egui::Ui, editor: &mut Editor, manifest: &Path) -> Option<C
         .auto_shrink(false)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.;
-            for (index, (kind, title, icon)) in GROUPS.into_iter().enumerate() {
+            for (index, (kind, title)) in GROUPS.into_iter().enumerate() {
+                let icon = Icon::definition(kind);
                 let entries: Vec<_> = targets
                     .iter()
                     .filter(|target| target.kind == kind)
                     .collect();
-                // Behaviors are available in Projects that own them. New Behaviors are authored in Develop.
-                if kind == Kind::Behavior && entries.is_empty() {
-                    continue;
-                }
-                let can_add = match kind {
-                    Kind::System => !has_system,
-                    Kind::Behavior => false,
-                    _ => true,
-                };
-                let add_label = format!("New {}…", kind.label());
+                let can_add = kind != Kind::System || !has_system;
+
                 let mut add = false;
                 let response = ui
                     .horizontal(|ui| {
-                        let width = ui.available_width()
-                            - if can_add {
-                                30. + ui.spacing().item_spacing.x
-                            } else {
-                                0.
-                            };
-                        let response = group(ui, title, icon, width, preferences.expanded[index]);
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        let name = format!("{title} in Project");
+                        if widgets::tree::disclosure(ui, &name, Some(preferences.expanded[index])) {
+                            preferences.expanded[index] = !preferences.expanded[index];
+                        }
+                        let inspected = matches!(&editor.activity.panels.preview, Some(workspace::Preview::Project(k, None)) if *k == kind);
+                        let count = entries.len().to_string();
+                        let response = ui.add_enabled_ui(blocked.is_none(), |ui| {
+                            widgets::tree::branch(ui, icon, title, &count, inspected, can_add)
+                        }).inner.on_disabled_hover_text(blocked.unwrap_or_default());
+                        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(name));
                         if can_add {
-                            add = widgets::button::toolbar_icon(
-                                ui,
-                                Icon::Plus,
-                                &format!("Add {}", kind.label()),
-                                &add_label,
-                                None,
-                                writable
-                                    && blocked.is_none()
-                                    && (kind != Kind::Scenario || has_system),
-                            )
-                            .on_disabled_hover_text(blocked.unwrap_or(
-                                if kind == Kind::Scenario && !has_system {
-                                    "Create a Project System before adding a Project Scenario."
-                                } else {
-                                    "This Project is read-only."
-                                },
-                            ))
-                            .clicked();
+                            add = create_button(ui, editor, kind, has_system, true);
                         }
                         response
                     })
@@ -219,7 +195,7 @@ fn contents(ui: &mut egui::Ui, editor: &mut Editor, manifest: &Path) -> Option<C
                     response.request_focus();
                     response.scroll_to_me(Some(egui::Align::Center));
                 } else if response.clicked() {
-                    preferences.expanded[index] = !preferences.expanded[index];
+                    action = Some(Choice::Inspect(workspace::Preview::Project(kind, None)));
                 }
                 if add {
                     preferences.expanded[index] = true;
@@ -228,7 +204,7 @@ fn contents(ui: &mut egui::Ui, editor: &mut Editor, manifest: &Path) -> Option<C
                 if !preferences.expanded[index] {
                     continue;
                 }
-                ui.indent((ID, kind.label()), |ui| {
+                widgets::tree::children(ui, (ID, kind.label()), |ui| {
                     if entries.is_empty() {
                         if kind == Kind::Scenario && !has_system {
                             ui.weak("Add a System to create Scenarios.");
@@ -237,99 +213,213 @@ fn contents(ui: &mut egui::Ui, editor: &mut Editor, manifest: &Path) -> Option<C
                         }
                         return;
                     }
-                    let name = |target: &super::super::design_targets::Target| {
-                        session.files().get(&target.path).map_or_else(
-                            || target.name.clone(),
-                            |state| state.document.header().name.clone(),
-                        )
-                    };
-                    let mut entries: Vec<_> = entries
-                        .into_iter()
-                        .map(|target| (name(target), target))
-                        .collect();
-                    entries
-                        .sort_by(|(left, a), (right, b)| left.cmp(right).then(a.path.cmp(&b.path)));
-                    for (index, (name, target)) in entries.iter().enumerate() {
-                        let relative = target
-                            .path
-                            .strip_prefix(project_directory)
-                            .unwrap_or(&target.path);
-                        let duplicate = index
-                            .checked_sub(1)
-                            .is_some_and(|previous| entries[previous].0 == *name)
-                            || entries.get(index + 1).is_some_and(|(next, _)| next == name);
-                        let title = if duplicate {
-                            format!("{name} · {}", relative.display())
-                        } else {
-                            name.clone()
-                        };
-                        let selected = *selected == target.path;
-                        let row = ui
-                            .push_id(&target.path, |ui| {
-                                ui.add_enabled_ui(blocked.is_none(), |ui| {
-                                    widgets::tree::TreeRow {
-                                        label: &title,
-                                        icon,
-                                        icon_color: theme::SECONDARY.color(),
-                                        selected,
-                                        muted: false,
-                                    }
-                                    .show_with_detail(ui, "", None)
-                                })
-                                .inner
-                            })
-                            .inner;
-                        ui.ctx().accesskit_node_builder(row.id, |node| {
-                            node.set_label(format!("{title}, Project {} definition", kind.label()));
-                        });
-                        if row
-                            .on_hover_ui(|ui| {
-                                ui.label(name);
-                                ui.weak(relative.display().to_string());
-                            })
-                            .on_disabled_hover_text(blocked.unwrap_or_default())
-                            .clicked()
-                        {
-                            action = Some(Choice::Open(target.path.clone(), kind));
-                        }
+                    if let Some(selected) = definition_rows(ui, editor, project_directory, kind, entries) {
+                        action = Some(selected);
                     }
+
                 });
             }
         });
+    editor.preferences.project_explorer = preferences;
     action
 }
 
-fn group(ui: &mut egui::Ui, title: &str, icon: Icon, width: f32, expanded: bool) -> egui::Response {
-    let response = ui.add(
-        egui::Button::new("")
-            .frame(false)
-            .min_size(egui::vec2(width, 30.)),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::CollapsingHeader,
-            ui.is_enabled(),
-            format!("{title} in Project"),
+pub(in crate::workbench) fn inspect(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    kind: Kind,
+    target: Option<(String, PathBuf)>,
+) {
+    let Some(manifest) = navigation::project_manifest(editor).map(Path::to_owned) else {
+        return;
+    };
+    if let Some((name, path)) = target {
+        workspace::identity(ui, &name, kind, "Project");
+        widgets::inspector::caption(ui, "SOURCE");
+        ui.label(
+            path.strip_prefix(manifest.parent().unwrap_or(&manifest))
+                .unwrap_or(&path)
+                .display()
+                .to_string(),
+        );
+        ui.add_space(theme::GAP);
+        if editor.session.as_ref().is_some_and(|s| s.entry == path) {
+            ui.weak("Current document");
+        } else if workspace::tab_button(ui, editor, editor.has_document_tab(&path), &name, None) {
+            editor.activity.panels.destination = Some(path);
+            super::super::clear_inspection(editor);
+        }
+        return;
+    }
+    let Some(targets) = super::super::design_targets::poll(editor, &manifest, ui.ctx()).cloned()
+    else {
+        ui.spinner();
+        return;
+    };
+    let targets = match targets {
+        Ok(targets) => targets,
+        Err(error) => {
+            ui.colored_label(theme::ERROR.color(), error);
+            return;
+        }
+    };
+    let entries = targets
+        .iter()
+        .filter(|t| t.kind == kind)
+        .collect::<Vec<_>>();
+    let title = GROUPS.iter().find(|g| g.0 == kind).unwrap().1;
+    workspace::identity(ui, title, kind, "Project");
+    if entries.is_empty() {
+        ui.weak("No definitions yet.");
+    }
+    let has_system = targets.iter().any(|t| t.kind == Kind::System);
+    let choice = if (kind != Kind::System || !has_system)
+        && create_button(ui, editor, kind, has_system, false)
+    {
+        Some(Choice::Create(kind))
+    } else {
+        definition_rows(
+            ui,
+            editor,
+            manifest.parent().unwrap_or(&manifest),
+            kind,
+            entries,
         )
-    });
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_expanded(expanded));
-    let rect = response.rect;
-    let at = |offset| egui::pos2(rect.left() + offset, rect.center().y);
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 5., theme::HOVER.color());
+    };
+    apply_choice(editor, &manifest, choice);
+}
+
+fn create_button(
+    ui: &mut egui::Ui,
+    editor: &Editor,
+    kind: Kind,
+    has_system: bool,
+    compact: bool,
+) -> bool {
+    let blocked = entities::navigation_blocker(editor)
+        .or_else(|| (!editor.can_save_work()).then_some("This Project is read-only."))
+        .or_else(|| {
+            (kind == Kind::Scenario && !has_system)
+                .then_some("Create a Project System before adding a Project Scenario.")
+        });
+    let label = format!("Create Project {}…", kind.label());
+    let button = if compact {
+        widgets::button::toolbar_icon(
+            ui,
+            Icon::Plus,
+            &format!("Add {} to Project", kind.label()),
+            &label,
+            None,
+            blocked.is_none(),
+        )
+    } else {
+        widgets::button::icon_action(
+            ui,
+            Icon::Plus,
+            &label,
+            widgets::Action::Ordinary,
+            blocked.is_none(),
+        )
+    };
+    button
+        .on_disabled_hover_text(blocked.unwrap_or_default())
+        .clicked()
+}
+
+fn definition_rows(
+    ui: &mut egui::Ui,
+    editor: &Editor,
+    project_directory: &Path,
+    kind: Kind,
+    entries: Vec<&super::super::design_targets::Target>,
+) -> Option<Choice> {
+    let session = editor.session.as_ref()?;
+    let icon = Icon::definition(kind);
+    let blocked = entities::navigation_blocker(editor);
+    let name = |target: &super::super::design_targets::Target| {
+        editor
+            .tab_session(&target.path)
+            .map(|s| s.root().header().name.clone())
+            .unwrap_or_else(|| {
+                session.files().get(&target.path).map_or_else(
+                    || target.name.clone(),
+                    |state| state.document.header().name.clone(),
+                )
+            })
+    };
+    let mut entries: Vec<_> = entries
+        .into_iter()
+        .map(|target| (name(target), target))
+        .collect();
+    entries.sort_by(|(left, a), (right, b)| left.cmp(right).then(a.path.cmp(&b.path)));
+    for (name, target) in &entries {
+        let relative = target
+            .path
+            .strip_prefix(project_directory)
+            .unwrap_or(&target.path);
+        let suffix = workspace::distinguishing_path(
+            &target.path,
+            entries
+                .iter()
+                .filter(|(other, t)| other == name && t.path != target.path)
+                .map(|(_, t)| t.path.as_path()),
+        );
+        let title = if !suffix.is_empty() {
+            format!("{name} · {}", relative.display())
+        } else {
+            name.clone()
+        };
+        let current = session.entry == target.path;
+        let inspected = match &editor.activity.panels.preview {
+            Some(workspace::Preview::Project(_, target_info)) => target_info
+                .as_ref()
+                .is_some_and(|(_, path)| path == &target.path),
+            _ => current,
+        };
+        let (row, open) = ui
+            .push_id(&target.path, |ui| {
+                ui.add_enabled_ui(blocked.is_none(), |ui| {
+                    let entry = widgets::tree::TreeRow {
+                        label: name,
+                        icon,
+                        icon_color: theme::document(kind).color(),
+                        selected: inspected,
+                        muted: false,
+                    };
+                    let draw = |ui: &mut egui::Ui| {
+                        if suffix.is_empty() {
+                            entry.show_wrapped(ui)
+                        } else {
+                            entry.editable(ui, "", &suffix, false).response
+                        }
+                    };
+                    if current {
+                        (draw(ui), false)
+                    } else {
+                        workspace::linked_row(ui, editor, &target.path, &title, inspected, draw)
+                    }
+                })
+                .inner
+            })
+            .inner;
+        ui.ctx().accesskit_node_builder(row.id, |node| {
+            node.set_label(format!("{title}, Project {} definition", kind.label()));
+        });
+        if open || row.double_clicked() {
+            return Some(Choice::Open(target.path.clone()));
+        } else if row
+            .on_hover_ui(|ui| {
+                ui.label(name);
+                ui.weak(relative.display().to_string());
+            })
+            .on_disabled_hover_text(blocked.unwrap_or_default())
+            .clicked()
+        {
+            return Some(Choice::Inspect(workspace::Preview::Project(
+                kind,
+                Some((name.clone(), target.path.clone())),
+            )));
+        }
     }
-    widgets::tree::paint_chevron(ui.painter(), at(10.), expanded);
-    ui::icons::paint(ui.painter(), at(29.), icon, theme::SECONDARY.color());
-    ui.painter().text(
-        at(44.),
-        egui::Align2::LEFT_CENTER,
-        title,
-        ui::typography::semibold(13.),
-        theme::TEXT.color(),
-    );
-    if response.has_focus() {
-        theme::focus_field(ui, rect, 5);
-    }
-    response
+    None
 }

@@ -31,11 +31,7 @@ pub(super) fn linked_scene(editor: &Editor) -> Option<(std::path::PathBuf, Strin
 }
 
 pub(super) fn open_linked_scene(editor: &mut Editor, path: std::path::PathBuf) {
-    if editor.simulation_parent().is_none() && super::activity::project_manifest(editor).is_some() {
-        editor.request(Intent::OpenSource(path));
-    } else {
-        editor.request(Intent::Open(path));
-    }
+    editor.request(Intent::Open(path));
 }
 
 pub(crate) fn test_context(
@@ -156,24 +152,38 @@ pub(super) fn system_add(ui: &mut egui::Ui, editor: &mut Editor) {
     let ready = authoring_setup(editor) && !crate::scene_ui::has_draft(editor);
     ui.add_enabled_ui(ready, |ui| {
         widgets::submenu::section(ui, "Participants");
-        if ui.button("From Library…").clicked() {
+        system::design_component(ui, editor);
+        if widgets::submenu::command(
+            ui,
+            Icon::Tags,
+            "From Library…",
+            "",
+            editor.editable(),
+            "Choose a reusable participant from the Library.",
+        ) {
             crate::library_ui::open(editor, crate::library_ui::Mode::AddSystem);
             ui.close();
         }
-        if ui.button("Design a Component").clicked() {
-            crate::assembly_ui::create_internal_component(editor);
-            ui.close();
-        }
-        if ui.button("Use existing Component or System…").clicked() {
+        if widgets::submenu::command(
+            ui,
+            Icon::Folder,
+            "From File…",
+            "",
+            editor.editable(),
+            "Choose a file and preview its placement.",
+        ) {
             crate::assembly_ui::use_existing(editor);
             ui.close();
         }
         widgets::submenu::section(ui, "Add test object");
-        if ui
-            .button("Box")
-            .on_hover_text("Preview a Box. Placing it creates an owned Component for this Scene.")
-            .clicked()
-        {
+        if widgets::submenu::command(
+            ui,
+            Icon::Box,
+            "Box",
+            "",
+            editor.editable(),
+            "Preview a Box. Placing it creates an owned Component for this Scene.",
+        ) {
             if let Err(error) = crate::scene_ui::begin_cube(editor) {
                 editor.fail(error);
             }
@@ -329,7 +339,20 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                         } else {
                             "Fixed"
                         };
-                        object_row(ui, editor, &document, &id, Icon::System, status);
+                        let kind = system::occurrence_context_in(
+                            editor.resolved.as_ref(),
+                            &editor.occurrence,
+                            child,
+                        )
+                        .0;
+                        object_row(
+                            ui,
+                            editor,
+                            &document,
+                            &id,
+                            kind.map_or(Icon::Box, Icon::definition),
+                            status,
+                        );
                         if editor.selected() == Some(&id)
                             && crate::scene_ui::placement_available(editor)
                             && !crate::scene_ui::spatial_task_open(editor)
@@ -398,14 +421,7 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                     authoring_setup(editor).then_some(system_add as fn(&mut egui::Ui, &mut Editor)),
                     |ui, editor| {
                         if template_instances.is_empty() {
-                            let add = widgets::button::dropdown_action(
-                                ui,
-                                Icon::Plus,
-                                "Add participant",
-                                widgets::Action::Primary,
-                                editor.editable(),
-                            );
-                            widgets::submenu::popup(&add, |ui| system_add(ui, editor));
+                            ui.weak("No participants yet.");
                         }
                         for (id, name, kind) in &template_instances {
                             let object = ObjectId::new(id.as_str()).unwrap();
@@ -414,11 +430,7 @@ pub(super) fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                                 let selected = editor.selected() == Some(&object);
                                 let row = (widgets::tree::TreeRow {
                                     label: name,
-                                    icon: if *kind == Kind::Component {
-                                        Icon::Box
-                                    } else {
-                                        Icon::System
-                                    },
+                                    icon: Icon::definition(*kind),
                                     icon_color: theme::SECONDARY.color(),
                                     selected,
                                     muted: false,

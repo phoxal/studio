@@ -277,7 +277,7 @@ fn attachment_inspection_keeps_the_view_and_frames_both_endpoints_on_request() {
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("system-test-window-size"), size));
         draw(&ctx, &mut editor);
         crate::viewport::fit_all(&mut editor);
-        click(&ctx, &mut editor, "Connections");
+        click(&ctx, &mut editor, "Expand Connections");
         let canvas = editor.canvas;
         let view = editor.view.clone();
         let digest = editor.document().unwrap().digest();
@@ -328,7 +328,7 @@ fn connection_rows_keep_occurrence_names_visible_and_full_solid_endpoints_access
     let mut editor = Editor::testing(crate::documents::DocumentSession::open(root).unwrap());
     editor.graph.as_ref().unwrap().require_valid().unwrap();
     let ctx = context();
-    crate::ui_qualification::click(&ctx, &mut editor, "Connections");
+    crate::ui_qualification::click(&ctx, &mut editor, "Expand Connections");
     let output = ctx.run_ui(
         egui::RawInput {
             focused: true,
@@ -476,7 +476,7 @@ fn attach_at_current_positions(same_position: bool) {
     let chooser = draw(&ctx, &mut editor);
     assert!(chooser.contains_key("Parent body"));
     assert!(chooser.contains_key("Attached body"));
-    assert!(chooser.contains_key("Assembly Browser"));
+    assert!(chooser.contains_key("Browser"));
     assert!(
         !chooser
             .keys()
@@ -515,7 +515,7 @@ fn attach_at_current_positions(same_position: bool) {
         std::thread::yield_now();
     };
     assert!(review.contains_key("Attach in place"));
-    assert!(review.contains_key("Assembly Browser"));
+    assert!(review.contains_key("Browser"));
     assert!(!review.contains_key("Flip facing direction"));
     assert_eq!(
         review.contains_key("Review collision-shape overlap."),
@@ -627,7 +627,7 @@ fn sensor_modes_and_collapsed_camera_calibration_survive_until_apply() {
     assert!(draw(&ctx, &mut editor).contains_key("Force range"));
     click(&ctx, &mut editor, "Cancel");
     assert_eq!(editor.document().unwrap().digest(), saved.digest());
-    click(&ctx, &mut editor, "Solids");
+    click(&ctx, &mut editor, "Collapse Solids");
     crate::integration_ui::open_feature(&mut editor, id("contact"));
     assert!(!draw(&ctx, &mut editor).contains_key("Force range"));
     click(&ctx, &mut editor, "Any contact");
@@ -701,6 +701,7 @@ fn desktop_minimum_shows_the_full_system_name_beside_retained_preview_actions() 
     assert!(design.x < definition.x && definition.x < save.x);
     assert!(definition.y < save.y);
     assert!((simulation.y - save.y).abs() <= 1.);
+    assert!(simulation.x < save.x);
     assert!(save.x + 15. < size.x);
 }
 
@@ -744,7 +745,7 @@ fn fresh_system_offers_child_component_creation_without_local_solid_controls() {
     let nodes = draw(&ctx, &mut editor);
     for label in [
         "Add a Component to begin",
-        "Design a Component",
+        "Create Component…",
         "Add Existing Component…",
     ] {
         assert!(
@@ -758,7 +759,7 @@ fn fresh_system_offers_child_component_creation_without_local_solid_controls() {
     assert!(!nodes.contains_key("Add Solid"));
     assert!(!nodes.contains_key("Add to Solids"));
     assert_eq!(editor.document().unwrap().digest(), original);
-    click(&ctx, &mut editor, "Design a Component");
+    click(&ctx, &mut editor, "Create Component…");
     let draft = editor.design_draft.as_ref().unwrap();
     assert_eq!(draft.parent.root().digest(), original);
     let component = editor.document().unwrap();
@@ -791,9 +792,9 @@ fn empty_project_offers_saved_components_from_the_viewport() {
     let original = editor.document().unwrap().digest();
     click(&ctx, &mut editor, "Add Existing Component…");
     let nodes = draw(&ctx, &mut editor);
-    assert!(nodes.contains_key("Use Component from Library…"));
-    assert!(nodes.contains_key("Choose Component File…"));
-    click(&ctx, &mut editor, "Use Component from Project…");
+    assert!(nodes.contains_key("From Library…"));
+    assert!(nodes.contains_key("From File…"));
+    click(&ctx, &mut editor, "From Project…");
     assert!(crate::assembly_ui::choosing_project_component(&editor));
     assert_eq!(editor.document().unwrap().digest(), original);
 }
@@ -867,7 +868,7 @@ fn reused_occurrences_share_context_and_keep_anchored_inspector_actions_reachabl
         let inspector = ui::panels::object_rect(&ctx).unwrap();
         let visible = crate::workbench::design_overlay::frame_rect(&editor);
         assert!(editor.canvas.contains_rect(inspector));
-        for label in ["Open Component", "Make Unique…", "Remove", "Done"] {
+        for label in ["Open in new tab", "Make Unique…", "Remove", "Done"] {
             let r = nodes[label].bounds().unwrap();
             assert!(
                 r.x0 >= f64::from(visible.right()) && r.x1 <= f64::from(inspector.right()),
@@ -879,17 +880,18 @@ fn reused_occurrences_share_context_and_keep_anchored_inspector_actions_reachabl
             );
         }
         let provenance = nodes["Source definition"].bounds().unwrap();
-        for label in ["Open Component", "Make Unique…"] {
+        for label in ["Open in new tab", "Make Unique…"] {
             assert!(nodes[label].bounds().unwrap().y1 <= provenance.y0);
         }
         assert!(!nodes.contains_key("Apply"));
         assert_eq!(editor.document().unwrap().digest(), original);
         editor.save().unwrap();
-        click(&ctx, &mut editor, "Open Component");
-        assert_eq!(editor.occurrence[0].as_str(), "left");
+        click(&ctx, &mut editor, "Open in new tab");
+        assert!(editor.occurrence.is_empty());
+        assert_eq!(editor.document_tabs().len(), 2);
         assert_eq!(editor.document().unwrap().header().name, "Drive");
         assert!(!crate::assembly_ui::has_draft(&editor));
-        assert!(editor.back());
+        click(&ctx, &mut editor, "Back in navigation");
         assert_eq!(editor.document().unwrap().digest(), original);
     }
 }
@@ -937,7 +939,7 @@ fn occurrence_name_draft_pins_selection_then_commits_parent_only_in_one_undo() {
     assert_eq!(crate::assembly_ui::editing(&editor), Some(&id("left")));
     assert!(nodes.contains_key("field-Left drive"));
     assert!(!nodes["Save"].is_disabled());
-    assert!(nodes["Open Component"].is_disabled());
+    assert!(nodes["Open in new tab"].is_disabled());
     assert!(nodes["Remove"].is_disabled());
     assert!(
         editor
@@ -958,7 +960,7 @@ fn occurrence_name_draft_pins_selection_then_commits_parent_only_in_one_undo() {
     crate::workbench::history(&mut editor, false);
     let nodes = draw(&ctx, &mut editor);
     assert!(
-        !nodes["Open Component"].is_disabled(),
+        !nodes["Open in new tab"].is_disabled(),
         "Clean occurrence properties must refresh after source Undo"
     );
     assert!(
@@ -995,7 +997,7 @@ fn search_finds_reused_definitions_by_visible_source_context_and_keeps_the_exact
     let (_dir, mut editor) = fixture();
     let ctx = context();
     let original = editor.document().unwrap().digest();
-    click(&ctx, &mut editor, "Search Assembly Browser");
+    click(&ctx, &mut editor, "Search Browser");
     frame(
         &ctx,
         &mut editor,
@@ -1031,7 +1033,7 @@ fn scene_search_distinguishes_system_and_component_occurrences() {
     let mut editor = Editor::testing(crate::documents::DocumentSession::open(scene).unwrap());
     editor.resolved.as_ref().unwrap().require_valid().unwrap();
     let ctx = context();
-    click(&ctx, &mut editor, "Search Scene Browser");
+    click(&ctx, &mut editor, "Search Browser");
     frame(&ctx, &mut editor, vec![egui::Event::Paste("owned".into())]);
     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
         assert!(crate::workbench::structure::show(ui, &mut editor, false));

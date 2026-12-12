@@ -17,8 +17,7 @@ use phoxal::{
 };
 use std::{collections::BTreeMap, path::PathBuf};
 
-#[derive(Clone)]
-struct Form {
+pub(super) struct Form {
     source: PathBuf,
     occurrence: Vec<InstanceId>,
     selection: Option<ObjectId>,
@@ -41,14 +40,6 @@ impl Form {
             && self.selection.as_ref() == editor.selected()
             && self.draft.revision() == document.digest()
     }
-
-    fn store(self, ctx: &egui::Context) {
-        ctx.data_mut(|data| data.insert_temp(form_id(), Some(self)));
-    }
-}
-
-fn form_id() -> egui::Id {
-    egui::Id::new("develop-connection-form")
 }
 
 fn system(document: &SourceDocument) -> Option<&[Connection]> {
@@ -73,6 +64,7 @@ pub(super) fn table(
     editor: &mut Editor,
     document: &SourceDocument,
     composition: &Composition,
+    selection: &super::Selection,
 ) -> Option<ObjectId> {
     let connections = system(document)?;
     if connections.is_empty() {
@@ -94,6 +86,10 @@ pub(super) fn table(
     ui.data_mut(|data| data.insert_temp(search_id, search));
 
     let selected = editor.selected().cloned();
+    let focused = match selection {
+        super::Selection::Node(key) => composition.node(key).and_then(|node| node.owner.as_ref()),
+        _ => None,
+    };
     let outputs = software_check::displayed_ports(editor)
         .iter()
         .filter(|port| port.public && port.direction == Direction::Output)
@@ -126,7 +122,7 @@ pub(super) fn table(
         }) {
             continue;
         }
-        rows.push((&connection.id, from, to, from_path, to_path, payload));
+        rows.push((connection, from, to, from_path, to_path, payload));
     }
     if rows.is_empty() {
         ui.weak("No connections match this search.");
@@ -161,12 +157,13 @@ pub(super) fn table(
         })
         .body(|body| {
             body.rows(theme::CONTROL_HEIGHT, rows.len(), |mut row| {
-                let (id, from, to, from_path, to_path, payload) = &rows[row.index()];
-                let active = selected.as_ref() == Some(*id);
+                let (connection, from, to, from_path, to_path, payload) = &rows[row.index()];
+                let id = &connection.id;
+                let active = selected.as_ref() == Some(id);
                 row.set_selected(active);
-                for (text, path) in [
-                    (from.as_str(), from_path.as_str()),
-                    (to.as_str(), to_path.as_str()),
+                for (text, path, owner) in [
+                    (from.as_str(), from_path.as_str(), &connection.from.owner),
+                    (to.as_str(), to_path.as_str(), &connection.to.owner),
                 ] {
                     row.col(|ui| {
                         let tooltip = if text == path {
@@ -174,7 +171,14 @@ pub(super) fn table(
                         } else {
                             format!("{text}\n{path}")
                         };
-                        ui.add(egui::Label::new(text).truncate())
+                        let label = if focused == Some(owner) {
+                            egui::RichText::new(text)
+                                .color(theme::ACCENT.color())
+                                .strong()
+                        } else {
+                            egui::RichText::new(text)
+                        };
+                        ui.add(egui::Label::new(label).truncate())
                             .on_hover_text(tooltip);
                     });
                 }
@@ -206,42 +210,40 @@ pub(super) fn table(
 }
 
 pub(super) fn begin_add(
-    ctx: &egui::Context,
     editor: &Editor,
     document: &SourceDocument,
     output: Option<&PortReference>,
     input: Option<&PortReference>,
-) {
+) -> Option<Form> {
     if system(document).is_none() || !editor.editable() || editor.edit_in_progress() {
-        return;
+        return None;
     }
     let mut draft = Draft::new(document.digest(), None);
     if let Some(output) = output {
         draft.seed(output, input);
     }
-    if let Some(form) = Form::new(editor, draft) {
-        form.store(ctx);
-    }
+    Form::new(editor, draft)
 }
 
-pub(super) fn cancel(ctx: &egui::Context, editor: &mut Editor) {
-    ctx.data_mut(|data| data.remove_temp::<Option<Form>>(form_id()));
+pub(super) fn cancel(editor: &mut Editor) {
     compatibility::cancel(editor);
     semantic::cancel(editor);
 }
 
-pub(super) fn edit_form(ui: &mut egui::Ui, editor: &mut Editor, document: &SourceDocument) -> bool {
-    let form = ui
-        .data_mut(|data| data.remove_temp::<Option<Form>>(form_id()))
-        .flatten()
-        .filter(|form| form.current(editor, document));
+pub(super) fn edit_form(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    document: &SourceDocument,
+    pending: &mut Option<Form>,
+) -> bool {
+    let form = pending.take().filter(|form| form.current(editor, document));
     let (Some(form), Some(connections)) = (form, system(document)) else {
         return false;
     };
     let editable = editor.editable() && !editor.edit_in_progress();
     ui.strong(form.draft.title());
     if let Some(draft) = edit_row(ui, editor, &form.source, connections, form.draft, editable) {
-        Form { draft, ..form }.store(ui.ctx());
+        *pending = Some(Form { draft, ..form });
     } else {
         compatibility::cancel(editor);
         semantic::cancel(editor);
@@ -254,6 +256,7 @@ pub(super) fn inspector(
     editor: &mut Editor,
     document: &SourceDocument,
     composition: &Composition,
+    state: &mut super::State,
 ) -> bool {
     compatibility::cancel(editor);
     semantic::cancel(editor);
@@ -320,7 +323,7 @@ pub(super) fn inspector(
         if save && let Err(error) = editor.save() {
             editor.fail(error);
         } else {
-            simulate.select(editor);
+            state.intent = Some(super::Intent::Simulate);
         }
         return true;
     }
@@ -342,13 +345,13 @@ pub(super) fn inspector(
                 Draft::new(document.digest(), Some(connection)).review_current(),
             )
         {
-            form.store(ui.ctx());
+            state.connection = Some(form);
         }
         if widgets::button::action(ui, "Replace endpoint", widgets::Action::Ordinary, editable)
             .clicked()
             && let Some(form) = Form::new(editor, Draft::new(document.digest(), Some(connection)))
         {
-            form.store(ui.ctx());
+            state.connection = Some(form);
         }
         if widgets::button::action(ui, "Remove connection", widgets::Action::Ordinary, editable)
             .clicked()

@@ -1234,6 +1234,19 @@ fn refresh_occurrence(editor: &mut Editor) {
     editor.assembly.occurrence = Some(form);
 }
 pub(crate) fn occurrence_kind(editor: &Editor, id: &ObjectId) -> Option<Kind> {
+    let source = occurrence_source(editor, id)?;
+    Some(
+        editor
+            .resolved
+            .as_ref()?
+            .definitions
+            .get(source)?
+            .document
+            .kind(),
+    )
+}
+
+fn occurrence_source<'a>(editor: &'a Editor, id: &ObjectId) -> Option<&'a std::path::Path> {
     let root = editor.resolved.as_ref()?;
     let occurrence = root.occurrences.iter().find(|occurrence| {
         occurrence
@@ -1244,13 +1257,14 @@ pub(crate) fn occurrence_kind(editor: &Editor, id: &ObjectId) -> Option<Kind> {
                 parent == editor.occurrence && child.as_str() == id.as_str()
             })
     })?;
-    Some(root.definitions.get(&occurrence.source)?.document.kind())
+    Some(&occurrence.source)
 }
 
 pub(crate) fn open_occurrence_label(editor: &Editor, id: &ObjectId) -> &'static str {
-    match occurrence_kind(editor, id) {
-        Some(Kind::Component) => "Open Component",
-        _ => "Open System",
+    if occurrence_source(editor, id).is_some_and(|path| editor.has_document_tab(path)) {
+        "Go to tab"
+    } else {
+        "Open in new tab"
     }
 }
 
@@ -1305,7 +1319,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         ui.add_space(4.);
                         ui.horizontal_wrapped(|ui| {
                             enter = widgets::button::icon_action(ui, crate::ui::icons::Icon::definition(kind), open_occurrence_label(editor, &form.id), widgets::Action::Ordinary, can_navigate)
-                                .on_hover_text("Enter this occurrence's definition. Owned edits affect every use of that source; linked definitions remain read-only here.").clicked();
+                                .on_hover_text("Open this definition in its own tab. Changes to shared source affect every use.").clicked();
                             if linked || uses > 1 {
                                 unique = widgets::button::icon_action(ui, crate::ui::icons::Icon::Duplicate, "Make Unique…", widgets::Action::Ordinary, can_navigate && editor.editable())
                                     .on_hover_text("Review an independent owned copy for this occurrence. Other uses retain their existing source.").clicked();
@@ -1339,7 +1353,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             }
         } else if enter {
             if let Some(include) = &form.include
-                && let Err(error) = editor.enter(&include.id)
+                && let Err(error) = crate::workbench::activity::open_occurrence(editor, &include.id)
             {
                 editor.fail(error);
             }
@@ -2562,7 +2576,7 @@ mod qualification {
                 .any(|(_, n)| n.label() == Some("Place Component"));
             let parent_visible = nodes
                 .iter()
-                .any(|(_, n)| matches!(n.label(), Some("Open Component" | "Remove")));
+                .any(|(_, n)| matches!(n.label(), Some("Open in new tab" | "Remove")));
             output.drop_without_applying_deltas();
             assert!(placement_visible);
             assert!(

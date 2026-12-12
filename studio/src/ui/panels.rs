@@ -248,9 +248,7 @@ fn surface<R>(
 #[derive(Clone, Copy)]
 pub(crate) enum WorkspacePanel {
     SketchPalette,
-    Inspector,
     SceneInspector,
-    GraphInspector,
     FitInspector { beside_orientation: bool },
     CadTask(f32),
 }
@@ -303,23 +301,10 @@ impl WorkspacePanel {
     fn preference(self) -> &'static str {
         match self {
             Self::SketchPalette => "sketch-palette-overlay",
-            Self::Inspector => "design-inspector",
             Self::SceneInspector => "scene-environment-overlay",
-            Self::GraphInspector => "software-graph-inspector",
             Self::FitInspector { .. } => "design-inspector-fit",
             Self::CadTask(_) => CAD_TASK,
         }
-    }
-
-    fn fits_content(self) -> bool {
-        matches!(
-            self,
-            Self::SceneInspector
-                | Self::GraphInspector
-                | Self::FitInspector { .. }
-                | Self::CadTask(_)
-                | Self::SketchPalette
-        )
     }
 
     fn fitted_area(self, ctx: &egui::Context, canvas: egui::Rect, x: egui::Rangef) -> egui::Rect {
@@ -335,21 +320,19 @@ impl WorkspacePanel {
 
     fn anchor(self, area: egui::Rect, size: egui::Vec2) -> egui::Pos2 {
         match self {
-            Self::SketchPalette
-            | Self::SceneInspector
-            | Self::GraphInspector
-            | Self::FitInspector { .. } => egui::pos2(area.right() - size.x, area.top()),
-            Self::Inspector | Self::CadTask(_) => area.max - size,
+            Self::SketchPalette | Self::SceneInspector | Self::FitInspector { .. } => {
+                egui::pos2(area.right() - size.x, area.top())
+            }
+            Self::CadTask(_) => area.max - size,
         }
     }
 
     fn resize_direction(self) -> egui::Vec2 {
         match self {
-            Self::SketchPalette
-            | Self::SceneInspector
-            | Self::GraphInspector
-            | Self::FitInspector { .. } => egui::vec2(-1., 1.),
-            Self::Inspector | Self::CadTask(_) => egui::vec2(-1., -1.),
+            Self::SketchPalette | Self::SceneInspector | Self::FitInspector { .. } => {
+                egui::vec2(-1., 1.)
+            }
+            Self::CadTask(_) => egui::vec2(-1., -1.),
         }
     }
 
@@ -377,16 +360,6 @@ impl WorkspacePanel {
         let placement = layout(ctx, self.preference());
         let default_size = match self {
             Self::SketchPalette => egui::vec2(Self::sketch_palette_width(canvas), area.height()),
-            Self::Inspector => {
-                let width = (canvas.width() * 0.31).clamp(304., 360.);
-                let height_limit =
-                    area.bottom() - widgets::orientation::bounds(canvas).bottom() - 8.;
-                let height = (canvas.height() * 0.82)
-                    .clamp(240., 460.)
-                    .min(height_limit.max(176.));
-                egui::vec2(width, height)
-            }
-            Self::GraphInspector => egui::vec2(260., area.height()),
             Self::SceneInspector => egui::vec2(360., area.height()),
             Self::FitInspector { .. } => egui::vec2(332., area.height()),
             Self::CadTask(_) => unreachable!(),
@@ -401,34 +374,30 @@ impl WorkspacePanel {
             .position
             .map_or(egui::Vec2::ZERO, egui::Vec2::from);
         let origin = self.anchor(area, size);
-        if self.fits_content() {
-            let orientation = widgets::orientation::bounds(canvas);
-            let beside = egui::pos2(orientation.left() - PANEL_GAP - size.x, area.top());
-            let position = if placement.position.is_some() {
-                origin + offset
-            } else if matches!(self, Self::SketchPalette | Self::GraphInspector) {
-                origin
-            } else if matches!(
-                self,
-                Self::FitInspector {
-                    beside_orientation: true
-                } | Self::SceneInspector
-            ) && beside.x - area.left() >= self.minimum_drawing_width() + 2. * PANEL_GAP
-            {
-                beside
-            } else {
-                egui::pos2(origin.x, orientation.bottom() + PANEL_GAP)
-            };
-            let left = position.x.clamp(area.left(), area.right() - size.x);
-            let area = self.fitted_area(ctx, canvas, egui::Rangef::new(left, left + size.x));
-            let top = position
-                .y
-                .clamp(area.top(), (area.bottom() - minimum.y).max(area.top()));
-            let min = egui::pos2(left, top);
-            return egui::Rect::from_min_size(min, egui::vec2(size.x, area.bottom() - min.y));
-        }
-        let position = (origin + offset).clamp(area.min, area.max - size);
-        egui::Rect::from_min_size(position, size)
+        let orientation = widgets::orientation::bounds(canvas);
+        let beside = egui::pos2(orientation.left() - PANEL_GAP - size.x, area.top());
+        let position = if placement.position.is_some() {
+            origin + offset
+        } else if matches!(self, Self::SketchPalette) {
+            origin
+        } else if matches!(
+            self,
+            Self::FitInspector {
+                beside_orientation: true
+            } | Self::SceneInspector
+        ) && beside.x - area.left() >= self.minimum_drawing_width() + 2. * PANEL_GAP
+        {
+            beside
+        } else {
+            egui::pos2(origin.x, orientation.bottom() + PANEL_GAP)
+        };
+        let left = position.x.clamp(area.left(), area.right() - size.x);
+        let area = self.fitted_area(ctx, canvas, egui::Rangef::new(left, left + size.x));
+        let top = position
+            .y
+            .clamp(area.top(), (area.bottom() - minimum.y).max(area.top()));
+        let min = egui::pos2(left, top);
+        egui::Rect::from_min_size(min, egui::vec2(size.x, area.bottom() - min.y))
     }
 
     pub(crate) fn show<R>(
@@ -445,14 +414,13 @@ impl WorkspacePanel {
         let footer_id = panel_id.with((content_id, "footer-height"));
         let frame_number = ctx.cumulative_frame_nr();
         let mut bounds = self.bounds(ctx, canvas);
-        let fits_content = self.fits_content();
         let cad_task = matches!(self, Self::CadTask(_));
         let natural_height = ctx
             .data(|data| data.get_temp::<(u64, f32)>(height_id))
             .filter(|(frame, _)| frame_number <= frame + 1)
             .map(|(_, height)| height);
         let measuring = cad_task && natural_height.is_none();
-        if fits_content && let Some(height) = natural_height {
+        if let Some(height) = natural_height {
             if cad_task {
                 let area = canvas.shrink(10.);
                 bounds.max.y = bounds
@@ -468,20 +436,16 @@ impl WorkspacePanel {
         let (actual, result) = surface(ctx, panel_id, bounds, enabled, measuring, |ui| {
             let frame = ui.max_rect();
             let body_id = fitted_body_id(ui);
-            if fits_content {
-                let footer = ctx.data(|d| d.get_temp::<f32>(footer_id));
-                ctx.data_mut(|d| {
-                    d.insert_temp(
-                        body_id,
-                        FittedBody {
-                            footer,
-                            ..Default::default()
-                        },
-                    );
-                });
-            } else {
-                ui.set_min_height(frame.height());
-            }
+            let footer = ctx.data(|d| d.get_temp::<f32>(footer_id));
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    body_id,
+                    FittedBody {
+                        footer,
+                        ..Default::default()
+                    },
+                );
+            });
             let result = ui.push_id(content_id, body).inner;
             if let Some(body) = ctx.data_mut(|d| d.remove_temp::<FittedBody>(body_id)) {
                 overflow = body.overflow;
@@ -494,11 +458,7 @@ impl WorkspacePanel {
                     }
                 }
             }
-            let actual = if fits_content {
-                ui.min_rect().expand(9.).intersect(bounds)
-            } else {
-                bounds
-            };
+            let actual = ui.min_rect().expand(9.).intersect(bounds);
             let header = egui::Rect::from_min_max(
                 frame.min,
                 egui::pos2(frame.right() - 70., (frame.top() + 26.).min(frame.bottom())),
@@ -523,20 +483,13 @@ impl WorkspacePanel {
             });
             let direction = self.resize_direction();
             let corner = actual.center() + direction * actual.size() * 0.5;
-            let cursor = if self.fits_content() {
-                egui::CursorIcon::ResizeHorizontal
-            } else if direction.x == direction.y {
-                egui::CursorIcon::ResizeNwSe
-            } else {
-                egui::CursorIcon::ResizeNeSw
-            };
             let grip = ui
                 .interact(
                     egui::Rect::from_center_size(corner - direction * 7., egui::Vec2::splat(14.)),
                     egui::Id::new((preference, "resize")),
                     egui::Sense::drag(),
                 )
-                .on_hover_cursor(cursor);
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
             self.drag(ui, canvas, actual, header.rect, grip.rect);
             for inset in [5., 8.] {
                 let tip = corner - direction * inset;
@@ -550,16 +503,14 @@ impl WorkspacePanel {
             }
             result
         });
-        if fits_content {
-            let height = (actual.height() + overflow).ceil();
-            let previous = ctx.data_mut(|d| {
-                let previous = d.get_temp::<(u64, f32)>(height_id);
-                d.insert_temp(height_id, (frame_number, height));
-                previous
-            });
-            if previous.is_none_or(|(_, previous)| (previous - height).abs() >= 1.) {
-                ctx.request_repaint();
-            }
+        let height = (actual.height() + overflow).ceil();
+        let previous = ctx.data_mut(|d| {
+            let previous = d.get_temp::<(u64, f32)>(height_id);
+            d.insert_temp(height_id, (frame_number, height));
+            previous
+        });
+        if previous.is_none_or(|(_, previous)| (previous - height).abs() >= 1.) {
+            ctx.request_repaint();
         }
         (actual, result)
     }
@@ -600,30 +551,10 @@ impl WorkspacePanel {
         let delta = position - drag.origin;
         let mut size = drag.bounds.size();
         let mut min = drag.bounds.min;
-        if drag.resize && self.fits_content() {
+        if drag.resize {
             let available = (drag.bounds.right() - area.left()).clamp(1., 500.);
             size.x = (size.x - delta.x).clamp(224_f32.min(available), available);
             min.x = drag.bounds.right() - size.x;
-        } else if drag.resize {
-            let direction = self.resize_direction();
-            let fixed = drag.bounds.center() - direction * size * 0.5;
-            let limits = egui::vec2(
-                if direction.x > 0. {
-                    area.right() - fixed.x
-                } else {
-                    fixed.x - area.left()
-                },
-                if direction.y > 0. {
-                    area.bottom() - fixed.y
-                } else {
-                    fixed.y - area.top()
-                },
-            );
-            let maximum = limits
-                .min(egui::vec2(500., area.height()))
-                .max(egui::Vec2::splat(1.));
-            size = (size + delta * direction).clamp(egui::vec2(224., 176.).min(maximum), maximum);
-            min = fixed - size * (egui::Vec2::splat(1.) - direction) * 0.5;
         } else {
             min += delta;
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -771,8 +702,7 @@ pub(crate) fn anchor_workspace_properties(
         );
     });
     rect.map(|bounds| {
-        if panel.fits_content()
-            && let Some(previous) = egui::AreaState::load(ctx, egui::Id::new(panel.preference()))
+        if let Some(previous) = egui::AreaState::load(ctx, egui::Id::new(panel.preference()))
             && previous.rect().min.distance(bounds.min) < 1.
         {
             bounds.intersect(previous.rect())
@@ -1067,6 +997,9 @@ pub(super) fn object_window(
         let header = ui
             .horizontal(|ui| {
                 let (name, kind) = title.split_once(" · ").unwrap_or((title, ""));
+                let document = crate::source::Kind::ALL
+                    .into_iter()
+                    .find(|k| k.label() == kind);
                 let icon = match if kind.is_empty() { name } else { kind } {
                     "Solid" => Icon::Solid,
                     "Attachment" => Icon::Connect,
@@ -1088,7 +1021,11 @@ pub(super) fn object_window(
                     _ if kind.contains("Joint") => Icon::Joint,
                     _ => Icon::Box,
                 };
-                widgets::dialog::identity_icon(ui, icon, if compact { 24. } else { 30. });
+                widgets::dialog::identity_icon(
+                    ui,
+                    document.map_or(icon, Icon::definition),
+                    if compact { 24. } else { 30. },
+                );
                 ui.allocate_ui_with_layout(
                     egui::vec2(
                         (ui.available_width() - if can_detach { 82. } else { 36. }).max(60.),
@@ -1108,11 +1045,9 @@ pub(super) fn object_window(
                         .on_hover_text(name);
                         if !kind.is_empty() && (!compact || anchored_slot) {
                             ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(kind)
-                                        .small()
-                                        .color(theme::SECONDARY.color()),
-                                )
+                                egui::Label::new(egui::RichText::new(kind).small().color(
+                                    document.map_or(theme::SECONDARY, theme::document).color(),
+                                ))
                                 .selectable(false),
                             );
                         }

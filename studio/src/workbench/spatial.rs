@@ -3537,7 +3537,7 @@ mod tests {
         assert!(card.is_positive() && card.width() <= 273., "{card:?}");
         assert!(card.left() > editor.canvas.center().x, "{card:?}");
         assert!(card.bottom() >= editor.canvas.bottom() - 12., "{card:?}");
-        for label in ["Component Browser", "b + a", "Apply", "Cancel"] {
+        for label in ["Browser", "b + a", "Apply", "Cancel"] {
             assert!(labels.iter().any(|(text, _)| text == label), "{labels:?}");
         }
         let controls =
@@ -4345,7 +4345,7 @@ mod tests {
         };
         click_body(&mut editor, DVec3::new(0., 0., 0.14));
         let labels = workbench_frame(&ctx, &mut editor, vec![]);
-        assert!(labels.iter().any(|(label, _)| label == "Assembly Browser"));
+        assert!(labels.iter().any(|(label, _)| label == "Browser"));
         assert!(
             labels
                 .iter()

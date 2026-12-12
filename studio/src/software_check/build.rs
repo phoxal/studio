@@ -52,7 +52,7 @@ struct BuildScope {
 impl BuildScope {
     fn current(editor: &Editor) -> Option<(Self, SourceDigest)> {
         let (target, source) = Target::current(editor)?;
-        let owner = editor.session.as_ref()?.recovery_key().to_path_buf();
+        let owner = editor.session.as_ref()?.workspace_owner().to_path_buf();
         Some((
             Self {
                 owner,
@@ -273,7 +273,7 @@ pub(super) fn poll(editor: &mut Editor) {
     let owner = editor
         .session
         .as_ref()
-        .map(|session| session.recovery_key());
+        .map(|session| session.workspace_owner());
     let root = editor.resolved.as_ref();
     let state = &mut editor.software_check.build;
     state.reconcile_owner(owner);
@@ -680,7 +680,7 @@ pub(crate) fn retained(
         .iter()
         .filter_map(|(selection, attempts)| {
             let success = attempts.last_success.as_ref()?;
-            (selection.system.owner == session.recovery_key()
+            (selection.system.owner == session.workspace_owner()
                 && selection.system.system == system
                 && success.capture.root.entry == system)
                 .then(|| (selection.target, Arc::clone(&success.capture)))

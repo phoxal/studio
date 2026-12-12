@@ -817,12 +817,12 @@ mod tests {
         assert!(editor.preferences.sketch_display.dimensions);
         assert_eq!(editor.document().unwrap().digest(), revision);
         click(&ctx, &mut editor, "Hide Sketch Palette");
-        click(&ctx, &mut editor, "Hide Component Browser");
+        click(&ctx, &mut editor, "Hide Browser");
         assert!(crate::construction::sketch::browser_hidden(&editor));
         assert!(!editor.preferences.structure_collapsed);
         click(&ctx, &mut editor, "Show Sketch Palette");
         assert!(crate::construction::sketch::browser_hidden(&editor));
-        click(&ctx, &mut editor, "Show Component Browser");
+        click(&ctx, &mut editor, "Show Browser");
         assert!(!crate::construction::sketch::browser_hidden(&editor));
         let plane = crate::source::CadSketchPlane::Principal(crate::source::CadPlane::Xy).frame();
         let click_sketch = |editor: &mut Editor, point| {

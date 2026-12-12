@@ -56,7 +56,7 @@ fn spatial_draft(editor: &Editor) -> bool {
         || crate::integration_ui::has_draft(editor)
         || crate::scene_ui::has_draft(editor)
 }
-fn cancel_clean(editor: &mut Editor) {
+pub(super) fn cancel_clean(editor: &mut Editor) {
     crate::construction::cancel(editor);
     crate::mechanism_edit::cancel(editor);
     crate::integration_ui::cancel(editor);
@@ -226,6 +226,7 @@ pub fn row_click(
         editor.object_editor.rename_at = None;
     } else if response.clicked()
         && was_selected
+        && crate::assembly_ui::occurrence_kind(editor, id).is_none()
         && !ui::click_modifiers(ui.ctx(), response).shift
         && let Some(path) = &editor.active
     {

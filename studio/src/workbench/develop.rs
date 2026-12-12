@@ -9,22 +9,25 @@ mod model;
 mod payload;
 #[cfg(test)]
 mod qualification;
+use super::workspace;
 
 use super::{activity::Activity, system};
 use crate::{
     app::Editor,
     source::{Kind, SourceDocument},
-    ui::{self, icons::Icon, panels::WorkspacePanel, theme, widgets},
+    ui::{self, icons::Icon, theme, widgets},
 };
 use bevy_egui::egui;
 use model::{Composition, Edge, EdgeId, Node, NodeKey, Port};
 use phoxal::model::identity::{InstanceId, ObjectId};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 enum Selection {
     #[default]
     Composition,
+    Host,
+    Wiring,
     Behaviors,
     Drivers,
     Component(InstanceId),
@@ -42,10 +45,20 @@ enum Page {
     Hardware,
 }
 
+// These actions can park the entire document. Run them after returning its panel state.
+enum Intent {
+    AddController,
+    Simulate,
+    Hardware,
+    Software,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     owner: Option<(PathBuf, PathBuf, Vec<InstanceId>)>,
     page: Page,
+    intent: Option<Intent>,
+    connection: Option<connections::Form>,
     selection: Selection,
     cable: Option<hardware::CableDraft>,
     interfaces: hardware::InterfaceList,
@@ -54,8 +67,6 @@ pub(super) struct State {
     filtered_graph: graph::State,
     filters: filters::Filters,
     table: bool,
-    browser_collapsed: bool,
-    inspector_collapsed: bool,
     behaviors_collapsed: bool,
     drivers_collapsed: bool,
 }
@@ -70,8 +81,9 @@ impl State {
         input: Option<&crate::source::PortReference>,
     ) {
         super::restore_work_area(editor);
+        editor.preferences.inspector_hidden = false;
         self.select(editor, ctx, Selection::NewConnection);
-        connections::begin_add(ctx, editor, document, output, input);
+        self.connection = connections::begin_add(editor, document, output, input);
     }
 
     fn select(&mut self, editor: &mut Editor, ctx: &egui::Context, selection: Selection) {
@@ -93,10 +105,12 @@ impl State {
     }
 
     fn reveal(&mut self, editor: &mut Editor, ctx: &egui::Context, selection: Selection) {
+        super::clear_inspection(editor);
         if selection != self.selection {
-            connections::cancel(ctx, editor);
+            self.connection = None;
+            connections::cancel(editor);
         }
-        self.inspector_collapsed = false;
+
         if matches!(
             selection,
             Selection::Node(NodeKey::Driver(_)) | Selection::Component(_)
@@ -195,6 +209,7 @@ pub(super) fn has_cable_draft(editor: &Editor) -> bool {
 
 pub(super) fn reveal_hardware(editor: &mut Editor) {
     sync_owner(editor);
+    super::source_editor::return_to_workspace(editor);
     editor.activity.develop.page = Page::Hardware;
 }
 
@@ -221,6 +236,8 @@ pub(super) fn reveal_search_target(
     };
     let mut state = std::mem::take(&mut editor.activity.develop);
     state.page = Page::Software;
+    super::source_editor::return_to_workspace(editor);
+    editor.preferences.inspector_hidden = false;
     super::restore_work_area(editor);
     state.select(editor, ctx, selection);
     editor.activity.develop = state;
@@ -234,30 +251,48 @@ fn heading(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-fn add_controller_action(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) {
+fn add_controller_action(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, compact: bool) {
     let ready = editor.editable() && editor.recovery.is_none() && !editor.edit_in_progress();
-    let action = widgets::button::icon_action(
-        ui,
-        Icon::Plus,
-        "Add Controller",
-        widgets::Action::Ordinary,
-        ready,
-    )
-    .on_hover_text("Create the System’s Rust Controller and open its source.")
+    let help = "Creates a Rust package on disk and opens it. Save the System to keep the Controller reference.";
+    let action = if compact {
+        widgets::button::toolbar_icon(ui, Icon::Plus, "Add Controller", help, None, ready)
+    } else {
+        widgets::button::icon_action(
+            ui,
+            Icon::Plus,
+            "Add Controller",
+            widgets::Action::Ordinary,
+            ready,
+        )
+        .on_hover_text(help)
+    }
     .on_disabled_hover_text("Finish the current edit before adding a Controller.");
     if !action.clicked() {
         return;
     }
-    if let Err(error) = create_controller(editor, state, ui.ctx()) {
-        editor.fail(error);
+    editor.preferences.inspector_hidden = false;
+    super::restore_work_area(editor);
+    state.select(editor, ui.ctx(), Selection::Controller);
+}
+
+pub(super) fn finish_frame(editor: &mut Editor, ctx: &egui::Context) {
+    match editor.activity.develop.intent.take() {
+        Some(Intent::AddController) => {
+            if let Err(error) = create_controller(editor, ctx) {
+                editor.fail(error);
+            }
+        }
+        Some(Intent::Simulate) => super::activity::Phase::Simulate.select(editor),
+        Some(Intent::Hardware) => reveal_hardware(editor),
+        Some(Intent::Software) => {
+            editor.activity.develop.page = Page::Software;
+            super::source_editor::return_to_workspace(editor);
+        }
+        None => {}
     }
 }
 
-fn create_controller(
-    editor: &mut Editor,
-    state: &mut State,
-    ctx: &egui::Context,
-) -> Result<(), String> {
+fn create_controller(editor: &mut Editor, ctx: &egui::Context) -> Result<(), String> {
     let owner = editor.active.clone().ok_or("Open a System first.")?;
     if editor
         .session
@@ -274,15 +309,23 @@ fn create_controller(
         .add_rust_controller()?;
     editor.refresh()?;
     editor.persist_recovery()?;
-    state.select(editor, ctx, Selection::Node(NodeKey::Controller));
+    reveal_search_target(editor, ctx, &SearchTarget::Controller { executable: true });
     super::source_editor::open(editor, &owner, &manifest)
+}
+
+fn behavior_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, compact: bool) {
+    if system::behaviors::menu(ui, editor, compact) {
+        editor.preferences.inspector_hidden = false;
+        super::restore_work_area(editor);
+        state.behaviors_collapsed = false;
+        state.select(editor, ui.ctx(), Selection::Behaviors);
+    }
 }
 
 fn software_commands(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) {
     if editor.editable() {
-        if system::behaviors::menu(ui, editor) {
-            super::restore_work_area(editor);
-            state.select(editor, ui.ctx(), Selection::Behaviors);
+        if editor.preferences.structure_collapsed || super::work_area_maximized(editor) {
+            behavior_menu(ui, editor, state, false);
         }
         crate::software_check::validate_action(ui, editor);
     }
@@ -298,219 +341,276 @@ fn software_commands(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) 
     widgets::submenu::popup(&build, |ui| crate::software_check::build::show(ui, editor));
 }
 
-fn toolbar(
-    root: &mut egui::Ui,
-    editor: &mut Editor,
-    doc: &SourceDocument,
-    state: &mut State,
-) -> Option<Composition> {
-    egui::Panel::top("development-toolbar")
-        .frame(
-            widgets::surface::Surface::Chrome
-                .frame()
-                .inner_margin(egui::Margin::symmetric(8, 0)),
-        )
-        .show(root, |ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), 44.),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    let tabs = ui.make_persistent_id("develop-page");
-                    if let Some(page) = widgets::tabs::inline(
-                        ui,
-                        tabs,
-                        usize::from(state.page == Page::Hardware),
-                        &[("Software", "Software"), ("Hardware", "Hardware")],
-                    ) {
-                        state.page = if page == 0 {
-                            Page::Software
-                        } else {
-                            Page::Hardware
-                        };
-                    }
-                    if !editor.editable() {
-                        ui.weak("Read-only")
-                            .on_hover_text("This System is open for inspection.");
-                    }
-                    super::source_conflict(ui, editor);
-                    if state.page == Page::Hardware {
-                        return None;
-                    }
-
-                    let composition = Composition::read(editor, doc);
-                    state.follow_source(editor, ui.ctx(), doc, &composition);
-                    ui.separator();
-                    let view = ui.make_persistent_id("composition-view");
-                    if let Some(index) = widgets::tabs::inline(
-                        ui,
-                        view,
-                        usize::from(state.table),
-                        &[("Graph", "Graph"), ("Table", "Table")],
-                    ) {
-                        state.table = index == 1;
-                    }
-                    let maximized = super::work_area_maximized(editor);
-                    if !maximized
-                        && state.browser_collapsed
-                        && widgets::button::toolbar_icon(
-                            ui,
-                            Icon::PanelLeft,
-                            "Show Development Browser",
-                            "Browse the System's software.",
-                            None,
-                            true,
-                        )
-                        .clicked()
-                    {
-                        state.browser_collapsed = false;
-                    }
-                    if !maximized
-                        && state.inspector_collapsed
-                        && widgets::button::toolbar_icon(
-                            ui,
-                            Icon::PanelRight,
-                            "Show Inspector",
-                            "Inspect the selected object.",
-                            None,
-                            true,
-                        )
-                        .clicked()
-                    {
-                        state.inspector_collapsed = false;
-                    }
-                    if !state.table && (!composition.nodes.is_empty() || state.filters.active()) {
-                        state.filters.menu(ui, &state.selection, &composition);
-                    }
-                    if editor.editable()
-                        && !composition.nodes.is_empty()
-                        && widgets::button::toolbar_icon(
-                            ui,
-                            Icon::Connect,
-                            "Add connection",
-                            "Choose an output and compatible input.",
-                            None,
-                            !editor.edit_in_progress(),
-                        )
-                        .clicked()
-                    {
-                        state.connect(editor, ui.ctx(), doc, None, None);
-                    }
-                    ui.separator();
-                    if (state.browser_collapsed || maximized)
-                        && editor.editable()
-                        && composition.node(&NodeKey::Controller).is_none()
-                    {
-                        add_controller_action(ui, editor, state);
-                    }
-                    software_commands(ui, editor, state);
-                    if let Some((label, color)) = crate::software_check::validation_status(editor) {
-                        let needed = widgets::button::action_size(ui, label).x;
-                        let help = "View the validation report in the Inspector.";
-                        let status = if ui.available_width() >= needed {
-                            ui.add(
-                                egui::Button::new(egui::RichText::new(label).color(color))
-                                    .frame(false),
-                            )
-                            .on_hover_text(help)
-                        } else {
-                            let icon = if color == theme::ERROR.color() {
-                                Icon::Error
-                            } else {
-                                Icon::Info
-                            };
-                            widgets::button::toolbar_icon(ui, icon, label, help, None, true)
-                        };
-                        if status.clicked() {
-                            super::restore_work_area(editor);
-                            state.select(editor, ui.ctx(), Selection::Composition);
-                        }
-                    }
-                    Some(composition)
-                },
-            )
-            .inner
-        })
-        .inner
-}
-
-pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
-    let Some(doc) = editor.document() else { return };
-    sync_owner(editor);
+pub(super) fn controller_views(ui: &mut egui::Ui, editor: &mut Editor) {
     let mut state = std::mem::take(&mut editor.activity.develop);
-    let Some(composition) = toolbar(ui, editor, &doc, &mut state) else {
-        editor.activity.develop = state;
-        hardware::show(ui, editor, &doc);
-        return;
-    };
-    let maximized = super::work_area_maximized(editor);
-    if !maximized && !state.browser_collapsed {
-        egui::Panel::left("development-browser")
-            .default_size(204.)
-            .size_range(164.0..=300.)
-            .resizable(true)
-            .frame(
-                widgets::surface::Surface::Structure
-                    .frame()
-                    .inner_margin(egui::Margin::symmetric(10, 8)),
-            )
-            .show(ui, |ui| browser::show(ui, editor, &composition, &mut state));
-    }
-    let inspector_visible = !maximized && !state.inspector_collapsed;
-    if state.table {
-        table_workspace(
-            ui,
-            editor,
-            &doc,
-            &composition,
-            &mut state,
-            inspector_visible,
-        );
-    } else {
-        graph_workspace(
-            ui,
-            editor,
-            &doc,
-            &composition,
-            &mut state,
-            inspector_visible,
-        );
-    }
+    page_tabs(ui, editor, &mut state, true, true);
     editor.activity.develop = state;
 }
 
-fn table_workspace(
+fn page_tabs(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    state: &mut State,
+    source: bool,
+    controller: bool,
+) {
+    let labels: &[&str] = if controller {
+        &["Software", "Hardware", "Controller code"]
+    } else {
+        &["Software", "Hardware"]
+    };
+    let selected = if source {
+        2
+    } else {
+        usize::from(state.page == Page::Hardware)
+    };
+    if let Some(page) = ui
+        .add_enabled_ui(state.cable.is_none(), |ui| {
+            workspace::views(ui, labels, selected)
+        })
+        .inner
+    {
+        if page == 2 {
+            if let Some(owner) = editor.active.clone() {
+                workspace::open_source(editor, &owner);
+            }
+        } else {
+            state.page = if page == 0 {
+                Page::Software
+            } else {
+                Page::Hardware
+            };
+            super::source_editor::return_to_workspace(editor);
+        }
+    }
+}
+
+fn tools(
     ui: &mut egui::Ui,
     editor: &mut Editor,
     doc: &SourceDocument,
     composition: &Composition,
     state: &mut State,
-    inspector_visible: bool,
 ) {
-    if inspector_visible {
-        egui::Panel::right("development-inspector")
-            .default_size(270.)
-            .size_range(210.0..=360.)
-            .resizable(true)
-            .frame(
-                widgets::surface::Surface::Properties
-                    .frame()
-                    .inner_margin(egui::Margin::symmetric(10, 8)),
-            )
-            .show(ui, |ui| {
-                inspector::show(ui, editor, doc, composition, state)
-            });
+    page_tabs(
+        ui,
+        editor,
+        state,
+        false,
+        composition
+            .node(&NodeKey::Controller)
+            .is_some_and(|node| !node.exposes_public_mappings()),
+    );
+    if state.cable.is_some() {
+        ui.weak("Apply or cancel the cable before switching views.");
     }
-    egui::CentralPanel::default()
-        .frame(
-            widgets::surface::Surface::Canvas
-                .frame()
-                .inner_margin(egui::Margin::symmetric(12, 8)),
-        )
-        .show(ui, |ui| {
-            if let Some(id) = connections::table(ui, editor, doc, composition) {
-                state.select(editor, ui.ctx(), Selection::Connection(id));
-            }
+    if !editor.editable() {
+        ui.weak("Read-only")
+            .on_hover_text("This System is open for inspection.");
+    }
+
+    if state.page == Page::Hardware {
+        return;
+    }
+
+    let wide = ui.available_width() >= 555.;
+    let view_width = if wide { 148. } else { 68. };
+    let rect = ui.available_rect_before_wrap();
+    let mut view = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.with_min_x(rect.right() - view_width))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let id = view.make_persistent_id("composition-view");
+    if let Some(index) = widgets::tabs::row(
+        &mut view,
+        id,
+        usize::from(state.table),
+        &[true; 2],
+        |ui, i, active| {
+            let (icon, label) = [(Icon::System, "Graph"), (Icon::Grid, "Table")][i];
+            widgets::button::toolbar_glyph(
+                ui,
+                label,
+                label,
+                Some(active),
+                true,
+                egui::vec2(if wide { 72. } else { 32. }, 30.),
+                |p, c, color| {
+                    ui::icons::paint_sized(
+                        p,
+                        c - egui::vec2(if wide { 20. } else { 0. }, 0.),
+                        icon,
+                        color,
+                        15.,
+                    );
+                    if wide {
+                        p.text(
+                            c + egui::vec2(10., 0.),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            egui::FontId::proportional(12.),
+                            color,
+                        );
+                    }
+                },
+            )
+        },
+    ) {
+        state.table = index == 1;
+    }
+    let mut commands = ui.new_child(
+        egui::UiBuilder::new().max_rect(rect.with_max_x(rect.right() - view_width - 6.)),
+    );
+    egui::ScrollArea::horizontal()
+        .id_salt("software-commands")
+        .show(&mut commands, |ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                software_tools(ui, editor, doc, composition, state);
+            });
         });
+}
+
+fn software_tools(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    doc: &SourceDocument,
+    composition: &Composition,
+    state: &mut State,
+) {
+    let maximized = super::work_area_maximized(editor);
+    if editor.editable()
+        && !composition.nodes.is_empty()
+        && widgets::button::toolbar_icon(
+            ui,
+            Icon::Connect,
+            "Add connection",
+            "Choose an output and compatible input.",
+            None,
+            !editor.edit_in_progress(),
+        )
+        .clicked()
+    {
+        state.connect(editor, ui.ctx(), doc, None, None);
+    }
+    if (editor.preferences.structure_collapsed || maximized)
+        && editor.editable()
+        && composition.node(&NodeKey::Controller).is_none()
+    {
+        add_controller_action(ui, editor, state, false);
+    }
+    software_commands(ui, editor, state);
+    if !state.table && (!composition.nodes.is_empty() || state.filters.active()) {
+        state.filters.menu(ui, &state.selection, composition);
+    }
+    if let Some((label, color)) = crate::software_check::validation_status(editor) {
+        let needed = widgets::button::action_size(ui, label).x;
+        let help = "View the validation report in the Inspector.";
+        let status = if ui.available_width() >= needed + 350. {
+            ui.add(egui::Button::new(egui::RichText::new(label).color(color)).frame(false))
+                .on_hover_text(help)
+        } else {
+            let icon = if color == theme::ERROR.color() {
+                Icon::Error
+            } else {
+                Icon::Info
+            };
+            widgets::button::toolbar_icon(ui, icon, label, help, None, true)
+        };
+        if status.clicked() {
+            super::restore_work_area(editor);
+            editor.preferences.inspector_hidden = false;
+            state.select(editor, ui.ctx(), Selection::Composition);
+        }
+    }
+}
+
+pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
+    let Some(doc) = editor.document() else { return };
+    sync_owner(editor);
+    let composition = Composition::read(editor, &doc);
+    let Some(owner) = editor.active.clone() else {
+        return;
+    };
+    ui.push_id(&owner, |ui| {
+        let mut state = std::mem::take(&mut editor.activity.develop);
+        state.follow_source(editor, ui.ctx(), &doc, &composition);
+        panels(ui, editor, &doc, &composition, &mut state, |_, _, _| 0);
+        workspace::toolbar(ui, editor, |ui, editor| {
+            tools(ui, editor, &doc, &composition, &mut state)
+        });
+        let hardware = state.page == Page::Hardware;
+        if !hardware {
+            if state.table {
+                egui::CentralPanel::default()
+                    .frame(
+                        widgets::surface::Surface::Canvas
+                            .frame()
+                            .inner_margin(egui::Margin::symmetric(12, 8)),
+                    )
+                    .show(ui, |ui| {
+                        if let Some(id) =
+                            connections::table(ui, editor, &doc, &composition, &state.selection)
+                        {
+                            state.select(editor, ui.ctx(), Selection::Connection(id));
+                        }
+                    });
+            } else {
+                graph_workspace(ui, editor, &doc, &composition, &mut state);
+            }
+        }
+        editor.activity.develop = state;
+        if hardware {
+            hardware::show(ui, editor, &doc);
+        }
+    });
+}
+
+pub(super) fn controller_panels(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    doc: &SourceDocument,
+    files: impl FnOnce(&mut egui::Ui, &mut Editor, &str) -> usize,
+) {
+    sync_owner(editor);
+    let mut state = std::mem::take(&mut editor.activity.develop);
+    let composition = Composition::read(editor, doc);
+    panels(ui, editor, doc, &composition, &mut state, files);
+    editor.activity.develop = state;
+}
+
+fn panels(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    doc: &SourceDocument,
+    composition: &Composition,
+    state: &mut State,
+    files: impl FnOnce(&mut egui::Ui, &mut Editor, &str) -> usize,
+) {
+    workspace::browser(ui, editor, |ui, editor, query| {
+        if state.cable.is_some() {
+            ui.disable();
+        }
+        browser::show(ui, editor, composition, state, query, files)
+    });
+    workspace::inspector(ui, editor, |ui, editor| {
+        if state.cable.is_some() {
+            ui.disable();
+        }
+        inspector::show(ui, editor, doc, composition, state);
+    });
+}
+
+fn open_source(editor: &mut Editor, node: &Node) {
+    if !node.exposes_public_mappings()
+        && let Some(owner) = &node.source
+    {
+        if matches!(node.key, NodeKey::Controller) {
+            workspace::open_source(editor, owner);
+        } else {
+            workspace::visit_source(editor, owner);
+        }
+    }
 }
 
 fn graph_workspace(
@@ -519,7 +619,6 @@ fn graph_workspace(
     doc: &SourceDocument,
     composition: &Composition,
     state: &mut State,
-    inspector_visible: bool,
 ) {
     let mut filtered_composition;
     let filtered = state.filters.active();
@@ -547,41 +646,11 @@ fn graph_workspace(
             )
         })
         .inner;
-    let canvas = graph_state
-        .viewport
-        .expect("the graph allocated its canvas");
-    let empty_overview = composition.nodes.is_empty()
-        && state.selection == Selection::Composition
-        && crate::software_check::validation_status(editor).is_none();
-    if inspector_visible && !empty_overview {
-        let panel = if matches!(
-            state.selection,
-            Selection::NewConnection | Selection::Connection(_)
-        ) {
-            WorkspacePanel::Inspector
-        } else {
-            WorkspacePanel::GraphInspector
-        };
-        panel.show(
-            ui.ctx(),
-            canvas,
-            egui::Id::new("development-inspector"),
-            ui.is_enabled(),
-            |ui| inspector::show(ui, editor, doc, composition, state),
-        );
-    }
     match action {
         Some(graph::Action::Open(key)) => {
             state.select(editor, ui.ctx(), Selection::Node(key.clone()));
-            if let Some(owner) = composition.node(&key).and_then(|node| node.source.as_ref())
-                && let Some(document) = editor
-                    .resolved
-                    .as_ref()
-                    .and_then(|r| r.definitions.get(owner))
-                && let Some(manifest) = phoxal_project::rust_manifest(owner, &document.document)
-                && let Err(error) = crate::code_editor::open(editor, owner, &manifest)
-            {
-                editor.fail(error);
+            if let Some(node) = composition.node(&key) {
+                open_source(editor, node);
             }
         }
         Some(graph::Action::Select(selection)) => state.select(editor, ui.ctx(), selection),

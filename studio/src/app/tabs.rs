@@ -128,7 +128,52 @@ impl Editor {
             .collect()
     }
 
-    fn tab_session(&self, path: &Path) -> Option<&DocumentSession> {
+    /// Includes unsaved composition edits parked with the other document tabs.
+    pub(crate) fn parked_captures(
+        &self,
+    ) -> impl Iterator<Item = (&crate::run::Prepared, &crate::run::Observation)> {
+        self.tabs.parked.iter().filter_map(|tab| {
+            let state = &tab.workspace.run.state;
+            Some((state.prepared.as_deref()?, state.observation.as_deref()?))
+        })
+    }
+
+    pub(crate) fn parked_systems(&self) -> impl Iterator<Item = &ResolvedRoot> {
+        self.tabs
+            .parked
+            .iter()
+            .filter_map(|tab| tab.workspace.resolved.as_ref())
+            .filter(|root| root.root().kind() == Kind::System)
+    }
+
+    pub(crate) fn has_document_tab(&self, path: &Path) -> bool {
+        self.tab_session(path).is_some()
+    }
+
+    pub(crate) fn project_tabs(&self) -> impl Iterator<Item = &DocumentSession> {
+        let active = self.live_authoring_session();
+        self.tabs
+            .parked
+            .iter()
+            .filter_map(|tab| tab.workspace.session.as_ref())
+            .filter(move |s| Some(s.workspace_owner()) == active.map(|a| a.workspace_owner()))
+            .chain(active)
+    }
+
+    pub(crate) fn tab_root(&self, path: &Path) -> Option<&ResolvedRoot> {
+        if self.session.as_ref().is_some_and(|s| s.entry == path) {
+            return self.resolved.as_ref();
+        }
+        self.tabs
+            .parked
+            .iter()
+            .find(|t| t.entry == path)?
+            .workspace
+            .resolved
+            .as_ref()
+    }
+
+    pub(crate) fn tab_session(&self, path: &Path) -> Option<&DocumentSession> {
         self.session
             .as_ref()
             .filter(|session| session.entry == path)
@@ -364,6 +409,7 @@ impl Editor {
     }
 
     pub(super) fn replace_tab_entry(&mut self, from: &Path, to: PathBuf) {
+        self.navigation.forget(from);
         for group in self.tabs.simulations.values_mut() {
             if group.entries.remove(from) {
                 group.entries.insert(to.clone());
@@ -457,6 +503,19 @@ impl Editor {
     }
 
     pub(crate) fn open_in_tab(&mut self, intent: Intent) -> Result<(), String> {
+        let previous = self.current_tab().map(Path::to_owned);
+        let visit = crate::workbench::activity::EntityVisit::current(self);
+        self.activate_document(intent)?;
+        if self.current_tab() != previous.as_deref()
+            && let Some(visit) = visit
+        {
+            self.navigation.record(visit);
+        }
+        Ok(())
+    }
+
+    /// History replay activates a document without creating another visit.
+    pub(crate) fn activate_document(&mut self, intent: Intent) -> Result<(), String> {
         let entry = intent.open_path().map(|path| {
             self.tabs
                 .simulations
@@ -527,6 +586,10 @@ impl Editor {
 
     fn remove_tab_group(&mut self, parent: &Path) {
         let group = self.tabs.simulations.remove(parent).unwrap_or_default();
+        self.navigation.forget(parent);
+        for entry in &group.entries {
+            self.navigation.forget(entry);
+        }
         self.tabs
             .parked
             .retain(|tab| tab.entry != parent && !group.entries.contains(&tab.entry));

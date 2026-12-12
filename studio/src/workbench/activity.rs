@@ -12,9 +12,9 @@ pub(super) use entities::{
     Phase, activity_rail, can_browse, history_shortcut, move_history, navigation_blocker,
     related_entities, scoped_history, simulation_phases,
 };
-pub(crate) use navigation::DESIGN_KINDS;
+pub(crate) use navigation::{DESIGN_KINDS, EntityNavigation, EntityVisit, open_occurrence};
 pub(super) use navigation::{
-    open_authored_target, open_entity, open_occurrence, open_test_target, project_manifest,
+    open_authored_target, open_entity, open_test_target, project_manifest, switch_here,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -28,13 +28,11 @@ pub(super) enum Activity {
 #[derive(Default)]
 pub(crate) struct State {
     selected: Activity,
-    entity_navigation: navigation::EntityNavigation,
     explorer_focus: Option<Kind>,
     locations: std::collections::BTreeMap<Activity, navigation::Location>,
     pub(super) test_tray: super::test_tray::State,
     pub(super) test_targets: Option<super::test_targets::Targets>,
     pub(super) local_scenarios: Option<super::test_targets::LocalScenarios>,
-    pub(super) scenario_browser_hidden: bool,
     pub(super) simulation_scene: Option<super::free_simulation::SceneChoice>,
     #[cfg(unix)]
     pub(super) hardware: super::test_hardware::State,
@@ -47,7 +45,9 @@ pub(crate) struct State {
     in_hardware: bool,
     pub(super) maximized: bool,
     pub(super) camera_history: super::navigation::History,
+    pub(super) panels: super::workspace::Panels,
     pub(super) develop: super::develop::State,
+    pub(super) source_shown: bool,
     pub(super) source: super::source_editor::State,
     pub(super) setting_geometry: Option<super::design_setting_geometry::Task>,
     pub(super) design_targets: Option<super::design_targets::Targets>,
@@ -66,7 +66,6 @@ impl State {
     }
 
     pub(crate) fn keep_project_navigation(&mut self, previous: &mut Self) {
-        self.entity_navigation = std::mem::take(&mut previous.entity_navigation);
         self.locations = std::mem::take(&mut previous.locations);
         self.camera_history = std::mem::take(&mut previous.camera_history);
         self.simulation_scene = previous.simulation_scene.take();
@@ -209,6 +208,9 @@ impl Activity {
         {
             return;
         }
+        if previous != self {
+            super::clear_inspection(editor);
+        }
         editor.activity.selected = self;
         let current = Self::current(editor);
         if current != previous {
@@ -226,26 +228,6 @@ impl Activity {
                 // its imported geometry is still preparing.
                 crate::viewport::resume_pending_frame(editor, previous_revision);
             }
-        }
-    }
-
-    pub(super) fn switch_to(self, editor: &mut Editor) {
-        if self != Self::Design && super::design_setting_geometry::active(editor) {
-            if self == Self::Develop {
-                super::design_setting_geometry::finish(editor);
-                return;
-            }
-            super::design_setting_geometry::dismiss(editor);
-        }
-        if let Err(error) = navigation::switch_to(editor, self) {
-            editor.fail(error);
-        }
-    }
-
-    pub(super) fn first_activity(kind: Kind) -> Self {
-        match kind {
-            Kind::Behavior => Self::Develop,
-            _ => Self::Design,
         }
     }
 
@@ -335,7 +317,7 @@ pub(super) fn content(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.set_max_width(620.);
         ui.heading(&doc.header().name);
-        ui.weak(doc.kind().label());
+        ui.colored_label(theme::document(doc.kind()).color(), doc.kind().label());
         ui.add_space(12.);
         match (activity, doc.kind()) {
             (Activity::Develop, Kind::Component) => {
@@ -405,7 +387,7 @@ fn world_sources(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity) {
     if sources.is_empty() {
         ui.label("This Scene has no participants with a development context yet.");
         if ui.button("Open Scene in Design").clicked() {
-            Activity::Design.switch_to(editor);
+            Activity::Design.switch_here(editor);
         }
         return;
     }
@@ -422,7 +404,7 @@ fn world_sources(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity) {
         )
         .clicked()
         {
-            match editor.enter(&id) {
+            match navigation::open_occurrence(editor, &id) {
                 Ok(()) => activity.select(editor),
                 Err(error) => editor.fail(error),
             }

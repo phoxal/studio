@@ -2,58 +2,15 @@
 
 use crate::{
     app::{Editor, folder_name},
-    source::{Edit, INITIAL_VERSION, Kind, Reference, SCHEMA_VERSION, SourceDocument},
+    source::{Edit, Kind, Reference},
 };
 use phoxal::model::identity::{DefinitionUid, ObjectId};
-use phoxal_tooling::format::xml::escape;
+use phoxal_project::{starter_behavior_definition, starter_behavior_rust_files};
 use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
-
-const STARTER: &str = r#"#![no_std]
-
-use phoxal::api::Error;
-
-#[phoxal::ports]
-pub struct Ports {}
-
-pub struct Starter;
-
-#[phoxal::behavior(ports = Ports)]
-impl Starter {
-    fn new(_: Self::Ports) -> Self {
-        Self
-    }
-
-    #[phoxal::step(hz = 1)]
-    fn update(&mut self) -> Result<(), Error> {
-        Ok(())
-    }
-}
-"#;
-
-pub(crate) fn starter_definition(uid: &DefinitionUid, name: &str) -> Result<String, String> {
-    let definition = format!(
-        "<behavior schema=\"{SCHEMA_VERSION}\" version=\"{INITIAL_VERSION}\" uid=\"{uid}\" name=\"{}\" entry=\"Starter\"/>\n",
-        escape(name),
-    );
-    let document = SourceDocument::parse(&definition).map_err(|error| error.to_string())?;
-    if let Some(issue) = document.issues().first() {
-        return Err(issue.diagnostic.to_string());
-    }
-    Ok(definition)
-}
-
-pub(crate) fn starter_rust_files(package: &Path, uid: &DefinitionUid) -> [(PathBuf, Vec<u8>); 2] {
-    let manifest =
-        phoxal_project::starter_rust_manifest(&format!("phoxal-behavior-{}", uid.token()));
-    [
-        (package.join("Cargo.toml"), manifest.into_bytes()),
-        (package.join("src/lib.rs"), STARTER.as_bytes().to_vec()),
-    ]
-}
 
 pub(crate) fn seed(
     session: &mut crate::documents::DocumentSession,
@@ -62,8 +19,11 @@ pub(crate) fn seed(
     mut files: Vec<(PathBuf, Vec<u8>)>,
 ) -> Result<(), String> {
     let mut draft = session.clone();
-    draft.replace_source(&session.entry, &starter_definition(uid, name)?)?;
-    files.extend(starter_rust_files(&session.package, uid));
+    draft.replace_source(
+        &session.entry,
+        &starter_behavior_definition(uid, name)?.write(),
+    )?;
+    files.extend(starter_behavior_rust_files(&session.package, uid));
     let src = session.package.join("src");
     fs::create_dir(&src).map_err(|error| format!("Cannot reserve {}: {error}", src.display()))?;
     if let Err(error) = draft.save_with_new_files(files) {
@@ -138,7 +98,6 @@ pub(crate) fn create(editor: &mut Editor, name: &str, open_code: bool) -> Result
 
     let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes())
         .map_err(|error| error.to_string())?;
-    let definition = starter_definition(&uid, name)?;
     let behavior = package.join(Kind::Behavior.entry());
     let manifest_path = package.join("Cargo.toml");
     let mut session = editor
@@ -167,9 +126,7 @@ pub(crate) fn create(editor: &mut Editor, name: &str, open_code: bool) -> Result
         }
         reserve_directory(&package, &mut created)?;
         reserve_directory(&package.join("src"), &mut created)?;
-        let mut files = vec![(behavior.clone(), definition.into_bytes())];
-        files.extend(starter_rust_files(&package, &uid));
-        session.save_with_new_files(files)
+        session.save_with_new_behavior(&package, &uid, name)
     })();
     if let Err(error) = saved {
         if !session.has_pending_save() {

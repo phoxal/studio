@@ -3,7 +3,7 @@ use super::search::actions::{REDO, SAVE, UNDO};
 use super::*;
 use std::path::Path;
 
-const TAB_HEIGHT: f32 = 42.;
+const TAB_HEIGHT: f32 = 34.;
 const TAB_ACTION: f32 = 24.;
 
 pub(crate) fn work_name(editor: &Editor) -> Option<&str> {
@@ -23,15 +23,27 @@ pub(crate) fn work_name_matches(editor: &Editor, name: &str) -> bool {
     })
 }
 
+/// Reveal on navigation or layout changes, while allowing manual scrolling.
+pub(super) fn reveal_tab(ui: &egui::Ui, current: Option<&Path>) -> bool {
+    let key = ui.id().with("visible-tab");
+    let width = ui.available_width();
+    ui.data_mut(|data| {
+        let previous = data.remove_temp::<(std::path::PathBuf, f32)>(key);
+        if let Some(path) = current {
+            data.insert_temp(key, (path.to_owned(), width));
+        }
+        current.map(|p| (p, width)) != previous.as_ref().map(|(p, w)| (p.as_path(), *w))
+    })
+}
+
 pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
-    let labels = editor.document_tabs();
     egui::Panel::top("document-tabs")
-        .exact_size(TAB_HEIGHT + 10.)
+        .show_separator_line(false)
+        .exact_size(TAB_HEIGHT + 20.)
         .frame(
             widgets::surface::Surface::Chrome
                 .frame()
-                .inner_margin(egui::Margin::symmetric(10, 4))
-                .stroke(egui::Stroke::new(1., theme::DIVIDER.color())),
+                .inner_margin(egui::Margin::symmetric(12, 10)),
         )
         .show(root, |ui| {
             let size = egui::vec2(ui.available_width(), TAB_HEIGHT);
@@ -39,14 +51,29 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
                 size,
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    crate::ui::wordmark(ui);
-                    ui.add_space(theme::GAP);
                     let blocker = editor.tab_navigation_allowed().err();
                     let enabled = blocker.is_none();
-                    let home = ui.add_enabled(
+                    let (logo, tint) = crate::ui::wordmark(ui.ctx());
+                    let home = widgets::button::toolbar_glyph(
+                        ui,
+                        "Home",
+                        "Home",
+                        Some(editor.session.is_none()),
                         enabled,
-                        egui::Button::selectable(editor.session.is_none(), "Home")
-                            .min_size(egui::vec2(60., 34.)),
+                        egui::vec2(126., TAB_HEIGHT),
+                        |p, c, color| {
+                            let rect = egui::Rect::from_center_size(
+                                c - egui::vec2(14., 0.),
+                                egui::vec2(88., 17.),
+                            );
+                            p.image(
+                                logo.id(),
+                                rect,
+                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                                tint,
+                            );
+                            ui::icons::paint(p, c + egui::vec2(48., 0.), Icon::Home, color);
+                        },
                     );
                     let home = home.on_disabled_hover_text(blocker.as_deref().unwrap_or_default());
                     theme::focus(ui, &home);
@@ -54,16 +81,39 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
                         editor.home_tab();
                         return;
                     }
-                    ui.separator();
-                    let current = labels.iter().find(|tab| tab.active).map(|tab| &tab.path);
-                    let active_key = ui.id().with("visible-document-tab");
-                    let reveal_active = ui.data_mut(|data| {
-                        let previous = data.remove_temp::<std::path::PathBuf>(active_key);
-                        if let Some(path) = current {
-                            data.insert_temp(active_key, path.clone());
-                        }
-                        current != previous.as_ref()
-                    });
+                    if editor.session.is_some() {
+                        activity::scoped_history(ui, editor);
+                    }
+                    let labels = editor.document_tabs();
+                    ui.add_space(12.);
+                    let mut area = ui.available_rect_before_wrap();
+                    let activity = activity::Activity::current(editor);
+                    if editor.session.is_some()
+                        && (develop::active(editor, activity)
+                            || source_editor::owns_workspace(editor, activity))
+                    {
+                        let mut actions = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("document-actions")
+                                .max_rect(ui.available_rect_before_wrap())
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        );
+                        actions.spacing_mut().item_spacing.x = 4.;
+                        workspace_actions(&mut actions, editor);
+                        source_conflict(&mut actions, editor);
+                        area.max.x = actions.min_rect().left() - 8.;
+                    }
+                    let mut strip = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt("document-strip")
+                            .max_rect(area),
+                    );
+                    let ui = &mut strip;
+                    let current = labels
+                        .iter()
+                        .find(|tab| tab.active)
+                        .map(|tab| tab.path.as_path());
+                    let reveal_active = reveal_tab(ui, current);
                     egui::ScrollArea::horizontal()
                         .id_salt("open-documents")
                         .max_height(TAB_HEIGHT)
@@ -72,12 +122,25 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
                         .show(ui, |ui| {
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing.x = 5.;
-                                for tab in labels {
+                                for tab in &labels {
+                                    let suffix = super::workspace::distinguishing_path(
+                                        &tab.path,
+                                        labels
+                                            .iter()
+                                            .filter(|other| {
+                                                other.path != tab.path
+                                                    && other.name == tab.name
+                                                    && other.kind == tab.kind
+                                            })
+                                            .map(|other| other.path.as_path()),
+                                    );
+
                                     ui.push_id(&tab.path, |ui| {
                                         document_tab(
                                             ui,
                                             editor,
-                                            &tab,
+                                            tab,
+                                            &suffix,
                                             blocker.as_deref(),
                                             reveal_active,
                                         );
@@ -94,27 +157,30 @@ fn document_tab(
     ui: &mut egui::Ui,
     editor: &mut Editor,
     tab: &crate::app::TabLabel,
+    suffix: &str,
     blocker: Option<&str>,
     reveal_active: bool,
 ) {
-    let icon = match tab.kind {
-        Kind::Scenario => Icon::Experiment,
-        Kind::Component => Icon::Box,
-        kind => Icon::definition(kind),
+    let icon = Icon::definition(tab.kind);
+    let accent = theme::document(tab.kind).color();
+    let name = if suffix.is_empty() {
+        tab.name.clone()
+    } else {
+        format!("{suffix} · {}", tab.name)
     };
     let title_font = ui::typography::semibold(13.);
-    let title =
-        ui.painter()
-            .layout_no_wrap(tab.name.clone(), title_font.clone(), theme::TEXT.color());
+    let title = ui
+        .painter()
+        .layout_no_wrap(name.clone(), title_font.clone(), theme::TEXT.color());
     let kind = ui.painter().layout_no_wrap(
         tab.kind.label().into(),
         egui::FontId::proportional(11.),
-        theme::SECONDARY.color(),
+        accent,
     );
-    let name_width = title.size().x.max(kind.size().x).clamp(74., 245.);
+    let name_width = title.size().x.min(205.).ceil();
     let title = if title.size().x > name_width {
         let mut layout = egui::text::LayoutJob::simple(
-            tab.name.clone(),
+            name.clone(),
             title_font,
             theme::TEXT.color(),
             name_width,
@@ -126,7 +192,8 @@ fn document_tab(
         title
     };
     let run_width = if tab.run_status.is_some() { 16. } else { 0. };
-    let select_width = 39. + name_width + run_width + if tab.dirty { 11. } else { 0. };
+    let text_width = name_width + 8. + kind.size().x;
+    let select_width = 36. + text_width + run_width + if tab.dirty { 11. } else { 0. };
     let chooser = tab.active && tab.simulation;
     let width = select_width + TAB_ACTION * if chooser { 2. } else { 1. } + 4.;
     let (rect, group) = ui.allocate_exact_size(egui::vec2(width, TAB_HEIGHT), egui::Sense::hover());
@@ -134,32 +201,22 @@ fn document_tab(
         group.scroll_to_me(Some(egui::Align::Center));
     }
     let rounding = egui::CornerRadius::same(5);
-    let fill = if tab.active {
-        theme::SELECTED
-    } else {
-        theme::SURFACE
-    }
-    .color();
-    ui.painter().rect(
-        rect.shrink(0.5),
-        rounding,
-        fill,
-        egui::Stroke::new(1., theme::DIVIDER.color()),
-        egui::StrokeKind::Inside,
-    );
     if tab.active {
-        ui.painter().hline(
-            rect.x_range().shrink(4.),
-            rect.bottom() - 1.,
-            egui::Stroke::new(2., theme::ACCENT.color()),
+        ui.painter().rect_filled(
+            rect,
+            rounding,
+            theme::RAISED.color().lerp_to_gamma(accent, 0.09),
         );
+        let rule = rect
+            .shrink2(egui::vec2(6., 0.))
+            .with_min_y(rect.bottom() - 2.);
+        ui.painter().rect_filled(rule, 1., accent);
     }
-
     let select_rect = rect.with_max_x(rect.left() + select_width);
     let label = format!(
         "{} · {}{}",
         tab.kind.label(),
-        tab.name,
+        name,
         if tab.dirty { ", unsaved" } else { "" },
     );
     let response = ui
@@ -187,32 +244,32 @@ fn document_tab(
     if response.hovered() && !tab.active {
         painter.rect_filled(select_rect.shrink(1.), rounding, theme::RAISED.color());
     }
-    let origin = select_rect.left_top() + egui::vec2(29., 6.);
-    let title_painter = painter.with_clip_rect(
-        egui::Rect::from_min_size(origin, egui::vec2(name_width, 18.))
-            .intersect(painter.clip_rect()),
-    );
-    let accent = if tab.active {
-        theme::ACCENT
-    } else {
-        theme::SECONDARY
-    }
-    .color();
+    let origin = select_rect.left_center() + egui::vec2(29., -title.size().y / 2.);
+    let kind_origin =
+        select_rect.left_center() + egui::vec2(29. + name_width + 8., -kind.size().y / 2.);
     ui::icons::paint(
         &painter,
         select_rect.left_center() + egui::vec2(15., 0.),
         icon,
         accent,
     );
-    title_painter.galley(origin, title, theme::TEXT.color());
-    painter.galley(origin + egui::vec2(0., 16.), kind, theme::SECONDARY.color());
+    painter.galley_with_override_text_color(
+        origin,
+        title,
+        if tab.active {
+            theme::TEXT.color()
+        } else {
+            theme::SECONDARY.color()
+        },
+    );
+    painter.galley(kind_origin, kind, accent);
     if let Some(status) = tab.run_status {
         let (glyph, color) = match status {
             "Paused" => (Icon::Pause, theme::WARNING),
             "Preparing" => (Icon::Settings, theme::SECONDARY),
             _ => (Icon::Play, theme::SUCCESS),
         };
-        let x = origin.x + name_width + 9.;
+        let x = origin.x + text_width + 9.;
         ui::icons::paint_sized(
             &painter,
             egui::pos2(x, rect.center().y),
@@ -277,7 +334,7 @@ fn document_tab(
         );
         super::test_targets::scenario_picker(&button, editor);
     }
-    let close = format!("Close {}", tab.name);
+    let close = format!("Close {name}");
     if widgets::button::toolbar_glyph(
         ui,
         &close,
@@ -332,7 +389,7 @@ pub(super) fn document_actions(ui: &mut egui::Ui, editor: &mut Editor) {
 pub(super) fn context_actions(ui: &mut egui::Ui, editor: &mut Editor) {
     super::search::toolbar(ui, editor);
     activity::related_entities(ui, editor);
-    activity::scoped_history(ui, editor);
+
     activity::explorer::toggle(ui, editor);
     #[cfg(not(target_os = "macos"))]
     widgets::button::toolbar_menu(

@@ -4,7 +4,7 @@ use super::*;
 pub(crate) mod composition;
 pub(crate) mod dep_witness;
 mod diagnostics;
-pub(crate) use diagnostics::{AuthoredCode, DiagnosticOrigin};
+pub(crate) use diagnostics::{AuthoredCode, DiagnosticOrigin, authored_source};
 pub(crate) mod driver_settings;
 mod fingerprint;
 pub(crate) use fingerprint::{CheckedInputs, ReviewedInputs, fingerprint};

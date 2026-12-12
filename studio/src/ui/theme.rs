@@ -125,7 +125,7 @@ pub(crate) fn selected_button() -> Color32 {
 
 pub(crate) fn accent_color(accent: Accent, appearance: egui::Theme) -> Color32 {
     let (light, dark) = match accent {
-        Accent::Blue => (0x2459b4, 0x80acff),
+        Accent::Blue => (0x006899, 0x64caff),
         Accent::Violet => (0x7044af, 0xb49aec),
         Accent::Rose => (0xa53967, 0xe59bbd),
         Accent::Orange => (0x9b4919, 0xf2ab7b),
@@ -137,31 +137,31 @@ pub(crate) fn accent_color(accent: Accent, appearance: egui::Theme) -> Color32 {
     ThemeColor::rgb(light, dark).for_theme(appearance)
 }
 
-pub const CANVAS: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
-pub const GRAPH_CANVAS: ThemeColor = ThemeColor::rgb(0xeff2f5, 0x1b1f26);
+pub const CANVAS: ThemeColor = ThemeColor::rgb(0xffffff, 0x151e27);
+pub const GRAPH_CANVAS: ThemeColor = ThemeColor::rgb(0xeff2f5, 0x151e27);
 pub const SURFACE: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
-pub const CHROME: ThemeColor = ThemeColor::rgb(0xedf0f4, 0x191c22);
-pub const STRUCTURE: ThemeColor = ThemeColor::rgb(0xf7f8fa, 0x22262e);
-pub const PROPERTIES: ThemeColor = ThemeColor::rgb(0xf7f8fa, 0x22262e);
-pub const ANALYSIS: ThemeColor = ThemeColor::rgb(0xf7f8fa, 0x22262e);
+pub const CHROME: ThemeColor = ThemeColor::rgb(0xe9eef2, 0x121a21);
+pub const STRUCTURE: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x1b252e);
+pub const PROPERTIES: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x1b252e);
+pub const ANALYSIS: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x1b252e);
 pub const CONSOLE: ThemeColor = ThemeColor::rgb(0xf3f5f8, 0x1d2027);
 pub const STRUCTURE_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
 pub const ANALYSIS_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
 pub const PROPERTIES_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
-pub const RAISED: ThemeColor = ThemeColor::rgb(0xe7ebf0, 0x2b3039);
+pub const RAISED: ThemeColor = ThemeColor::rgb(0xd9e4ec, 0x273440);
 pub const TREE_SELECTION: ThemeColor = ThemeColor {
     accent_role: Some(AccentRole::Selection),
-    ..ThemeColor::rgb(0xdce8fb, 0x263a58)
+    ..ThemeColor::rgb(0xd7ebf7, 0x113e56)
 };
 pub const SELECTED: ThemeColor = ThemeColor {
     accent_role: Some(AccentRole::Selection),
-    ..ThemeColor::rgb(0xdce8fb, 0x263a58)
+    ..ThemeColor::rgb(0xd7ebf7, 0x113e56)
 };
 pub const TEXT: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
-pub const SECONDARY: ThemeColor = ThemeColor::rgb(0x535e6d, 0xadb6c2);
+pub const SECONDARY: ThemeColor = ThemeColor::rgb(0x546779, 0xa7b9c9);
 pub const ACCENT: ThemeColor = ThemeColor {
     accent_role: Some(AccentRole::Foreground),
-    ..ThemeColor::rgb(0x2459b4, 0x80acff)
+    ..ThemeColor::rgb(0x006899, 0x64caff)
 };
 pub(crate) const SKETCH_LINK: ThemeColor = ThemeColor::rgb(0x693c92, 0xc6a0fa);
 pub const DIVIDER: ThemeColor = ThemeColor::rgb(0xd5dae2, 0x373f4b);
@@ -169,13 +169,25 @@ pub const BORDER: ThemeColor = ThemeColor::rgb(0x8993a2, 0x7c8999);
 pub const DISABLED: ThemeColor = ThemeColor::rgb(0x727a86, 0xa2a8b1);
 pub const FOCUS: ThemeColor = ThemeColor {
     accent_role: Some(AccentRole::Foreground),
-    ..ThemeColor::rgb(0x2459b4, 0x80acff)
+    ..ThemeColor::rgb(0x006899, 0x64caff)
 };
 pub const SUCCESS: ThemeColor = ThemeColor::rgb(0x23633d, 0x88d4a3);
 pub const WARNING: ThemeColor = ThemeColor::rgb(0x754d08, 0xefca78);
 pub const DESTRUCTIVE: ThemeColor = ThemeColor::rgb(0xfbe6e7, 0x553039);
 pub const ERROR: ThemeColor = ThemeColor::rgb(0x9c2832, 0xffacad);
 pub const INPUT: ThemeColor = ThemeColor::rgb(0xffffff, 0x2b3039);
+/// Persistent document identity, independent of selection and execution state.
+pub const fn document(kind: crate::source::Kind) -> ThemeColor {
+    use crate::source::Kind;
+    match kind {
+        Kind::System => ThemeColor::rgb(0x005987, 0x68ceff),
+        Kind::Component => ThemeColor::rgb(0x883b03, 0xffb779),
+        Kind::Behavior => ThemeColor::rgb(0x61339c, 0xc6abff),
+        Kind::Scene => ThemeColor::rgb(0x005d48, 0x63dfb4),
+        Kind::Scenario => ThemeColor::rgb(0x902564, 0xffa1d0),
+    }
+}
+
 pub const HOVER: ThemeColor = ThemeColor::rgb(0xe2e6eb, 0x2e343d);
 pub const VIEWPORT_SURFACE: ThemeColor = ThemeColor {
     accent_role: None,
@@ -414,6 +426,36 @@ pub const TAG_COLORS: [[u8; 3]; 12] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_identity_is_distinct_and_legible_across_themes() {
+        fn luminance(c: Color32) -> f32 {
+            let [r, g, b, _] = egui::Rgba::from(c).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        for dark in [false, true] {
+            let resolve = |color: ThemeColor| if dark { color.dark } else { color.light };
+            let mut used = std::collections::HashSet::new();
+            for kind in crate::source::Kind::ALL {
+                let ink = resolve(document(kind));
+                assert!(used.insert(ink));
+                for background in [
+                    resolve(CHROME),
+                    resolve(STRUCTURE),
+                    resolve(PROPERTIES),
+                    resolve(RAISED).lerp_to_gamma(ink, 0.09),
+                    resolve(TREE_SELECTION),
+                ] {
+                    let a = luminance(ink);
+                    let b = luminance(background);
+                    assert!(
+                        (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                        "{kind:?} on {background:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn unavailable_commands_look_different_while_read_only_values_stay_legible() {

@@ -220,11 +220,15 @@ fn manual_build_keeps_working_when_the_project_switches_to_scene() {
         assert!(Instant::now() < deadline, "Scene picker did not load");
         std::thread::sleep(Duration::from_millis(5));
     }
-    click(&context, &mut editor, scene);
+    click(
+        &context,
+        &mut editor,
+        "Open Cube drop world · scene.xml in a new tab",
+    );
     click(&context, &mut editor, "Preview Scene");
     assert!(crate::workbench::activity::test_active(&editor));
     assert_eq!(
-        editor.session.as_ref().unwrap().recovery_key(),
+        editor.session.as_ref().unwrap().workspace_owner(),
         selection.system.owner
     );
     editor.poll();

@@ -3,6 +3,80 @@ use super::*;
 mod context;
 pub use context::{remember_branch, scroll};
 
+/// Branches with a disclosure control and an icon need both the disclosure
+/// gutter and a nesting step before the first child.
+pub(crate) fn children(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
+    let mut bounds = ui.available_rect_before_wrap();
+    bounds.min.x += 36.;
+    let body = ui.scope_builder(
+        egui::UiBuilder::new().id_salt(id).max_rect(bounds),
+        contents,
+    );
+    if body.response.rect.height() > 0. {
+        ui.painter().vline(
+            bounds.left() - 6.,
+            body.response.rect.y_range(),
+            egui::Stroke::new(1., theme::DIVIDER.color()),
+        );
+    }
+}
+
+/// Keep disclosure independent from inspection and creation.
+pub(crate) fn disclosure(ui: &mut egui::Ui, title: &str, expanded: Option<bool>) -> bool {
+    let Some(open) = expanded else {
+        ui.add_space(18.);
+        return false;
+    };
+    let toggle = ui.add(
+        egui::Button::new("")
+            .min_size(egui::vec2(18., 28.))
+            .frame(false),
+    );
+    paint_chevron(ui.painter(), toggle.rect.center(), open);
+    let label = format!("{} {title}", if open { "Collapse" } else { "Expand" });
+    toggle.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, toggle.enabled(), &label)
+    });
+    ui.ctx()
+        .accesskit_node_builder(toggle.id, |node| node.set_expanded(open));
+    toggle.on_hover_text(label).clicked()
+}
+
+pub(crate) fn branch(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    detail: &str,
+    selected: bool,
+    can_add: bool,
+) -> egui::Response {
+    let width = ui.available_width() - if can_add { 32. } else { 0. };
+    ui.allocate_ui_with_layout(
+        egui::vec2(width.max(0.), 28.),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            TreeRow {
+                label: title,
+                icon,
+                icon_color: theme::SECONDARY.color(),
+                selected,
+                muted: false,
+            }
+            .show_with_detail(ui, detail, None)
+        },
+    )
+    .inner
+}
+
+pub(crate) fn add(ui: &mut egui::Ui, title: &str, enabled: bool) -> egui::Response {
+    let label = format!("Add to {title}");
+    button::toolbar_icon(ui, Icon::Plus, &label, &label, None, enabled)
+}
+
 pub struct TreeRow<'a> {
     pub label: &'a str,
     pub icon: Icon,
@@ -142,14 +216,23 @@ impl TreeRow<'_> {
             painter.rect_filled(rect, 6, theme::RAISED.color());
         }
 
-        let icon_color = if self.selected {
+        let icon_color = if let Icon::Document(kind) = self.icon {
+            theme::document(kind).color()
+        } else if self.selected {
             theme::ACCENT.color()
         } else {
             self.icon_color
         };
         icons::paint(
             &painter,
-            egui::pos2(rect.left() + 14., rect.center().y),
+            egui::pos2(
+                rect.left() + 14.,
+                if has_subtitle {
+                    rect.top() + 13.
+                } else {
+                    rect.center().y
+                },
+            ),
             self.icon,
             icon_color,
         );
@@ -215,7 +298,7 @@ impl TreeRow<'_> {
             && row_text(
                 &painter,
                 egui::Rect::from_min_max(
-                    egui::pos2(left, name_y + 17.),
+                    egui::pos2(rect.left() + 8., name_y + 17.),
                     egui::pos2(content_right.max(left), name_y + 37.),
                 ),
                 subtitle,
@@ -263,6 +346,91 @@ impl TreeRow<'_> {
     }
 }
 
+pub(crate) fn matches(query: &str, text: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let text = text.to_lowercase();
+    query.split_whitespace().all(|word| text.contains(word))
+}
+
+const FILTER: &str = "browser-filter-terms";
+
+/// Reserve the summary before scrolling so it stays visible as results change.
+pub(crate) fn results(ui: &mut egui::Ui, query: &str, render: impl FnOnce(&mut egui::Ui) -> usize) {
+    if query.is_empty() {
+        render(ui);
+        return;
+    }
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.), egui::Sense::hover());
+    ui.data_mut(|d| d.insert_temp(egui::Id::new(FILTER), query.to_owned()));
+    let count = render(ui);
+    ui.data_mut(|d| d.remove::<String>(egui::Id::new(FILTER)));
+    let mut summary = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    if count == 0 {
+        summary.label("No matching objects");
+        summary.weak("Try a shorter name or clear the search.");
+    } else {
+        summary.weak(format!(
+            "{count} {}",
+            if count == 1 { "result" } else { "results" }
+        ));
+    }
+}
+
+pub(crate) fn highlighted(text: &str, query: &str, ui: &egui::Ui) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(
+        text.into(),
+        egui::FontId::proportional(13.),
+        theme::TEXT.color(),
+        ui.available_width(),
+    );
+    highlight(&mut job, query);
+    job
+}
+
+fn highlight(job: &mut egui::text::LayoutJob, query: &str) {
+    let lower = job.text.to_lowercase();
+    if lower.len() != job.text.len() || query.is_empty() {
+        return;
+    }
+    let mut spans = query
+        .split_whitespace()
+        .flat_map(|term| lower.match_indices(term).map(|(i, t)| i..i + t.len()))
+        .collect::<Vec<_>>();
+    spans.sort_by_key(|r| r.start);
+    let Some(base) = job.sections.first().cloned() else {
+        return;
+    };
+    let mut start = 0;
+    for range in spans {
+        if range.start < start || job.text.get(range.clone()).is_none() {
+            continue;
+        }
+        if start == 0 {
+            job.sections.clear();
+        }
+        if range.start > start {
+            job.sections.push(egui::text::LayoutSection {
+                byte_range: egui::text::ByteIndex(start)..egui::text::ByteIndex(range.start),
+                ..base.clone()
+            });
+        }
+        start = range.end;
+        let mut mark = base.clone();
+        mark.byte_range = egui::text::ByteIndex(range.start)..egui::text::ByteIndex(range.end);
+        mark.format.background = theme::ACCENT.color().gamma_multiply(0.23);
+        job.sections.push(mark);
+    }
+    if start > 0 && start < job.text.len() {
+        job.sections.push(egui::text::LayoutSection {
+            byte_range: egui::text::ByteIndex(start)..egui::text::ByteIndex(job.text.len()),
+            ..base
+        });
+    }
+}
+
 fn row_text(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -272,6 +440,12 @@ fn row_text(
     rows: usize,
 ) -> bool {
     let mut job = egui::text::LayoutJob::simple(text.into(), font, color, rect.width());
+    if let Some(query) = painter
+        .ctx()
+        .data(|d| d.get_temp::<String>(egui::Id::new(FILTER)))
+    {
+        highlight(&mut job, &query);
+    }
     job.wrap.max_rows = rows;
     job.wrap.overflow_character = Some('…');
     job.wrap.break_anywhere = rows == 1;

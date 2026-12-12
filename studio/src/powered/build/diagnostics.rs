@@ -127,24 +127,38 @@ impl Sources {
     }
 }
 
+/// Resolve an execution slot without touching the filesystem or recomputing a manifest.
+pub(crate) fn authored_source<'a>(
+    root: &'a ResolvedRoot,
+    plan: &Plan,
+    driver: &'a DriverInstance,
+) -> Option<&'a PathBuf> {
+    if let Some(program) = plan.programs.get(&driver.scope)
+        && matches!(program.code, ProgramCode::Behavior(_))
+    {
+        return root
+            .behavior_sources
+            .get(&(driver.source.clone(), program.id.clone()));
+    }
+    Some(&driver.source)
+}
+
 fn authored_package(
     root: &ResolvedRoot,
     plan: &Plan,
     driver: &DriverInstance,
 ) -> Option<AuthoredCode> {
-    let (source, manifest, editable, role) = match plan.programs.get(&driver.scope) {
+    let source = authored_source(root, plan, driver)?;
+    let (manifest, editable, role) = match plan.programs.get(&driver.scope) {
         Some(program) => {
             let (manifest, _) = root.program_code(&driver.source, program).ok()?;
             match &program.code {
                 ProgramCode::Behavior(reference) => (
-                    root.behavior_sources
-                        .get(&(driver.source.clone(), program.id.clone()))?,
                     manifest,
                     !matches!(reference, Reference::Library(_)),
                     "Behavior",
                 ),
                 ProgramCode::Controller(_) => (
-                    &driver.source,
                     manifest,
                     root.definitions.get(&driver.source)?.editable,
                     "Controller",
@@ -152,7 +166,6 @@ fn authored_package(
             }
         }
         None => (
-            &driver.source,
             driver
                 .source
                 .parent()?

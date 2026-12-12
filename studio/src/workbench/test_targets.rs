@@ -601,11 +601,19 @@ fn landing_row(
         ],
         egui::Stroke::new(1.5, detail),
     );
-    let kind_galley =
-        painter.layout_no_wrap(kind.label().into(), egui::FontId::proportional(12.), detail);
+    let kind_color = if enabled {
+        theme::document(kind).color()
+    } else {
+        detail
+    };
+    let kind_galley = painter.layout_no_wrap(
+        kind.label().into(),
+        egui::FontId::proportional(12.),
+        kind_color,
+    );
     let kind_left = arrow.x - 14. - kind_galley.size().x;
     let kind_top = rect.center().y - kind_galley.size().y / 2.;
-    painter.galley(egui::pos2(kind_left, kind_top), kind_galley, detail);
+    painter.galley(egui::pos2(kind_left, kind_top), kind_galley, kind_color);
 
     let left = rect.left() + 38.;
     let width = (kind_left - left - 12.).max(1.);
@@ -792,9 +800,12 @@ mod qualification {
                 .contains_key("Cube drop world · environment.scene.xml, Project Scene definition")
         );
         click(&ctx, &mut editor, scene_row);
+        assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
+        click(&ctx, &mut editor, "Open in new tab");
         let session = editor.session.as_ref().unwrap();
         assert_eq!(session.entry, owner.with_file_name("scene.xml"));
-        assert_eq!(session.recovery_key(), &owner);
+        assert_eq!(session.project_manifest(), Some(owner.as_path()));
+        assert_eq!(session.recovery_key(), session.entry);
         assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
     }
 
@@ -926,7 +937,9 @@ mod qualification {
             );
         }
         assert_eq!(visible.get("Project"), Some(&true));
-        let point = labels[environment].center();
+        let tab = labels["Open Cube drop world · environment.scene.xml in a new tab"];
+        assert!(screen.contains_rect(tab));
+        let point = tab.center();
         render(vec![egui::Event::PointerMoved(point)]);
         render(vec![press(point, true), press(point, false)]);
         assert!(

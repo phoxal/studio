@@ -554,7 +554,7 @@ mod tests {
             assert!((rect.bottom() - (editor.canvas.bottom() - 10.)).abs() <= 1.);
             assert!((rect.width() - width).abs() <= 1.);
             assert!(rect.contains(controls[primary]) && rect.contains(controls["Cancel"]));
-            assert!(controls.contains_key("Search Component Browser"));
+            assert!(controls.contains_key("Search Browser"));
             rect
         };
 

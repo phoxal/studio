@@ -639,7 +639,14 @@ pub(crate) fn open_host_component(
     editor: &mut Editor,
     host: &crate::resources::Origin,
 ) -> Result<(), String> {
-    enter_scope(editor, &host.scope)?;
+    let root = editor.resolved.as_ref().ok_or("The Host is unresolved.")?;
+    let owner = root
+        .occurrences
+        .iter()
+        .find(|o| o.path.instances == host.scope)
+        .map(|o| o.source.clone())
+        .ok_or("The Host Component is unavailable.")?;
+    crate::workbench::open_project_entity(editor, &owner, Kind::Component)?;
     crate::workbench::activity::show_design(editor);
     open_feature(editor, host.capability.clone());
     Ok(())

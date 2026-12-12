@@ -1,4 +1,4 @@
-//! Register a new mechanical definition in an existing Project.
+//! Register a new definition in an existing Project.
 
 use crate::{DocumentSession, catalog, save};
 use phoxal_tooling::{
@@ -34,6 +34,16 @@ pub fn create_owned_scene(
     create_owned_definition(project, folder, uid, name, Kind::Scene)
 }
 
+/// Save a reusable Rust Behavior without attaching it to a System.
+pub fn create_owned_behavior(
+    project: &mut Project,
+    folder: &str,
+    uid: DefinitionUid,
+    name: &str,
+) -> Result<PathBuf, String> {
+    create_owned_definition(project, folder, uid, name, Kind::Behavior)
+}
+
 fn create_owned_definition(
     project: &mut Project,
     folder: &str,
@@ -44,6 +54,7 @@ fn create_owned_definition(
     let label = kind.label();
     let collection = match kind {
         Kind::Scene => "scenes",
+        Kind::Behavior => "behaviors",
         _ => "components",
     };
     if !matches!(Path::new(folder).components().next(), Some(Component::Normal(part)) if part == folder)
@@ -105,40 +116,56 @@ fn create_owned_definition(
             }
         }
         save::reserve_directory(&directory, &mut created)?;
-        let draft = DocumentSession::create(&directory, kind, uid, name)?;
+        let mut draft = DocumentSession::create(&directory, kind, uid.clone(), name)?;
+        let mut changes = Vec::new();
+        if kind == Kind::Behavior {
+            draft.replace_source(
+                &draft.entry.clone(),
+                &crate::starter_behavior_definition(&uid, name)?.write(),
+            )?;
+            save::reserve_directory(&directory.join("src"), &mut created)?;
+            changes.extend(crate::starter_behavior_rust_files(&directory, &uid).map(
+                |(path, after)| save::FileChange {
+                    path,
+                    before: None,
+                    after,
+                },
+            ));
+        }
         let entry = &draft.entry;
         let (updated, after) = match kind {
+            Kind::Behavior => project.with_behavior(&before, entry, draft.root())?,
             Kind::Scene => project.with_scene(&before, entry, draft.root())?,
             _ => project.with_component(&before, entry, draft.root())?,
         };
-        save::transaction_checked(
-            owner,
-            &[
-                save::FileChange {
-                    path: entry.clone(),
-                    before: None,
-                    after: draft.root().write().into_bytes(),
-                },
-                save::FileChange {
-                    path: manifest.clone(),
-                    before: Some(before),
-                    after: after.into_bytes(),
-                },
-            ],
-            || {
-                acquired_journal = true;
-                if !ordinary_file(manifest) || !canonical(&directory) {
-                    return Err(
-                        "The Project paths changed. Reopen Project Settings and try again.".into(),
-                    );
-                }
-                match entry.symlink_metadata() {
-                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                    Err(error) => Err(format!("{}: {error}", entry.display())),
-                    Ok(_) => Err(format!("A source already exists at {}.", entry.display())),
-                }
+        changes.extend([
+            save::FileChange {
+                path: entry.clone(),
+                before: None,
+                after: draft.root().write().into_bytes(),
             },
-        )?;
+            save::FileChange {
+                path: manifest.clone(),
+                before: Some(before),
+                after: after.into_bytes(),
+            },
+        ]);
+        save::transaction_checked(owner, &changes, || {
+            acquired_journal = true;
+            if !ordinary_file(manifest)
+                || !canonical(&directory)
+                || (kind == Kind::Behavior && !canonical(&directory.join("src")))
+            {
+                return Err(
+                    "The Project paths changed. Reopen Project Settings and try again.".into(),
+                );
+            }
+            match entry.symlink_metadata() {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(format!("{}: {error}", entry.display())),
+                Ok(_) => Err(format!("A source already exists at {}.", entry.display())),
+            }
+        })?;
         Ok((updated, draft.entry))
     })();
     if saved.is_err() && (!acquired_journal || !save::pending(owner)) {

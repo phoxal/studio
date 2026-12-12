@@ -1618,9 +1618,9 @@ pub(crate) fn editing_controls(ui: &mut egui::Ui, editor: &mut Editor, compact: 
         ui.ctx().request_repaint();
     }
     let browser_action = if displayed.browser {
-        "Hide Component Browser"
+        "Hide Browser"
     } else {
-        "Show Component Browser"
+        "Show Browser"
     };
     if widgets::button::toolbar_icon(
         ui,
@@ -4144,13 +4144,13 @@ mod qualification {
         frame_size(&ctx, &mut editor, vec![], narrow);
         let labels = frame_size(&ctx, &mut editor, vec![], narrow);
         assert!(labels.contains_key("Hide Sketch Palette"));
-        assert!(labels.contains_key("Hide Component Browser"));
+        assert!(labels.contains_key("Hide Browser"));
         assert!(labels.contains_key("Sketch Palette"));
-        click_at(&mut editor, labels["Hide Component Browser"], narrow);
+        click_at(&mut editor, labels["Hide Browser"], narrow);
         let labels = frame_size(&ctx, &mut editor, vec![], narrow);
-        assert!(labels.contains_key("Show Component Browser"));
+        assert!(labels.contains_key("Show Browser"));
         assert!(!panels(&editor).browser && panels(&editor).palette);
-        click_at(&mut editor, labels["Show Component Browser"], narrow);
+        click_at(&mut editor, labels["Show Browser"], narrow);
         frame_size(&ctx, &mut editor, vec![], narrow);
 
         frame_editing(&mut editor);

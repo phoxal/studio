@@ -738,7 +738,7 @@ pub(crate) fn correction(ui: &mut bevy_egui::egui::Ui, editor: &mut Editor, mess
                 if widgets::button::icon_action(
                     ui,
                     Icon::Plus,
-                    "Design a Component",
+                    "Create Component…",
                     widgets::Action::Primary,
                     editor.editable(),
                 )

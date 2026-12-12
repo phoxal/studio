@@ -50,7 +50,8 @@ pub(super) fn header(ui: &mut egui::Ui, editor: &mut Editor) {
     actions.spacing_mut().item_spacing.x = 4.;
     super::header::workspace_actions(&mut actions, editor);
     super::header::use_scene(&mut actions, editor);
-    header_actions(&mut actions, editor);
+    super::source_conflict(&mut actions, editor);
+    crate::run_ui::source_lifecycle(&mut actions, editor);
 
     let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(rect.left());
     let mut context = ui.new_child(
@@ -59,6 +60,7 @@ pub(super) fn header(ui: &mut egui::Ui, editor: &mut Editor) {
             .max_rect(rect.with_max_x(right))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    return_actions(&mut context, editor);
     super::header::viewport_left_actions(&mut context, editor);
     if super::activity::test_active(editor) {
         super::activity::test_destinations(&mut context, editor);
@@ -127,7 +129,7 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     let drawing = sketch::drawing_active(editor);
     let sketch_active = picking_plane || drawing;
     let feature_active = !sketch_active && construction::feature_task_active(editor);
-    widgets::surface::Surface::Chrome
+    widgets::surface::Surface::Canvas
         .frame()
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
@@ -152,7 +154,8 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                 actions.add_enabled_ui(!sketch_active, |ui| {
                     if editor.design_draft.is_none() {
                         super::header::use_scene(ui, editor);
-                        header_actions(ui, editor);
+                        super::source_conflict(ui, editor);
+                        crate::run_ui::source_lifecycle(ui, editor);
                     }
                     super::design_overlay::inspector_control(ui, editor);
                     if super::scene::active(editor) {
@@ -168,6 +171,15 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     .max_rect(rect.with_max_x(right))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
+                    if !sketch_active && !feature_active {
+                        return_actions(ui, editor);
+                    }
+                    if !sketch_active
+                        && !feature_active
+                        && super::activity::navigation_blocker(editor).is_none()
+                    {
+                        super::source_editor::scenario_views(ui, editor, false);
+                    }
                     super::header::viewport_left_actions(ui, editor);
                     super::cad_commands::toolbar(ui, editor, sketch_active, feature_active);
                 },
@@ -178,7 +190,7 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
 pub(super) fn sketch_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     use crate::construction::sketch;
 
-    widgets::surface::Surface::Chrome
+    widgets::surface::Surface::Canvas
         .frame()
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
@@ -217,7 +229,7 @@ pub(super) fn sketch_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
         });
 }
 
-fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
+fn return_actions(ui: &mut egui::Ui, editor: &mut Editor) {
     if editor.design_draft.is_some() {
         return;
     }
@@ -235,7 +247,6 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.return_to_scenario_test();
     }
     let trying = crate::try_system::active(editor);
-    super::source_conflict(ui, editor);
     if crate::construction::feature_task_active(editor)
         || crate::construction::import_active(editor)
         || crate::construction::pending_import_label(editor).is_some()
@@ -267,7 +278,6 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.fail(error);
     }
     if crate::run_ui::scene_visible(editor) {
-        crate::run_ui::source_lifecycle(ui, editor);
         if crate::try_system::free_simulation(editor)
             && widgets::button::icon_action(
                 ui,
@@ -353,6 +363,9 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                if widgets::button::action(ui, &label, widgets::Action::Ordinary, true).clicked() {
+                    editor.request(Intent::ReturnToScene);
+                }
                 if stale {
                     ui.colored_label(theme::WARNING.color(), stale_label)
                         .on_hover_text(if preview {
@@ -360,9 +373,6 @@ fn header_actions(ui: &mut egui::Ui, editor: &mut Editor) {
                         } else {
                             "This simulation uses an earlier version. Return to Scene to restart with the current source."
                         });
-                }
-                if widgets::button::action(ui, &label, widgets::Action::Ordinary, true).clicked() {
-                    editor.request(Intent::ReturnToScene);
                 }
             },
         );
@@ -488,9 +498,6 @@ pub(super) fn object_row_named(
     object_row_preview(ui, editor, id, icon, RowText::Detail(detail), name, None)
 }
 /// Occurrences keep their local name distinct from their shared source and ownership.
-pub(super) fn occurrence_context(editor: &Editor, child: &crate::source::Include) -> String {
-    occurrence_context_in(editor.resolved.as_ref(), &editor.occurrence, child).1
-}
 pub(super) fn occurrence_context_in(
     root: Option<&crate::resolution::ResolvedRoot>,
     scope: &[phoxal::model::identity::InstanceId],
@@ -1128,11 +1135,15 @@ pub fn canvas_context(response: &egui::Response, editor: &mut Editor) {
 }
 
 pub(super) fn composition_menu(ui: &mut egui::Ui, editor: &mut Editor) {
+    design_component(ui, editor);
     component_sources(ui, editor);
+}
+
+pub(super) fn design_component(ui: &mut egui::Ui, editor: &mut Editor) {
     if widgets::submenu::command(
         ui,
-        Icon::Hardware,
-        "Design a Component",
+        Icon::definition(Kind::Component),
+        "Create Component…",
         "",
         editor.editable(),
         "Design a new Component using this assembly as a reference.",
@@ -1150,8 +1161,8 @@ fn component_sources(ui: &mut egui::Ui, editor: &mut Editor) {
     };
     if widgets::submenu::command(
         ui,
-        Icon::Hardware,
-        "Use Component from Project…",
+        Icon::Folder,
+        "From Project…",
         "",
         crate::assembly_ui::can_use_project_component(editor),
         project_help,
@@ -1161,8 +1172,8 @@ fn component_sources(ui: &mut egui::Ui, editor: &mut Editor) {
     }
     if widgets::submenu::command(
         ui,
-        Icon::Folder,
-        "Use Component from Library…",
+        Icon::Tags,
+        "From Library…",
         "",
         editor.editable(),
         "Search the offline Library for reusable Components.",
@@ -1173,7 +1184,7 @@ fn component_sources(ui: &mut egui::Ui, editor: &mut Editor) {
     if widgets::submenu::command(
         ui,
         Icon::Folder,
-        "Choose Component File…",
+        "From File…",
         "",
         editor.editable(),
         "Choose a Component and preview its placement in the viewport before adding it.",
@@ -1374,8 +1385,8 @@ fn connection_subtitle(ui: &egui::Ui, parent: &str, attached: &str) -> String {
             .x
     };
     let separator = " ↔ ";
-    // Allow room for the tree row's leading icon and trailing padding.
-    let available = (ui.available_width() - 38. - measure(separator)).max(1.);
+    // The second line runs below the icon with equal left and right insets.
+    let available = (ui.available_width() - 18. - measure(separator)).max(1.);
     let (parent_width, attached_width) = (measure(parent), measure(attached));
     if parent_width + attached_width <= available {
         return format!("{parent}{separator}{attached}");
@@ -1752,13 +1763,9 @@ fn components(
                 let colors = crate::viewport::component_browser_colors(editor);
                 for child in &integration.children {
                     let id = ObjectId::new(child.id.as_str()).unwrap();
-                    let ownership = occurrence_context(editor, child);
+                    let (kind, ownership) =
+                        occurrence_context_in(editor.resolved.as_ref(), &editor.occurrence, child);
                     let scope = crate::assembly::child_scope(&editor.occurrence, &child.id);
-                    let icon = editor
-                        .graph
-                        .as_ref()
-                        .and_then(|graph| graph.assembly(&scope))
-                        .map_or(Icon::System, |assembly| Icon::definition(assembly.kind()));
                     let name = ui::object_summary::label(doc, &id);
                     let color = colors.as_ref().and_then(|colors| colors.get(&scope)).map(
                         |&[r, g, b, _]| {
@@ -1773,7 +1780,14 @@ fn components(
                         ui,
                         editor,
                         &id,
-                        icon,
+                        kind.map_or(
+                            Icon::Box,
+                            if color.is_some() {
+                                Icon::glyph
+                            } else {
+                                Icon::definition
+                            },
+                        ),
                         RowText::WrappedDetail(&ownership, color),
                         &name,
                         None,
@@ -2055,7 +2069,7 @@ pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                     let create = widgets::button::icon_action(
                         ui,
                         Icon::Plus,
-                        "Design a Component",
+                        "Create Component…",
                         widgets::Action::Primary,
                         true,
                     );
@@ -2275,7 +2289,7 @@ mod tests {
             assert!(tab.y < undo.y && design.y < simulate.y);
             assert!(undo.x < redo.x && redo.x < save.x && save.x + 15. < size.x);
             assert!(!labels.contains_key("Open documents"));
-            assert!(!labels.contains_key("Back in navigation"));
+            assert!(labels.contains_key("Back in navigation"));
         }
     }
 

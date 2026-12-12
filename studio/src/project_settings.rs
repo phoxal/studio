@@ -61,6 +61,7 @@ enum NewResourceKind {
     System,
     Component,
     Scene,
+    Behavior,
 }
 
 impl NewResourceKind {
@@ -69,6 +70,7 @@ impl NewResourceKind {
             Self::System => Kind::System,
             Self::Component => Kind::Component,
             Self::Scene => Kind::Scene,
+            Self::Behavior => Kind::Behavior,
         }
     }
     fn label(self) -> &'static str {
@@ -85,10 +87,24 @@ struct NewResourceForm {
 }
 
 impl NewResourceForm {
-    fn can_create(&self, component_available: bool) -> bool {
+    fn new(kind: NewResourceKind, project_name: &str) -> Self {
+        Self {
+            kind,
+            name: if kind == NewResourceKind::System {
+                project_name.into()
+            } else {
+                String::new()
+            },
+            focus_name: true,
+            error: None,
+            saving: None,
+        }
+    }
+
+    fn can_create(&self, creation_available: bool) -> bool {
         !self.name.trim().is_empty()
             && (self.kind == NewResourceKind::System
-                || component_available && !folder_name(&self.name).is_empty())
+                || creation_available && !folder_name(&self.name).is_empty())
     }
 }
 
@@ -282,30 +298,22 @@ pub(crate) fn open_resources(editor: &mut Editor, manifest: PathBuf) {
 }
 
 pub(crate) fn create_resource(editor: &mut Editor, manifest: &Path, kind: Kind) {
-    let name = match kind {
-        Kind::System => editor
-            .project_presentation
-            .as_ref()
-            .and_then(|identity| identity.project.as_ref())
-            .map(|project| project.name.clone())
-            .unwrap_or_default(),
-        Kind::Component | Kind::Scene => String::new(),
-        _ => return,
+    let kind = match kind {
+        Kind::System => NewResourceKind::System,
+        Kind::Component => NewResourceKind::Component,
+        Kind::Scene => NewResourceKind::Scene,
+        Kind::Behavior => NewResourceKind::Behavior,
+        Kind::Scenario => return,
     };
     open_section(editor, manifest.to_owned(), Section::Resources);
     if let Some(state) = &mut editor.project_settings {
         state.from_explorer = true;
-        state.new_resource = Some(NewResourceForm {
-            kind: match kind {
-                Kind::System => NewResourceKind::System,
-                Kind::Component => NewResourceKind::Component,
-                _ => NewResourceKind::Scene,
-            },
-            name,
-            focus_name: true,
-            error: None,
-            saving: None,
-        });
+        let name = editor
+            .project_presentation
+            .as_ref()
+            .and_then(|identity| identity.project.as_ref())
+            .map_or("", |project| project.name.as_str());
+        state.new_resource = Some(NewResourceForm::new(kind, name));
     }
 }
 
@@ -358,7 +366,7 @@ impl State {
         } else if let Some(form) = &self.new_resource {
             footer.accept = match form.kind {
                 NewResourceKind::System => "Create System",
-                NewResourceKind::Component | NewResourceKind::Scene => "Create and Open",
+                _ => "Create and Open",
             };
             footer.enabled = writable
                 && form.can_create(active_project == Some(snapshot.project.manifest.as_path()))
@@ -423,6 +431,12 @@ impl State {
                             uid,
                             &name,
                         )?,
+                        NewResourceKind::Behavior => phoxal_project::create_owned_behavior(
+                            &mut project,
+                            &folder_name(&name),
+                            uid,
+                            &name,
+                        )?,
                         NewResourceKind::Scene => phoxal_project::create_owned_scene(
                             &mut project,
                             &folder_name(&name),
@@ -481,7 +495,7 @@ impl State {
         let result = form.saving.as_mut()?.poll()?;
         match result {
             Ok(saved) => {
-                let open = (self.from_explorer || form.kind == NewResourceKind::Component)
+                let open = (self.from_explorer || form.kind != NewResourceKind::System)
                     .then(|| (saved.entry.clone(), form.kind.kind()));
                 snapshot.project = saved.project;
                 snapshot.resources.push((saved.entry, saved.resource));
@@ -570,7 +584,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 return;
             }
             Err(error) => editor.fail(format!(
-                "{} saved. Could not open it in Design. {error}",
+                "{} saved. Could not open it. {error}",
                 kind.label()
             )),
         }
@@ -586,7 +600,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 && !crate::scenario_ui::visual_active(editor)
                 && editor.recovery.is_none()
         })
-        .map(|session| session.recovery_key());
+        .and_then(|session| session.project_manifest());
     let writer = editor
         .project_settings
         .as_ref()
@@ -844,41 +858,35 @@ fn general(
 fn resource_actions(
     ui: &mut egui::Ui,
     project: &Project,
-    component_available: bool,
+    creation_available: bool,
 ) -> Option<NewResourceForm> {
     ui.horizontal_wrapped(|ui| {
-        let system = project.system.is_none()
-            && widgets::button::action(ui, "Create System…", widgets::Action::Ordinary, true)
-                .clicked();
-        let component = widgets::button::action(
-            ui,
-            "Create Component…",
-            widgets::Action::Ordinary,
-            component_available,
-        )
-        .on_disabled_hover_text(
-            "Return to the Project and finish the active task to create a Component.",
-        )
-        .clicked();
-        if system {
-            Some(NewResourceForm {
-                kind: NewResourceKind::System,
-                name: project.name.clone(),
-                focus_name: true,
-                error: None,
-                saving: None,
-            })
-        } else if component {
-            Some(NewResourceForm {
-                kind: NewResourceKind::Component,
-                name: String::new(),
-                focus_name: true,
-                error: None,
-                saving: None,
-            })
-        } else {
-            None
+        for kind in [
+            NewResourceKind::System,
+            NewResourceKind::Component,
+            NewResourceKind::Scene,
+            NewResourceKind::Behavior,
+        ] {
+            if kind == NewResourceKind::System && project.system.is_some() {
+                continue;
+            }
+            let label = kind.label();
+            if widgets::button::icon_action(
+                ui,
+                Icon::definition(kind.kind()),
+                &format!("Create Project {label}…"),
+                widgets::Action::Ordinary,
+                kind == NewResourceKind::System || creation_available,
+            )
+            .on_disabled_hover_text(format!(
+                "Return to the Project and finish the active task to create a {label}."
+            ))
+            .clicked()
+            {
+                return Some(NewResourceForm::new(kind, &project.name));
+            }
         }
+        None
     })
     .inner
 }
@@ -891,6 +899,9 @@ fn render_resource_form(ui: &mut egui::Ui, draft: &mut NewResourceForm) {
             ui.label(format!("Saving the new {label}…"));
         });
         return;
+    }
+    if draft.kind == NewResourceKind::Behavior {
+        ui.weak("Create a reusable Behavior in this Project. Add it to a System from Develop.");
     }
     let named_folder = draft.kind != NewResourceKind::System;
     ui.add_space(theme::GAP);
@@ -905,6 +916,7 @@ fn render_resource_form(ui: &mut egui::Ui, draft: &mut NewResourceForm) {
     if named_folder && !folder.is_empty() {
         ui.weak(match draft.kind {
             NewResourceKind::Scene => format!("scenes/{folder}/scene.xml"),
+            NewResourceKind::Behavior => format!("behaviors/{folder}/behavior.xml"),
             _ => format!("components/{folder}/component.xml"),
         });
     }
@@ -974,7 +986,7 @@ fn resources(
                                             resource.version,
                                             relative(path, folder),
                                         ))
-                                        .weak(),
+                                        .color(theme::document(resource.kind).color()),
                                     )
                                     .truncate(),
                                 )
@@ -1143,6 +1155,51 @@ mod tests {
     };
 
     #[test]
+    fn project_behavior_opens_source_and_leaves_the_system_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
+        let mut session =
+            DocumentSession::create(directory.path(), Kind::System, uid, "Bench").unwrap();
+        crate::project_seed::save(&mut session, Kind::System, "Bench").unwrap();
+        let manifest = directory.path().join("project.xml").canonicalize().unwrap();
+        let system = std::fs::read(&session.entry).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(manifest.clone()).unwrap());
+        let ctx = context();
+        frame(&ctx, &mut editor, vec![]);
+        if frame(&ctx, &mut editor, vec![]).contains_key("Show Project") {
+            click(&ctx, &mut editor, "Show Project");
+        }
+        let wait = |editor: &mut Editor, label: &str| {
+            let start = std::time::Instant::now();
+            loop {
+                let controls = frame(&ctx, editor, vec![]);
+                if controls.contains_key(label) {
+                    break;
+                }
+                assert!(
+                    start.elapsed().as_secs() < 5,
+                    "Missing {label}: {:?}",
+                    controls.keys()
+                );
+                std::thread::yield_now();
+            }
+        };
+        wait(&mut editor, "Add Behavior to Project");
+        click(&ctx, &mut editor, "Add Behavior to Project");
+        wait(&mut editor, "Create and Open");
+        frame(&ctx, &mut editor, vec![egui::Event::Text("Blink".into())]);
+        click(&ctx, &mut editor, "Create and Open");
+        wait(&mut editor, "Behavior · Blink");
+        assert_eq!(editor.document().unwrap().kind(), Kind::Behavior);
+        assert_eq!(std::fs::read(&session.entry).unwrap(), system);
+        let project = Project::open(manifest).unwrap();
+        assert_eq!(project.definitions.len(), 2);
+        let package = editor.active.as_ref().unwrap().parent().unwrap();
+        assert!(package.join("Cargo.toml").is_file());
+        assert!(package.join("src/lib.rs").is_file());
+    }
+
+    #[test]
     fn project_settings_keeps_primary_actions_with_cancel_or_close() {
         let directory = tempfile::tempdir().unwrap();
         let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
@@ -1165,7 +1222,7 @@ mod tests {
 
         click(&ctx, &mut editor, "Resources");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Currently open"));
-        click(&ctx, &mut editor, "Create Component…");
+        click(&ctx, &mut editor, "Create Project Component…");
         let resource = frame(&ctx, &mut editor, vec![]);
         assert_eq!(resource["Create and Open"].y, resource["Cancel"].y);
         assert!(!resource.contains_key("Currently open"));

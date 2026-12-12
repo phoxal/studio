@@ -111,16 +111,11 @@ impl Site {
 pub(super) fn entries(editor: &Editor) -> Job<Index> {
     let manifest = activity::project_manifest(editor).map(Path::to_path_buf);
     let overlay = editor
-        .live_authoring_session()
-        .map(|session| {
-            session
-                .files()
-                .iter()
-                .filter(|(_, source)| source.editable && source.is_dirty())
-                .map(|(path, source)| (path.clone(), source.document.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
+        .project_tabs()
+        .flat_map(|session| session.files().iter())
+        .filter(|(_, source)| source.editable && source.is_dirty())
+        .map(|(path, source)| (path.clone(), source.document.clone()))
+        .collect();
     Job::spawn(move |cancel| {
         let Some(manifest) = manifest else {
             return Ok(Index::default());
@@ -201,7 +196,7 @@ fn index(project: &Project, overlay: &Overlay, cancel: &AtomicBool) -> Result<In
                     &mut index.rows,
                     format!("{name} Driver"),
                     "Driver".into(),
-                    Icon::Driver,
+                    Icon::definition(Kind::Component),
                     Focus::Software(develop::SearchTarget::Driver(site.scope.clone())),
                 );
             }
@@ -293,7 +288,7 @@ fn add_document(
             rows,
             behavior.id.to_string(),
             display_name.map_or_else(|| "Behavior".into(), |name| format!("Behavior · {name}")),
-            Icon::FileCode,
+            Icon::definition(Kind::Behavior),
             Focus::Software(develop::SearchTarget::Behavior(behavior.id.clone())),
         );
     }
@@ -303,7 +298,7 @@ fn add_document(
             rows,
             "Controller".into(),
             program.map_or_else(|| "Public ports".into(), |program| program.id.to_string()),
-            Icon::System,
+            Icon::definition(Kind::System),
             Focus::Software(develop::SearchTarget::Controller {
                 executable: program.is_some(),
             }),
@@ -475,7 +470,7 @@ mod tests {
         assert!(!reveal(&mut editor, &ctx, left));
         assert_eq!(Activity::current(&editor), Activity::Test);
         assert_eq!(editor.active.as_deref(), Some(scenario.as_path()));
-        assert!(editor.source_dirty());
+        assert!(editor.project_tabs().any(crate::state::source_dirty));
         let refreshed = collect(&editor);
         assert!(
             refreshed

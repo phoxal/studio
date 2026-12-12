@@ -20,6 +20,10 @@ mod free_simulation;
 pub(crate) mod source_editor;
 pub(crate) use free_simulation::select_scene as select_simulation_scene;
 mod header;
+pub(crate) fn clear_inspection(editor: &mut Editor) {
+    editor.activity.panels.preview = None;
+}
+mod workspace;
 pub(crate) use header::{work_name, work_name_matches};
 #[cfg(test)]
 mod history_qualification;
@@ -323,6 +327,19 @@ fn viewport_transport(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui::EguiClipboard) {
+    show_workspace(ctx, editor, clipboard);
+    if let Some(path) = editor.activity.panels.destination.take() {
+        clear_inspection(editor);
+        editor.request(crate::app::Intent::Open(path));
+        ctx.request_repaint();
+    }
+}
+
+fn show_workspace(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    clipboard: &mut bevy_egui::EguiClipboard,
+) {
     crate::viewport::system_camera::update(editor);
     editor.viewport_hover = None;
     design_setting_geometry::reconcile(editor);
@@ -410,6 +427,14 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         console::show(&mut root, editor);
     }
     activity::activity_rail(&mut root, editor);
+    // Keep Home and the rail continuous. The document boundary starts
+    // at the workspace edge, even when either side panel is hidden.
+    let workspace_rect = root.available_rect_before_wrap();
+    root.painter().hline(
+        workspace_rect.x_range(),
+        workspace_rect.top() - 0.5,
+        egui::Stroke::new(1., theme::DIVIDER.color()),
+    );
     let activity = activity::Activity::current(editor);
     let hardware = activity::hardware_active(editor);
     let setting_geometry = design_setting_geometry::active(editor);
@@ -477,13 +502,22 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
         structure::sidebar(&mut root, editor);
     }
     header::simulation_context(&mut root, editor);
-    let source_visible = source_editor::visible(editor, activity);
+    let source_visible = source_editor::owns_workspace(editor, activity);
+    if !source_visible
+        && !develop::active(editor, activity)
+        && editor.activity.panels.preview.is_some()
+    {
+        workspace::inspector(&mut root, editor, |_, _| {});
+    }
     let design_toolbar = !source_visible
         && activity == activity::Activity::Design
         && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind().is_world()));
     if setting_geometry {
         design_setting_geometry::toolbar(&mut root, editor);
-    } else if !source_visible && (!design_toolbar || editor.design_draft.is_some()) {
+    } else if !source_visible
+        && !develop::active(editor, activity)
+        && (!design_toolbar || editor.design_draft.is_some())
+    {
         command_bar(&mut root, editor, activity, hardware);
     }
     if test_workspace {
@@ -509,10 +543,12 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui:
                 }
                 if source_visible {
                     source_editor::show(ui, editor);
+                    develop::finish_frame(editor, ctx);
                     return;
                 }
                 if develop::active(editor, activity) {
                     develop::show(ui, editor);
+                    develop::finish_frame(editor, ctx);
                     return;
                 }
                 widgets::surface::Surface::Chrome
@@ -945,7 +981,7 @@ fn command_bar(
         && workspace(editor);
     egui::Panel::top("workbench-command-bar")
         .frame(
-            widgets::surface::Surface::Chrome
+            widgets::surface::Surface::Canvas
                 .frame()
                 .inner_margin(egui::Margin::symmetric(8, if capture { 0 } else { 5 })),
         )
@@ -2115,7 +2151,7 @@ fn keyboard(
             .children()
             .iter()
             .find(|c| c.id.as_str() == id.as_str())
-        && let Err(error) = editor.enter(&child.id)
+        && let Err(error) = activity::open_occurrence(editor, &child.id)
     {
         editor.fail(error);
     }

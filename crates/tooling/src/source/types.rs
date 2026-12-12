@@ -6,7 +6,7 @@ pub use semver::Version as DefinitionVersion;
 
 pub const INITIAL_VERSION: DefinitionVersion = DefinitionVersion::new(0, 1, 0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Component,
     System,

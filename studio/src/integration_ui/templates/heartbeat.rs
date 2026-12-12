@@ -17,7 +17,7 @@ pub struct Simulation {
 impl Simulation {
     fn configure(&mut self, settings: HeartbeatSettings) -> Result<(), Error> {
         // Public quantities use seconds; the execution clock uses integer nanoseconds.
-        self.period_ns = (settings.heartbeat_period.0 * 1e9 + 0.5) as u64;
+        self.period_ns = settings.heartbeat_period.to_nanos()?;
         self.next_heartbeat_ns = self.period_ns;
         Ok(())
     }
@@ -25,7 +25,7 @@ impl Simulation {
     // A read-only query lets an explicitly connected client inspect elapsed logical time.
     #[query(range = (0.0, 1_000_000_000_000.0))]
     pub fn elapsed(&self) -> Result<Seconds, Error> {
-        Ok(Seconds(self.elapsed_ns as f64 / 1e9))
+        Ok(Seconds::from_nanos(self.elapsed_ns))
     }
 }
 
@@ -43,7 +43,7 @@ impl Driver for Simulation {
 
             // Publish one typed observation. Publishing alone does not connect a consumer.
             context.emit(Heartbeat {
-                elapsed: Seconds(self.elapsed_ns as f64 / 1e9),
+                elapsed: self.elapsed()?,
             })?;
         }
 

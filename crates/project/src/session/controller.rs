@@ -5,7 +5,7 @@ use std::fs;
 const ENTRY: &str = "SystemController";
 const STARTER: &str = r#"#![no_std]
 
-use phoxal::api::Error;
+use phoxal::prelude::*;
 
 #[phoxal::ports]
 pub struct PublicPorts {
@@ -18,14 +18,13 @@ pub struct Ports {
     // Add ports for connections to Behaviors and Components here.
 }
 
-pub struct SystemController;
+#[derive(Initialize)]
+pub struct SystemController {
+    pub ports: Ports,
+}
 
 #[phoxal::behavior(ports = Ports)]
 impl SystemController {
-    fn new(_: Self::Ports) -> Self {
-        Self
-    }
-
     #[phoxal::step(hz = 1)]
     fn update(&mut self) -> Result<(), Error> {
         Ok(())

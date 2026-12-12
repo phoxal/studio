@@ -166,11 +166,7 @@ fn kind_label(kind: Option<Kind>) -> &'static str {
     kind.map_or("Document", Kind::label)
 }
 fn kind_icon(kind: Option<Kind>) -> Icon {
-    match kind {
-        Some(Kind::Component) => Icon::Box,
-        Some(Kind::Scenario) => Icon::Experiment,
-        _ => kind.map_or(Icon::FileCode, Icon::definition),
-    }
+    kind.map_or(Icon::FileCode, Icon::definition)
 }
 fn subtitle(path: &Path, entry: &Entry) -> String {
     if entry.available && crate::app::is_untitled_entry(path) {
@@ -825,7 +821,10 @@ fn featured_document(ui: &mut egui::Ui, state: &mut State, path: &Path) -> Optio
                             ui.vertical(|ui| {
                                 ui.set_width(text_width);
                                 ui.add_space(((height - 110.) * 0.5).max(0.));
-                                ui.weak(kind_label(entry.kind));
+                                ui.colored_label(
+                                    entry.kind.map_or(theme::SECONDARY, theme::document).color(),
+                                    kind_label(entry.kind),
+                                );
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(&entry.title)

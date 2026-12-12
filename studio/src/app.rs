@@ -422,6 +422,7 @@ fn has_writable_sources(session: &DocumentSession) -> bool {
 pub struct Editor {
     pub session: Option<DocumentSession>,
     tabs: tabs::Tabs,
+    pub(crate) navigation: crate::workbench::activity::EntityNavigation,
     scenario_save_parent: Option<PathBuf>,
     pub(crate) scenario_save_prompt: bool,
     pub(crate) design_draft: Option<crate::assembly_ui::design::Draft>,
@@ -536,6 +537,7 @@ impl Editor {
         Self {
             session: None,
             tabs: Default::default(),
+            navigation: Default::default(),
             scenario_save_parent: None,
             scenario_save_prompt: false,
             design_draft: None,
@@ -1850,15 +1852,6 @@ impl Editor {
         path: &Path,
         kinds: &[Kind],
     ) -> Result<(), String> {
-        self.select_project_workspace_target_checked(path, kinds, |_| Ok(()))
-    }
-
-    pub(crate) fn select_project_workspace_target_checked(
-        &mut self,
-        path: &Path,
-        kinds: &[Kind],
-        check: impl FnOnce(&ResolvedRoot) -> Result<(), String>,
-    ) -> Result<(), String> {
         self.require_no_design_draft()?;
         if self.edit_in_progress_except_occurrence_inspection()
             || crate::scenario_ui::has_draft(self)
@@ -1874,31 +1867,8 @@ impl Editor {
         }
         self.verify_write_owner()?;
         let mut candidate = self.session.clone().ok_or("Open a Project first.")?;
-        let current = candidate.select_project_root(path, kinds)?;
-        check(&current)?;
-        if self.active.as_deref() == Some(path) && self.occurrence.is_empty() {
-            return Ok(());
-        }
-        crate::run_ui::release_viewport(self)?;
-        candidate.selection = None;
-        self.session = Some(candidate);
-        self.active = Some(current.entry.clone());
-        self.history.clear();
-        self.occurrence.clear();
-        self.reuse.close_root();
-        self.construction = Default::default();
-        self.materials = None;
-        self.object_editor = Default::default();
-        self.assembly = Default::default();
-        self.scene = Default::default();
-        self.mechanism = Default::default();
-        self.spatial = Default::default();
-        self.integration = Default::default();
-        self.properties = false;
-        self.view = self.preferences.view();
-        self.adopt_resolution(current);
-        crate::viewport::fit(self);
-        Ok(())
+        candidate.select_project_root(path, kinds)?;
+        self.open_in_tab(Intent::Open(path.to_owned()))
     }
 
     pub(crate) fn restore_recovery(&mut self) -> Result<(), String> {
@@ -2478,6 +2448,7 @@ impl Editor {
         self.select_primary(id);
     }
     pub(crate) fn select_primary(&mut self, id: ObjectId) {
+        crate::workbench::clear_inspection(self);
         self.construction.sketch_profile = None;
         if let (Some(path), Some(session)) = (&self.active, &mut self.session) {
             session.selection = Some(Selection {
@@ -2649,7 +2620,7 @@ impl Editor {
         if self
             .session
             .as_ref()
-            .is_none_or(|session| session.recovery_key() != project.manifest)
+            .is_none_or(|session| session.project_manifest() != Some(project.manifest.as_path()))
             || !self.editable()
             || self.edit_in_progress_except_occurrence_inspection()
             || crate::try_system::owns_session(self)
@@ -3522,7 +3493,7 @@ mod lifecycle_qualification {
     }
 
     #[test]
-    fn project_workspace_target_switching_keeps_unified_undo_save_and_lease() {
+    fn project_tabs_share_the_lease_and_keep_independent_undo_save_and_recovery() {
         let folder = crate::scenario::qualification::fixture();
         let directory = folder.path().canonicalize().unwrap();
         let system = directory.join("system.xml");
@@ -3565,7 +3536,7 @@ mod lifecycle_qualification {
             .unwrap();
         assert!(!crate::assembly_ui::inspecting_occurrence(&editor));
         assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
-        assert_eq!(editor.session.as_ref().unwrap().recovery_key(), manifest);
+        assert_eq!(editor.session.as_ref().unwrap().recovery_key(), scenario);
         assert!(Arc::ptr_eq(
             &lease,
             &editor.authoring_lease(&directory).unwrap()
@@ -3573,19 +3544,14 @@ mod lifecycle_qualification {
         editor
             .apply(&[crate::source::Edit::RenameRoot("Changed Scenario".into())])
             .unwrap();
+        let session = editor.session.as_mut().unwrap();
+        assert!(session.undo().unwrap());
+        assert_eq!(session.root().source(), saved_scenario);
+        assert!(session.redo().unwrap());
         editor.select_design_target(&system).unwrap();
         assert_eq!(editor.document().unwrap().header().name, "Changed System");
-
-        let session = editor.session.as_mut().unwrap();
-        assert_eq!(
-            session.files()[&scenario].document.header().name,
-            "Changed Scenario"
-        );
-        assert!(session.undo().unwrap());
-        assert_eq!(session.files()[&scenario].document.source(), saved_scenario);
-        assert_eq!(session.root().header().name, "Changed System");
-        assert!(session.redo().unwrap());
-        editor.refresh().unwrap();
+        assert_eq!(editor.document_tabs().len(), 2);
+        assert!(editor.document_tabs().iter().all(|tab| tab.dirty));
         assert_eq!(std::fs::read_to_string(&system).unwrap(), saved_system);
         assert_eq!(std::fs::read_to_string(&scenario).unwrap(), saved_scenario);
         editor.save().unwrap();
@@ -3601,6 +3567,12 @@ mod lifecycle_qualification {
                 .unwrap()
                 .contains("Changed System")
         );
+        assert_eq!(std::fs::read_to_string(&scenario).unwrap(), saved_scenario);
+        editor
+            .select_project_workspace_target(&scenario, tests)
+            .unwrap();
+        assert!(editor.source_dirty());
+        editor.save().unwrap();
         assert!(
             std::fs::read_to_string(scenario)
                 .unwrap()

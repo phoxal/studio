@@ -128,7 +128,7 @@ impl DocumentSession {
         Ok(())
     }
 
-    pub fn create_rust_file(&mut self, path: &Path) -> Result<(), String> {
+    pub fn validate_new_rust_file(&self, path: &Path) -> Result<(), String> {
         self.writable(&self.entry)?;
         let manifest = rust_manifest(&self.entry, self.root())
             .ok_or("This definition has no Rust package.")?;
@@ -144,6 +144,11 @@ impl DocumentSession {
                 "Choose a new .rs file in an existing source directory inside this package.".into(),
             );
         }
+        Ok(())
+    }
+
+    pub fn create_rust_file(&mut self, path: &Path) -> Result<(), String> {
+        self.validate_new_rust_file(path)?;
         save::transaction(
             self.journal_owner(),
             &[save::FileChange {

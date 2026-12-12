@@ -107,7 +107,7 @@ fn connect_two_graph_routes_without_revalidating_between_them() {
         let doc = editor.document().unwrap();
         let from = PortReference::parse(from).unwrap();
         let to = PortReference::parse(to).unwrap();
-        begin_add(&ctx, &editor, &doc, Some(&from), Some(&to));
+        editor.activity.develop.connection = begin_add(&editor, &doc, Some(&from), Some(&to));
         assert!(compatibility::reviewed_inputs(&editor, &from, &to, false).is_err());
         wait_for(&ctx, &mut editor, "Compatible");
         assert_eq!(editor.document().unwrap().digest(), doc.digest());
@@ -186,7 +186,7 @@ fn selected_input_review_survives_compatibility_recheck_in_the_inspector() {
     let doc = editor.document().unwrap();
     let output = PortReference::parse("indicator.light.set").unwrap();
     let input = PortReference::parse("controls.light.set").unwrap();
-    begin_add(&ctx, &editor, &doc, Some(&output), Some(&input));
+    editor.activity.develop.connection = begin_add(&editor, &doc, Some(&output), Some(&input));
 
     wait_for(
         &ctx,
@@ -233,7 +233,7 @@ fn selected_input_review_survives_compatibility_recheck_in_the_inspector() {
     let mut develop = std::mem::take(&mut editor.activity.develop);
     develop.select(&mut editor, &ctx, super::super::Selection::NewConnection);
     editor.activity.develop = develop;
-    begin_add(&ctx, &editor, &doc, Some(&wrong), Some(&input));
+    editor.activity.develop.connection = begin_add(&editor, &doc, Some(&wrong), Some(&input));
     wait_for(
         &ctx,
         &mut editor,

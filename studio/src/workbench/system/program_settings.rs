@@ -470,6 +470,34 @@ fn edit_inline(
     Some(draft)
 }
 
+pub(in crate::workbench) fn overrides(ui: &mut egui::Ui, program: &Program) {
+    for (name, setting) in &program.settings {
+        let value = match setting {
+            ProgramSetting::Literal(json) => json.as_str(),
+            ProgramSetting::Design(_) => "Linked to Design",
+        };
+        ui.label(format!("{name} · {value} (override)"));
+    }
+}
+
+pub(in crate::workbench) fn contract(ui: &mut egui::Ui, field: &CheckedSetting) {
+    let initial = field.default.as_ref().map_or_else(
+        || "Required".into(),
+        |json| format!("Default {}", value::display(&field.shape, json, ui.ctx())),
+    );
+    ui.label(format!("{} · {initial}", field.name));
+    if let Some((min, max)) = field.range {
+        let unit = match &field.shape {
+            SettingShape::Quantity(unit) => unit.as_str(),
+            _ => "",
+        };
+        ui.weak(format!("{min} to {max} {unit}"));
+    }
+    if !field.description.is_empty() {
+        ui.weak(&field.description);
+    }
+}
+
 fn setting_row(
     ui: &mut egui::Ui,
     editor: &mut Editor,

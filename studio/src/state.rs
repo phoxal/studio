@@ -149,6 +149,8 @@ pub struct Preferences {
     pub(crate) project_explorer: ProjectExplorer,
     pub structure_width: f32,
     pub structure_collapsed: bool,
+    pub inspector_hidden: bool,
+    pub inspector_width: f32,
     pub inspection_height: f32,
     pub console_height: f32,
     pub panel_layouts: crate::ui::panels::Layouts,
@@ -255,6 +257,8 @@ impl Default for Preferences {
             project_explorer: ProjectExplorer::default(),
             structure_width: 248.,
             structure_collapsed: false,
+            inspector_hidden: false,
+            inspector_width: 284.,
             inspection_height: 224.,
             console_height: 180.,
             panel_layouts: Default::default(),
@@ -433,6 +437,8 @@ impl Preferences {
         next.project_explorer = layout.project_explorer;
         next.structure_width = layout.structure_width;
         next.structure_collapsed = layout.structure_collapsed;
+        next.inspector_hidden = layout.inspector_hidden;
+        next.inspector_width = layout.inspector_width;
         next.inspection_height = layout.inspection_height;
         next.console_height = layout.console_height;
         next.panel_layouts = layout.panel_layouts;
@@ -856,6 +862,8 @@ mod tests {
                 let cleared = match key.as_str() {
                     "structure_width"
                     | "structure_collapsed"
+                    | "inspector_width"
+                    | "inspector_hidden"
                     | "inspection_height"
                     | "console_height"
                     | "panel_layouts" => choices.layout,

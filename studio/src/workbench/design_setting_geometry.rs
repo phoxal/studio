@@ -187,7 +187,7 @@ pub(super) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     };
     let finish_requested = egui::Panel::top("setting-geometry-toolbar")
         .frame(
-            widgets::surface::Surface::Chrome
+            widgets::surface::Surface::Canvas
                 .frame()
                 .inner_margin(egui::Margin::symmetric(12, 6)),
         )

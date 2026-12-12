@@ -68,6 +68,7 @@ struct SourceChange {
 }
 #[derive(Clone)]
 struct ProjectSession {
+    independent: bool,
     manifest: PathBuf,
     uid: DefinitionUid,
     roots: BTreeSet<PathBuf>,
@@ -82,6 +83,7 @@ impl ProjectSession {
         }
         let project = Project::open(&manifest).ok()?;
         project.definitions.contains(path).then(|| Self {
+            independent: false,
             manifest,
             uid: project.uid,
             roots: BTreeSet::from([path.clone()]),
@@ -179,9 +181,10 @@ impl DocumentSession {
     }
 
     fn open_resolved(root: ResolvedRoot, project_editing: bool) -> Result<Self, String> {
-        let project = project_editing
-            .then(|| ProjectSession::open(&root))
-            .flatten();
+        let mut project = ProjectSession::open(&root);
+        if let Some(session) = &mut project {
+            session.independent = !project_editing;
+        }
         let mut files = BTreeMap::new();
         for (path, source) in root.definitions {
             let editable = source.editable
@@ -263,10 +266,20 @@ impl DocumentSession {
         &self.files[&self.entry].document
     }
 
-    /// The stable owner of draft recovery, including when another definition is on screen.
+    /// Project membership is independent of which document owns draft recovery.
+    pub fn project_manifest(&self) -> Option<&Path> {
+        self.project.as_ref().map(|p| p.manifest.as_path())
+    }
+
+    pub fn workspace_owner(&self) -> &Path {
+        self.project_manifest().unwrap_or(&self.entry)
+    }
+
+    /// Independent tabs have their own drafts but share the Project save journal.
     pub fn recovery_key(&self) -> &Path {
         self.project
             .as_ref()
+            .filter(|project| !project.independent)
             .map_or(&self.entry, |project| project.manifest.as_path())
     }
 
@@ -996,10 +1009,34 @@ impl DocumentSession {
         self.save_with_new_files_checked(new_files, || Ok(()))
     }
 
+    /// Publish an attached Behavior, its Rust package, the System edit and
+    /// any Project declaration in a single save. Undo only detaches the instance.
+    pub fn save_with_new_behavior(
+        &mut self,
+        package: &Path,
+        uid: &DefinitionUid,
+        name: &str,
+    ) -> Result<(), String> {
+        let path = package.join(Kind::Behavior.entry());
+        let definition = crate::starter_behavior_definition(uid, name)?;
+        let mut files = vec![(path.clone(), definition.write().into_bytes())];
+        files.extend(crate::starter_behavior_rust_files(package, uid));
+        self.save_with_additions(files, Some((&path, &definition)), || Ok(()))
+    }
+
     /// Check current write ownership inside the save journal before publishing files.
     pub fn save_with_new_files_checked(
         &mut self,
         new_files: Vec<(PathBuf, Vec<u8>)>,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.save_with_additions(new_files, None, check)
+    }
+
+    fn save_with_additions(
+        &mut self,
+        new_files: Vec<(PathBuf, Vec<u8>)>,
+        behavior: Option<(&Path, &SourceDocument)>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         if self.component_draft.is_some() {
@@ -1008,7 +1045,7 @@ impl DocumentSession {
         let mut reserved = Vec::new();
         let result = (|| {
             self.reserve_component_directories(&mut reserved)?;
-            self.save_admitted(new_files, check)
+            self.save_admitted(new_files, behavior, check)
         })();
         if result.is_err() && !self.has_pending_save() {
             for directory in reserved.iter().rev() {
@@ -1023,6 +1060,7 @@ impl DocumentSession {
     fn save_admitted(
         &mut self,
         new_files: Vec<(PathBuf, Vec<u8>)>,
+        behavior: Option<(&Path, &SourceDocument)>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let removals = self
@@ -1113,11 +1151,12 @@ impl DocumentSession {
                         .get(path)
                         .map(|state| (path.as_path(), state.document.as_ref()))
                 })
+                .chain(behavior)
                 .collect::<Vec<_>>();
             if !additions.is_empty() || !removals.is_empty() {
                 let before = resolution::read_text(&project.manifest, format::MAX_BYTES)?;
                 let removed = removals.iter().map(|(path, _)| path.clone()).collect();
-                let after = project.with_component_changes(&before, &additions, &removed)?;
+                let after = project.with_assembly_changes(&before, &additions, &removed)?;
                 changed.push(save::FileChange {
                     path: project.manifest.clone(),
                     before: Some(before),

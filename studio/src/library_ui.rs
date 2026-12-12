@@ -191,7 +191,7 @@ fn can_open_project_copy(editor: &Editor, project: &Project) -> bool {
     editor
         .session
         .as_ref()
-        .is_some_and(|session| session.recovery_key() == project.manifest)
+        .is_some_and(|session| session.project_manifest() == Some(project.manifest.as_path()))
         && !editor.edit_in_progress()
         && !editor.has_scene_return()
         && !crate::try_system::owns_session(editor)

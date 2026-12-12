@@ -25,28 +25,47 @@ macro_rules! phase_action {
     };
 }
 
-const SYSTEMS: Action = entity("Browse System", Icon::System, egui::Key::Num1, |editor| {
-    activity::explorer::reveal(editor, Kind::System);
-});
+const SYSTEMS: Action = entity(
+    "Browse System",
+    Icon::definition(Kind::System),
+    egui::Key::Num1,
+    |editor| {
+        activity::explorer::reveal(editor, Kind::System);
+    },
+);
 const COMPONENTS: Action = entity(
     "Browse Components",
-    Icon::Solid,
+    Icon::definition(Kind::Component),
     egui::Key::Num2,
     |editor| {
         activity::explorer::reveal(editor, Kind::Component);
     },
 );
-const SCENES: Action = entity("Browse Scenes", Icon::Scene, egui::Key::Num3, |editor| {
-    activity::explorer::reveal(editor, Kind::Scene);
-});
+const SCENES: Action = entity(
+    "Browse Scenes",
+    Icon::definition(Kind::Scene),
+    egui::Key::Num3,
+    |editor| {
+        activity::explorer::reveal(editor, Kind::Scene);
+    },
+);
 const SCENARIOS: Action = entity(
     "Browse Scenarios",
-    Icon::Experiment,
+    Icon::definition(Kind::Scenario),
     egui::Key::Num4,
     |editor| {
         activity::explorer::reveal(editor, Kind::Scenario);
     },
 );
+
+const BEHAVIORS: Action = Action {
+    label: "Browse Behaviors",
+    detail: "Browse the current Project's Behavior definitions.",
+    icon: Icon::definition(Kind::Behavior),
+    shortcut: None,
+    enabled: activity::can_browse,
+    run: |editor| activity::explorer::reveal(editor, Kind::Behavior),
+};
 
 const fn entity(label: &'static str, icon: Icon, key: egui::Key, run: fn(&mut Editor)) -> Action {
     Action {
@@ -213,6 +232,7 @@ pub(super) const ACTIONS: &[Action] = &[
     COMPONENTS,
     SCENES,
     SCENARIOS,
+    BEHAVIORS,
     phase_action!(
         Design,
         Solid,

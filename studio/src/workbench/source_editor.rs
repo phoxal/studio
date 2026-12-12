@@ -1,8 +1,9 @@
 //! Document-owned Rust editing. Cargo and compiler execution stay in the managed builder.
+mod dependencies;
 mod insight;
 mod outline;
 mod panels;
-use super::{activity::Activity, header};
+use super::{activity::Activity, workspace};
 use crate::{
     app::{Editor, Intent},
     preparation::Job,
@@ -25,7 +26,6 @@ use std::{
 pub(super) struct State {
     insight: insight::Insight,
     owner: Option<PathBuf>,
-    shown: bool,
     files: Vec<PathBuf>,
     selected: Option<PathBuf>,
     next_refresh: Option<Instant>,
@@ -41,6 +41,9 @@ pub(super) struct State {
     find_offset: usize,
     match_range: Option<egui::text::CCursorRange>,
     new_file: Option<String>,
+    file_group: Option<(&'static str, &'static str)>,
+    focus_new_file: bool,
+    dependency: dependencies::Draft,
     conflict: Option<String>,
     progress: crate::software_check::CheckProgress,
     check: Option<Job<Report>>,
@@ -51,7 +54,16 @@ pub(super) struct State {
 struct Report {
     passed: bool,
     diagnostics: String,
-    locations: Vec<(PathBuf, usize, usize, String)>,
+    locations: Vec<Diagnostic>,
+}
+
+struct Diagnostic {
+    file: PathBuf,
+    line: usize,
+    column: usize,
+    end: usize,
+    warning: bool,
+    description: String,
 }
 
 fn editable_history(state: &State, editor: &Editor, redo: bool) -> bool {
@@ -75,27 +87,46 @@ pub(super) fn cursor(editor: &Editor) -> Option<(usize, usize)> {
     editor.activity.source.cursor
 }
 
+pub(super) fn return_to_workspace(editor: &mut Editor) {
+    super::clear_inspection(editor);
+    editor.activity.source_shown = false;
+}
+
+/// The Driver configuration and its source share the same side panels.
+pub(super) fn owns_workspace(editor: &Editor, activity: Activity) -> bool {
+    visible(editor, activity)
+        || (activity == Activity::Develop
+            && editor.session.as_ref().is_some_and(|session| {
+                session.root().kind() == Kind::Component
+                    && editor.active.as_ref() == Some(&session.entry)
+                    && phoxal_project::rust_manifest(&session.entry, session.root()).is_some()
+            }))
+}
+
 pub(super) fn visible(editor: &Editor, activity: Activity) -> bool {
-    if crate::scenario_ui::visual_active(editor)
-        || editor
-            .session
-            .as_ref()
-            .is_none_or(|s| Some(&s.entry) != editor.active.as_ref())
-    {
+    let Some(session) = editor.session.as_ref() else {
+        return false;
+    };
+    if crate::scenario_ui::visual_active(editor) || editor.active.as_ref() != Some(&session.entry) {
         return false;
     }
-    match editor.document().map(|d| d.kind()) {
-        Some(Kind::Behavior) => activity == Activity::Develop,
-        Some(Kind::Scenario) => activity == Activity::Design && editor.activity.source.shown,
-        Some(Kind::System | Kind::Component) => {
-            activity == Activity::Develop && editor.activity.source.shown
-        }
-        _ => false,
+    let kind = session.root().kind();
+    if kind == Kind::Behavior {
+        return activity == Activity::Develop;
     }
+    let workspace = match kind {
+        Kind::Scenario => Activity::Design,
+        Kind::System | Kind::Component => Activity::Develop,
+        _ => return false,
+    };
+    activity == workspace
+        && editor.activity.source_shown
+        && phoxal_project::rust_manifest(&session.entry, session.root()).is_some()
 }
 
 pub(crate) fn open(editor: &mut Editor, owner: &Path, manifest: &Path) -> Result<(), String> {
     let owner = crate::resolution::entry(owner)?;
+    let fresh = !editor.has_document_tab(&owner);
     if editor.session.as_ref().is_none_or(|s| s.entry != owner)
         || editor.active.as_ref() != Some(&owner)
     {
@@ -120,10 +151,13 @@ pub(crate) fn open(editor: &mut Editor, owner: &Path, manifest: &Path) -> Result
         crate::scenario_ui::park_for_workspace(editor);
         crate::workbench::activity::show_design(editor);
         crate::scenario_ui::show_program_source(editor);
+    } else if fresh {
+        Activity::Develop.select(editor);
     } else {
-        super::select_develop_activity(editor);
+        super::activity::switch_here(editor, Activity::Develop)?;
     }
-    editor.activity.source.shown = true;
+    super::clear_inspection(editor);
+    editor.activity.source_shown = true;
     Ok(())
 }
 
@@ -195,6 +229,8 @@ impl State {
             .ok_or("Document closed.")?
             .open_rust_file(file)?;
         self.insight.result_reset();
+        self.dependency = Default::default();
+        self.file_group = None;
         self.selected = Some(file.into());
         self.find_offset = 0;
         self.match_range = None;
@@ -260,15 +296,24 @@ impl State {
                     .and_then(|path| path.canonicalize().ok())
                     .filter(|p| files.contains(p))
                 {
-                    locations.push((
-                        path,
-                        span["line_start"].as_u64().unwrap_or(1) as usize,
-                        span["column_start"].as_u64().unwrap_or(1) as usize,
-                        message["message"]
+                    let line = span["line_start"].as_u64().unwrap_or(1) as usize;
+                    let column = span["column_start"].as_u64().unwrap_or(1) as usize;
+                    let end = if span["line_start"] == span["line_end"] {
+                        span["column_end"].as_u64().unwrap_or(1) as usize
+                    } else {
+                        column + 1
+                    };
+                    locations.push(Diagnostic {
+                        file: path,
+                        line,
+                        column,
+                        end,
+                        warning: message["level"] == "warning",
+                        description: message["message"]
                             .as_str()
                             .unwrap_or("Compiler diagnostic")
                             .to_owned(),
-                    ));
+                    });
                     if locations.len() == 64 {
                         break;
                     }
@@ -307,6 +352,27 @@ impl State {
     }
 }
 
+pub(super) fn scenario_views(ui: &mut egui::Ui, editor: &mut Editor, source: bool) {
+    if !source
+        && !editor.session.as_ref().is_some_and(|session| {
+            session.root().kind() == Kind::Scenario
+                && editor.active.as_ref() == Some(&session.entry)
+                && phoxal_project::rust_manifest(&session.entry, session.root()).is_some()
+        })
+    {
+        return;
+    }
+    match workspace::views(ui, &["Scene setup", "Test code"], usize::from(source)) {
+        Some(0) => return_to_workspace(editor),
+        Some(1) => {
+            if let Some(owner) = editor.active.clone() {
+                workspace::open_source(editor, &owner);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some(doc) = editor.document() else { return };
     let Some(owner) = editor.active.clone() else {
@@ -320,7 +386,6 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         if state.owner.as_ref() != Some(&owner) {
             state = State {
                 owner: Some(owner.clone()),
-                shown: true,
                 ..Default::default()
             };
             match inventory(&manifest, doc.kind() == Kind::Component) {
@@ -378,9 +443,57 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         }
         insight::poll(editor, &mut state);
         let root = manifest.parent().unwrap();
-        panels::browser(ui, editor, &mut state, root, doc.kind());
-        panels::toolbar(ui, editor, &mut state, &owner, &manifest, doc.kind());
-        panels::canvas(ui, editor, &mut state, root);
+        let kind = doc.kind();
+        let system = kind == Kind::System;
+        if system {
+            super::develop::controller_panels(ui, editor, &doc, |ui, editor, query| {
+                panels::browser(ui, editor, &mut state, root, kind, query)
+            });
+        } else {
+            workspace::browser(ui, editor, |ui, editor, query| {
+                egui::ScrollArea::vertical()
+                    .id_salt("source-files")
+                    .show(ui, |ui| {
+                        panels::browser(ui, editor, &mut state, root, kind, query)
+                    })
+                    .inner
+            });
+            workspace::inspector(ui, editor, |ui, editor| {
+                panels::context(ui, editor, &mut state, &doc, root);
+            });
+        }
+        let editing = visible(editor, Activity::current(editor));
+        let separate_tabs = workspace::toolbar(ui, editor, |ui, editor| {
+            match kind {
+                Kind::Component => {
+                    if let Some(view) =
+                        workspace::views(ui, &["Driver", "Source"], usize::from(editing))
+                    {
+                        super::clear_inspection(editor);
+                        state.file_group = None;
+                        editor.activity.source_shown = view == 1;
+                    }
+                }
+                Kind::System => super::develop::controller_views(ui, editor),
+                Kind::Scenario => scenario_views(ui, editor, true),
+                _ => {}
+            }
+            editing && panels::tools(ui, editor, &mut state, &owner, &manifest)
+        });
+        if editing {
+            panels::canvas(ui, editor, &mut state, root, separate_tabs);
+        } else {
+            egui::CentralPanel::default()
+                .frame(Surface::Canvas.frame().inner_margin(16.))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("driver-setup")
+                        .show(ui, |ui| {
+                            ui.set_max_width(620.);
+                            super::system::component_development(ui, editor, &doc);
+                        });
+                });
+        }
         editor.activity.source = state;
     });
 }
@@ -410,6 +523,27 @@ mod tests {
             frame(&mut editor);
             frame(&mut editor);
             let before = ctx.read_response(id).unwrap().rect;
+            editor.activity.source.check_outdated = false;
+            let marker = id.with(("diagnostic", 2usize));
+            editor.activity.source.output = Some(Ok(Report {
+                passed: false,
+                diagnostics: String::new(),
+                locations: vec![Diagnostic {
+                    file: file.clone(),
+                    line: 3,
+                    column: 5,
+                    end: 11,
+                    warning: false,
+                    description: "Unknown import".into(),
+                }],
+            }));
+            frame(&mut editor);
+            frame(&mut editor);
+            assert!(ctx.read_response(marker).is_some());
+            editor.activity.source.invalidate_check();
+            frame(&mut editor);
+            frame(&mut editor);
+            assert!(ctx.read_response(marker).is_none());
             editor.activity.source.output = Some(Err("Rust check failed during review".into()));
             editor.activity.source.find = Some("Blink".into());
             frame(&mut editor);

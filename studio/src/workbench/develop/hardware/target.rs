@@ -41,7 +41,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, authored: Option<&Sys
     ui.add_space(theme::SECTION_GAP);
     crate::software_check::hardware::show(ui, editor, target.as_ref(), editing_cable);
     ui.add_space(theme::GAP);
-    ui.weak("Connect from the Hardware tab in Test.");
+    ui.weak("Choose HW Test on the left rail to connect to a device.");
 }
 
 fn choose_host(ui: &mut egui::Ui, editor: &mut Editor, authored: Option<&SystemHost>) {

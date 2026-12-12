@@ -11,6 +11,6 @@ pub struct Heartbeat {
 #[phoxal::configuration]
 pub struct HeartbeatSettings {
     #[range(0.01, 3600.0)]
-    #[initial(Seconds(1.0))]
+    #[initial(Seconds::from_secs(1.0))]
     pub heartbeat_period: Seconds,
 }

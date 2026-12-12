@@ -117,7 +117,7 @@ pub(crate) fn capture_structure(
             .data(|data| data.get_temp::<(ExecutionIdentity, Option<Selection>)>(selection_key))
             .as_ref()
             != Some(&saved);
-    crate::workbench::structure_heading(ui, editor, !scripted && retained);
+    let query = crate::workbench::structure_heading(ui, editor, !scripted && retained);
     let setup = editor
         .try_system
         .as_ref()
@@ -168,94 +168,166 @@ pub(crate) fn capture_structure(
                 });
             }
         };
-    widgets::tree::scroll(ui, ("captured-structure", scripted), |ui| {
-        let environment = widgets::tree::TreeRow {
-            label: "Environment",
-            icon: Icon::Scene,
-            icon_color: theme::SECONDARY.color(),
-            selected: selection == Some(Selection::Environment),
-            muted: false,
-        }
-        .editable(ui, "", if retained { scene_name } else { "" }, false)
-        .response
-        .on_hover_text(format!(
-            "{scene_name}\nInspect the captured gravity, ground and lighting."
-        ));
-        if reveal && selection == Some(Selection::Environment) {
-            environment.scroll_to_me(None);
-        }
-        if environment.clicked() {
-            selection = Some(Selection::Environment);
-            open_inspection(editor);
-        }
-        ui.add_space(6.);
-        for (index, occurrence) in top
-            .clone()
-            .filter(|occurrence| primary == occurrence.path.instances.first())
-            .chain(top.filter(|occurrence| primary != occurrence.path.instances.first()))
-            .enumerate()
-        {
-            if index == 1 && primary.is_some() {
-                ui.add_space(6.);
-                ui.weak("Scene participants");
-            }
-            let detail = if primary == occurrence.path.instances.first() {
-                if subject.as_ref() == occurrence.path.instances.first() {
-                    "Under test"
-                } else {
-                    "Primary"
-                }
-            } else {
-                match occurrence.placement {
-                    crate::source::Placement::Free => "Free",
-                    crate::source::Placement::Fixed(_) => "Fixed",
-                }
-            };
-            let scope = &occurrence.path.instances;
-            if let Some(row) = hierarchy(ui, &prepared, scope, &mut selection, reveal, Some(detail))
-            {
-                show_context(editor, occurrence, row);
-            }
-        }
-        if !observation.runtime_bodies.is_empty() {
-            ui.add_space(6.);
-            ui.weak("Spawned bodies");
-            let mut bodies = observation.runtime_bodies.iter().collect::<Vec<_>>();
-            bodies.sort_unstable_by_key(|(address, body)| (body.occurrence_number, *address));
-            for (address, body) in bodies {
-                let target = Selection::Solid(address.clone());
-                ui.push_id(address, |ui| {
-                    let row = widgets::tree::TreeRow {
-                        label: &prepared.spawned_body_name(body),
-                        icon: Icon::Solid,
-                        icon_color: theme::SECONDARY.color(),
-                        selected: selection.as_ref() == Some(&target),
-                        muted: false,
-                    }
-                    .show_with_detail(
-                        ui,
-                        &format!("Copy {}", body.occurrence_number),
-                        None,
+    if !query.is_empty() {
+        widgets::tree::results(ui, &query, |ui| {
+            let mut count = 0;
+            egui::ScrollArea::vertical()
+                .id_salt("capture-filter")
+                .show(ui, |ui| {
+                    let mut hit = |name: &str, context: &str, icon: Icon, target: Selection| {
+                        if !widgets::tree::matches(&query, &format!("{name} {context}")) {
+                            return;
+                        }
+                        count += 1;
+                        let row = widgets::tree::TreeRow {
+                            label: name,
+                            icon,
+                            icon_color: theme::SECONDARY.color(),
+                            selected: selection.as_ref() == Some(&target),
+                            muted: false,
+                        };
+                        let response = row.editable(ui, "", context, false).response;
+                        if response.clicked() {
+                            selection = Some(target);
+                            open_inspection(editor);
+                        }
+                    };
+                    hit(
+                        "Environment",
+                        scene_name,
+                        Icon::Scene,
+                        Selection::Environment,
                     );
-                    if reveal && selection.as_ref() == Some(&target) {
-                        row.scroll_to_me(None);
+                    for occurrence in prepared
+                        .root
+                        .occurrences
+                        .iter()
+                        .filter(|o| !o.path.instances.is_empty())
+                    {
+                        let scope = &occurrence.path.instances;
+                        let doc = &prepared.root.definitions[&occurrence.source].document;
+                        let context = format!(
+                            "{} · {}",
+                            doc.header().name,
+                            prepared.graph.scope_name(scope)
+                        );
+                        hit(
+                            prepared.root.occurrence_name(occurrence),
+                            &context,
+                            Icon::definition(doc.kind()),
+                            Selection::Occurrence(scope.clone()),
+                        );
+                        for body in prepared.graph.bodies.keys().filter(|a| a.scope == *scope) {
+                            hit(
+                                &doc.object_name(&body.object),
+                                &context,
+                                Icon::Solid,
+                                Selection::Solid(body.clone()),
+                            );
+                        }
                     }
-                    if row.clicked() {
-                        selection = Some(target);
-                        open_inspection(editor);
+                    for (address, body) in &observation.runtime_bodies {
+                        hit(
+                            &prepared.spawned_body_name(body),
+                            &format!("Copy {}", body.occurrence_number),
+                            Icon::Solid,
+                            Selection::Solid(address.clone()),
+                        );
                     }
                 });
+            count
+        });
+    } else {
+        widgets::tree::scroll(ui, ("captured-structure", scripted), |ui| {
+            let environment = widgets::tree::TreeRow {
+                label: "Environment",
+                icon: Icon::Scene,
+                icon_color: theme::SECONDARY.color(),
+                selected: selection == Some(Selection::Environment),
+                muted: false,
             }
-        }
-        if scripted {
-            crate::scenario_ui::capture_progress(ui, editor);
-        } else if matches!(prepared.root.root().definition(), Definition::Scenario(_))
-            && !crate::try_system::active(editor)
-        {
-            ui.separator();
-            crate::scenario_ui::structure(ui, editor);
-        }
-    });
+            .editable(ui, "", if retained { scene_name } else { "" }, false)
+            .response
+            .on_hover_text(format!(
+                "{scene_name}\nInspect the captured gravity, ground and lighting."
+            ));
+            if reveal && selection == Some(Selection::Environment) {
+                environment.scroll_to_me(None);
+            }
+            if environment.clicked() {
+                selection = Some(Selection::Environment);
+                open_inspection(editor);
+            }
+            ui.add_space(6.);
+            for (index, occurrence) in top
+                .clone()
+                .filter(|occurrence| primary == occurrence.path.instances.first())
+                .chain(top.filter(|occurrence| primary != occurrence.path.instances.first()))
+                .enumerate()
+            {
+                if index == 1 && primary.is_some() {
+                    ui.add_space(6.);
+                    ui.weak("Scene participants");
+                }
+                let detail = if primary == occurrence.path.instances.first() {
+                    if subject.as_ref() == occurrence.path.instances.first() {
+                        "Under test"
+                    } else {
+                        "Primary"
+                    }
+                } else {
+                    match occurrence.placement {
+                        crate::source::Placement::Free => "Free",
+                        crate::source::Placement::Fixed(_) => "Fixed",
+                    }
+                };
+                let scope = &occurrence.path.instances;
+                if let Some(row) =
+                    hierarchy(ui, &prepared, scope, &mut selection, reveal, Some(detail))
+                {
+                    show_context(editor, occurrence, row);
+                }
+            }
+            if !observation.runtime_bodies.is_empty() {
+                ui.add_space(6.);
+                ui.weak("Spawned bodies");
+                let mut bodies = observation.runtime_bodies.iter().collect::<Vec<_>>();
+                bodies.sort_unstable_by_key(|(address, body)| (body.occurrence_number, *address));
+                for (address, body) in bodies {
+                    let target = Selection::Solid(address.clone());
+                    ui.push_id(address, |ui| {
+                        let row = widgets::tree::TreeRow {
+                            label: &prepared.spawned_body_name(body),
+                            icon: Icon::Solid,
+                            icon_color: theme::SECONDARY.color(),
+                            selected: selection.as_ref() == Some(&target),
+                            muted: false,
+                        }
+                        .show_with_detail(
+                            ui,
+                            &format!("Copy {}", body.occurrence_number),
+                            None,
+                        );
+                        if reveal && selection.as_ref() == Some(&target) {
+                            row.scroll_to_me(None);
+                        }
+                        if row.clicked() {
+                            selection = Some(target);
+                            open_inspection(editor);
+                        }
+                    });
+                }
+            }
+            if scripted {
+                crate::scenario_ui::capture_progress(ui, editor);
+            } else if matches!(prepared.root.root().definition(), Definition::Scenario(_))
+                && !crate::try_system::active(editor)
+            {
+                ui.separator();
+                crate::scenario_ui::structure(ui, editor);
+            }
+        });
+    }
     ui.data_mut(|data| data.insert_temp(selection_key, saved));
     if selection != inspector(editor).selection {
         if !scripted

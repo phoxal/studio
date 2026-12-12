@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 const STARTER: &str = r#"#![no_std]
 
-use phoxal::{api::Error, scenario::ScenarioContext};
+use phoxal::prelude::*;
 
 #[phoxal::scenario]
 async fn test(ctx: ScenarioContext) -> Result<(), Error> {
@@ -48,7 +48,7 @@ impl ScenarioProgramPackage {
              Use `world::body(&[\"subject\", \"chassis\"], \"deck\")?` to look up a Solid by its occurrence path and ID.\n\
              Use your Scenario's actual occurrence and Solid IDs.\n\
              Read its initial and final poses with `ctx.body(solid).await?`, then use `ctx.check` to report an assertion.\n\
-             For example, use `ctx.check(\"Deck stays above the ground\", pose.position_m[2] > 0.0, \"Expected positive height\")?;` followed by `Ok(())`.\n\n\
+             For example, use `ctx.check_range(\"Deck height\", Displacement::meters(pose.position_m[2]), Displacement::meters(0.1)..=Displacement::meters(0.5))?;` followed by `Ok(())`.\n\n\
              To command or observe the System, declare ports with `#[phoxal::ports]` and set `#[phoxal::scenario(ports = Ports)]`.\n\
              Run `phoxal-studio system ports` from the Project directory and choose a public address in `controller_ports`.\n\
              Use the port's `payload_rust` package and type in your Rust program.\n\

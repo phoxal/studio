@@ -578,7 +578,7 @@ mod tests {
             let sketch = ObjectId::new("layout").unwrap();
             let ctx = ui::context();
             crate::construction::open_sketch(&mut editor, &sketch);
-            ui::click(&ctx, &mut editor, "Hide Component Browser");
+            ui::click(&ctx, &mut editor, "Hide Browser");
             viewport::fit_all(&mut editor);
             ui::frame(&ctx, &mut editor, vec![]);
             let select_outline = |editor: &mut Editor, x| {
@@ -807,7 +807,7 @@ mod tests {
         let sketch = ObjectId::new("layout").unwrap();
         crate::construction::open_sketch(&mut editor, &sketch);
         // The Browser shows the same Solid names as the active selection field.
-        ui::click(&ctx, &mut editor, "Hide Component Browser");
+        ui::click(&ctx, &mut editor, "Hide Browser");
         ui::click(&ctx, &mut editor, "Reference");
         ui::click(&ctx, &mut editor, "Intersect");
         assert!(ui::frame(&ctx, &mut editor, vec![]).contains_key("Select Solid"));
@@ -887,7 +887,7 @@ mod tests {
         let sketch = ObjectId::new("layout").unwrap();
         let pin = ObjectId::new("pin").unwrap();
         crate::construction::open_sketch(&mut editor, &sketch);
-        ui::click(&ctx, &mut editor, "Hide Component Browser");
+        ui::click(&ctx, &mut editor, "Hide Browser");
         ui::click(&ctx, &mut editor, "Reference");
         ui::click(&ctx, &mut editor, "Intersect");
         pick_section(&ctx, &mut editor, DVec3::new(0., 0., 0.01), "Crossing pin");

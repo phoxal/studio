@@ -82,7 +82,7 @@ fn complete_freshness_check(editor: &mut Editor) {
 fn searching_structure_opens_the_same_test_runner_as_the_sidebar() {
     let (_folder, mut editor) = editor();
     let ctx = context();
-    click(&ctx, &mut editor, "Search Scenario Setup");
+    click(&ctx, &mut editor, "Search Browser");
     frame(&ctx, &mut editor, vec![egui::Event::Paste("sett".into())]);
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("1 result"));
@@ -1727,7 +1727,7 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
         let structure = crate::ui_qualification::structure_rect(&ctx);
         let clear = crate::workbench::design_overlay::frame_rect(&editor);
         assert!(structure.right() <= editor.canvas.left() + 1.);
-        assert!(structure.contains(labels["Hide Live simulation"]));
+        assert!(structure.contains(labels["Hide Browser"]));
         assert!(structure.contains(labels["Cube"]));
         assert!(!labels.contains_key("cube"));
         assert!(clear.left() >= structure.right() - 1.);
@@ -2386,6 +2386,34 @@ fn scenario_seed_input_has_a_persistent_accessible_label_without_editing_source(
     }
     assert_eq!(editor.document().unwrap().digest(), before);
     assert!(editor.scenarios.task.is_none());
+}
+
+#[test]
+fn scenario_test_code_and_setup_share_one_document_and_preserve_edits() {
+    let (_folder, mut editor) = editor();
+    let owner = editor.active.clone();
+    let ctx = context();
+    frame(&ctx, &mut editor, vec![]);
+    click(&ctx, &mut editor, "Setup");
+    click(&ctx, &mut editor, "Test code");
+    crate::code_editor::poll(&mut editor);
+    frame(&ctx, &mut editor, vec![]);
+    let session = editor.session.as_mut().unwrap();
+    let path = session.rust_buffers().keys().next().unwrap().clone();
+    let draft = format!("{}\n// keep my change", session.rust_buffers()[&path].text);
+    session.edit_rust_file(&path, draft.clone()).unwrap();
+    click(&ctx, &mut editor, "Scene setup");
+    assert_eq!(editor.active, owner);
+    assert!(!frame(&ctx, &mut editor, vec![]).contains_key("Find in file"));
+    click(&ctx, &mut editor, "Test code");
+    crate::code_editor::poll(&mut editor);
+    frame(&ctx, &mut editor, vec![]);
+    assert_eq!(editor.active, owner);
+    assert!(frame(&ctx, &mut editor, vec![]).contains_key("Find in file"));
+    assert_eq!(
+        editor.session.as_ref().unwrap().rust_buffers()[&path].text,
+        draft
+    );
 }
 
 #[test]

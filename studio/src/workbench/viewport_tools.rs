@@ -1265,7 +1265,7 @@ mod tests {
             assert!(editor.view == selection_view);
         }
 
-        click_at_size(&ctx, &mut editor, size, "Search Component Browser");
+        click_at_size(&ctx, &mut editor, size, "Search Browser");
         assert!(ctx.text_edit_focused());
         let frame_request = editor.frame_request;
         frame_at_size(
