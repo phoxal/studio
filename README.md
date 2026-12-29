@@ -81,6 +81,8 @@ With three or more views it starts hidden so you can see your plots.
 In the simulation, **3D view** is optional.
 You can keep it small beside multiple plots or hide it.
 Choose a signal from **Views** or use **Add to Plot…** in the object inspector.
+Choose **Show Charts** in **Simulation only** to see a plot below the live views.
+Collapse the bottom panel to make room for the robot again.
 Drag within a chart to pan, use the arrows to step through samples, and use **+** and **−** to change the time span.
 **Follow** tracks the current time and **All** fits the available history.
 
@@ -94,9 +96,11 @@ Select a body in the viewport for **Simulation only** controls.
 If it has several controls, select the one you want before issuing a direct command.
 Use **Truth** for simulated joint speeds, **Joints** for physical frames, **Contacts** for contact points and normals, and **Rays** for fresh range scans projected from the current sensor pose.
 Use **View → Capability markers** for individual sensors and actuators.
-Simulation settings apply immediately and survive a playback reset.
+Expand **Simulation settings** to adjust the selected device.
+Changes apply immediately and survive a playback reset.
+The heading shows **Changed** until those settings return to their defaults.
 **Reset to defaults** restores the selected model's authored values.
-Use **Devices** for direct simulation commands when a program controls the outputs.
+When a program controls the outputs, return to **Devices → Capabilities → Try manually** to operate the components with programs off.
 Choose **HW Test** on the activity rail to test a saved System on an authorized Development Host.
 Hardware inspection shows Controller feedback.
 The current Host interface supplies neither a live 3D pose nor a camera stream.

@@ -175,7 +175,7 @@ pub(super) fn show(
         && !direct_available
         && matches!(selection, Selection::Light(_) | Selection::Actuation(_))
     {
-        ui.weak("Programs control the outputs. Open Devices and choose Try manually to test them separately.");
+        ui.weak("Program active · Use Devices → Try manually.");
     }
     if can_control && direct_available && matches!(selection, Selection::Light(_)) {
         direct_command(
@@ -274,63 +274,62 @@ pub(super) fn show(
                 Some((key, label, unit, default))
             })
             .peekable();
-        if settings.peek().is_some() {
-            let mut reset = false;
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Simulation settings");
-                reset = widgets::action(
-                    ui,
-                    "Reset to defaults",
-                    widgets::Action::Ordinary,
-                    observation
-                        .tuning
-                        .values
-                        .get(address)
-                        .is_some_and(|values| {
-                            fields.iter().any(|(key, _, _)| values.contains_key(key))
-                        }),
-                )
-                .clicked();
-            });
-            let mut updates = Vec::new();
-            for (key, label, unit, default) in settings {
-                if reset {
-                    updates.push((key, None));
-                    continue;
-                }
-                let mut value = observation.tuning.get(address, key, default);
-                widgets::form::control_row(ui, label, |ui, id| {
-                    let suffix = if unit.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" {unit}")
-                    };
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut value)
-                                .range(key.range(default))
-                                .speed((default.abs() * 0.015).max(0.001))
-                                .suffix(suffix),
-                        )
-                        .labelled_by(id)
-                        .changed()
-                    {
-                        updates.push((key, Some(value)));
+        if let Some((_, name, ..)) = settings.peek() {
+            let modified = observation
+                .tuning
+                .values
+                .get(address)
+                .is_some_and(|values| fields.iter().any(|(key, _, _)| values.contains_key(key)));
+            let label = if modified {
+                "Simulation settings · Changed"
+            } else {
+                "Simulation settings"
+            };
+            let id = ui.id().with(("simulation-settings", address, name));
+            widgets::dialog::disclosure(ui, label, id, false, |ui| {
+                let reset =
+                    widgets::action(ui, "Reset to defaults", widgets::Action::Ordinary, modified)
+                        .clicked();
+                let mut updates = Vec::new();
+                for (key, label, unit, default) in settings {
+                    if reset {
+                        updates.push((key, None));
+                        continue;
                     }
-                });
-            }
-            if !updates.is_empty() {
-                match editor
-                    .run
-                    .tune(observation.identity.clone(), address.clone(), updates)
-                {
-                    Err(error) => editor.fail(error),
-                    Ok(()) => editor
-                        .run
-                        .replay
-                        .mark(observation.time_ns, format!("Settings · {address}")),
+                    let mut value = observation.tuning.get(address, key, default);
+                    widgets::form::control_row(ui, label, |ui, id| {
+                        let suffix = if unit.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {unit}")
+                        };
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut value)
+                                    .range(key.range(default))
+                                    .speed((default.abs() * 0.015).max(0.001))
+                                    .suffix(suffix),
+                            )
+                            .labelled_by(id)
+                            .changed()
+                        {
+                            updates.push((key, Some(value)));
+                        }
+                    });
                 }
-            }
+                if !updates.is_empty() {
+                    match editor
+                        .run
+                        .tune(observation.identity.clone(), address.clone(), updates)
+                    {
+                        Err(error) => editor.fail(error),
+                        Ok(()) => editor
+                            .run
+                            .replay
+                            .mark(observation.time_ns, format!("Settings · {address}")),
+                    }
+                }
+            });
             ui.separator();
         }
     }

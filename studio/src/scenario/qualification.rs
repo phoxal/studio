@@ -694,7 +694,7 @@ fn actual_driver_logs_remain_scoped_bounded_and_exportable_after_test_teardown()
     let rover = crate::run::testing::copy_rover(folder.path());
     let cancel = AtomicBool::new(false);
     let original = capture_free_play(&rover.join("scene.xml"), &cancel).unwrap();
-    let drive = rover.join("robot/components/drive");
+    let drive = rover.join("components/drive");
     let path = drive.join("driver/simulation/src/lib.rs");
     let source = std::fs::read_to_string(&path).unwrap();
     let signature = "fn tick(&mut self, context: &mut Context<'_>) -> Result<(), Error> {";

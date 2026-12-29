@@ -12,7 +12,7 @@ fn fixture() -> (tempfile::TempDir, Arc<crate::run::Prepared>) {
 fn fixture_with_brake(brake: bool) -> (tempfile::TempDir, Arc<crate::run::Prepared>) {
     let folder = tempfile::tempdir().unwrap();
     let rover = crate::run::testing::copy_rover(folder.path());
-    let path = rover.join("robot/components/drive/driver/simulation/src/lib.rs");
+    let path = rover.join("components/drive/driver/simulation/src/lib.rs");
     let source = std::fs::read_to_string(&path).unwrap();
     let signature = "fn tick(&mut self, context: &mut Context<'_>) -> Result<(), Error> {";
     assert!(source.contains(signature));
@@ -23,7 +23,7 @@ fn fixture_with_brake(brake: bool) -> (tempfile::TempDir, Arc<crate::run::Prepar
         ),
     );
     if brake {
-        let path = rover.join("robot/components/drive/component.xml");
+        let path = rover.join("components/drive/component.xml");
         let component = std::fs::read_to_string(&path).unwrap();
         std::fs::write(
             &path,
@@ -77,7 +77,7 @@ fn runtime_connections_follow_components_and_reveal_the_exact_occurrence() {
             && address.object.as_str() == "right_mount"));
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("right_mount · Attachment"));
-    assert!(labels.contains_key("Frame from mounting side"));
+    assert!(labels.contains_key("View from parent body"));
     click(&ctx, &mut editor, "Connections");
     assert!(!frame(&ctx, &mut editor, vec![]).contains_key("right_mount"));
     assert_eq!(editor.run.inspector.selection, Some(selected));
@@ -149,15 +149,43 @@ fn grab_keeps_the_selected_robot_but_removes_its_quick_view_from_the_canvas() {
         vec![egui::Event::PointerMoved(press), button(press, true)],
     );
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Body held · Drag to apply force"));
+    let held = editor.run.grabbed.as_ref().expect("press captures a body");
+    assert!(held.movable && !held.dragging);
+    assert!(
+        labels
+            .keys()
+            .any(|s| s.ends_with(" · Drag, then Step or Resume")),
+        "{labels:?}"
+    );
 
     frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(target)]);
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Grab queued · Step or Resume"));
+    assert!(
+        editor
+            .run
+            .grabbed
+            .as_ref()
+            .is_some_and(|body| body.dragging)
+    );
+    assert!(
+        labels
+            .keys()
+            .any(|s| s.ends_with(" · Grab queued · Step or Resume")),
+        "{labels:?}"
+    );
 
     frame(&ctx, &mut editor, vec![button(target, false)]);
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Drag a body · Step or Resume to apply"));
+    assert!(editor.run.grabbed.is_none());
+    assert!(!editor.run.state.observation.as_ref().unwrap().grab_pending);
+    assert!(!labels.keys().any(|s| s.contains("Grab queued")));
+    assert!(
+        labels
+            .keys()
+            .any(|s| s == "Drag a body · Step or Resume to apply"
+                || s.ends_with(" · Drag, then Step or Resume")),
+        "{labels:?}"
+    );
 
     click(&ctx, &mut editor, "Select physical occurrence");
     assert!(quick_view(&frame(&ctx, &mut editor, vec![])));
@@ -320,14 +348,20 @@ fn captured_driver_and_host_inspection_preserves_ownership_scope_and_execution()
             .keys()
             .any(|s| s.contains("wheel observation record"))
     );
-    let inspected_width = editor.canvas.width();
-    let inspected_height = editor.canvas.height();
+    let canvas = editor.canvas;
+    let panel = crate::ui::panels::WorkspacePanel::Simulation.bounds(&ctx, canvas);
+    assert!(canvas.contains_rect(panel));
+    assert!(panel.contains(labels["Close analysis"]));
     click(&ctx, &mut editor, "Close analysis");
     let closed = frame(&ctx, &mut editor, vec![]);
     assert!(closed.contains_key("Environment"));
     assert!(!closed.contains_key("Driver logs"));
-    assert!(editor.canvas.width() > inspected_width);
-    assert!(editor.canvas.height() >= inspected_height);
+    assert!(!closed.contains_key("Close analysis"));
+    assert!(!editor.run.inspector.open);
+    assert_eq!(
+        editor.canvas, canvas,
+        "closing the overlay must preserve the viewport"
+    );
     click(&ctx, &mut editor, "Run options");
     click(&ctx, &mut editor, "View run data");
     let reopened = frame(&ctx, &mut editor, vec![]);
@@ -445,9 +479,15 @@ fn analysis_can_resize_open_charts_and_detach_without_losing_the_selection() {
     assert!(overlay(&ctx, editor.canvas).width() > 480.);
     assert!(editor.canvas.width() >= 400.);
     let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 800.));
-    assert!(labels["Frame all"].x < overlay(&ctx, editor.canvas).left());
-    assert!(labels["Frame selection"].x < overlay(&ctx, editor.canvas).left());
-    assert!(labels["Simulation only"].x >= overlay(&ctx, editor.canvas).left());
+    let bounds = overlay(&ctx, editor.canvas);
+    for command in ["Frame all", "Frame selection"] {
+        let control = egui::Rect::from_center_size(labels[command], egui::vec2(24., 24.));
+        assert!(
+            ctx.viewport_rect().contains_rect(control) && !control.intersects(bounds),
+            "{command} {control:?} must be accessible beside or above {bounds:?}"
+        );
+    }
+    assert!(bounds.contains(labels["Simulation only"]));
     assert!((labels["Pause"].y - labels["Paused"].y).abs() < 12.);
     let captured = editor.run.state.observation.as_ref().unwrap().clone();
     editor.view.distance = crate::camera::MIN_DISTANCE;
@@ -644,40 +684,41 @@ fn captured_joint_features_have_distinct_read_only_inspection() {
         InstanceId::new("rover").unwrap(),
     ]));
     frame(&ctx, &mut editor, vec![]);
-    for _ in 0..12 {
-        frame(
-            &ctx,
-            &mut editor,
-            vec![
-                egui::Event::PointerMoved(egui::pos2(1200., 800.)),
-                egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    phase: egui::TouchPhase::Move,
-                    delta: egui::vec2(0., -100.),
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-    }
     click(&ctx, &mut editor, "Toggle left inspection");
     click(&ctx, &mut editor, "Toggle axle Joint");
     click(&ctx, &mut editor, "Actuation");
     let fresh = frame(&ctx, &mut editor, vec![]);
+    let panel = crate::ui::panels::WorkspacePanel::Simulation.bounds(&ctx, editor.canvas);
+    let title = fresh["axle · Actuation"];
+    let effort = fresh["Applied effort"];
+    let signals = fresh["Signals"];
     assert!(
-        fresh["axle · Actuation"].x > editor.canvas.right()
-            && (0. ..175.).contains(&(fresh["axle · Actuation"].y - fresh["Signals"].y))
-            && fresh["Applied effort"].y > fresh["axle · Actuation"].y
-            && fresh["Applied effort"].y < editor.canvas.bottom(),
-        "a newly selected feature must open at its own leading observations, not inherit old log scrolling: title {:?}, effort {:?}",
-        fresh["axle · Actuation"],
-        fresh["Applied effort"]
+        panel.contains(title)
+            && panel.contains(effort)
+            && panel.contains(signals)
+            && signals.y < title.y
+            && title.y < effort.y,
+        "newly selected features must open at the first observations in {panel:?}. Signals {signals:?}, title {title:?}, effort {effort:?}, canvas {:?}",
+        editor.canvas
     );
-    let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1024., 720.));
-    assert!(labels.contains_key("Requested effort"));
-    assert!(labels.contains_key("Applied effort"));
-    assert!(!labels.contains_key("Measured position"));
-    assert!(labels.contains_key("N m"));
-    assert!(labels.contains_key("°/s"));
+    for size in [egui::vec2(1280., 720.), egui::vec2(1024., 720.)] {
+        let labels = frame_size(&ctx, &mut editor, vec![], size);
+        assert!(labels.contains_key("Requested effort"));
+        assert!(labels.contains_key("Applied effort"));
+        let compact = crate::ui::panels::WorkspacePanel::Simulation.bounds(&ctx, editor.canvas);
+        assert!(
+            compact.contains(labels["Applied effort"]),
+            "applied effort at {:?} falls outside {compact:?}",
+            labels["Applied effort"]
+        );
+        assert!(!labels.contains_key("Reset to defaults"));
+        assert!(!labels.contains_key("Measured position"));
+        assert!(labels.contains_key("N m"));
+        assert!(labels.contains_key("°/s"));
+    }
+    click(&ctx, &mut editor, "Simulation settings");
+    let settings = frame(&ctx, &mut editor, vec![]);
+    assert!(settings.contains_key("Reset to defaults") && settings.contains_key("Speed limit"));
     let Some(Selection::Actuation(joint)) = editor.run.inspector.selection.clone() else {
         panic!("expected actual Actuation selection");
     };
@@ -727,8 +768,11 @@ fn captured_joint_features_have_distinct_read_only_inspection() {
     ));
 }
 
-#[test]
-fn linear_joint_feature_inspection_uses_force_and_linear_damping_units() {
+fn paused_slider() -> (
+    tempfile::TempDir,
+    crate::app::Editor,
+    crate::assembly::Address,
+) {
     use phoxal::model::identity::{DefinitionUid, ObjectId};
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("component.xml"), format!(r#"<component schema="1" uid="{}" name="Linear features">
@@ -748,6 +792,166 @@ fn linear_joint_feature_inspection_uses_force_and_linear_damping_units() {
     let mut editor = editor(prepared);
     editor.run.inspector.open = true;
     step_editor(&mut editor);
+    (folder, editor, id)
+}
+
+#[test]
+fn changing_joint_features_resets_the_scroll_to_the_first_reading() {
+    let (_folder, mut editor, id) = paused_slider();
+    let ctx = context();
+    let size = egui::vec2(1280., 720.);
+    editor.run.inspector.selection = Some(Selection::Brake(id.clone()));
+    frame_size(&ctx, &mut editor, vec![], size);
+    let initial = frame_size(&ctx, &mut editor, vec![], size);
+    let first = initial["Applied resistance"];
+    let panel = crate::ui::panels::WorkspacePanel::Simulation.bounds(&ctx, editor.canvas);
+    assert!(panel.contains(first));
+
+    editor.run.inspector.selection = Some(Selection::Actuation(id.clone()));
+    let details = frame_size(&ctx, &mut editor, vec![], size);
+    let pointer = panel.center() + egui::vec2(0., 70.);
+    let start = details["Source and capture"].y;
+    for _ in 0..12 {
+        frame_size(
+            &ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Move,
+                    delta: egui::vec2(0., -100.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            size,
+        );
+    }
+    let scrolled = frame_size(&ctx, &mut editor, vec![], size);
+    let end = scrolled["Source and capture"].y;
+    assert!(
+        end < start - 60.,
+        "scroll in {panel:?} at {pointer:?}: {start} to {end}"
+    );
+    let pos = scrolled["Brake"];
+    for pressed in [true, false] {
+        frame_size(
+            &ctx,
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            size,
+        );
+    }
+    assert_eq!(editor.run.inspector.selection, Some(Selection::Brake(id)));
+    frame_size(&ctx, &mut editor, vec![], size);
+    let brake = frame_size(&ctx, &mut editor, vec![], size);
+    assert_eq!(brake["Applied resistance"], first);
+    assert!(!brake.contains_key("Applied effort"));
+    assert!(!editor.dirty());
+}
+
+#[test]
+fn show_charts_reveals_the_selected_joint_below_the_live_dashboard() {
+    let (_folder, mut editor, id) = paused_slider();
+    let ctx = context();
+    let selected = Selection::Actuation(id);
+    editor.run.inspector.selection = Some(selected.clone());
+    frame(&ctx, &mut editor, vec![]);
+    let initial = frame(&ctx, &mut editor, vec![]);
+    let initial_canvas = editor.canvas;
+    let height = initial_canvas.height();
+    assert!(initial.contains_key("Show Charts"));
+    assert!(!initial.contains_key("Collapse bottom panel"));
+    click(&ctx, &mut editor, "Show Charts");
+    let charts = frame(&ctx, &mut editor, vec![]);
+    assert!(
+        charts.contains_key("Collapse bottom panel") && charts["Charts"].y > editor.canvas.bottom(),
+        "{charts:?}"
+    );
+    assert!(editor.canvas.height() < height);
+    assert_eq!(editor.run.inspector.selection, Some(selected.clone()));
+    let compact = frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 720.));
+    assert!(compact["Charts"].y > editor.canvas.bottom());
+    click(&ctx, &mut editor, "Collapse bottom panel");
+    let restored = frame(&ctx, &mut editor, vec![]);
+    assert!(!restored.contains_key("Collapse bottom panel"));
+    let tray = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("scenario-results"))
+        .unwrap()
+        .outer_rect;
+    assert!(
+        (height - editor.canvas.height() - tray.height()).abs() <= 1. && tray.height() <= 32.,
+        "{initial_canvas:?} vs {:?}, tray {tray:?}",
+        editor.canvas
+    );
+    assert_eq!(editor.run.inspector.selection, Some(selected));
+    assert_eq!(editor.run.state.observation.as_ref().unwrap().tick, 1);
+    assert!(!editor.dirty());
+}
+
+#[test]
+fn live_settings_are_visible_when_changed_and_reset_without_editing_the_model() {
+    use crate::run::live_inspector::Setting;
+    let (_folder, mut editor, id) = paused_slider();
+    let ctx = context();
+    editor.run.inspector.selection = Some(Selection::Actuation(id.clone()));
+    frame(&ctx, &mut editor, vec![]);
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels.contains_key("Simulation settings"));
+    assert!(!labels.contains_key("Reset to defaults"));
+    let initial = editor.run.state.observation.as_ref().unwrap();
+    let tick = initial.tick;
+    editor
+        .run
+        .tune(
+            initial.identity.clone(),
+            id.clone(),
+            vec![(Setting::MaximumEffort, Some(1.25))],
+        )
+        .unwrap();
+    sync_editor(&mut editor);
+    let modified = frame(&ctx, &mut editor, vec![]);
+    assert!(modified.contains_key("Simulation settings · Changed"));
+    assert!(
+        modified.contains_key(&crate::ui::widgets::property_row::measurement(1.25)),
+        "maximum effort should reflect the live setting"
+    );
+    assert!(!modified.contains_key("Reset to defaults"));
+    click(&ctx, &mut editor, "Simulation settings · Changed");
+    let settings = frame(&ctx, &mut editor, vec![]);
+    assert!(settings.contains_key("Reset to defaults"));
+    assert!(settings.contains_key("Speed limit"));
+    assert_eq!(
+        editor
+            .run
+            .state
+            .observation
+            .as_ref()
+            .unwrap()
+            .tuning
+            .get(&id, Setting::MaximumEffort, 2.),
+        1.25
+    );
+    click(&ctx, &mut editor, "Reset to defaults");
+    let restored = frame(&ctx, &mut editor, vec![]);
+    assert!(restored.contains_key("Simulation settings"));
+    assert!(!restored.contains_key("Simulation settings · Changed"));
+    let current = editor.run.state.observation.as_ref().unwrap();
+    assert_eq!(current.tuning.get(&id, Setting::MaximumEffort, 2.), 2.);
+    assert_eq!(current.tick, tick);
+    assert!(!editor.dirty());
+}
+
+#[test]
+fn linear_joint_feature_inspection_uses_force_and_linear_damping_units() {
+    let (_folder, mut editor, id) = paused_slider();
     let ctx = context();
     editor.run.inspector.selection = Some(Selection::Actuation(id.clone()));
     frame(&ctx, &mut editor, vec![]);

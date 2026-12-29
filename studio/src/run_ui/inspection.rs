@@ -600,17 +600,19 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
                     prepared.graph.constraints.iter().find(|c| &c.address == id)
                 && constraint.joint.is_none()
                 && (scripted || mode != Mode::Stopped)
-                && widgets::action(
-                    ui,
-                    "Frame from mounting side",
-                    widgets::Action::Ordinary,
-                    true,
-                )
-                .clicked()
+                && widgets::action(ui, "View from parent body", widgets::Action::Ordinary, true)
+                    .clicked()
             {
-                frame_mount(editor, constraint, &observation);
+                frame_from_parent(editor, constraint, &observation);
             }
             super::live_inspector::show(ui, editor, &prepared, &observation, selection, !scripted);
+            let device_readings = matches!(
+                selection,
+                Selection::Actuation(_) | Selection::Brake(_) | Selection::Encoder(_)
+            );
+            if device_readings {
+                readings(ui, editor, &prepared, &observation, selection, mode);
+            }
             if let Some(occurrence) = prepared.root.occurrences.iter().find(|occurrence| {
                 occurrence.path.instances == selection.scope() && !selection.scope().is_empty()
             }) && open_occurrence_in_design(
@@ -627,7 +629,7 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
                 ui.collapsing("Light details", |ui| {
                     readings(ui, editor, &prepared, &observation, selection, mode);
                 });
-            } else {
+            } else if !device_readings {
                 readings(ui, editor, &prepared, &observation, selection, mode);
             }
             if (scripted || crate::try_system::active(editor))
@@ -1272,7 +1274,7 @@ fn system_consumption(ui: &mut egui::Ui, obs: &Observation, scope: &[InstanceId]
     );
 }
 
-fn frame_mount(
+fn frame_from_parent(
     editor: &mut Editor,
     constraint: &crate::assembly::Constraint,
     observation: &Observation,

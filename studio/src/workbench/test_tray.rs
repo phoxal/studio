@@ -67,6 +67,10 @@ fn set_drawer(editor: &mut Editor, view: View, drawer: Drawer) {
 }
 
 pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
+    let dashboard = dashboard::active(editor);
+    if dashboard && !results::results_visible(editor) && !selected(editor, View::Charts) {
+        return;
+    }
     let report = results::tray_drawer(editor);
     let chart = charts::available(editor);
     let state = &editor.activity.test_tray;
@@ -74,7 +78,8 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     if report.is_some() {
         available.push(View::Results);
     }
-    let live = live_controls::visible(editor);
+    // On the live dashboard, robot data already has its own panel.
+    let live = !dashboard && live_controls::visible(editor);
     if live {
         available.push(View::Controller);
     }

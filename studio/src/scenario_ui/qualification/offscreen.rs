@@ -211,7 +211,7 @@ fn captured_driver_logs_reopen_exact_occurrence_and_restore_the_test() {
     let folder = tempfile::tempdir().unwrap();
     let rover = crate::run::testing::copy_rover(folder.path());
     let scenario = rover.join("scenario.xml");
-    let simulation = rover.join("robot/components/drive/driver/simulation/src/lib.rs");
+    let simulation = rover.join("components/drive/driver/simulation/src/lib.rs");
     let source = fs::read_to_string(&simulation).unwrap();
     let signature = "fn tick(&mut self, context: &mut Context<'_>) -> Result<(), Error> {";
     assert!(source.contains(signature));
@@ -356,10 +356,21 @@ fn captured_driver_logs_reopen_exact_occurrence_and_restore_the_test() {
     click(&ctx, &mut editor, "Open Driver in Devices");
     assert_eq!(editor.occurrence[0].as_str(), "rover");
     let devices = frame(&ctx, &mut editor, vec![]);
-    assert!(devices.contains_key("Driver · Rover / right"));
+    assert_eq!(editor.selected().map(|id| id.as_str()), Some("right"));
+    for label in [
+        "Diagnostics",
+        "right",
+        "Open Code…",
+        "motion.right → Rover / right · drive",
+    ] {
+        assert!(
+            devices.contains_key(label),
+            "missing {label} in {devices:?}"
+        );
+    }
     assert!(!super::super::visual_active(&editor));
 
-    click(&ctx, &mut editor, "Test");
+    click(&ctx, &mut editor, "Back in navigation");
     assert!(editor.occurrence.is_empty());
     assert!(super::super::visual_active(&editor));
     assert!(editor.view == camera);

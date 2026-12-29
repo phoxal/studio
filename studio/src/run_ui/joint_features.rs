@@ -41,6 +41,8 @@ pub(super) fn actuation(
         ui.colored_label(theme::WARNING.color(), "Joint unavailable in this capture");
         return;
     };
+    let tuned = obs.tuning.joint(id, joint);
+    let joint = tuned.as_ref().unwrap_or(joint);
     let Some(model) = &joint.actuation else {
         ui.colored_label(
             theme::WARNING.color(),
@@ -53,31 +55,6 @@ pub(super) fn actuation(
     } else {
         ("N m", "rad/s")
     };
-    let plan = &prepared.powered.plan;
-    let consumer = Consumer::Physical(id.scope.clone());
-    let supply = plan.power.get(&consumer);
-    readout(
-        ui,
-        if matches!(mode, Mode::Stopped | Mode::Faulted) {
-            "Captured power"
-        } else {
-            "Power availability"
-        },
-        if plan.has_external_power(&consumer) {
-            "External simulation power"
-        } else if supply
-            .and_then(|battery| obs.powered.batteries.get(battery))
-            .is_some_and(|j| *j > 0.)
-        {
-            "Power available"
-        } else {
-            "Unpowered"
-        },
-        "",
-    );
-    if let Some(supply) = supply {
-        readout(ui, "Battery", &supply.to_string(), "");
-    }
     if let Some(step) = obs.actuation.get(id) {
         use crate::run::ActuationLimit;
         use phoxal::driver::MotorMode;
@@ -130,6 +107,31 @@ pub(super) fn actuation(
     } else {
         caption(ui, "Awaiting first Actuation interval");
     }
+    let plan = &prepared.powered.plan;
+    let consumer = Consumer::Physical(id.scope.clone());
+    let supply = plan.power.get(&consumer);
+    readout(
+        ui,
+        if matches!(mode, Mode::Stopped | Mode::Faulted) {
+            "Captured power"
+        } else {
+            "Power availability"
+        },
+        if plan.has_external_power(&consumer) {
+            "External simulation power"
+        } else if supply
+            .and_then(|battery| obs.powered.batteries.get(battery))
+            .is_some_and(|j| *j > 0.)
+        {
+            "Power available"
+        } else {
+            "Unpowered"
+        },
+        "",
+    );
+    if let Some(supply) = supply {
+        readout(ui, "Battery", &supply.to_string(), "");
+    }
     ui.separator();
     numeric_readout(ui, "Maximum effort", model.maximum_effort, effort);
     numeric_readout(ui, "Maximum speed", model.maximum_speed, speed);
@@ -168,7 +170,7 @@ pub(super) fn actuation(
     }
     caption(
         ui,
-        "Applied effort is bounded by the physical model, available power and admitted command lifetime. These observations grant no control authority.",
+        "The motor model, available power and command duration limit applied effort.",
     );
 }
 
@@ -191,6 +193,8 @@ pub(super) fn brake(
         ui.colored_label(theme::WARNING.color(), "Joint unavailable in this capture");
         return;
     };
+    let tuned = obs.tuning.joint(id, joint);
+    let joint = tuned.as_ref().unwrap_or(joint);
     let Some(model) = &joint.brake else {
         ui.colored_label(theme::WARNING.color(), "Brake unavailable in this capture");
         return;
@@ -212,6 +216,6 @@ pub(super) fn brake(
     numeric_readout(ui, "Maximum resistance", model.maximum_effort, effort);
     caption(
         ui,
-        "Qualified viscous resistance opposes motion, including without power. This is not a commanded hold or position lock.",
+        "This passive brake resists motion even without power. It cannot lock a position.",
     );
 }

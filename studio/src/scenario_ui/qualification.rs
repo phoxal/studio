@@ -2757,7 +2757,7 @@ fn completed_wheel_test_exposes_checks_mount_and_run_again() {
     click(&ctx, &mut editor, "Connections");
     click(&ctx, &mut editor, "Mounting joint");
     let before = editor.view.yaw;
-    click(&ctx, &mut editor, "Frame from mounting side");
+    click(&ctx, &mut editor, "View from parent body");
     assert!((editor.view.yaw - before).abs() > 1.);
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Mounting joint · Attachment"));

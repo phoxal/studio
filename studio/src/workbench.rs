@@ -523,8 +523,7 @@ fn show_workspace(
         if transport_docked && root.available_height() >= 44. {
             viewport_transport(&mut root, editor);
         }
-        if !maximized && (!dashboard::active(editor) || crate::scenario_ui::results_visible(editor))
-        {
+        if !maximized {
             test_tray::show(&mut root, editor);
         }
         if crate::scenario_ui::visual_active(editor) {

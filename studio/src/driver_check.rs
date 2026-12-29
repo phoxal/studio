@@ -439,7 +439,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let rover = crate::run::testing::copy_rover(temp.path());
         let mut editor = Editor::testing(
-            crate::documents::DocumentSession::open(rover.join("robot/system.xml")).unwrap(),
+            crate::documents::DocumentSession::open(rover.join("system.xml")).unwrap(),
         );
         editor.enter(&InstanceId::new("left").unwrap()).unwrap();
         let source = editor.document().unwrap().source().to_owned();
@@ -495,7 +495,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let rover = crate::run::testing::copy_rover(temp.path());
         let mut editor = Editor::testing(
-            crate::documents::DocumentSession::open(rover.join("robot/system.xml")).unwrap(),
+            crate::documents::DocumentSession::open(rover.join("system.xml")).unwrap(),
         );
         editor.enter(&InstanceId::new("left").unwrap()).unwrap();
         let manifest = crate::integration_ui::driver_manifest(&editor).unwrap();

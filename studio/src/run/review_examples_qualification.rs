@@ -1018,7 +1018,7 @@ fn powered_rover_repeats_one_command_schedule_on_three_authored_surfaces() {
     let folder = tempfile::tempdir().unwrap();
     let rover = crate::run::testing::copy_rover(folder.path());
     let scene_path = rover.join("environment.scene.xml");
-    let drive_path = rover.join("robot/components/drive/component.xml");
+    let drive_path = rover.join("components/drive/component.xml");
     let source = crate::resolution::read_source(&drive_path).unwrap();
     let wheel_id = ObjectId::new("wheel_material").unwrap();
     let mut rubber = source.materials()[&wheel_id].clone();
