@@ -527,6 +527,38 @@ mod tests {
         let prepared = editor.run.state.prepared.clone().unwrap();
         assert!(prepared.devices_only && prepared.allows_direct());
         assert_eq!(prepared.graph.constraints.len(), 5);
+        let labels =
+            ui_qualification::frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 720.));
+        assert!(
+            labels.contains_key("D435 depth stream · Depth")
+                && labels.contains_key("D435 color stream · RGB"),
+            "Missing camera views: {:?}",
+            labels.keys()
+        );
+        assert!(
+            !labels.contains_key("Open camera"),
+            "The manual sidebar duplicates the visible camera feeds"
+        );
+        assert!(labels["Check alignment"].y < 650.);
+        ui_qualification::click(&ctx, &mut editor, "Check alignment");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let frame = ui_qualification::frame(&ctx, &mut editor, vec![]);
+            if frame.contains_key("Alignment check results") {
+                assert!(
+                    frame
+                        .keys()
+                        .any(|label| label.starts_with("Facing in world axes"))
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Missing alignment results: {:?}",
+                frame.keys()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let start = editor.run.state.observation.clone().unwrap();
         assert_eq!(start.powered.perception.len(), 2);
         let base: Address = "subject/base/base".parse().unwrap();

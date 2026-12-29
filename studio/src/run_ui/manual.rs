@@ -49,6 +49,7 @@ pub(super) fn show(
     let mut panel = std::mem::take(&mut editor.run.inspector.manual);
     let mut commands = BTreeMap::new();
     let mut have_sensor = false;
+    let mut have_camera = false;
     let live = !editor.run.replay.active()
         && !editor.run.state.resetting
         && !editor.run.preparing
@@ -245,6 +246,11 @@ pub(super) fn show(
         };
         for sensor in &model.perception_sensors {
             have_sensor = true;
+            // Camera panes already follow live and replay time and respect the user's layout.
+            if sensor.camera.is_some() {
+                have_camera = true;
+                continue;
+            }
             let address = Address {
                 scope: scope.clone(),
                 object: sensor.id.clone(),
@@ -253,27 +259,16 @@ pub(super) fn show(
                 ui.add_space(5.);
                 ui.strong(prepared.object_name(&address))
                     .on_hover_text(address.to_string());
-                if sensor.camera.is_some() {
-                    ui.allocate_ui(egui::vec2(ui.available_width(), 94.), |ui| {
-                        super::camera_view::preview(ui, editor, &address)
-                    });
-                    if widgets::button::action(ui, "Open camera", widgets::Action::Ordinary, true)
-                        .clicked()
-                    {
-                        super::camera_view::open(editor, &obs.identity, &address);
-                    }
-                } else if widgets::button::action(
-                    ui,
-                    "See readings",
-                    widgets::Action::Ordinary,
-                    true,
-                )
-                .clicked()
+                if widgets::button::action(ui, "See readings", widgets::Action::Ordinary, true)
+                    .clicked()
                 {
                     *selection = Some(Selection::PerceptionSensor(address.clone()));
                 }
             });
         }
+    }
+    if have_camera {
+        ui.weak("Use Views to show or hide camera feeds.");
     }
     if panel.outputs != previous || obs.tuning != panel.tuning {
         panel.tuning = obs.tuning.clone();
@@ -318,7 +313,16 @@ pub(super) fn show(
             });
         }
         match &panel.result {
-            Some(Ok(report)) => results(ui, prepared, report),
+            Some(Ok(report)) => {
+                ui.add_space(theme::GAP);
+                ui.separator();
+                ui.strong(if motors {
+                    "Motion check results"
+                } else {
+                    "Alignment check results"
+                });
+                results(ui, prepared, report);
+            }
             Some(Err(error)) => {
                 ui.colored_label(theme::WARNING.color(), error);
             }

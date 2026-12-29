@@ -131,7 +131,9 @@ Use **Hardware** on a System for physical interfaces, wiring and Host configurat
    Compare simulated axis speed with encoder feedback.
    The check measures primary body travel and watches for rest for up to two seconds after release.
    A warning means the measured travel is only the distance observed so far.
-   For a camera or range sensor, **Check alignment** shows the sensing direction in world coordinates and whether a fresh sample arrived.
+   With the motors unselected, use **Check alignment** to verify sensor direction and freshness.
+   Use **Views** to choose which camera feeds appear alongside the 3D view.
+   Live encoder readings appear by each motor, separate from the recorded check results.
    Try the RealSense D435 on its own to see a temporary target, compare color and depth images, and check how many pixels returned depths.
 4. Hold **Hold to run** for continuous control in the live simulation.
    Releasing, pressing Escape or losing focus ends the command.
