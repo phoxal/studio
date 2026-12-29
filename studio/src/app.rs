@@ -10,7 +10,7 @@ use crate::{
 use crate::{
     documents::{DocumentSession, Selection},
     resolution::{DefinitionSource, ResolvedRoot},
-    source::{Definition, Edit, Kind, Reference, SourceDocument},
+    source::{Edit, Kind, SourceDocument},
 };
 use bevy::{
     prelude::*,
@@ -18,9 +18,7 @@ use bevy::{
     winit::{EventLoopProxyWrapper, UpdateMode, WinitSettings, WinitUserEvent},
 };
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
-use phoxal::model::identity::{
-    ConfigurationDigest, DefinitionUid, InstanceId, ObjectId, SourceDigest,
-};
+use phoxal::model::identity::{ConfigurationDigest, DefinitionUid, InstanceId, ObjectId};
 use phoxal_project::ownership::WriteLease;
 use phoxal_tooling::project::{LengthDisplayUnit, Project};
 use std::{
@@ -54,6 +52,7 @@ pub enum Intent {
     ReturnToScenarioTest,
     OpenSimulationPreview,
     FreeSimulation(Option<PathBuf>),
+    ManualSimulation,
     ReturnFromTry,
     ClosePreview,
     ReturnScenarioOrigin,
@@ -78,6 +77,8 @@ pub enum Intent {
     Close,
     Quit,
 }
+const WINDOW_TITLE: &str = "Phoxal Studio · Phase 1 preview";
+
 pub(crate) const DESIGN_DRAFT_FINISH: &str =
     "Use Finish Component or Cancel design before continuing.";
 impl Intent {
@@ -103,13 +104,7 @@ pub enum PickerPurpose {
     NewLocation,
     ScenarioSystem,
     SceneTemplate,
-    FreeSimulationScene {
-        owner: PathBuf,
-    },
-    AddBehavior {
-        owner: PathBuf,
-        revision: SourceDigest,
-    },
+    FreeSimulationScene { owner: PathBuf },
 }
 #[derive(Clone)]
 pub struct Visit {
@@ -167,7 +162,6 @@ fn rebind_library_selection(
 #[derive(Clone)]
 pub(crate) enum FirstSaveAction {
     OpenCode { owner: PathBuf, manifest: PathBuf },
-    CreateBehavior { name: String, open_code: bool },
     CreateScenario,
     Simulate,
     FinishPending(Intent),
@@ -1011,7 +1005,7 @@ impl Editor {
         if self.dirty()
             && !creating_project_scenario
             && !retaining_preview_draft
-            && !matches!(intent, Intent::ReturnFromTry)
+            && !matches!(intent, Intent::ReturnFromTry | Intent::ManualSimulation)
         {
             self.pending = Some(intent);
         } else {
@@ -1039,13 +1033,20 @@ impl Editor {
             Intent::ScenarioSetup(origin) => self.open_scenario_setup(origin, false)?,
             Intent::ReturnScenarioOrigin => self.return_from_scenario()?,
             Intent::OpenSimulationPreview => crate::try_system::begin(self)?,
-            Intent::FreeSimulation(scene) => {
-                crate::try_system::begin_in(self, scene.as_deref(), true)?
+            Intent::FreeSimulation(scene) => crate::try_system::begin_in(
+                self,
+                scene.as_deref(),
+                crate::try_system::Preview::Free,
+            )?,
+            Intent::ManualSimulation => {
+                crate::try_system::begin_in(self, None, crate::try_system::Preview::Devices)?;
+                crate::run_ui::start_manual(self)?;
             }
             Intent::ReturnFromTry => self.open_try_origin(true)?,
             Intent::ClosePreview => {
                 if crate::try_system::owns_session(self) {
-                    let free = crate::try_system::free_simulation(self);
+                    let free = crate::try_system::free_simulation(self)
+                        && !crate::try_system::devices_only(self);
                     self.open_try_origin(false)?;
                     if free {
                         crate::workbench::activity::show_test(self);
@@ -1186,8 +1187,8 @@ impl Editor {
                 {
                     return self.create_project_scenario(project, &directory, &name);
                 }
-                if project && !matches!(kind, Kind::System | Kind::Component | Kind::Behavior) {
-                    return Err("Choose a System, Component, or Behavior template.".into());
+                if project && !matches!(kind, Kind::System | Kind::Component) {
+                    return Err("Choose a System or Component template.".into());
                 }
                 if project && !create_folder {
                     return Err("Choose a new folder for the Project.".into());
@@ -1377,9 +1378,6 @@ impl Editor {
                 }
                 if edit_now {
                     self.open_with_owner(session.entry, Some(&owner))?;
-                    if project && kind == Kind::Behavior {
-                        crate::workbench::select_develop_activity(self);
-                    }
                 } else {
                     self.preferences.recent(session.entry);
                     if let Err(error) = self.preferences.save() {
@@ -1430,6 +1428,7 @@ impl Editor {
     }
 
     fn open_try_origin(&mut self, keep_preview: bool) -> Result<(), String> {
+        let manual = crate::try_system::devices_only(self);
         let temporary = self
             .try_system
             .as_ref()
@@ -1495,6 +1494,9 @@ impl Editor {
             self.construction.additional = visit.additional;
             self.history = history;
             self.revision = self.revision.wrapping_add(1);
+        }
+        if manual {
+            crate::workbench::select_devices_activity(self);
         }
         Ok(())
     }
@@ -2094,13 +2096,9 @@ impl Editor {
             .map_err(|error| format!("Cannot open an untitled draft: {error}"))?;
         let uid = DefinitionUid::from_bytes(*id.as_bytes()).map_err(|error| error.to_string())?;
         let name = format!("Untitled {}", kind.label());
-        let mut session = DocumentSession::create(&directory, kind, uid.clone(), &name)?;
+        let mut session = DocumentSession::create(&directory, kind, uid, &name)?;
         let owner = self.claim_write_owner(session.journal_owner())?;
-        if kind == Kind::Behavior {
-            crate::behavior_package::seed(&mut session, &uid, &name, Vec::new())?;
-        } else {
-            session.save()?;
-        }
+        session.save()?;
         self.open_with_owner(session.entry, Some(&owner))?;
         if kind.is_world() {
             crate::workbench::activity::show_design(self);
@@ -2651,122 +2649,6 @@ impl Editor {
         crate::workbench::open_project_entity(self, &entry, Kind::Scenario)
             .map_err(|error| format!("Scenario saved. Could not open it. {error}"))
     }
-    pub(crate) fn pick_behavior(&mut self) {
-        if let Some(document) = self.document()
-            && let Some(owner) = self.active.clone()
-            && document.kind() == Kind::System
-            && self.editable()
-            && !self.edit_in_progress()
-        {
-            self.picker(PickerPurpose::AddBehavior {
-                owner,
-                revision: document.digest(),
-            });
-        }
-    }
-
-    pub(crate) fn create_behavior(&mut self, name: String, open_code: bool) -> Result<(), String> {
-        if self
-            .document()
-            .is_none_or(|document| document.kind() != Kind::System)
-            || !self.editable()
-            || self.edit_in_progress()
-            || crate::try_system::active(self)
-        {
-            return Err("Open an editable System in Develop and finish active edits.".into());
-        }
-        let name = name.trim();
-        if name.is_empty() {
-            return Err("Enter a Behavior name.".into());
-        }
-        if self.untitled() {
-            if self.new_root.is_some() || self.picker.is_some() || self.welcome.busy() {
-                return Err("Finish the current task before saving the System.".into());
-            }
-            self.begin_first_save(Some(FirstSaveAction::CreateBehavior {
-                name: name.into(),
-                open_code,
-            }));
-            return Ok(());
-        }
-        crate::behavior_package::create(self, name, open_code)
-    }
-
-    pub(crate) fn attach_behavior(
-        &mut self,
-        owner: PathBuf,
-        revision: SourceDigest,
-        selected: PathBuf,
-    ) -> Result<(), String> {
-        let document = self
-            .document()
-            .filter(|document| {
-                self.active.as_ref() == Some(&owner)
-                    && self.editable()
-                    && !self.edit_in_progress()
-                    && document.kind() == Kind::System
-                    && document.digest() == revision
-            })
-            .ok_or("The System changed. Reopen the Behavior picker.")?;
-        let behavior = crate::resolution::resolve(&selected)?;
-        if !matches!(
-            behavior.root().definition(),
-            Definition::Behavior { entry: Some(_) }
-        ) {
-            return Err("Choose a Behavior definition with a Rust entry.".into());
-        }
-        behavior.require_valid()?;
-        let source = match crate::assembly_ui::pinned_catalog_reference(
-            &owner,
-            &behavior.entry,
-            behavior.root(),
-        )? {
-            Some(alias) => Reference::Library(alias),
-            None if crate::documents::catalog_source(&behavior.entry) => {
-                return Err(
-                    "Choose a local Behavior or an exact installed Library dependency.".into(),
-                );
-            }
-            None => Reference::External(crate::assembly_ui::local_reference(
-                owner.parent().ok_or("System has no package directory.")?,
-                &behavior.entry,
-            )?),
-        };
-        let header = behavior.root().header();
-        if let Some(existing) = self.resolved.as_ref().and_then(|root| {
-            root.definitions.values().find(|source| {
-                let current = source.document.header();
-                source.path != behavior.entry
-                    && current.uid == header.uid
-                    && current.version == header.version
-            })
-        }) {
-            return Err(format!(
-                "This Behavior identity already resolves to {}.",
-                existing.path.display()
-            ));
-        }
-        let manifest = behavior.entry.with_file_name("Cargo.toml");
-        if crate::powered::build::read_manifest(&manifest)?
-            .get("package")
-            .is_none()
-        {
-            return Err("The Behavior needs a Cargo.toml with a [package] table.".into());
-        }
-        let name = folder_name(&header.name);
-        let short_name = &name[..name.floor_char_boundary(96)];
-        let base = ObjectId::new(short_name).unwrap_or_else(|_| ObjectId::new("behavior").unwrap());
-        let id = if document.object_element(base.as_str()).is_none() {
-            base
-        } else {
-            (2..)
-                .map(|suffix| ObjectId::new(format!("{base}-{suffix}")).unwrap())
-                .find(|id| document.object_element(id.as_str()).is_none())
-                .expect("finite authored objects leave a free Behavior ID")
-        };
-        self.apply(&[Edit::AddBehavior { id, source }])
-    }
-
     pub fn picker(&mut self, purpose: PickerPurpose) {
         if let Err(error) = self.require_no_design_draft() {
             self.fail(error);
@@ -2815,11 +2697,6 @@ impl Editor {
             PickerPurpose::NewLocation => {
                 crate::dialogs::pick_folder("Choose a location for the new document")
             }
-            PickerPurpose::AddBehavior { .. } => crate::dialogs::pick_file(
-                "Choose an existing Behavior",
-                "Phoxal Behavior",
-                &["xml"],
-            ),
         };
         self.picker = Some((purpose, job));
     }
@@ -2915,11 +2792,6 @@ impl Editor {
                             form.error = None;
                         }
                     }
-                    PickerPurpose::AddBehavior { owner, revision } => {
-                        if let Err(error) = self.attach_behavior(owner, revision, path) {
-                            self.fail(error);
-                        }
-                    }
                 },
                 Ok(None) => {}
                 Err(error) => self.fail(error),
@@ -2964,7 +2836,7 @@ impl Editor {
     }
     pub fn title(&self) -> String {
         let Some(document) = self.document() else {
-            return "Phoxal Studio".into();
+            return WINDOW_TITLE.into();
         };
         let name = self
             .project_presentation
@@ -2985,7 +2857,7 @@ impl Editor {
         } else {
             ""
         };
-        format!("{name}{dirty}{draft} · Phoxal Studio")
+        format!("{name}{dirty}{draft} · {WINDOW_TITLE}")
     }
 }
 pub(crate) fn is_untitled_entry(entry: &std::path::Path) -> bool {
@@ -3027,7 +2899,7 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
                 .disable::<bevy::log::LogPlugin>()
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Phoxal Studio".into(),
+                        title: WINDOW_TITLE.into(),
                         resolution: (1440, 900).into(),
                         resize_constraints: bevy::window::WindowResizeConstraints {
                             min_width: 1024.,

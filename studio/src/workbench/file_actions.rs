@@ -24,13 +24,8 @@ pub(crate) enum FileAction {
 }
 
 impl FileAction {
-    pub(crate) const STANDALONE: [Kind; 5] = [
-        Kind::System,
-        Kind::Component,
-        Kind::Scene,
-        Kind::Scenario,
-        Kind::Behavior,
-    ];
+    pub(crate) const STANDALONE: [Kind; 4] =
+        [Kind::System, Kind::Component, Kind::Scene, Kind::Scenario];
     pub(crate) const PROJECT: [Self; 4] = [
         Self::ProjectSettings,
         Self::Release,

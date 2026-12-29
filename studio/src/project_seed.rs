@@ -1,7 +1,6 @@
 //! Publish a Project manifest and its first authored definition as one save.
 
 use crate::{
-    behavior_package,
     documents::DocumentSession,
     source::{Kind, SCHEMA_VERSION},
 };
@@ -52,10 +51,5 @@ pub(crate) fn save(session: &mut DocumentSession, kind: Kind, name: &str) -> Res
         escape(name),
     );
     let files = vec![(manifest, manifest_text.into_bytes())];
-    if kind == Kind::Behavior {
-        require_new_path(&package.join("Cargo.toml"))?;
-        behavior_package::seed(session, &uid.clone(), &root.name.clone(), files)
-    } else {
-        session.save_with_new_files(files)
-    }
+    session.save_with_new_files(files)
 }

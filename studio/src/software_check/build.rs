@@ -755,7 +755,7 @@ mod diagnostic_qualification {
         assert_eq!(code.label, "Behavior · Indicator");
 
         let ctx = crate::ui_qualification::context();
-        crate::ui_qualification::click(&ctx, &mut editor, "Develop");
+        crate::ui_qualification::click(&ctx, &mut editor, "Devices");
         open_output(&mut editor);
         let window = egui::vec2(1024., 640.);
         crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], window);

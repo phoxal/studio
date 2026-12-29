@@ -101,7 +101,7 @@ pub(crate) fn sampling_name(editor: &Editor, issue: &Issue, target: &SamplingTar
     }
 }
 
-fn issue_label(editor: &Editor, issue: &Issue) -> String {
+pub(crate) fn issue_label(editor: &Editor, issue: &Issue) -> String {
     let name = scope_name(editor, &issue.scope);
     if let IssueKind::Sampling(target, _) = &issue.kind {
         let capability = sampling_name(editor, issue, target);
@@ -168,11 +168,11 @@ fn issue_label(editor: &Editor, issue: &Issue) -> String {
     }
     format!("{name} · {need}")
 }
-fn issue_action(issue: &Issue) -> &'static str {
+pub(crate) fn issue_action(issue: &Issue) -> &'static str {
     match issue.kind {
         IssueKind::ChargingStorage(_) => "Choose charging Battery…",
         IssueKind::RequiredExecution => "Choose System Host…",
-        IssueKind::Execution => "Open Component in Develop…",
+        IssueKind::Execution => "Open Component in Devices…",
         IssueKind::ComputingCapacity(_) => "Review Computing…",
         IssueKind::PerceptionBudget(_) => "Review sensor…",
         IssueKind::VacuumEnergy(_) => "Review Vacuum…",
@@ -352,7 +352,7 @@ pub(super) fn open_system_host(editor: &mut Editor, scope: &[InstanceId]) -> Res
         .clone();
     cancel(editor);
     enter_scope(editor, &owner)?;
-    crate::workbench::select_develop_hardware(editor);
+    crate::workbench::select_devices_hardware(editor);
     Ok(())
 }
 
@@ -377,7 +377,7 @@ pub(crate) fn open_issue_with_context(
     if issue.kind == IssueKind::Execution {
         cancel(editor);
         match enter_scope(editor, &issue.scope) {
-            Ok(()) => crate::workbench::select_develop_activity(editor),
+            Ok(()) => crate::workbench::select_devices_activity(editor),
             Err(error) => editor.fail(error),
         }
         return;
@@ -1575,7 +1575,14 @@ mod qualification {
 
     #[test]
     fn rejected_connection_review_preserves_driver_draft_and_selection() {
-        let (_directory, mut editor) = fixture(1);
+        let (directory, initial) = fixture(1);
+        drop(initial);
+        let path = directory.path().join("chassis.xml");
+        let text=std::fs::read_to_string(&path).unwrap().replace("</component>",r#"<driver manifest="driver/Cargo.toml" tick_ns="10000000" memory_bytes="65536" fuel_per_callback="2000000"/></component>"#);
+        std::fs::write(path, text).unwrap();
+        let mut editor = Editor::testing(
+            crate::documents::DocumentSession::open(directory.path().join("system.xml")).unwrap(),
+        );
         editor.enter(&InstanceId::new("chassis").unwrap()).unwrap();
         editor.select(ObjectId::new("socket").unwrap());
         let document = editor.document().unwrap();
@@ -1651,7 +1658,7 @@ mod qualification {
             Editor::testing(crate::documents::DocumentSession::open(&assembly).unwrap());
         let original = editor.document().unwrap().digest();
         let ctx = context();
-        click(&ctx, &mut editor, "Develop");
+        click(&ctx, &mut editor, "Devices");
         click(&ctx, &mut editor, "Hardware");
         click(&ctx, &mut editor, "System resources");
         let overview = frame(&ctx, &mut editor, vec![]);
@@ -1766,10 +1773,10 @@ mod qualification {
             let (dir, mut editor) = fixture(count);
             let before = editor.document().unwrap().source().to_owned();
             let child = std::fs::read(dir.path().join("battery.xml")).unwrap();
-            charging_task(&mut editor);
-            let ctx = egui::Context::default();
-            crate::ui::install(&ctx);
-            ctx.style_mut_of(ctx.theme(), |s| s.animation_time = 0.);
+            let ctx = crate::ui_qualification::context();
+            crate::ui_qualification::click(&ctx, &mut editor, "Devices");
+            crate::ui_qualification::click(&ctx, &mut editor, "Choose charging Battery…");
+            assert!(editor.occurrence.is_empty());
             frame(&ctx, &mut editor, vec![]);
             let labels = frame(&ctx, &mut editor, vec![]);
             assert!(

@@ -8,6 +8,7 @@ pub struct Inspection {
     pub open: bool,
     pub logs: bool,
     execution: bool,
+    pub(crate) manual: super::manual::Panel,
     pub selection: Option<Selection>,
 }
 
@@ -241,6 +242,9 @@ pub(crate) fn capture_structure(
     } else {
         widgets::tree::scroll(ui, ("captured-structure", scripted), |ui| {
             super::live_controls::browser(ui, editor, &query);
+            if prepared.devices_only && !retained && !scripted {
+                super::manual::show(ui, editor, &prepared, &observation, &mut selection);
+            }
             let environment = widgets::tree::TreeRow {
                 label: "Environment",
                 icon: Icon::Scene,

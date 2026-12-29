@@ -1,6 +1,5 @@
 //! One mutable document owner over immutable source revisions. No world, Cargo or renderer.
 mod component_draft;
-mod controller;
 mod project_edits;
 mod rust_source;
 pub use rust_source::{
@@ -1009,34 +1008,10 @@ impl DocumentSession {
         self.save_with_new_files_checked(new_files, || Ok(()))
     }
 
-    /// Publish an attached Behavior, its Rust package, the System edit and
-    /// any Project declaration in a single save. Undo only detaches the instance.
-    pub fn save_with_new_behavior(
-        &mut self,
-        package: &Path,
-        uid: &DefinitionUid,
-        name: &str,
-    ) -> Result<(), String> {
-        let path = package.join(Kind::Behavior.entry());
-        let definition = crate::starter_behavior_definition(uid, name)?;
-        let mut files = vec![(path.clone(), definition.write().into_bytes())];
-        files.extend(crate::starter_behavior_rust_files(package, uid));
-        self.save_with_additions(files, Some((&path, &definition)), || Ok(()))
-    }
-
     /// Check current write ownership inside the save journal before publishing files.
     pub fn save_with_new_files_checked(
         &mut self,
         new_files: Vec<(PathBuf, Vec<u8>)>,
-        check: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.save_with_additions(new_files, None, check)
-    }
-
-    fn save_with_additions(
-        &mut self,
-        new_files: Vec<(PathBuf, Vec<u8>)>,
-        behavior: Option<(&Path, &SourceDocument)>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         if self.component_draft.is_some() {
@@ -1045,7 +1020,7 @@ impl DocumentSession {
         let mut reserved = Vec::new();
         let result = (|| {
             self.reserve_component_directories(&mut reserved)?;
-            self.save_admitted(new_files, behavior, check)
+            self.save_admitted(new_files, check)
         })();
         if result.is_err() && !self.has_pending_save() {
             for directory in reserved.iter().rev() {
@@ -1060,7 +1035,6 @@ impl DocumentSession {
     fn save_admitted(
         &mut self,
         new_files: Vec<(PathBuf, Vec<u8>)>,
-        behavior: Option<(&Path, &SourceDocument)>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let removals = self
@@ -1155,7 +1129,6 @@ impl DocumentSession {
                         .get(path)
                         .map(|state| (path.as_path(), state.document.as_ref()))
                 })
-                .chain(behavior)
                 .collect::<Vec<_>>();
             if !additions.is_empty() || !removals.is_empty() {
                 let before = resolution::read_text(&project.manifest, format::MAX_BYTES)?;

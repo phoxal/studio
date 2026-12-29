@@ -88,7 +88,7 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
                     ui.add_space(12.);
                     let mut area = ui.available_rect_before_wrap();
                     let activity = activity::Activity::current(editor);
-                    if editor.session.is_some() && develop::active(editor, activity) {
+                    if editor.session.is_some() && devices::active(editor, activity) {
                         let mut actions = ui.new_child(
                             egui::UiBuilder::new()
                                 .id_salt("document-actions")

@@ -142,6 +142,18 @@ impl Controller {
         identity: ExecutionIdentity,
         request: Option<(Address, super::live_inspector::Direct, Instant)>,
     ) -> Result<(), String> {
+        self.command_devices(
+            identity,
+            request.map(|(address, action, until)| {
+                super::live_inspector::Lease::single(address, action, until)
+            }),
+        )
+    }
+    pub(crate) fn command_devices(
+        &self,
+        identity: ExecutionIdentity,
+        request: Option<super::live_inspector::Lease>,
+    ) -> Result<(), String> {
         if request.is_some() {
             self.require_live()?;
         }
@@ -158,7 +170,7 @@ impl Controller {
 
     #[cfg(test)]
     pub fn prepare(&mut self, path: PathBuf, host_mode: HostMode) {
-        self.prepare_from(path.clone(), host_mode, move || {
+        self.prepare_from(path.clone(), host_mode, false, move || {
             crate::resolution::resolve(&path).map(Sources::from)
         });
     }
@@ -167,8 +179,9 @@ impl Controller {
         &mut self,
         session: crate::documents::DocumentSession,
         host_mode: HostMode,
+        devices_only: bool,
     ) {
-        self.prepare_from(session.entry.clone(), host_mode, move || {
+        self.prepare_from(session.entry.clone(), host_mode, devices_only, move || {
             Sources::from_session(session)
         });
     }
@@ -177,6 +190,7 @@ impl Controller {
         &mut self,
         path: PathBuf,
         host_mode: HostMode,
+        devices_only: bool,
         resolve: impl FnOnce() -> Result<Sources, String> + Send + 'static,
     ) {
         self.pause_when_ready = false;
@@ -196,6 +210,7 @@ impl Controller {
                 &cancel,
                 Some(&sender),
                 host_mode,
+                devices_only,
                 update,
             )?;
             update(prepared.startup_stage());
@@ -333,6 +348,7 @@ impl Controller {
             != self.state.observation.as_ref().map(|o| &o.identity)
         {
             self.grab_tool = false;
+            self.inspector.manual = Default::default();
             self.grab_target = None;
             self.grabbed = None;
         }
@@ -359,6 +375,7 @@ impl Controller {
 
     pub fn stop(&mut self) -> Result<(), String> {
         self.replay = Default::default();
+        self.inspector.manual = Default::default();
         self.grab_tool = false;
         self.grab_target = None;
         self.grabbed = None;

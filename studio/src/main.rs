@@ -13,7 +13,6 @@ mod analysis_ui;
 mod app;
 mod assembly_ui;
 mod assets;
-mod behavior_package;
 mod cache_ui;
 mod camera;
 mod cli;

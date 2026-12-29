@@ -800,7 +800,7 @@ fn empty_project_offers_saved_components_from_the_viewport() {
 }
 
 #[test]
-fn a_powered_capability_exposes_supply_setup_before_adding_a_driver() {
+fn a_powered_capability_exposes_supply_setup_without_a_driver() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("component.xml");
     std::fs::write(
@@ -814,7 +814,8 @@ fn a_powered_capability_exposes_supply_setup_before_adding_a_driver() {
     let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
     let ctx = context();
     ctx.style_mut_of(ctx.theme(), |style| style.animation_time = 0.);
-    click(&ctx, &mut editor, "Develop");
+    click(&ctx, &mut editor, "Devices");
+    click(&ctx, &mut editor, "Setup");
     let nodes = draw(&ctx, &mut editor);
     assert_eq!(nodes["Resources"].description(), Some("Set up Power"));
     click(&ctx, &mut editor, "Resources");

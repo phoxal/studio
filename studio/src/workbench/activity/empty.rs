@@ -16,9 +16,9 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity) {
             "No System, Component or Scene is open",
             "Create a System or Component, or open a Scene in this Project.",
         ),
-        Activity::Develop => (
-            "No System, Component, or Behavior is open",
-            "Create a System to compose software or a Component to develop a Driver.",
+        Activity::Devices => (
+            "No System or Component is open",
+            "Open a System or Component to review its devices.",
         ),
         Activity::Test => return,
     };
@@ -69,7 +69,7 @@ mod tests {
         assert!(design.contains_key("Preview Scene"));
         assert!(!design.contains_key(OPEN_RESOURCES));
 
-        assert!(!design.contains_key("Develop"));
+        assert!(!design.contains_key("Devices"));
         click(&ctx, &mut editor, "Preview Scene");
         let simulation = frame(&ctx, &mut editor, vec![]);
         assert!(simulation.contains_key("Play"));

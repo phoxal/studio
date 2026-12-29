@@ -58,15 +58,6 @@ const SCENARIOS: Action = entity(
     },
 );
 
-const BEHAVIORS: Action = Action {
-    label: "Browse Behaviors",
-    detail: "Browse the current Project's Behavior definitions.",
-    icon: Icon::definition(Kind::Behavior),
-    shortcut: None,
-    enabled: activity::can_browse,
-    run: |editor| activity::explorer::reveal(editor, Kind::Behavior),
-};
-
 const fn entity(label: &'static str, icon: Icon, key: egui::Key, run: fn(&mut Editor)) -> Action {
     Action {
         label,
@@ -120,7 +111,7 @@ fn consume_workspace_shortcut(ctx: &egui::Context, shortcut: egui::KeyboardShort
 
 pub(in crate::workbench) const NEW_PROJECT: Action = Action {
     label: "New Project",
-    detail: "Start with a System, Component, or Behavior.",
+    detail: "Start with a System or Component.",
     icon: Icon::Plus,
     shortcut: None,
     enabled: can_open_source,
@@ -232,7 +223,6 @@ pub(super) const ACTIONS: &[Action] = &[
     COMPONENTS,
     SCENES,
     SCENARIOS,
-    BEHAVIORS,
     phase_action!(
         Assemble,
         System,
@@ -246,9 +236,9 @@ pub(super) const ACTIONS: &[Action] = &[
         "Edit the current definition."
     ),
     phase_action!(
-        Develop,
+        Devices,
         Driver,
-        "Go to Develop",
+        "Go to Devices",
         "Work on the current definition’s software."
     ),
     phase_action!(Test, Experiment, "Go to Test", "Test the current assembly."),

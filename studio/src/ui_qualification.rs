@@ -167,7 +167,12 @@ pub(crate) fn click(ctx: &egui::Context, editor: &mut Editor, label: &str) {
             ],
         );
     }
-    let at = at.unwrap_or_else(|| panic!("no clickable {label}"));
+    let at = at.unwrap_or_else(|| {
+        panic!(
+            "no clickable {label}. Visible {:?}",
+            frame(ctx, editor, vec![]).keys().collect::<Vec<_>>()
+        )
+    });
     let wanted = ctx
         .data(|data| {
             data.get_temp::<BTreeMap<String, u64>>(egui::Id::new("control-test-widget-ids"))

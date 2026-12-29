@@ -860,7 +860,7 @@ fn workspace_rail_restores_parked_scenario_capture_after_system_edit() {
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(!labels.contains_key("Read-only capture"));
     assert!(!labels.contains_key("settle · seed 7 · Passed"));
-    click(&ctx, &mut editor, "Develop");
+    click(&ctx, &mut editor, "Devices");
     assert_eq!(editor.document().unwrap().header().name, "Revised cube");
     assert!(!visual_active(&editor));
 

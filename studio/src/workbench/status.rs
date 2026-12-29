@@ -292,7 +292,12 @@ fn items(ctx: &egui::Context, editor: &mut Editor) -> Vec<Item> {
     }
     if crate::try_system::active(editor) {
         items.push((
-            egui::RichText::new("Simulation preview · changes affect this setup").weak(),
+            egui::RichText::new(if crate::try_system::devices_only(editor) {
+                "Manual simulation · programs off"
+            } else {
+                "Simulation preview · changes affect this setup"
+            })
+            .weak(),
             None,
         ));
     } else if !editor.editable() && !crate::scenario_ui::visual_active(editor) {
@@ -352,7 +357,7 @@ fn items(ctx: &egui::Context, editor: &mut Editor) -> Vec<Item> {
             Some(Action::OpenBuildOutput),
         ));
     }
-    let show_idle = develop::software_active(editor);
+    let show_idle = devices::software_active(editor);
     if let Some(status) = crate::software_check::build::status(ctx, editor, show_idle) {
         items.push((
             egui::RichText::new(status),

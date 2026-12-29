@@ -15,6 +15,7 @@ struct Checks {
     entry: PathBuf,
     revision: u64,
     host_mode: HostMode,
+    devices_only: bool,
     linux_hosts: Result<LinuxHosts, String>,
     issues: Arc<[Issue]>,
 }
@@ -68,18 +69,24 @@ fn inspect_world(
     } else {
         editor.run.host_mode()
     };
-    let key = egui::Id::new("world-setup-checks");
+    let devices_only = !scenario_test && crate::try_system::devices_only(editor);
+    let key = egui::Id::new(("world-setup-checks", devices_only));
     let cached = ctx.and_then(|ctx| ctx.data(|data| data.get_temp::<Checks>(key)));
     let checks = cached
         .filter(|checks| {
             checks.entry == root.entry
                 && checks.revision == editor.revision
                 && checks.host_mode == host_mode
+                && checks.devices_only == devices_only
         })
         .unwrap_or_else(|| {
             let step_ns = world.environment.step_ns;
-            let plan = Plan::resolve(root, step_ns);
-            let linux_hosts = if host_mode == HostMode::LinuxVm {
+            let plan = if devices_only {
+                Plan::devices(root, step_ns)
+            } else {
+                Plan::resolve(root, step_ns)
+            };
+            let linux_hosts = if !devices_only && host_mode == HostMode::LinuxVm {
                 LinuxHosts::from_plan(&plan)
             } else {
                 Ok(LinuxHosts::default())
@@ -89,6 +96,7 @@ fn inspect_world(
                 entry: root.entry.clone(),
                 revision: editor.revision,
                 host_mode,
+                devices_only,
                 linux_hosts,
                 issues: issues.into(),
             };

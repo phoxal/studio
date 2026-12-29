@@ -35,6 +35,7 @@ pub(super) struct State {
     bounds: std::ops::RangeInclusive<u64>,
     cursor: u64,
     hardware: bool,
+    manual: bool,
 }
 
 impl Default for State {
@@ -51,6 +52,7 @@ impl Default for State {
             bounds: 0..=0,
             cursor: 0,
             hardware: false,
+            manual: false,
         }
     }
 }
@@ -121,7 +123,7 @@ impl State {
         if data {
             ids.push(ROBOT.into());
         }
-        if ids.is_empty() || self.hardware {
+        if !self.manual && (ids.is_empty() || self.hardware) {
             ids.extend(
                 self.tiles
                     .iter()
@@ -266,6 +268,7 @@ pub(super) fn show(
         state = State {
             owner,
             hardware,
+            manual: !hardware && crate::try_system::devices_only(editor),
             reveal: state.reveal,
             ..Default::default()
         };
@@ -722,6 +725,11 @@ pub(crate) fn layout_owner(editor: &Editor, hardware: bool) -> String {
     // A quick simulation has a new Scene UID on each launch. Its source
     // remains the same, including when a draft is staged in a temporary tree.
     if !hardware {
+        if crate::try_system::devices_only(editor)
+            && let Some(preview) = &editor.try_system
+        {
+            return format!("manual/{}", preview.visit.source.display());
+        }
         if editor.quick_simulation()
             && let Some(parent) = editor.simulation_parent()
         {

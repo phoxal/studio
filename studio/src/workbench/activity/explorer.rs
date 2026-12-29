@@ -168,7 +168,10 @@ fn contents(ui: &mut egui::Ui, editor: &mut Editor, manifest: &Path) -> Option<C
                     .iter()
                     .filter(|target| target.kind == kind)
                     .collect();
-                let can_add = kind != Kind::System || !has_system;
+                if kind == Kind::Behavior && entries.is_empty() {
+                    continue;
+                }
+                let can_add = kind != Kind::Behavior && (kind != Kind::System || !has_system);
 
                 let mut add = false;
                 let response = ui
@@ -296,6 +299,9 @@ fn create_button(
     has_system: bool,
     compact: bool,
 ) -> bool {
+    if kind == Kind::Behavior {
+        return false;
+    }
     let blocked = entities::navigation_blocker(editor)
         .or_else(|| (!editor.can_save_work()).then_some("This Project is read-only."))
         .or_else(|| {

@@ -73,7 +73,7 @@ fn begin(editor: &mut Editor, setting: String, operation: Operation) {
     let (Some(source), Some(document)) = (editor.active.clone(), editor.document()) else {
         return;
     };
-    if Activity::current(editor) != Activity::Develop || document.kind() != Kind::System {
+    if Activity::current(editor) != Activity::Devices || document.kind() != Kind::System {
         return;
     }
     Activity::Design.select(editor);
@@ -163,7 +163,7 @@ pub(super) fn reconcile(editor: &mut Editor) {
 
 pub(super) fn finish(editor: &mut Editor) {
     if dismiss(editor) {
-        Activity::Develop.select(editor);
+        Activity::Devices.select(editor);
     }
 }
 
@@ -194,7 +194,7 @@ pub(super) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let back = widgets::button::action(ui, action, widgets::Action::Ordinary, true)
-                    .on_hover_text("Return to Develop. Esc.")
+                    .on_hover_text("Return to Devices. Esc.")
                     .clicked();
                 ui.separator();
                 ui.strong(&task.setting);

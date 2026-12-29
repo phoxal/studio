@@ -565,14 +565,23 @@ pub(super) fn light(
     });
 }
 
+pub(super) fn grip(output: &crate::powered::VacuumStep) -> &'static str {
+    use phoxal::capabilities::vacuum::GripState;
+    match (output.powered, output.state) {
+        (false, _) => "Unavailable",
+        (true, GripState::Released) => "Released",
+        (true, GripState::Engaging) => "Engaging",
+        (true, GripState::Holding) => "Holding",
+        (true, GripState::Failed) => "Failed",
+    }
+}
+
 pub(super) fn vacuum(
     ui: &mut egui::Ui,
     prepared: &crate::run::Prepared,
     obs: &crate::run::Observation,
     id: &Address,
 ) {
-    use phoxal::capabilities::vacuum::GripState;
-
     title(ui, prepared, id, "Vacuum");
     let Some(model) = prepared
         .graph
@@ -585,14 +594,7 @@ pub(super) fn vacuum(
     target(ui, prepared, id, &model.body);
     ui.strong("Simulated operation");
     if let Some(output) = obs.powered.vacuums.get(id) {
-        let grip = match (output.powered, output.state) {
-            (false, _) => "Unavailable",
-            (true, GripState::Released) => "Released",
-            (true, GripState::Engaging) => "Engaging",
-            (true, GripState::Holding) => "Holding",
-            (true, GripState::Failed) => "Failed",
-        };
-        readout(ui, "Grip state", grip, "");
+        readout(ui, "Grip state", grip(output), "");
         readout(
             ui,
             "Active engagement request",

@@ -305,7 +305,6 @@ fn navigation(ui: &mut egui::Ui, state: &mut State, sidebar: bool) -> Option<Act
                 (Kind::Component, "Build a physical mechanism"),
                 (Kind::Scene, "Create an environment"),
                 (Kind::Scenario, "Set up a simulation or repeatable test"),
-                (Kind::Behavior, "Author reusable Rust behavior"),
             ] {
                 if button::menu_item(ui, kind_icon(Some(kind)), kind.label(), description).clicked()
                 {

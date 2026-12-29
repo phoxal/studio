@@ -169,7 +169,15 @@ pub(super) fn show(
         && matches!(editor.run.state.mode, Mode::Running | Mode::Paused)
         && !editor.run.state.resetting
         && !editor.run.preparing;
-    if can_control && matches!(selection, Selection::Light(_)) {
+    let direct_available = prepared.allows_direct() && !prepared.devices_only;
+    if can_control
+        && !prepared.devices_only
+        && !direct_available
+        && matches!(selection, Selection::Light(_) | Selection::Actuation(_))
+    {
+        ui.weak("Programs control the outputs. Open Devices and choose Try manually to test them separately.");
+    }
+    if can_control && direct_available && matches!(selection, Selection::Light(_)) {
         direct_command(
             ui,
             editor,
@@ -193,7 +201,7 @@ pub(super) fn show(
         let rotational = joint.is_some_and(|joint| joint.kind == JointKind::Rotational);
         let effort = if rotational { "N·m" } else { "N" };
         let speed = if rotational { "rad/s" } else { "m/s" };
-        let direct = if matches!(selection, Selection::Actuation(_)) {
+        let direct = if direct_available && matches!(selection, Selection::Actuation(_)) {
             joint
                 .and_then(|joint| joint.actuation.as_ref())
                 .map(|model| {
@@ -400,7 +408,7 @@ fn direct_command(
     } else if held {
         "Direct command held"
     } else {
-        "Bypasses the Controller and Driver while held."
+        "Release to end the command. The device may coast."
     });
     ui.separator();
 }

@@ -401,6 +401,202 @@ mod tests {
     }
 
     #[test]
+    fn place_two_library_motors_and_a_camera_and_try_the_unsaved_assembly() {
+        use crate::{
+            assembly::Address,
+            run::{
+                Mode,
+                live_inspector::{Direct, Lease},
+            },
+            ui_qualification,
+        };
+        use std::{
+            collections::BTreeMap,
+            time::{Duration, Instant},
+        };
+        let (directory, mut editor, _) = editor();
+        let original = std::fs::read(editor.active.as_ref().unwrap()).unwrap();
+        let motor = "library/components/motion-and-mechanics/ddsm115";
+        let camera = "library/components/sensing/realsense-d435";
+        crate::run::testing::copy_repository_paths(directory.path(), &[motor, camera]);
+        let ctx = ui_qualification::context();
+        let mut ids = Vec::new();
+        for (i, (model, position, rotation, body)) in [
+            (
+                motor,
+                [0., 0.07, -0.01],
+                -std::f64::consts::FRAC_PI_2,
+                "stator",
+            ),
+            (
+                motor,
+                [0., -0.07, -0.01],
+                std::f64::consts::FRAC_PI_2,
+                "stator",
+            ),
+            (camera, [0., 0., 0.075], 0., "hardware.solid:housing"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let source = directory
+                .path()
+                .join(model)
+                .join("component.xml")
+                .canonicalize()
+                .unwrap();
+            use_catalog(&mut editor, source).unwrap();
+            ready(&ctx, &mut editor);
+            let id = tentative::child(&editor).unwrap().clone();
+            let pose = Pose {
+                position,
+                rotation: bevy::math::DQuat::from_rotation_x(rotation).to_array(),
+            };
+            tentative::set_pose(&mut editor, pose).unwrap();
+            action(&ctx, &mut editor, "Place Component");
+            published(&ctx, &mut editor);
+            let a = Endpoint::parse("base.solid:base").unwrap();
+            let b = Endpoint::parse(&if i == 2 {
+                format!("{id}.{body}")
+            } else {
+                format!("{id}.solid:{body}")
+            })
+            .unwrap();
+            let document = editor.document().unwrap();
+            let attached = document
+                .definition()
+                .attachments()
+                .iter()
+                .find(|j| j.b == b)
+                .unwrap();
+            assert_eq!(attached.a, a);
+            ids.push(id);
+        }
+        let digest = editor.document().unwrap().digest();
+        assert!(editor.source_dirty());
+        let until = Instant::now() + Duration::from_secs(8);
+        while editor.assets.ready.len() < 3 {
+            editor.poll();
+            assert!(Instant::now() < until, "missing assets");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ui_qualification::click(&ctx, &mut editor, "Devices");
+        let labels =
+            ui_qualification::frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 720.));
+        assert!(labels.contains_key("Try manually"));
+        for label in [
+            "Graph",
+            "Table",
+            "Add Behavior",
+            "Create Driver",
+            "Add Controller",
+            "Build",
+        ] {
+            assert!(!labels.contains_key(label));
+        }
+        ui_qualification::click(&ctx, &mut editor, "Try manually");
+        assert!(
+            editor.pending.is_none(),
+            "Temporary simulation must not require saving or discarding the robot."
+        );
+        let until = Instant::now() + Duration::from_secs(10);
+        let wait = |editor: &mut Editor, time_ns: u64| {
+            while editor.run.state.mode != Mode::Running
+                || editor
+                    .run
+                    .state
+                    .observation
+                    .as_ref()
+                    .is_none_or(|o| o.time_ns < time_ns)
+            {
+                editor.poll();
+                assert!(
+                    Instant::now() < until
+                        && editor.error.is_none()
+                        && editor.run.error.is_none()
+                        && editor.run.state.error.is_none(),
+                    "Manual run did not start. {:?} {:?} {:?}",
+                    editor.error,
+                    editor.run.error,
+                    editor.run.state.error
+                );
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        };
+        wait(&mut editor, 100_000_000);
+        let prepared = editor.run.state.prepared.clone().unwrap();
+        assert!(prepared.devices_only && prepared.allows_direct());
+        assert_eq!(prepared.graph.constraints.len(), 5);
+        let start = editor.run.state.observation.clone().unwrap();
+        assert_eq!(start.powered.perception.len(), 2);
+        let base: Address = "subject/base/base".parse().unwrap();
+        assert!(
+            prepared.graph.bodies[&base].pose.position[2] >= 0.060,
+            "The rover starts below the ground: {:?}",
+            prepared.graph.bodies[&base].pose.position
+        );
+        let commands: BTreeMap<Address, Direct> = ids[..2]
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                (
+                    format!("subject/{id}/axle").parse().unwrap(),
+                    Direct::Velocity(if i == 0 { 2. } else { -2. }),
+                )
+            })
+            .collect();
+        for step in 1..=8 {
+            editor
+                .run
+                .command_devices(
+                    start.identity.clone(),
+                    Some(Lease {
+                        commands: commands.clone(),
+                        until: Instant::now() + Duration::from_millis(150),
+                    }),
+                )
+                .unwrap();
+            wait(&mut editor, start.time_ns + step * 40_000_000);
+        }
+        let moving = editor.run.state.observation.clone().unwrap();
+        assert!(
+            moving.poses[&base].position[0].abs() > 0.005,
+            "{:?}",
+            moving.poses[&base].position
+        );
+        for (id, command) in &commands {
+            let Direct::Velocity(v) = command else {
+                unreachable!()
+            };
+            assert!(moving.powered.encoders[id].value.unwrap().velocity * v > 0.);
+        }
+        editor
+            .run
+            .command_devices(start.identity.clone(), None)
+            .unwrap();
+        wait(&mut editor, moving.time_ns + 50_000_000);
+        assert!(
+            editor
+                .run
+                .state
+                .observation
+                .as_ref()
+                .unwrap()
+                .actuation
+                .values()
+                .all(|a| a.target.is_none())
+        );
+        ui_qualification::click(&ctx, &mut editor, "Back to devices");
+        assert!(editor.pending.is_none());
+        assert!(editor.try_system.is_none());
+        assert_eq!(editor.document().unwrap().digest(), digest);
+        assert!(editor.source_dirty());
+        assert_eq!(
+            std::fs::read(editor.active.as_ref().unwrap()).unwrap(),
+            original
+        );
+    }
+    #[test]
     fn linked_placement_can_cancel_then_commit_one_occurrence_and_undo() {
         let (_dir, mut editor, child) = editor();
         let before = editor.document().unwrap().digest();

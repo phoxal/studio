@@ -18,7 +18,7 @@ Never keep an implementation simply because it already exists.
 Weigh alternatives by usability, correctness, simplicity, and long-term maintainability.
 Give little weight to past investment or the effort of replacing a poor fit.
 The [README](README.md) describes the current build.
-Its navigation, file layout, CAD tools, and code editor do not define the next design.
+Its navigation, file layout, geometry tools and source integration do not define the next design.
 When intentionally changing behavior, update the affected tests and documentation and verify the replacement through the user's workflow.
 Protect user work and robot histories, and require explicit authorization to operate hardware.
 
@@ -28,6 +28,10 @@ Let people combine basic shapes and real device models or bring in meshes from e
 Make the physical effects of a change visible in simulation.
 
 People and agents should be able to teach and evaluate through the same Rust operations.
+The robot should learn how to coordinate its own components from the commands and observations available on its hardware.
+Treat programmed skills such as differential drive and computed odometry as temporary comparison cases.
+Keep device limits, safety controls and real sensor readings independent of learned behavior.
+Make it possible to operate the components directly without the brain, with only one active command source at a time.
 Keep each robot's learned state and history under its owner's control, separate from the reusable Brain implementation.
 Distinguish assisted practice from unaided tests and simulated results from physical operation.
 

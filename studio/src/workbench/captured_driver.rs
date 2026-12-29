@@ -1,6 +1,6 @@
 //! Resolve a Scenario log's captured Driver to its current authored occurrence.
 
-use super::{activity, activity::Activity, develop};
+use super::{activity, activity::Activity, devices};
 use crate::{
     app::Editor,
     resolution::ResolvedRoot,
@@ -89,7 +89,7 @@ impl Destination {
             .collect::<Vec<_>>();
         activity::open_authored_target(
             editor,
-            Activity::Develop,
+            Activity::Devices,
             &self.root,
             &self.system,
             |root| {
@@ -103,10 +103,10 @@ impl Destination {
                 Ok(())
             },
         )?;
-        develop::reveal_search_target(
+        devices::reveal_search_target(
             editor,
             ctx,
-            &develop::SearchTarget::Driver(self.driver.clone()),
+            &devices::SearchTarget::Driver(self.driver.clone()),
         );
         Ok(())
     }

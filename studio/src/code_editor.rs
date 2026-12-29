@@ -1162,7 +1162,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn system_and_scenario_open_code_actions_use_the_saved_editor_and_exact_package() {
+    fn driver_and_scenario_open_code_actions_use_the_saved_editor_and_exact_package() {
         use crate::ui_qualification::{click, context};
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
@@ -1237,7 +1237,8 @@ mod tests {
                 click(&ctx, &mut editor, "Run Test…");
                 click(&ctx, &mut editor, "Open Code…");
             } else {
-                click(&ctx, &mut editor, "Develop");
+                click(&ctx, &mut editor, "Devices");
+                click(&ctx, &mut editor, "Setup");
                 click(&ctx, &mut editor, "Open Code");
             }
             poll(&mut editor);

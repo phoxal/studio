@@ -1,7 +1,9 @@
 # Phoxal Studio
 
 We are redesigning Studio around teaching robots in simulation and checking how well they work independently.
-The instructions below describe the current alpha, where you can assemble Systems, connect Rust software, simulate behavior, and run repeatable tests.
+The Phase 1 preview lets you assemble a robot, try individual devices together in simulation, and run repeatable tests.
+It does not yet teach or train a neural network.
+The instructions here describe this checkout and may differ from the latest published alpha.
 The included `phoxal-studio` CLI uses the same authored Projects, Scenes, and Scenarios.
 
 ## Open a document
@@ -94,7 +96,7 @@ Use **Truth** for simulated joint speeds, **Joints** for physical frames, **Cont
 Use **View → Capability markers** for individual sensors and actuators.
 Simulation settings apply immediately and survive a playback reset.
 **Reset to defaults** restores the selected model's authored values.
-Direct simulation commands, such as illuminating an LED or driving an actuator, act on the simulated capability while held.
+Use **Devices** for direct simulation commands when a program controls the outputs.
 Choose **HW Test** on the activity rail to test a saved System on an authorized Development Host.
 Hardware inspection shows Controller feedback.
 The current Host interface supplies neither a live 3D pose nor a camera stream.
@@ -105,45 +107,44 @@ The first managed run may prepare an isolated Linux environment.
 Progress and failures appear in the startup view and Build Output.
 Later runs reuse the prepared environment.
 
-## Develop a System
+## Try a robot without writing code
 
-Choose **Develop** on the left rail.
-Use **Software** to view the same connections as a **Graph** or **Table**.
-Choose **Hardware** to configure the Host, inspect resources, and connect physical interfaces.
-Changing views keeps the Browser and Inspector in place without starting a simulation or a device test.
+Open `robotics/differential-drive/system.xml` in Phoxal Examples.
+Choose **Devices** and select **Left wheel**.
+**Capabilities** shows the motor limits, response model, encoder units and timing.
+Check the approximation notes before using a result to predict hardware behavior.
+For your own assembly, use **Add from Library…** to place a model.
+When a device needs a resource, review the issue on the Capabilities page and choose a compatible provider.
+Use **Hardware** on a System for physical interfaces, wiring and Host configuration, or **Setup** on a Component for its capabilities.
 
-Tabs use a blue System icon, an orange Component cube, a purple Behavior file, a green Scene globe and a pink Scenario flask.
-The active tab has an underline, and each tab includes the document type as text.
-Click an item in the Browser or graph to inspect it.
-Selecting something from another view keeps the viewport in place.
-Use **Show Hardware** or **Show Software** in the Inspector to switch views while keeping the selection.
-The Browser and the docked Inspector share their preferred widths and visibility across documents.
-Use **Search Browser** to filter the current list and press Escape in the search field to clear the filter.
-Drag the inner edge of either side panel to resize it, or hide it and use the matching toolbar button to bring it back.
+1. Choose **Try manually** to put a temporary copy of the assembly on the ground.
+   Applied edits are included even before saving.
+   The simulation leaves robot programs off and sends no commands to physical hardware.
+2. Select both wheels and set their signed speeds.
+   Try +2 rad/s on the left and -2 rad/s on the right for the mirrored axles in this example.
+3. Choose **Check motion** to test a 0.4 second command in a separate copy of the starting scene.
+   Compare simulated axis speed with encoder feedback.
+   The check measures primary body travel and watches for rest for up to two seconds after release.
+   A warning means the measured travel is only the distance observed so far.
+   For a camera or range sensor, **Check alignment** shows the sensing direction in world coordinates and whether a fresh sample arrived.
+   Try the RealSense D435 on its own to see a temporary target, compare color and depth images, and check how many pixels returned depths.
+4. Hold **Hold to run** for continuous control in the live simulation.
+   Releasing, pressing Escape or losing focus ends the command.
+   Wheels may coast.
+   Use **Stop** to end simulation and **Back to devices** to return to the original assembly.
+   Replay is read-only.
 
-## System software and external editors
+The short checks are for simulated devices.
+They do not change the robot, train a policy or certify a physical device.
 
-A Behavior has its own Rust package.
-In a Project, use **+** beside **Behaviors** in the Project panel to create a reusable definition and open its package externally.
-To add a Behavior to a System, choose **Develop** and click **+** beside **Behaviors** in the Browser.
-Choose **Create Behavior…** to create and attach a package, **From Project…** to reuse a definition, or **From Library…** to use a Library Behavior.
-Standalone Systems offer **From File…** for existing packages.
-**Create and Save** creates the Behavior package and saves applied System changes.
-When you add an existing Project Behavior, save the System to keep its reference.
-Selecting **Behaviors** shows the instances and the same **Add Behavior** menu in the Inspector.
-With the Browser hidden, **Add Behavior** is also available on the Software toolbar.
-Drivers come from the Components you place in **Assemble**.
-Select **Drivers** to inspect them.
-In a System, choose **Develop → Add Controller**, then **Create Controller** to open its package in your editor.
-Choose **Software**, **Hardware**, or **Controller code** at the start of the viewport toolbar to switch views.
-Double-click a Driver, Controller or Behavior to open its code in your external editor.
-Save the System to keep its Controller attachment.
-Select the Controller in **Develop** and choose **Discover ports** to load its Rust contracts.
-Choose **Connect** beside an output and select a compatible Behavior input or Component Driver input.
-After connecting, **Save and test in simulation** opens the saved wiring in the System tab.
-Press **Play** to use public commands in **Controller** and inspect State or Events in **Robot data**.
-For repeatable assertions, choose a saved Scenario and select **Run Test…** in Setup.
-Use **Open Code** on a Component to edit its Driver.
+## Inspect existing software
+
+Existing examples can still run their Drivers, Controllers and Behaviors through **Simulate**.
+Differential Drive and its odometry provide temporary reference results for motion and feedback.
+In **Devices → Diagnostics**, inspect existing programs, settings, connections and compatible inputs, or validate the System.
+**Try manually** and a programmed run have separate control paths so they cannot issue competing commands.
+Use a saved Scenario and choose **Run Test…** in Setup for repeatable assertions.
+
 ### Working with Rust outside Studio
 
 **Open Code** hands a Driver, Controller, Behavior or Scenario package to your configured editor.
@@ -245,7 +246,7 @@ Verify actual hardware separately through authorized physical development tests.
 
 Authored XML definitions use `schema="1"`.
 An integrated Component's optional Driver lives at `driver/Cargo.toml` next to `component.xml`.
-Choose **Open Code** in Develop to edit the Driver, or use **Open in CAD** for geometry where supported.
+Choose **Open Code** for an existing Driver, or use **Open in CAD** for geometry where supported.
 Author programs with the [Phoxal Rust SDK](https://github.com/phoxal/phoxal), whose exact revision is pinned in [Cargo.toml](Cargo.toml).
 Studio generates source bindings in its build cache.
 

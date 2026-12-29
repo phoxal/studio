@@ -41,7 +41,7 @@ pub(crate) enum Status {
 }
 
 pub(crate) fn start(editor: &mut Editor, query: Query) -> Result<(), String> {
-    let (target, source) = Target::current(editor).ok_or("Open the System in Develop.")?;
+    let (target, source) = Target::current(editor).ok_or("Open the System in Devices.")?;
     let root = editor
         .resolved
         .as_ref()

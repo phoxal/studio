@@ -78,7 +78,7 @@ const FILE_ACTIONS: [(&str, FileAction, Option<Code>); 6] = [
     ("release", FileAction::Release, None),
     ("show-folder", FileAction::ShowFolder, None),
 ];
-const DEFINITION_IDS: [&str; 7] = [
+const DEFINITION_IDS: [&str; FileAction::DEFINITION.len()] = [
     "definition-details",
     "copy-definition",
     "copy-progress",
@@ -87,14 +87,6 @@ const DEFINITION_IDS: [&str; 7] = [
     "folder-tests",
     "close-preview",
 ];
-const STANDALONE_IDS: [&str; 5] = [
-    "new-system",
-    "new-component",
-    "new-scene",
-    "new-scenario",
-    "new-behavior",
-];
-
 fn file_action(id: &str) -> Option<FileAction> {
     FILE_ACTIONS
         .into_iter()
@@ -107,10 +99,11 @@ fn file_action(id: &str) -> Option<FileAction> {
                 .find_map(|(name, action)| (name == id).then_some(action))
         })
         .or_else(|| {
-            STANDALONE_IDS
+            let name = id.strip_prefix("new-")?;
+            FileAction::STANDALONE
                 .into_iter()
-                .zip(FileAction::STANDALONE)
-                .find_map(|(name, kind)| (name == id).then_some(FileAction::NewStandalone(kind)))
+                .find(|kind| kind.name() == name)
+                .map(FileAction::NewStandalone)
         })
         .or_else(|| (id == "project-settings").then_some(FileAction::ProjectSettings))
 }
@@ -200,8 +193,8 @@ impl NativeMenu {
             add(parent, &mut items, id, action.label(editor), key)
         };
         let standalone = Submenu::new("New Document", true);
-        for id in STANDALONE_IDS {
-            add_file(&standalone, id)?;
+        for kind in FileAction::STANDALONE {
+            add_file(&standalone, &format!("new-{}", kind.name()))?;
         }
         file.append(&standalone)?;
         add_file(&file, "open")?;

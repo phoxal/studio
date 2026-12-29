@@ -98,7 +98,7 @@ fn can_open(editor: &Editor) -> bool {
     editor.session.is_some()
         && editor.design_draft.is_none()
         && !editor.navigation_has_edit()
-        && !super::develop::has_cable_draft(editor)
+        && !super::devices::has_cable_draft(editor)
         && !crate::scenario_ui::has_draft(editor)
         && !crate::ui::modal::task_owns_input(editor)
         && editor.native_utility_focus.is_none()
@@ -644,7 +644,7 @@ mod tests {
             action(destination).invoke(&mut editor);
             assert_eq!(editor.active.as_ref(), Some(&owner));
             assert!(!action(destination).available(&editor));
-            assert!(action("Go to Develop").available(&editor));
+            assert!(action("Go to Devices").available(&editor));
         }
     }
 
@@ -696,7 +696,7 @@ mod tests {
         assert!(
             labels
                 .keys()
-                .any(|label| label.starts_with("Go to Develop ·"))
+                .any(|label| label.starts_with("Go to Devices ·"))
         );
         assert!(
             labels
@@ -721,7 +721,7 @@ mod tests {
             vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
         );
         assert!(!active(&editor));
-        assert_eq!(Activity::current(&editor), Activity::Develop);
+        assert_eq!(Activity::current(&editor), Activity::Devices);
         assert_eq!(editor.document().unwrap().digest(), original);
     }
 }

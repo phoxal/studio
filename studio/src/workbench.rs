@@ -15,7 +15,7 @@ pub(crate) mod design_overlay;
 pub(crate) mod design_setting_geometry;
 pub(crate) use design_context::reference_toggle;
 mod design_targets;
-mod develop;
+mod devices;
 pub(crate) mod file_actions;
 mod free_simulation;
 pub(crate) use free_simulation::select_scene as select_simulation_scene;
@@ -144,13 +144,13 @@ pub(crate) fn open_project_entity(
     activity::open_entity(editor, path, kind)
 }
 
-pub(crate) fn select_develop_activity(editor: &mut Editor) {
-    activity::Activity::Develop.select(editor);
+pub(crate) fn select_devices_activity(editor: &mut Editor) {
+    activity::Activity::Devices.select(editor);
 }
 
-pub(crate) fn select_develop_hardware(editor: &mut Editor) {
-    select_develop_activity(editor);
-    develop::reveal_hardware(editor);
+pub(crate) fn select_devices_hardware(editor: &mut Editor) {
+    select_devices_activity(editor);
+    devices::reveal_hardware(editor);
 }
 
 pub(crate) fn work_area_maximized(editor: &Editor) -> bool {
@@ -507,14 +507,14 @@ fn show_workspace(
         structure::sidebar(&mut root, editor);
     }
     header::simulation_context(&mut root, editor);
-    if !develop::active(editor, activity) && editor.activity.panels.preview.is_some() {
+    if !devices::active(editor, activity) && editor.activity.panels.preview.is_some() {
         workspace::inspector(&mut root, editor, |_, _| {});
     }
     let design_toolbar = activity == activity::Activity::Design
         && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind().is_world()));
     if setting_geometry {
         design_setting_geometry::toolbar(&mut root, editor);
-    } else if !develop::active(editor, activity)
+    } else if !devices::active(editor, activity)
         && (!design_toolbar || editor.design_draft.is_some())
     {
         command_bar(&mut root, editor, activity, hardware);
@@ -546,9 +546,8 @@ fn show_workspace(
                     test_hardware::show(ui, editor);
                     return;
                 }
-                if develop::active(editor, activity) {
-                    develop::show(ui, editor);
-                    develop::finish_frame(editor, ctx);
+                if devices::active(editor, activity) {
+                    devices::show(ui, editor);
                     return;
                 }
                 widgets::surface::Surface::Chrome
@@ -933,7 +932,7 @@ fn show_workspace(
     }
     ui::panels::suppress_docked_properties(ctx, work_area_maximized(editor));
     object_editor::decorate_panel(ctx, editor);
-    if activity != activity::Activity::Develop && !hardware {
+    if activity != activity::Activity::Devices && !hardware {
         spatial::exact_window(ctx, editor);
         crate::construction::show(ctx, editor);
         crate::assembly_ui::show(ctx, editor);
@@ -957,7 +956,7 @@ fn show_workspace(
     }
     crate::software_check::build::show_output(ctx, editor);
     crate::library_ui::show(ctx, editor);
-    if activity != activity::Activity::Develop && !hardware {
+    if activity != activity::Activity::Devices && !hardware {
         crate::scene_ui::show(ctx, editor);
     }
     crate::integration_ui::show(ctx, editor);
@@ -989,7 +988,7 @@ fn command_bar(
 ) {
     let capture = activity == activity::Activity::Test && crate::scenario_ui::visual_active(editor);
     let model_tools = !hardware
-        && activity != activity::Activity::Develop
+        && activity != activity::Activity::Devices
         && !activity.needs_project_target(editor)
         && workspace(editor);
     egui::Panel::top("workbench-command-bar")
@@ -1283,7 +1282,7 @@ pub(crate) fn native_dialogs(
     settings(ctx, editor);
     crate::cache_ui::show(ctx, editor);
     if editor.pending.is_none() && editor.error.is_none() && editor.recovery.is_none() {
-        if activity::Activity::current(editor) != activity::Activity::Develop
+        if activity::Activity::current(editor) != activity::Activity::Devices
             && !activity::hardware_active(editor)
         {
             spatial::exact_window(ctx, editor);
@@ -1580,9 +1579,6 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                     Some(crate::app::FirstSaveAction::FinishPending(_)) => {
                         "Choose a permanent location for this Scenario"
                     }
-                    Some(crate::app::FirstSaveAction::CreateBehavior { .. }) => {
-                        "Save the System to a permanent location before creating its Behavior"
-                    }
                     None => "Choose a permanent location for this draft",
                 }
             } else if let Some(project) = &new.scenario_project {
@@ -1614,8 +1610,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                             ui,
                             label.id,
                             &mut new.kind,
-                            &[Kind::System, Kind::Component, Kind::Behavior]
-                                .map(|kind| (kind, kind.label())),
+                            &[Kind::System, Kind::Component].map(|kind| (kind, kind.label())),
                         );
                     });
                     if new.kind != previous {
@@ -1792,15 +1787,6 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                             }
                             Some(crate::app::FirstSaveAction::FinishPending(intent)) => {
                                 editor.request(intent);
-                            }
-                            Some(crate::app::FirstSaveAction::CreateBehavior {
-                                name,
-                                open_code,
-                            }) => {
-                                select_develop_activity(editor);
-                                if let Err(error) = editor.create_behavior(name, open_code) {
-                                    editor.fail(error);
-                                }
                             }
                             _ => {}
                         }
@@ -2167,7 +2153,7 @@ fn keyboard(
         {
             editor.fail(error);
         }
-    } else if activity::Activity::current(editor) == activity::Activity::Develop
+    } else if activity::Activity::current(editor) == activity::Activity::Devices
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
         && let Some(id) = editor.selected().cloned()
         && let Some(doc) = editor.document()

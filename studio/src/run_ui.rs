@@ -23,6 +23,7 @@ mod inspection_qualification;
 mod joint_features;
 pub(crate) mod live_controls;
 mod live_inspector;
+mod manual;
 mod physical_capabilities;
 mod playback;
 pub(crate) mod readiness;
@@ -79,6 +80,15 @@ fn start_ready(editor: &Editor) -> bool {
     !editor.run.preparing && !editor.run.state.resetting && !editor.edit_in_progress()
 }
 
+pub(crate) fn start_manual(editor: &mut Editor) -> Result<(), String> {
+    if !crate::try_system::devices_only(editor) {
+        return Err("Start from Devices to control the assembly manually.".into());
+    }
+    crate::workbench::activity::show_test(editor);
+    crate::workbench::restore_work_area(editor);
+    editor.preferences.structure_collapsed = false;
+    restart(editor)
+}
 fn restart(editor: &mut Editor) -> Result<(), String> {
     start(editor, crate::powered::HostMode::LinuxVm)
 }
@@ -201,7 +211,9 @@ fn launch_play(
     crate::scene_ui::cancel(editor);
     crate::workbench::spatial::cancel(editor);
     editor.clear_preview_return();
-    editor.run.prepare_session(session, host_mode);
+    editor
+        .run
+        .prepare_session(session, host_mode, crate::try_system::devices_only(editor));
     Ok(())
 }
 
@@ -729,7 +741,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         "execution ready"
     };
     let passive = drivers == 0 && supplies.is_empty() && !external_power;
-    let status = if passive {
+    let status = if prepared.devices_only {
+        "Manual simulation".to_owned()
+    } else if passive {
         "Passive simulation".to_owned()
     } else {
         format!("{power} · {execution}")

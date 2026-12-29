@@ -11,11 +11,20 @@ use std::{
     sync::Arc,
 };
 
+pub(crate) const CAMERA_TARGET: &str = "camera_target";
 pub(crate) const PREVIEW_LABEL: &str = "Simulation preview";
 pub(crate) const EMPTY_SYSTEM_HELP: &str =
     "Create or add a Component before opening this System’s simulation.";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Preview {
+    Default,
+    Free,
+    Devices,
+}
+
 pub(crate) struct Temporary {
+    preview: Preview,
     pub directory: tempfile::TempDir,
     pub origin: PathBuf,
     origin_occurrence: Vec<InstanceId>,
@@ -89,7 +98,15 @@ pub(crate) fn refresh_draft(editor: &mut Editor) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let source =
         origin.stage_simulation_snapshot(&preview.origin, &directory.path().join("design"))?;
-    let staged = stage_preview(directory, &source, &document, None, None, false)?;
+    let staged = stage_preview(
+        directory,
+        &source,
+        &document,
+        None,
+        None,
+        preview.preview,
+        0.,
+    )?;
     let staged_include = &staged.root.root().definition().children()[0];
     let target = staged
         .root
@@ -149,6 +166,14 @@ pub(crate) fn owns_session(editor: &Editor) -> bool {
     })
 }
 
+pub(crate) fn devices_only(editor: &Editor) -> bool {
+    owns_session(editor)
+        && editor
+            .try_system
+            .as_ref()
+            .is_some_and(|setup| setup.preview == Preview::Devices)
+}
+
 pub(crate) fn free_simulation(editor: &Editor) -> bool {
     active(editor)
         && editor
@@ -169,7 +194,8 @@ pub(crate) fn leaves_preview(intent: &Intent) -> bool {
 }
 
 pub(crate) fn review_close(editor: &Editor, intent: &Intent) -> bool {
-    matches!(intent, Intent::ClosePreview)
+    (matches!(intent, Intent::ClosePreview)
+        && (!devices_only(editor) || editor.dirty() || editor.has_editor_draft()))
         || leaves_preview(intent)
             && (owns_session(editor)
                 || editor.has_preview_return()
@@ -202,13 +228,13 @@ pub(crate) fn available(editor: &Editor) -> bool {
 }
 
 pub(crate) fn begin(editor: &mut Editor) -> Result<(), String> {
-    begin_in(editor, None, false)
+    begin_in(editor, None, Preview::Default)
 }
 
 pub(crate) fn begin_in(
     editor: &mut Editor,
     template: Option<&Path>,
-    free_simulation: bool,
+    preview: Preview,
 ) -> Result<(), String> {
     let source = editor
         .active
@@ -228,6 +254,25 @@ pub(crate) fn begin_in(
     if editor.has_editor_draft() {
         return Err("Apply or cancel the current editor draft before starting a preview.".into());
     }
+    let height = if preview == Preview::Devices {
+        let graph = editor
+            .graph
+            .as_ref()
+            .ok_or("Resolve the assembly before trying its devices.")?;
+        let frame = graph
+            .placements
+            .get(&editor.occurrence)
+            .copied()
+            .unwrap_or_default();
+        crate::scene_ui::prepared_ground_offset_in(
+            graph,
+            &editor.assets.ready,
+            &editor.occurrence,
+            frame,
+        )?
+    } else {
+        0.
+    };
     let origin_owner = editor.suspend_write_owner()?;
     let use_draft = editor.source_dirty();
     let owner = if use_draft {
@@ -268,11 +313,13 @@ pub(crate) fn begin_in(
         &document,
         owner.as_deref(),
         template,
-        free_simulation,
+        preview,
+        height,
     )?;
     require_usable_world(&root, document.kind())?;
     let entry = root.entry;
     let previous = editor.try_system.replace(Temporary {
+        preview,
         directory,
         origin: source,
         origin_occurrence: visit.occurrence.clone(),
@@ -385,21 +432,23 @@ fn stage_preview(
     document: &SourceDocument,
     owner: Option<&Path>,
     template: Option<&Path>,
-    free_simulation: bool,
+    preview: Preview,
+    height: f64,
 ) -> Result<StagedPreview, String> {
     let uid =
         DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(|e| e.to_string())?;
     let mut session =
         DocumentSession::create(directory.path(), Kind::Scene, uid, &document.header().name)?;
     let mut primary = primary_placement(&session.package, source, document, owner)?;
-    let (environment, mut edits) = match template {
+    primary.pose.position[2] = height;
+    let (mut environment, mut edits) = match template {
         Some(path) => {
             let (name, edits, subject) = scene_setup(path, &session.package)?;
             primary.id = subject;
             (Some(name), edits)
         }
         None => (
-            free_simulation.then(|| "Default ground".to_owned()),
+            (preview != Preview::Default).then(|| "Default ground".to_owned()),
             Vec::new(),
         ),
     };
@@ -423,12 +472,22 @@ fn stage_preview(
             &mut primary,
             &root,
             &document.header().name,
+            preview == Preview::Devices,
         )?;
         if !files.is_empty() {
             session.apply(&session.entry.clone(), &[Edit::ReplaceInclude(primary)])?;
             session.save_with_new_files(files)?;
             root = session.resolve()?;
             review(&root)?;
+        }
+        if preview == Preview::Devices
+            && template.is_none()
+            && let Some(pose) = camera_target(&root)
+        {
+            add_target(&mut session, pose)?;
+            root = session.resolve()?;
+            review(&root)?;
+            environment = Some("Camera target".into());
         }
     }
     Ok(StagedPreview {
@@ -437,6 +496,70 @@ fn stage_preview(
         subject,
         environment,
     })
+}
+
+/// A standalone camera would otherwise face an empty plane at grazing incidence.
+/// Keep the board out of robot motion checks and every authored environment.
+fn camera_target(root: &crate::resolution::ResolvedRoot) -> Option<Pose> {
+    let graph = crate::assembly::Graph::build(root);
+    if graph.bodies.len() != 1 {
+        return None;
+    }
+    let body = graph.bodies.values().next()?;
+    let model = graph.assembly(&body.address.scope)?;
+    let sensor = model
+        .perception_sensors
+        .iter()
+        .find(|s| s.camera.is_some() && s.min_m < 1. && s.max_m > 1.)?;
+    let frame = crate::mechanics::compose(body.pose, sensor.pose);
+    let mut target = crate::mechanics::compose(
+        frame,
+        Pose {
+            position: [0., 0., 1.005],
+            ..Default::default()
+        },
+    );
+    // A downward-facing camera can already see the floor.
+    if target.position[2] < 0. {
+        return None;
+    }
+    target.position[2] = target.position[2].max(0.15);
+    Some(target)
+}
+
+fn add_target(scene: &mut DocumentSession, pose: Pose) -> Result<(), String> {
+    let uid =
+        DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(|e| e.to_string())?;
+    let mut component = DocumentSession::create(
+        &scene.package,
+        Kind::Component,
+        uid.clone(),
+        "Camera target",
+    )?;
+    let mut solid = crate::construction::new_solid(Geometry::Box([0.3, 0.3, 0.01]));
+    solid.id = ObjectId::new("board").unwrap();
+    solid.visual.color = Some([1., 0.46, 0.07, 1.]);
+    let primary = Primary::Body(solid.id.clone());
+    component.apply(
+        &component.entry.clone(),
+        &[Edit::AddSolid(solid), Edit::SetPrimary(primary)],
+    )?;
+    let target = Include {
+        id: InstanceId::new(CAMERA_TARGET).unwrap(),
+        reference: Reference::Owned(Kind::Component.entry().into()),
+        expected_uid: Some(uid),
+        package_entry: None,
+        label: Some("Camera target".into()),
+        pose,
+        placement: Placement::Fixed(Anchor {
+            endpoint: AnchorTarget::Primary,
+            pose: Pose::default(),
+        }),
+        parameters: Default::default(),
+    };
+    scene.apply(&scene.entry.clone(), &[Edit::AddInclude(target)])?;
+    let xml = component.root().write();
+    scene.save_with_new_files(vec![(component.entry, xml.into_bytes())])
 }
 
 pub(crate) fn require_preview_content(
@@ -541,8 +664,13 @@ fn component_preview_system(
     placement: &mut Include,
     component_scene: &crate::resolution::ResolvedRoot,
     name: &str,
+    devices_only: bool,
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
-    let plan = crate::resources::Plan::resolve(component_scene, Environment::DEFAULT_SCENE_STEP_NS);
+    let plan = if devices_only {
+        crate::resources::Plan::devices(component_scene, Environment::DEFAULT_SCENE_STEP_NS)
+    } else {
+        crate::resources::Plan::resolve(component_scene, Environment::DEFAULT_SCENE_STEP_NS)
+    };
     let scope = std::slice::from_ref(&placement.id);
     let host = if plan.drivers.is_empty() {
         let needs_supply = plan.demand_w.keys().any(|consumer| {
@@ -591,6 +719,9 @@ pub(crate) fn stage_component_system(
     let mut system = DocumentSession::create(package, Kind::System, uid.clone(), name)?;
     let part = InstanceId::new("component").unwrap();
     let mut include = placement.clone();
+    // The outer System carries the Scene placement. Do not apply it a second time.
+    include.pose = Pose::default();
+    include.placement = Placement::Free;
     include.id = part.clone();
     let mut edits = vec![Edit::AddInclude(include)];
     if let Some((descendants, computing)) = host {
@@ -901,7 +1032,7 @@ mod tests {
 </scene>"#,
         )
         .unwrap();
-        begin_in(&mut editor, Some(&template), true).unwrap();
+        begin_in(&mut editor, Some(&template), Preview::Free).unwrap();
         assert!(std::sync::Arc::ptr_eq(
             &prepared,
             &editor.assets.ready[&key]

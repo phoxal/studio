@@ -9,7 +9,7 @@ use phoxal::model::identity::SourceDigest;
 const STALE: &str =
     "The System source changed. Cancel and reopen this cable to use the current wiring.";
 
-pub(in crate::workbench::develop) struct CableDraft {
+pub(in crate::workbench::devices) struct CableDraft {
     source: PathBuf,
     scope: Vec<InstanceId>,
     revision: SourceDigest,
@@ -141,7 +141,7 @@ pub(super) fn show(
     document: &SourceDocument,
     wires: &[Wire],
 ) {
-    let mut draft = editor.activity.develop.cable.take();
+    let mut draft = editor.activity.devices.cable.take();
     let writable = editor.editable();
     let editable = editor.resolved.is_some() && writable && !editor.has_active_editor_draft();
     ui.horizontal_wrapped(|ui| {
@@ -219,7 +219,7 @@ pub(super) fn show(
                         row.col(|ui| {
                             super::interfaces::endpoint(
                                 ui,
-                                editor.activity.develop.interfaces.component_name(endpoint),
+                                editor.activity.devices.interfaces.component_name(endpoint),
                                 &endpoint.to_string(),
                             );
                         });
@@ -262,7 +262,7 @@ pub(super) fn show(
             draft = None;
         }
     }
-    editor.activity.develop.cable = draft;
+    editor.activity.devices.cable = draft;
 }
 
 fn draft_controls(

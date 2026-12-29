@@ -22,7 +22,6 @@ pub(crate) mod preview;
 pub(crate) enum Mode {
     Open,
     AddComponent,
-    AddBehavior,
     AddSystem,
     SceneTemplate,
     SimulationScene,
@@ -764,14 +763,6 @@ pub(crate) fn open_for_project(editor: &mut Editor, manifest: &Path) {
     open_browser(editor, Mode::Open, Some(manifest));
 }
 
-pub(crate) fn open_for_behavior(editor: &mut Editor, owner: PathBuf, revision: SourceDigest) {
-    let manifest = project_manifest(&owner);
-    open_browser(editor, Mode::AddBehavior, manifest.as_deref());
-    if let Some(library) = editor.library.as_mut() {
-        library.destination = Some((owner, revision));
-    }
-}
-
 fn project_manifest(definition: &Path) -> Option<PathBuf> {
     phoxal_tooling::project::directory(definition)
         .map(|directory| directory.join(phoxal_tooling::project::MANIFEST))
@@ -863,12 +854,6 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 library.project = Some(project);
                 library.owned_copies.push((origin, copy.clone()));
                 library.error = None;
-                if matches!(library.mode, Mode::AddBehavior) {
-                    match attach_to_system(editor, &library, copy) {
-                        Ok(()) => return,
-                        Err(error) => library.error = Some(error),
-                    }
-                }
             }
             Ok(Imported::Editable { project, path }) => {
                 let opened = if can_open_project_copy(editor, &project) {
@@ -921,7 +906,6 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                     .as_ref()
                     .map_or("Reusable definitions", |project| project.name.as_str()),
                 Mode::AddComponent => "Choose a reusable Component",
-                Mode::AddBehavior => "Choose a reusable Behavior",
                 Mode::AddSystem => "Choose a reusable Component or System",
                 Mode::SceneTemplate => &scenario_context,
                 Mode::SimulationScene => "Free simulation",
@@ -1000,7 +984,6 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 Mode::AddComponent => {
                     (pin.is_some() || bundle.is_some()) && library.component_destination.is_some()
                 }
-                Mode::AddBehavior => pin.is_some() || bundle.is_some(),
                 Mode::SceneTemplate => pin.is_some(),
                 _ => true,
             };
@@ -1095,7 +1078,6 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                                 Mode::AddComponent if added => "Place Component",
                                 Mode::AddComponent => "Add to Project",
                                 Mode::AddSystem => "Review selection",
-                                Mode::AddBehavior => "Add Behavior",
                                 Mode::SceneTemplate => "Link Scene",
                                 Mode::SimulationScene => "Use Scene",
                             }
@@ -1202,7 +1184,7 @@ fn activate(
             return Ok(false);
         }
     }
-    if matches!(library.mode, Mode::Open | Mode::AddBehavior)
+    if matches!(library.mode, Mode::Open)
         && library.project_copy().is_none()
         && let Some((kind, origin)) = library.selected_bundle()
     {
@@ -1216,10 +1198,6 @@ fn activate(
         Mode::AddSystem => {
             let source = library.project_copy().map_or(path, Path::to_path_buf);
             crate::assembly_ui::use_catalog(editor, source)?;
-        }
-        Mode::AddBehavior => {
-            let source = library.project_copy().map_or(path, Path::to_path_buf);
-            attach_to_system(editor, library, source)?;
         }
         Mode::SceneTemplate => {
             let alias = alias.ok_or("The Library Scene dependency could not be saved.")?;
@@ -1377,14 +1355,6 @@ fn begin_bundled_import(
     Ok(())
 }
 
-fn attach_to_system(editor: &mut Editor, library: &Library, source: PathBuf) -> Result<(), String> {
-    let (owner, revision) = library
-        .destination
-        .as_ref()
-        .ok_or("Choose an editable System in Develop.")?;
-    editor.attach_behavior(owner.clone(), *revision, source)
-}
-
 fn browser_panes(ui: &mut egui::Ui, library: &mut Library) {
     const CATEGORY_WIDTH: f32 = 184.;
     const DETAIL_WIDTH: f32 = 320.;
@@ -1469,7 +1439,6 @@ fn eligible(mode: Mode, kind: Kind) -> bool {
     match mode {
         Mode::Open => true,
         Mode::AddComponent => kind == Kind::Component,
-        Mode::AddBehavior => kind == Kind::Behavior,
         Mode::AddSystem => kind.is_assembly(),
         Mode::SceneTemplate | Mode::SimulationScene => kind == Kind::Scene,
     }

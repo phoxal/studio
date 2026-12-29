@@ -276,11 +276,19 @@ fn return_actions(ui: &mut egui::Ui, editor: &mut Editor) {
             && widgets::button::icon_action(
                 ui,
                 Icon::Back,
-                "Close setup",
+                if crate::try_system::devices_only(editor) {
+                    "Back to devices"
+                } else {
+                    "Close setup"
+                },
                 widgets::Action::Ordinary,
                 !editor.has_editor_draft(),
             )
-            .on_hover_text("Return to Test to choose a Scene or open a saved Scenario.")
+            .on_hover_text(if crate::try_system::devices_only(editor) {
+                "Close the manual simulation and return to Devices."
+            } else {
+                "Return to Test to choose a Scene or open a saved Scenario."
+            })
             .clicked()
         {
             editor.request(Intent::ClosePreview);
@@ -1771,7 +1779,7 @@ fn components(
     }
 }
 
-pub(super) fn component_development(ui: &mut egui::Ui, editor: &mut Editor, doc: &SourceDocument) {
+pub(super) fn component_setup(ui: &mut egui::Ui, editor: &mut Editor, doc: &SourceDocument) {
     let Definition::Assembly(c) = doc.definition() else {
         return;
     };
@@ -1804,7 +1812,7 @@ pub(super) fn component_development(ui: &mut egui::Ui, editor: &mut Editor, doc:
     if !composite {
         crate::integration_ui::resources(ui, editor);
     }
-    if crate::integration_ui::can_own_driver(doc) {
+    if c.integration.driver.is_some() {
         driver_section(ui, editor, &c.integration);
     }
 }
@@ -1883,20 +1891,6 @@ fn driver_section(
                         }
                     });
                 });
-            } else {
-                ui.add_space(5.);
-                if widgets::button::icon_action(
-                    ui,
-                    Icon::Plus,
-                    "Add Driver…",
-                    widgets::Action::Ordinary,
-                    editor.editable(),
-                )
-                .on_hover_text("Create a Driver workspace in this Component.")
-                .clicked()
-                {
-                    crate::integration_ui::open_driver_task(editor);
-                }
             }
         });
 }
@@ -2343,7 +2337,7 @@ mod tests {
             for name in ["Open Code", "Configure Driver", "Delete Driver"] {
                 assert!(
                     nodes.iter().all(|(_, node)| node.label() != Some(name)),
-                    "{name} belongs in Develop"
+                    "{name} belongs in Devices"
                 );
             }
             output.drop_without_applying_deltas();

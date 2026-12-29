@@ -158,7 +158,7 @@ fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
     click(&ctx, &mut editor, size, "Cancel");
     click(&ctx, &mut editor, size, "Environment");
     click(&ctx, &mut editor, size, "Open Robot in a new tab");
-    click(&ctx, &mut editor, size, "Develop");
+    click(&ctx, &mut editor, size, "Devices");
     let nodes = draw(&ctx, &mut editor, size);
     assert!(!nodes.contains_key("Gravity Z"));
     assert!(!crate::scene_ui::environment_open(&editor));

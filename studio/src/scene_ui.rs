@@ -97,14 +97,24 @@ pub(crate) fn prepared_ground_offset(
     assets: &crate::assets::Prepared,
     scope: &[InstanceId],
 ) -> Result<f64, String> {
+    prepared_ground_offset_in(graph, assets, scope, Pose::default())
+}
+
+/// Measure support in the new world frame when trying a nested assembly on its own.
+pub(crate) fn prepared_ground_offset_in(
+    graph: &crate::assembly::Graph,
+    assets: &crate::assets::Prepared,
+    scope: &[InstanceId],
+    frame: Pose,
+) -> Result<f64, String> {
     let mut lowest = f64::INFINITY;
     for body in graph
         .bodies
         .values()
         .filter(|b| b.address.scope.starts_with(scope))
     {
-        let normal =
-            bevy::math::DQuat::from_array(body.pose.rotation).inverse() * bevy::math::DVec3::Z;
+        let pose = crate::mechanics::relative(frame, body.pose);
+        let normal = bevy::math::DQuat::from_array(pose.rotation).inverse() * bevy::math::DVec3::Z;
         let support = match &body.solid.geometry {
             Geometry::Sphere(radius) => *radius,
             Geometry::Box(size) => normal.abs().dot(bevy::math::DVec3::from_array(*size)) / 2.,
@@ -127,7 +137,7 @@ pub(crate) fn prepared_ground_offset(
                 -normal.dot(bevy::math::DVec3::from_array(low))
             }
         };
-        lowest = lowest.min(body.pose.position[2] - support);
+        lowest = lowest.min(pose.position[2] - support);
     }
     if !lowest.is_finite() {
         return Err("The occurrence has no prepared physical geometry".into());

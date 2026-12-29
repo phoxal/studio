@@ -1,3 +1,4 @@
+mod driver;
 use super::*;
 use crate::{
     documents::DocumentSession,
@@ -352,7 +353,7 @@ fn independent_system_hosts_follow_occurrence_order_and_deliver_events_at_the_ne
     let mut editor = Editor::testing(DocumentSession::open(&controller).unwrap());
     begin(&mut editor, Task::Overview);
     let mut form = editor.integration.form.take().unwrap();
-    driver_task::scaffold(&mut editor, &mut form).unwrap();
+    driver::attach(&mut editor, &mut form);
     editor.save().unwrap();
     std::fs::write(
         directory.join("board.xml"),
@@ -438,7 +439,7 @@ fn independent_system_hosts_follow_occurrence_order_and_deliver_events_at_the_ne
     let mut trap_editor = Editor::testing(DocumentSession::open(&trap).unwrap());
     begin(&mut trap_editor, Task::Overview);
     let mut trap_form = trap_editor.integration.form.take().unwrap();
-    driver_task::scaffold(&mut trap_editor, &mut trap_form).unwrap();
+    driver::attach(&mut trap_editor, &mut trap_form);
     trap_editor.save().unwrap();
     std::fs::write(directory.join("trap/driver/simulation/src/lib.rs"),r#"#![no_std]
 use phoxal::{api::Error, driver::{Context,Driver}};
@@ -629,7 +630,7 @@ fn component_driver_runs_on_the_system_host_and_uses_the_system_settings_overrid
     editor.enter(&board).unwrap();
     begin(&mut editor, Task::Overview);
     let mut form = editor.integration.form.take().unwrap();
-    driver_task::scaffold(&mut editor, &mut form).unwrap();
+    driver::attach(&mut editor, &mut form);
     assert!(
         form.document
             .definition()

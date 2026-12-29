@@ -12,7 +12,7 @@ fn connection_discloses_payload_fields_without_editing_the_system() {
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    super::super::Activity::Develop.select(&mut editor);
+    super::super::Activity::Devices.select(&mut editor);
     for action in ["Validate", "Table"] {
         let nodes = frame(&ctx, &mut editor, None);
         click(
@@ -80,7 +80,7 @@ fn connect_two_graph_routes_without_revalidating_between_them() {
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    super::super::Activity::Develop.select(&mut editor);
+    super::super::Activity::Devices.select(&mut editor);
     frame(&ctx, &mut editor, None);
     let validate = control(&frame(&ctx, &mut editor, None), "Validate")
         .1
@@ -101,13 +101,13 @@ fn connect_two_graph_routes_without_revalidating_between_them() {
             &frame(&ctx, &mut editor, None),
             &format!("Connect from {from}"),
         );
-        let mut develop = std::mem::take(&mut editor.activity.develop);
-        develop.select(&mut editor, &ctx, super::super::Selection::NewConnection);
-        editor.activity.develop = develop;
+        let mut devices = std::mem::take(&mut editor.activity.devices);
+        devices.select(&mut editor, &ctx, super::super::Selection::NewConnection);
+        editor.activity.devices = devices;
         let doc = editor.document().unwrap();
         let from = PortReference::parse(from).unwrap();
         let to = PortReference::parse(to).unwrap();
-        editor.activity.develop.connection = begin_add(&editor, &doc, Some(&from), Some(&to));
+        editor.activity.devices.connection = begin_add(&editor, &doc, Some(&from), Some(&to));
         assert!(compatibility::reviewed_inputs(&editor, &from, &to, false).is_err());
         wait_for(&ctx, &mut editor, "Compatible");
         assert_eq!(editor.document().unwrap().digest(), doc.digest());
@@ -176,17 +176,17 @@ fn selected_input_review_survives_compatibility_recheck_in_the_inspector() {
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    super::super::Activity::Develop.select(&mut editor);
+    super::super::Activity::Devices.select(&mut editor);
     frame(&ctx, &mut editor, None);
 
     // Seed the same Inspector draft that dropping the graph connection creates.
-    let mut develop = std::mem::take(&mut editor.activity.develop);
-    develop.select(&mut editor, &ctx, super::super::Selection::NewConnection);
-    editor.activity.develop = develop;
+    let mut devices = std::mem::take(&mut editor.activity.devices);
+    devices.select(&mut editor, &ctx, super::super::Selection::NewConnection);
+    editor.activity.devices = devices;
     let doc = editor.document().unwrap();
     let output = PortReference::parse("indicator.light.set").unwrap();
     let input = PortReference::parse("controls.light.set").unwrap();
-    editor.activity.develop.connection = begin_add(&editor, &doc, Some(&output), Some(&input));
+    editor.activity.devices.connection = begin_add(&editor, &doc, Some(&output), Some(&input));
 
     wait_for(
         &ctx,
@@ -230,10 +230,10 @@ fn selected_input_review_survives_compatibility_recheck_in_the_inspector() {
         .unwrap();
     click(&ctx, &mut editor, bounds);
     let wrong = PortReference::parse("indicator.light.wrong_payload").unwrap();
-    let mut develop = std::mem::take(&mut editor.activity.develop);
-    develop.select(&mut editor, &ctx, super::super::Selection::NewConnection);
-    editor.activity.develop = develop;
-    editor.activity.develop.connection = begin_add(&editor, &doc, Some(&wrong), Some(&input));
+    let mut devices = std::mem::take(&mut editor.activity.devices);
+    devices.select(&mut editor, &ctx, super::super::Selection::NewConnection);
+    editor.activity.devices = devices;
+    editor.activity.devices.connection = begin_add(&editor, &doc, Some(&wrong), Some(&input));
     wait_for(
         &ctx,
         &mut editor,

@@ -131,6 +131,32 @@ struct ScenarioPort {
     definition: phoxal::model::identity::DefinitionUid,
 }
 impl Prepared {
+    fn power_systems(root: &ResolvedRoot, plan: &Plan) -> BTreeMap<Consumer, Scope> {
+        plan.demand_w
+            .keys()
+            .filter(|consumer| plan.has_simulation_power(consumer))
+            .filter_map(|consumer| {
+                let system = root.system_owner(consumer.simulation_scope()?)?;
+                Some((consumer.clone(), system.path.instances.clone()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn devices(root: &ResolvedRoot, plan: Plan, step_ns: u64) -> Result<Self, String> {
+        if !plan.drivers.is_empty() || !plan.programs.is_empty() || !plan.execution.is_empty() {
+            return Err("Manual simulation cannot run device software.".into());
+        }
+        let power_systems = Self::power_systems(root, &plan);
+        Ok(Self {
+            plan,
+            step_ns,
+            power_systems,
+            hosts: BTreeMap::new(),
+            live_catalog: Arc::default(),
+            scenario_ports: BTreeMap::new(),
+        })
+    }
+
     fn from_hosts(
         root: &ResolvedRoot,
         plan: Plan,
@@ -138,15 +164,7 @@ impl Prepared {
         step_ns: u64,
     ) -> Result<Self, String> {
         root.require_valid()?;
-        let power_systems = plan
-            .demand_w
-            .keys()
-            .filter(|consumer| plan.has_simulation_power(consumer))
-            .filter_map(|consumer| {
-                let system = root.system_owner(consumer.simulation_scope()?)?;
-                Some((consumer.clone(), system.path.instances.clone()))
-            })
-            .collect();
+        let power_systems = Self::power_systems(root, &plan);
         let prepared = Self {
             plan,
             live_catalog: Arc::new(build::composition::live_catalog(root, &hosts)),
@@ -894,11 +912,13 @@ impl State {
             }
         }
     }
-    fn directly_lit(&self, address: &Address) -> bool {
+    fn direct_command(
+        &self,
+        address: &Address,
+        command: crate::run::live_inspector::Direct,
+    ) -> bool {
         self.direct.as_ref().is_some_and(|lease| {
-            lease.address == *address
-                && lease.action == crate::run::live_inspector::Direct::Illuminate
-                && Instant::now() < lease.until
+            lease.commands.get(address) == Some(&command) && Instant::now() < lease.until
         })
     }
 
@@ -908,7 +928,7 @@ impl State {
     }
 
     pub fn light_request(&self, address: &Address) -> Option<(bool, u64)> {
-        if self.directly_lit(address) {
+        if self.direct_command(address, crate::run::live_inspector::Direct::Illuminate) {
             return Some((true, self.now_ns.saturating_add(self.prepared.step_ns)));
         }
         self.held
@@ -926,28 +946,30 @@ impl State {
             .map(|v| (v.mode, v.value))
     }
     pub fn vacuum_requested(&self, address: &Address, end_ns: u64) -> bool {
-        self.held.get(address).is_some_and(|request| {
-            request.kind == ResourceKind::Vacuum
-                && request.value == 1.
-                && end_ns <= request.valid_until_ns
-        })
+        self.direct_command(address, crate::run::live_inspector::Direct::Grip)
+            || self.held.get(address).is_some_and(|request| {
+                request.kind == ResourceKind::Vacuum
+                    && request.value == 1.
+                    && end_ns <= request.valid_until_ns
+            })
     }
 
     fn refresh_outputs(&mut self, now: u64) {
         let plan = &self.prepared.plan;
         let batteries = &self.observation.batteries;
-        let direct = self.direct.as_ref().filter(|lease| {
-            lease.action == crate::run::live_inspector::Direct::Illuminate
-                && Instant::now() < lease.until
-        });
+        let direct = self
+            .direct
+            .as_ref()
+            .filter(|lease| Instant::now() < lease.until);
         for (address, output) in &mut self.observation.lights {
             output.powered = has_power(plan, batteries, &Consumer::Physical(address.scope.clone()));
             let request = self
                 .held
                 .get(address)
                 .filter(|r| r.kind == ResourceKind::Light);
-            output.request_active = direct.is_some_and(|lease| &lease.address == address)
-                || request.is_some_and(|r| now < r.valid_until_ns);
+            output.request_active = direct.is_some_and(|lease| {
+                lease.commands.get(address) == Some(&crate::run::live_inspector::Direct::Illuminate)
+            }) || request.is_some_and(|r| now < r.valid_until_ns);
             // A request ending at this boundary still funded the completed interval.
             // The next step needs its own strictly current request before emitting.
             let completed_at_deadline = output.valid_until_ns == now
@@ -957,14 +979,18 @@ impl State {
         }
         for (address, output) in &mut self.observation.vacuums {
             output.powered = has_power(plan, batteries, &Consumer::Physical(address.scope.clone()));
+            let manual = direct.is_some_and(|lease| {
+                lease.commands.get(address) == Some(&crate::run::live_inspector::Direct::Grip)
+            });
             output.requested = output.powered
-                && self.held.get(address).is_some_and(|request| {
-                    request.kind == ResourceKind::Vacuum
+                && (manual
+                    || self.held.get(address).is_some_and(|request| {
+                        request.kind == ResourceKind::Vacuum
                         && request.value == 1.
                         // This is the last solved interval. A contiguous callback can
                         // renew at its boundary before another impulse is admitted.
                         && now <= request.valid_until_ns
-                });
+                    }));
             if !output.requested {
                 output.state = phoxal::capabilities::vacuum::GripState::Released;
             }

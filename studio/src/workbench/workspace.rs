@@ -147,18 +147,13 @@ pub(super) fn toolbar<R>(
                     {
                         editor.preferences.structure_collapsed = false;
                     }
-                    let mut area = ui.available_rect_before_wrap();
-                    if !work_area_maximized(editor) && editor.preferences.inspector_hidden {
-                        let mut right = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(ui.available_rect_before_wrap())
-                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                        );
-                        if toggle(&mut right, Icon::PanelRight, "Show Inspector") {
-                            editor.preferences.inspector_hidden = false;
-                        }
-                        area.max.x = right.min_rect().left() - 4.;
+                    if editor.activity.panels.preview.is_some()
+                        && editor.preferences.inspector_hidden
+                        && toggle(ui, Icon::PanelRight, "Show Inspector")
+                    {
+                        editor.preferences.inspector_hidden = false;
                     }
+                    let area = ui.available_rect_before_wrap();
                     tools(
                         &mut ui.new_child(
                             egui::UiBuilder::new()

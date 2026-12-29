@@ -73,9 +73,10 @@ pub(crate) enum Direct {
     Velocity(f64),
     Effort(f64),
     Illuminate,
+    Grip,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Tuning {
     pub(crate) values: BTreeMap<Address, BTreeMap<Setting, f64>>,
 }
@@ -127,9 +128,25 @@ impl Tuning {
 
 #[derive(Clone)]
 pub(crate) struct Lease {
-    pub address: Address,
-    pub action: Direct,
+    pub commands: BTreeMap<Address, Direct>,
     pub until: Instant,
+}
+
+impl Lease {
+    pub(crate) fn single(address: Address, command: Direct, until: Instant) -> Self {
+        Self {
+            commands: BTreeMap::from([(address, command)]),
+            until,
+        }
+    }
+}
+
+impl super::Prepared {
+    pub(crate) fn allows_direct(&self) -> bool {
+        self.powered.hosts.is_empty()
+            && self.powered.plan.drivers.is_empty()
+            && self.powered.plan.programs.is_empty()
+    }
 }
 
 impl Simulation {
@@ -170,6 +187,15 @@ impl Simulation {
                 return Err("The value is outside the simulation setting range.".into());
             }
         }
+        // A changed limit invalidates the entire held command.
+        if self
+            .powered
+            .direct
+            .as_ref()
+            .is_some_and(|lease| lease.commands.contains_key(&address))
+        {
+            self.powered.cancel_direct();
+        }
         let values = self
             .powered
             .live_tuning
@@ -189,42 +215,54 @@ impl Simulation {
         Ok(())
     }
 
-    pub(super) fn lease(
-        &mut self,
-        request: Option<(Address, Direct, Instant)>,
-    ) -> Result<(), String> {
-        let Some((address, action, until)) = request else {
+    pub(super) fn lease(&mut self, request: Option<Lease>) -> Result<(), String> {
+        let Some(lease) = request else {
             self.powered.cancel_direct();
             return Ok(());
         };
+        // A single owner holds all selected outputs together. Reject the entire request
+        // before replacing the previous one if any part is invalid.
         let now = Instant::now();
-        if until <= now || until.saturating_duration_since(now) > Duration::from_millis(200) {
+        if lease.until <= now
+            || lease.until.saturating_duration_since(now) > Duration::from_millis(200)
+        {
             return Ok(());
         }
-        let allowed = match action {
-            Direct::Illuminate => self.captured_light(&address).is_some(),
-            Direct::Velocity(value) | Direct::Effort(value) => self
-                .captured_joint(&address)
-                .and_then(|joint| {
-                    let tuned = self.powered.live_tuning.joint(&address, joint);
-                    let model = tuned.as_ref().unwrap_or(joint).actuation.as_ref()?;
-                    let maximum = match action {
-                        Direct::Velocity(_) if model.servo.is_some() => model.maximum_speed,
-                        Direct::Effort(_) => model.maximum_effort,
-                        _ => return None,
-                    };
-                    Some((-maximum..=maximum).contains(&value))
-                })
-                .unwrap_or(false),
-        };
-        if !allowed {
-            return Err("The direct command exceeds the captured capability’s limits.".into());
+        if !self.prepared.allows_direct() {
+            return Err(
+                "Programs own this simulation. Use Try manually in Devices to control components."
+                    .into(),
+            );
         }
-        self.powered.direct = Some(Lease {
-            address,
-            action,
-            until,
-        });
+        for (address, &action) in &lease.commands {
+            let allowed = match action {
+                Direct::Illuminate => self.captured_light(address).is_some(),
+                Direct::Grip => self
+                    .prepared
+                    .graph
+                    .assembly(&address.scope)
+                    .is_some_and(|model| model.vacuums.iter().any(|cup| cup.id == address.object)),
+                Direct::Velocity(value) | Direct::Effort(value) => self
+                    .captured_joint(address)
+                    .and_then(|joint| {
+                        let tuned = self.powered.live_tuning.joint(address, joint);
+                        let model = tuned.as_ref().unwrap_or(joint).actuation.as_ref()?;
+                        let maximum = match action {
+                            Direct::Velocity(_) if model.servo.is_some() => model.maximum_speed,
+                            Direct::Effort(_) => model.maximum_effort,
+                            _ => return None,
+                        };
+                        Some((-maximum..=maximum).contains(&value))
+                    })
+                    .unwrap_or(false),
+            };
+            if !allowed {
+                return Err(format!(
+                    "The manual command for {address} exceeds the captured device limits."
+                ));
+            }
+        }
+        self.powered.direct = Some(lease);
         Ok(())
     }
 }
@@ -341,7 +379,7 @@ mod tests {
         let start = sim.observation();
         assert_eq!(start.poses[&wheel].position, [0., 0., 0.075]);
         for _ in 0..100 {
-            sim.lease(Some((
+            sim.lease(Some(Lease::single(
                 shaft.clone(),
                 Direct::Velocity(2.),
                 Instant::now() + Duration::from_millis(150),
@@ -397,7 +435,7 @@ mod tests {
             .tune(addr.clone(), vec![(Setting::LightPower, Some(0.13))])
             .unwrap();
         simulation
-            .lease(Some((
+            .lease(Some(Lease::single(
                 addr.clone(),
                 Direct::Illuminate,
                 Instant::now() + Duration::from_millis(150),

@@ -1,7 +1,7 @@
 //! Search applied Project source and reveal exact authored identities.
 use super::super::{
     activity::{self, Activity},
-    develop, structure,
+    devices, structure,
 };
 use crate::{
     app::Editor,
@@ -49,7 +49,7 @@ enum Focus {
     Definition,
     Object(ObjectId),
     Cad { solid: ObjectId, feature: ObjectId },
-    Software(develop::SearchTarget),
+    Software(devices::SearchTarget),
     TestProgram(ObjectId),
 }
 
@@ -197,7 +197,7 @@ fn index(project: &Project, overlay: &Overlay, cancel: &AtomicBool) -> Result<In
                     format!("{name} Driver"),
                     "Driver".into(),
                     Icon::definition(Kind::Component),
-                    Focus::Software(develop::SearchTarget::Driver(site.scope.clone())),
+                    Focus::Software(devices::SearchTarget::Driver(site.scope.clone())),
                 );
             }
             // Linked definitions are searchable at their authored placement in this Project.
@@ -289,7 +289,7 @@ fn add_document(
             behavior.id.to_string(),
             display_name.map_or_else(|| "Behavior".into(), |name| format!("Behavior · {name}")),
             Icon::definition(Kind::Behavior),
-            Focus::Software(develop::SearchTarget::Behavior(behavior.id.clone())),
+            Focus::Software(devices::SearchTarget::Behavior(behavior.id.clone())),
         );
     }
     if integration.controller.is_some() {
@@ -299,9 +299,7 @@ fn add_document(
             "Controller".into(),
             program.map_or_else(|| "Public ports".into(), |program| program.id.to_string()),
             Icon::definition(Kind::System),
-            Focus::Software(develop::SearchTarget::Controller {
-                executable: program.is_some(),
-            }),
+            Focus::Software(devices::SearchTarget::Controller),
         );
     }
     for connection in &integration.connections {
@@ -310,7 +308,7 @@ fn add_document(
             connection.id.to_string(),
             format!("Connection · {} → {}", connection.from, connection.to),
             Icon::Connect,
-            Focus::Software(develop::SearchTarget::Connection(connection.id.clone())),
+            Focus::Software(devices::SearchTarget::Connection(connection.id.clone())),
         );
     }
 }
@@ -344,9 +342,9 @@ fn open(editor: &mut Editor, ctx: &egui::Context, entry: &Entry) -> Result<(), S
         return Err("This search result belongs to a different Project.".into());
     }
     let (destination, scope) = match &entry.focus {
-        Focus::Software(_) => (Activity::Develop, &[][..]),
+        Focus::Software(_) => (Activity::Devices, &[][..]),
         _ if site.kind.is_world() => (Activity::Test, site.scope.as_slice()),
-        _ if site.kind == Kind::Behavior => (Activity::Develop, site.scope.as_slice()),
+        _ if site.kind == Kind::Behavior => (Activity::Devices, site.scope.as_slice()),
         _ => (Activity::Design, site.scope.as_slice()),
     };
     activity::open_authored_target(editor, destination, &site.root, scope, |root| {
@@ -361,7 +359,7 @@ fn open(editor: &mut Editor, ctx: &egui::Context, entry: &Entry) -> Result<(), S
         Focus::Cad { solid, feature } => {
             crate::construction::reveal_cad_feature(editor, solid, feature)?
         }
-        Focus::Software(target) => develop::reveal_search_target(editor, ctx, target),
+        Focus::Software(target) => devices::reveal_search_target(editor, ctx, target),
         Focus::TestProgram(id) => crate::scenario_ui::open_program(editor, id.clone()),
     }
     Ok(())

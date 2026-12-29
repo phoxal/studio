@@ -151,8 +151,16 @@ impl Sources {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Play,
+    Test,
+    Devices,
+}
+
 #[derive(Clone)]
 pub struct Prepared {
+    pub(crate) devices_only: bool,
     pub root: ResolvedRoot,
     pub graph: Graph,
     pub assets: assets::Prepared,
@@ -228,6 +236,7 @@ impl Prepared {
             cancel,
             report,
             host_mode,
+            false,
             progress,
         )
     }
@@ -237,9 +246,15 @@ impl Prepared {
         cancel: &AtomicBool,
         report: Option<&SyncSender<crate::powered::PreparationUpdate>>,
         host_mode: HostMode,
+        devices_only: bool,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
-        Self::capture_world(sources, cancel, report, false, host_mode, None, progress)
+        let purpose = if devices_only {
+            Purpose::Devices
+        } else {
+            Purpose::Play
+        };
+        Self::capture_world(sources, cancel, report, purpose, host_mode, None, progress)
     }
 
     pub(crate) fn capture_scenario_test(
@@ -251,7 +266,7 @@ impl Prepared {
             resolution::resolve(path)?.into(),
             cancel,
             None,
-            true,
+            Purpose::Test,
             HostMode::LinuxVm,
             None,
             progress,
@@ -268,7 +283,7 @@ impl Prepared {
             root.into(),
             cancel,
             None,
-            false,
+            Purpose::Play,
             HostMode::LinuxVm,
             preview_kind,
             progress,
@@ -279,7 +294,7 @@ impl Prepared {
         sources: Sources,
         cancel: &AtomicBool,
         report: Option<&SyncSender<crate::powered::PreparationUpdate>>,
-        scenario_test: bool,
+        purpose: Purpose,
         host_mode: HostMode,
         preview_kind: Option<Kind>,
         progress: impl Fn(PreparationStage),
@@ -323,7 +338,13 @@ impl Prepared {
             }
         }
         let vacuums = vacuum::capture(&root, &graph)?;
-        let mut plan = crate::resources::Plan::resolve(&root, environment.step_ns);
+        let scenario_test = purpose == Purpose::Test;
+        let devices_only = purpose == Purpose::Devices;
+        let mut plan = if devices_only {
+            crate::resources::Plan::devices(&root, environment.step_ns)
+        } else {
+            crate::resources::Plan::resolve(&root, environment.step_ns)
+        };
         if scenario_test {
             plan.allow_unassigned_drivers();
         }
@@ -331,7 +352,7 @@ impl Prepared {
         if let Some(kind) = preview_kind {
             crate::try_system::require_preview_content(&graph, &plan, kind)?;
         }
-        if host_mode == HostMode::LinuxVm {
+        if !devices_only && host_mode == HostMode::LinuxVm {
             let hosts = LinuxHosts::from_plan(&plan)?;
             let hosts = if scenario_test {
                 hosts.with_scenario()
@@ -345,15 +366,19 @@ impl Prepared {
         if !plan.drivers.is_empty() {
             progress(PreparationStage::Application);
         }
-        let powered = crate::powered::build::prepare(
-            &root,
-            &graph,
-            plan,
-            environment.step_ns,
-            cancel,
-            report,
-            !scenario_test,
-        )?;
+        let powered = if devices_only {
+            crate::powered::Prepared::devices(&root, plan, environment.step_ns)?
+        } else {
+            crate::powered::build::prepare(
+                &root,
+                &graph,
+                plan,
+                environment.step_ns,
+                cancel,
+                report,
+                !scenario_test,
+            )?
+        };
         progress(PreparationStage::Geometry);
         let charging = charging::capture(&root, &graph, &powered.plan)?;
         let (assets, errors) = assets::prepare(assets::requests(&root), cancel)?;
@@ -422,7 +447,11 @@ impl Prepared {
         hash.update(b"phoxal.schema1.world.rapier-f64-0.36.1.material-defaults-v1.compounds\0");
         hash.update(std::env::consts::OS);
         hash.update(std::env::consts::ARCH);
-        hash.update(host_mode.transport().as_bytes());
+        if devices_only {
+            hash.update(b"manual devices");
+        } else {
+            hash.update(host_mode.transport().as_bytes());
+        }
         hash.update([0]);
         hash.update(phoxal::SOURCE_REVISION);
         hash.update(EXECUTOR_REVISION);
@@ -476,6 +505,7 @@ impl Prepared {
             })
             .collect();
         Ok(Arc::new(Self {
+            devices_only,
             root,
             graph,
             assets,

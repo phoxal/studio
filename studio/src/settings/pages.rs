@@ -33,7 +33,7 @@ const GROUPS: &[(&str, &[Page])] = &[
             Page::Units,
         ],
     ),
-    ("Develop", &[Page::Editors, Page::Build]),
+    ("Tools", &[Page::Editors, Page::Build]),
     (
         "Test",
         &[Page::Simulation, Page::Physics, Page::Diagnostics],

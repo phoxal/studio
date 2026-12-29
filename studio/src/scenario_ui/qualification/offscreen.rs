@@ -287,7 +287,7 @@ fn captured_driver_logs_reopen_exact_occurrence_and_restore_the_test() {
         "Driver occurrence",
         "Search captured Driver logs",
         "Severity",
-        "Open Driver in Develop",
+        "Open Driver in Devices",
         "Wheel feedback captured",
     ] {
         assert!(compact.contains_key(label), "missing {label}");
@@ -295,7 +295,7 @@ fn captured_driver_logs_reopen_exact_occurrence_and_restore_the_test() {
     let drawer = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("scenario-results"))
         .unwrap()
         .outer_rect;
-    assert!(drawer.contains(compact["Open Driver in Develop"]));
+    assert!(drawer.contains(compact["Open Driver in Devices"]));
 
     click(&ctx, &mut editor, "Driver occurrence");
     let output = ctx.run_ui(
@@ -353,10 +353,10 @@ fn captured_driver_logs_reopen_exact_occurrence_and_restore_the_test() {
     let camera = editor.view.clone();
     let source = fs::read(&right.source).unwrap();
 
-    click(&ctx, &mut editor, "Open Driver in Develop");
+    click(&ctx, &mut editor, "Open Driver in Devices");
     assert_eq!(editor.occurrence[0].as_str(), "rover");
-    let develop = frame(&ctx, &mut editor, vec![]);
-    assert!(develop.contains_key("Driver · Rover / right"));
+    let devices = frame(&ctx, &mut editor, vec![]);
+    assert!(devices.contains_key("Driver · Rover / right"));
     assert!(!super::super::visual_active(&editor));
 
     click(&ctx, &mut editor, "Test");

@@ -5,7 +5,7 @@ mod features;
 pub(crate) mod occurrence_driver;
 pub(crate) mod power;
 mod tasks;
-mod templates;
+
 pub(crate) mod timing;
 use crate::source::*;
 use crate::{
@@ -21,7 +21,9 @@ use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
 use std::{collections::BTreeMap, path::PathBuf};
 use tasks::Task;
 pub(crate) use tasks::exposure::{LinkedExposureOpen, LinkedExposureReturn};
-pub(crate) use tasks::{open_issue, open_issue_with_context, sampling_name, scope_name};
+pub(crate) use tasks::{
+    issue_action, issue_label, open_issue, open_issue_with_context, sampling_name, scope_name,
+};
 pub(crate) fn open_linked_exposure(
     editor: &mut Editor,
     open: LinkedExposureOpen,
@@ -115,7 +117,15 @@ fn open_task(editor: &mut Editor, task: Task) -> bool {
     if !can_open_task(editor) {
         return false;
     }
-    if matches!(task, Task::Driver) && editor.document().is_none_or(|doc| !can_own_driver(&doc)) {
+    if matches!(task, Task::Driver)
+        && editor.document().is_none_or(|doc| {
+            !can_own_driver(&doc)
+                || doc
+                    .definition()
+                    .integration()
+                    .is_none_or(|i| i.driver.is_none())
+        })
+    {
         editor.fail("Open the integrated Component that owns the Driver.".into());
         return false;
     }
@@ -303,9 +313,7 @@ pub(crate) fn driver_manifest(editor: &Editor) -> Result<PathBuf, String> {
         .integration()
         .is_none_or(|integration| integration.driver.is_none())
     {
-        return Err(
-            "This Component has no Driver. Use Add Driver to create its Rust workspace.".into(),
-        );
+        return Err("No Driver package is declared for this Component.".into());
     }
     let source = editor
         .active

@@ -118,7 +118,7 @@ impl Activity {
     pub(super) fn kinds(self) -> &'static [Kind] {
         match self {
             Self::Design => DESIGN_KINDS,
-            Self::Develop => DEVELOP_KINDS,
+            Self::Devices => DEVELOP_KINDS,
             Self::Test => WORLDS,
         }
     }
@@ -144,12 +144,12 @@ pub(in crate::workbench) fn switch_here(
     }
     crate::workbench::hardware_navigation_allowed(editor)?;
     editor.cancel_viewport_command();
-    if destination == Activity::Develop {
+    if destination == Activity::Devices {
         if crate::scene_ui::has_spatial_draft(editor) {
-            return Err("Apply or cancel the Scene edit before opening Develop.".into());
+            return Err("Apply or cancel the Scene edit before opening Devices.".into());
         }
         if crate::construction::editing(editor).is_some() && editor.has_active_editor_draft() {
-            return Err("Apply or cancel the Solid edit before opening Develop.".into());
+            return Err("Apply or cancel the Solid edit before opening Devices.".into());
         }
     }
     if previous == Activity::Test {
@@ -175,7 +175,7 @@ pub(in crate::workbench) fn switch_here(
     if let Some(visit) = visit {
         editor.navigation.record(visit);
     }
-    if destination == Activity::Develop {
+    if destination == Activity::Devices {
         crate::scene_ui::cancel(editor);
     }
     enter_activity(editor, destination, remembered.as_ref());
@@ -371,8 +371,8 @@ pub(crate) fn open_occurrence(
         return Err(error);
     }
     if let Some(previous) = previous {
-        let activity = if previous.activity == Activity::Develop {
-            Activity::Develop
+        let activity = if previous.activity == Activity::Devices {
+            Activity::Devices
         } else {
             Activity::Design
         };
@@ -386,7 +386,7 @@ fn require_entity_navigation(editor: &mut Editor) -> Result<(), String> {
     crate::workbench::hardware_navigation_allowed(editor)?;
     editor.require_no_design_draft()?;
     if editor.navigation_has_edit()
-        || super::super::develop::has_cable_draft(editor)
+        || super::super::devices::has_cable_draft(editor)
         || crate::scenario_ui::has_draft(editor)
         || editor.recovery.is_some()
     {
@@ -586,8 +586,8 @@ mod tests {
         let session = DocumentSession::open(project.path().join("system.xml")).unwrap();
         let mut editor = Editor::testing(session);
         let ctx = crate::ui_qualification::context();
-        crate::ui_qualification::click(&ctx, &mut editor, "Develop");
-        assert_eq!(Activity::current(&editor), Activity::Develop);
+        crate::ui_qualification::click(&ctx, &mut editor, "Devices");
+        assert_eq!(Activity::current(&editor), Activity::Devices);
 
         let labels = crate::ui_qualification::frame(&ctx, &mut editor, Vec::new());
         assert!(labels.contains_key("Back in navigation"));
@@ -609,7 +609,7 @@ mod tests {
             assert_eq!(
                 Activity::current(&editor),
                 if forward {
-                    Activity::Develop
+                    Activity::Devices
                 } else {
                     Activity::Design
                 }
@@ -636,7 +636,7 @@ mod tests {
             .unwrap();
         editor.select(ObjectId::new("body").unwrap());
         editor.view.yaw = 0.81;
-        switch_here(&mut editor, Activity::Develop).unwrap();
+        switch_here(&mut editor, Activity::Devices).unwrap();
         assert_eq!(editor.active.as_ref(), Some(&component));
         editor.view.yaw = 0.56;
 
@@ -647,7 +647,7 @@ mod tests {
         navigate_entity_history(&mut editor, false).unwrap();
         assert_eq!(Activity::current(&editor), Activity::Design);
         navigate_entity_history(&mut editor, false).unwrap();
-        assert_eq!(Activity::current(&editor), Activity::Develop);
+        assert_eq!(Activity::current(&editor), Activity::Devices);
         assert!(editor.occurrence.is_empty());
         assert_eq!(editor.active.as_ref(), Some(&component));
         assert_eq!(editor.view.yaw, 0.56);
@@ -706,17 +706,17 @@ mod tests {
         let component = path.join("parcel/component.xml");
         let mut editor = Editor::testing(DocumentSession::open(&system).unwrap());
         editor.sync_project_presentation();
-        switch_here(&mut editor, Activity::Develop).unwrap();
+        switch_here(&mut editor, Activity::Devices).unwrap();
         switch_here(&mut editor, Activity::Design).unwrap();
         editor.select_design_target(&component).unwrap();
         editor.view.yaw = 0.87;
-        switch_here(&mut editor, Activity::Develop).unwrap();
+        switch_here(&mut editor, Activity::Devices).unwrap();
         assert_eq!(editor.active.as_ref(), Some(&component));
         editor.view.yaw = 0.42;
         switch_here(&mut editor, Activity::Design).unwrap();
         assert_eq!(editor.active.as_ref(), Some(&component));
         assert_eq!(editor.view.yaw, 0.87);
-        switch_here(&mut editor, Activity::Develop).unwrap();
+        switch_here(&mut editor, Activity::Devices).unwrap();
         assert_eq!(editor.view.yaw, 0.42);
     }
 }

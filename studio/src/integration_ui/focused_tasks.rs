@@ -1,134 +1,6 @@
 use super::*;
 use crate::documents::DocumentSession;
 
-#[test]
-#[ignore = "requires a provisioned managed build and runtime environment"]
-fn driver_starters_author_without_a_host_and_run_in_a_generated_scenario_system() {
-    use crate::app::Intent;
-    use crate::ui_qualification::{click, context, frame};
-    use phoxal::model::identity::{DefinitionUid, RunGeneration};
-
-    for (starter, has_heartbeat) in [("Blank Driver", false), ("Heartbeat example", true)] {
-        let folder = tempfile::tempdir().unwrap();
-        let component_dir = folder.path().join("starter");
-        std::fs::create_dir(&component_dir).unwrap();
-        let mut session = DocumentSession::create(
-            &component_dir,
-            Kind::Component,
-            DefinitionUid::from_bytes([212; 16]).unwrap(),
-            "Starter cube",
-        )
-        .unwrap();
-        let mut solid = crate::construction::new_solid(Geometry::Box([0.1; 3]));
-        solid.id = ObjectId::new("body").unwrap();
-        session
-            .apply(
-                &session.entry.clone(),
-                &[
-                    Edit::AddSolid(solid),
-                    Edit::SetPrimary(Primary::Body(ObjectId::new("body").unwrap())),
-                ],
-            )
-            .unwrap();
-        session.save().unwrap();
-        let mut editor = Editor::testing(session);
-        open_driver_task(&mut editor);
-        let ctx = context();
-        frame(&ctx, &mut editor, vec![]);
-        click(&ctx, &mut editor, starter);
-        click(&ctx, &mut editor, "Create Driver");
-        let source = std::fs::read_to_string(component_dir.join("component.xml")).unwrap();
-        assert!(source.contains("<driver "));
-        assert!(!source.contains("<computing ") && !source.contains("<assign "));
-        let driver = component_dir.join("driver");
-        let simulation = driver.join("simulation/src/lib.rs");
-        let authored_simulation = std::fs::read_to_string(&simulation).unwrap();
-        assert!(authored_simulation.contains("impl Driver for Simulation"));
-        assert!(!authored_simulation.contains("#[phoxal::driver]"));
-        assert!(driver.join("src/lib.rs").is_file());
-        assert!(driver.join("hardware/src/lib.rs").is_file());
-        assert!(cancel(&mut editor));
-        let session = editor.session.as_mut().unwrap();
-        assert!(session.undo().unwrap());
-        assert!(
-            session
-                .root()
-                .definition()
-                .integration()
-                .unwrap()
-                .driver
-                .is_none()
-        );
-        assert_eq!(
-            std::fs::read_to_string(&simulation).unwrap(),
-            authored_simulation
-        );
-        assert!(session.redo().unwrap());
-        editor.refresh().unwrap();
-        let document = editor.document().unwrap();
-        let board = features::virtual_board(&document, None);
-        let capability = board.id.clone();
-        let battery = features::default_battery(&document, None);
-        editor
-            .apply(&[Edit::SetComputing(board), Edit::SetBattery(battery)])
-            .unwrap();
-        editor.save().unwrap();
-
-        editor.begin_create(Kind::Scenario);
-        editor
-            .execute(Intent::New {
-                project: false,
-                kind: Kind::Scenario,
-                directory: folder.path().join("scenario"),
-                name: "Starter test".into(),
-                create_folder: true,
-                git_metadata: false,
-                edit_now: true,
-            })
-            .unwrap();
-        let scenario = editor.active.as_ref().unwrap();
-        let prepared =
-            crate::run::Prepared::capture(scenario, &std::sync::atomic::AtomicBool::new(false))
-                .unwrap();
-        let subject = [phoxal::model::identity::InstanceId::new("subject").unwrap()];
-        let system = scenario.with_file_name("system.xml");
-        assert_eq!(
-            prepared.root.definitions[&system].document.kind(),
-            Kind::System
-        );
-        assert!(prepared.root.definitions[&system].editable);
-        let host = prepared.root.system_host(&subject).unwrap();
-        assert_eq!(host.to_string(), format!("subject/component/{capability}"));
-        assert_eq!(
-            prepared.root.world.as_ref().unwrap().environment.step_ns,
-            Environment::DEFAULT_SCENE_STEP_NS
-        );
-        assert_eq!(prepared.powered.hosts.len(), 1);
-        assert_eq!(
-            prepared.powered.hosts.values().next().unwrap().slots.len(),
-            1
-        );
-        let mut run = crate::run::Simulation::new(prepared, RunGeneration::INITIAL).unwrap();
-        let steps = if has_heartbeat { 510 } else { 10 };
-        for _ in 0..steps {
-            run.step().unwrap();
-        }
-        let observation = run.observation();
-        assert!(observation.powered.host_faults.is_empty());
-        if has_heartbeat {
-            assert_eq!(observation.powered.logs.len(), 1);
-            let log = &observation.powered.logs[0];
-            assert_eq!(
-                (log.time_ns, log.message.as_str()),
-                (1_000_000_000, "Heartbeat")
-            );
-            assert_eq!(observation.powered.events.len(), 1);
-        } else {
-            assert!(observation.powered.logs.is_empty());
-        }
-    }
-}
-
 fn frame(
     ctx: &egui::Context,
     editor: &mut Editor,
@@ -258,89 +130,6 @@ fn driver_removal_keeps_cargo_files_and_is_one_undoable_owner_operation() {
 }
 
 #[test]
-#[ignore = "requires the managed Linux builder"]
-fn blank_and_heartbeat_starters_compile_from_the_authored_workspace_and_retain_output() {
-    use std::time::{Duration, Instant};
-    for starter in [templates::Starter::Blank, templates::Starter::Heartbeat] {
-        let (folder, mut editor) = setup_definition(Kind::Component);
-        open_driver_task(&mut editor);
-        let mut form = editor.integration.form.take().unwrap();
-        form.driver_view.starter = starter;
-        driver_task::scaffold(&mut editor, &mut form).unwrap();
-        let Definition::Assembly(component) = form.document.definition() else {
-            panic!("Expected a Component with the new Driver workspace");
-        };
-        assert!(component.computing.is_empty());
-        assert!(component.integration.assignments.is_empty());
-        assert!(component.integration.requirements.is_empty());
-        let driver = folder.path().join("driver");
-        let api = std::fs::read_to_string(driver.join("src/lib.rs")).unwrap();
-        let code = std::fs::read_to_string(driver.join("simulation/src/lib.rs")).unwrap();
-        assert_eq!(form.driver.manifest, DRIVER_MANIFEST);
-        assert_eq!(
-            crate::code_editor::package(&driver.join("Cargo.toml")).unwrap(),
-            driver.canonicalize().unwrap()
-        );
-        if starter == templates::Starter::Blank {
-            assert!(!code.contains("//") && !code.contains("Heartbeat"));
-            assert_eq!(api, "#![no_std]\n");
-        } else {
-            assert!(api.contains("pub struct Heartbeat"));
-            assert!(code.contains("use driver_api::{Heartbeat, HeartbeatSettings};"));
-        }
-        crate::driver_check::start(&mut editor).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while crate::driver_check::checking(&editor) {
-            crate::driver_check::poll(&mut editor);
-            assert!(Instant::now() < deadline, "starter check timed out");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let report = crate::driver_check::report(&editor).unwrap();
-        assert!(report.passed, "{}", report.output);
-        assert!(!report.stale);
-        assert!(report.output.contains("Finished"));
-        assert!(!driver.join("Cargo.lock").exists());
-        assert!(!driver.join("target").exists());
-        assert!(!editor.dirty());
-        assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
-    }
-}
-
-#[test]
-fn creating_a_workspace_preserves_retained_driver_files_and_the_definition() {
-    let (folder, mut editor) = setup_definition(Kind::Component);
-    let original = std::fs::read(folder.path().join("component.xml")).unwrap();
-    let existing = folder.path().join("driver/simulation/src");
-    std::fs::create_dir_all(&existing).unwrap();
-    let file = existing.join("lib.rs");
-    std::fs::write(&file, "retained simulation code").unwrap();
-    open_driver_task(&mut editor);
-    let mut form = editor.integration.form.take().unwrap();
-    let error = driver_task::scaffold(&mut editor, &mut form).unwrap_err();
-    assert!(error.contains("Existing Cargo code is retained"));
-    assert_eq!(
-        std::fs::read(folder.path().join("component.xml")).unwrap(),
-        original
-    );
-    assert_eq!(
-        std::fs::read_to_string(file).unwrap(),
-        "retained simulation code"
-    );
-    assert!(!folder.path().join(DRIVER_MANIFEST).exists());
-    assert!(
-        editor
-            .document()
-            .unwrap()
-            .definition()
-            .integration()
-            .unwrap()
-            .driver
-            .is_none()
-    );
-    assert!(!editor.session.as_ref().unwrap().has_pending_save());
-}
-
-#[test]
 fn advanced_charging_storage_interfaces_use_owner_history() {
     let (folder, _) = setup();
     let child = folder.path().join("part.xml");
@@ -440,53 +229,6 @@ fn advanced_charging_storage_interfaces_use_owner_history() {
     assert!(editor.session.as_mut().unwrap().undo().unwrap());
     editor.refresh().unwrap();
     assert_eq!(editor.document().unwrap().source(), original);
-}
-
-#[test]
-fn linked_driver_task_explains_ownership_and_opens_the_exact_root_before_creation() {
-    let (folder, _) = setup();
-    let owner = folder.path().join("owner.xml");
-    std::fs::write(&owner, format!(r#"<system schema="1" uid="{}" name="Owner"><include id="part" ownership="external" path="component.xml"/></system>"#,phoxal::model::identity::DefinitionUid::from_bytes([220;16]).unwrap())).unwrap();
-    let mut editor = Editor::testing(DocumentSession::open(&owner).unwrap());
-    editor
-        .enter(&phoxal::model::identity::InstanceId::new("part").unwrap())
-        .unwrap();
-    assert!(!editor.editable());
-    let source = editor.document().unwrap().source().to_owned();
-    open_current(&mut editor, None, true);
-    let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
-    let size = egui::vec2(1280., 720.);
-    frame(&ctx, &mut editor, size, vec![]);
-    let text = frame(&ctx, &mut editor, size, vec![]);
-    assert!(
-        text.iter()
-            .any(|(s, _)| s == "Linked definition · read only")
-    );
-    click(&ctx, &mut editor, location(&text, "Create Driver"));
-    assert!(!folder.path().join("driver").exists());
-    assert!(!has_draft(&editor));
-    assert_eq!(editor.document().unwrap().source(), source);
-    let text = frame(&ctx, &mut editor, size, vec![]);
-    click(
-        &ctx,
-        &mut editor,
-        location(&text, "Open owning definition…"),
-    );
-    assert!(editor.editable());
-    assert!(editor.occurrence.is_empty());
-    assert_eq!(
-        editor.active,
-        Some(folder.path().join("component.xml").canonicalize().unwrap())
-    );
-    assert!(matches!(
-        editor.integration.form.as_ref().unwrap().task,
-        Task::Driver
-    ));
-    assert!(
-        !folder.path().join("driver").exists(),
-        "Opening the source must not create a Driver implicitly"
-    );
 }
 
 #[test]
@@ -782,40 +524,13 @@ fn driver_save_authors_limits_in_the_fixed_package_once_and_cancel_preserves_sou
 }
 
 #[test]
-fn undeclared_driver_fields_are_drafts_and_clean_task_switching_closes_previous_editor() {
-    let (_folder, mut editor) = setup();
+fn missing_driver_cannot_create_a_package_or_replace_an_active_editor() {
+    let (folder, mut editor) = setup();
     let original = editor.document().unwrap().source().to_owned();
     open_current(&mut editor, None, true);
-    assert!(!has_draft(&editor));
-    editor.integration.form.as_mut().unwrap().driver.tick_ns += 1;
-    assert!(
-        has_draft(&editor),
-        "there is no source Driver declaration to compare yet"
-    );
-    open_feature(&mut editor, ObjectId::new("cell").unwrap());
-    assert!(matches!(
-        editor.integration.form.as_ref().unwrap().task,
-        Task::Driver
-    ));
-    open_driver_task(&mut editor);
-    assert!(editor.integration.form.as_ref().unwrap().focus_cargo);
-    open_interfaces(&mut editor);
-    assert!(matches!(
-        editor.integration.form.as_ref().unwrap().task,
-        Task::Driver
-    ));
-    delete_prompt(&mut editor);
-    assert!(
-        !editor
-            .integration
-            .form
-            .as_ref()
-            .unwrap()
-            .driver_view
-            .confirm_delete
-    );
+    assert!(!task_open(&editor));
+    assert!(!folder.path().join("driver").exists());
     assert_eq!(editor.document().unwrap().source(), original);
-    cancel(&mut editor);
     editor.error = None;
     let solid = match editor.document().unwrap().definition() {
         Definition::Assembly(c) => c.solids[0].clone(),

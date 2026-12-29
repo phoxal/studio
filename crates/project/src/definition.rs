@@ -34,16 +34,6 @@ pub fn create_owned_scene(
     create_owned_definition(project, folder, uid, name, Kind::Scene)
 }
 
-/// Save a reusable Rust Behavior without attaching it to a System.
-pub fn create_owned_behavior(
-    project: &mut Project,
-    folder: &str,
-    uid: DefinitionUid,
-    name: &str,
-) -> Result<PathBuf, String> {
-    create_owned_definition(project, folder, uid, name, Kind::Behavior)
-}
-
 fn create_owned_definition(
     project: &mut Project,
     folder: &str,
@@ -54,7 +44,6 @@ fn create_owned_definition(
     let label = kind.label();
     let collection = match kind {
         Kind::Scene => "scenes",
-        Kind::Behavior => "behaviors",
         _ => "components",
     };
     if !matches!(Path::new(folder).components().next(), Some(Component::Normal(part)) if part == folder)
@@ -116,25 +105,10 @@ fn create_owned_definition(
             }
         }
         save::reserve_directory(&directory, &mut created)?;
-        let mut draft = DocumentSession::create(&directory, kind, uid.clone(), name)?;
+        let draft = DocumentSession::create(&directory, kind, uid, name)?;
         let mut changes = Vec::new();
-        if kind == Kind::Behavior {
-            draft.replace_source(
-                &draft.entry.clone(),
-                &crate::starter_behavior_definition(&uid, name)?.write(),
-            )?;
-            save::reserve_directory(&directory.join("src"), &mut created)?;
-            changes.extend(crate::starter_behavior_rust_files(&directory, &uid).map(
-                |(path, after)| save::FileChange {
-                    path,
-                    before: None,
-                    after,
-                },
-            ));
-        }
         let entry = &draft.entry;
         let (updated, after) = match kind {
-            Kind::Behavior => project.with_behavior(&before, entry, draft.root())?,
             Kind::Scene => project.with_scene(&before, entry, draft.root())?,
             _ => project.with_component(&before, entry, draft.root())?,
         };
@@ -152,10 +126,7 @@ fn create_owned_definition(
         ]);
         save::transaction_checked(owner, &changes, || {
             acquired_journal = true;
-            if !ordinary_file(manifest)
-                || !canonical(&directory)
-                || (kind == Kind::Behavior && !canonical(&directory.join("src")))
-            {
+            if !ordinary_file(manifest) || !canonical(&directory) {
                 return Err(
                     "The Project paths changed. Reopen Project Settings and try again.".into(),
                 );

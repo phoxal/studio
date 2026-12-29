@@ -62,7 +62,15 @@ fn activate_control(
     let (target, _) = nodes
         .iter()
         .find(|(_, node)| matches(node))
-        .unwrap_or_else(|| panic!("Missing control {name}"));
+        .unwrap_or_else(|| {
+            panic!(
+                "Missing control {name}. Visible {:?}",
+                nodes
+                    .iter()
+                    .filter_map(|(_, n)| n.label().or(n.value()))
+                    .collect::<Vec<_>>()
+            )
+        });
     frame(
         ctx,
         editor,
@@ -76,60 +84,6 @@ fn activate_control(
         )),
     );
     frame(ctx, editor, None);
-}
-
-#[test]
-fn creating_a_behavior_in_develop_registers_the_package_with_its_project() {
-    let dir = tempfile::tempdir().unwrap();
-    let uid = phoxal::model::identity::DefinitionUid::from_bytes([32; 16]).unwrap();
-    let mut session = DocumentSession::create(dir.path(), Kind::System, uid, "Bench").unwrap();
-    crate::project_seed::save(&mut session, Kind::System, "Bench").unwrap();
-    let manifest = dir.path().join("project.xml").canonicalize().unwrap();
-    let mut editor = Editor::testing(DocumentSession::open(session.entry.clone()).unwrap());
-    let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Develop");
-    activate(&ctx, &mut editor, "Add to Behaviors");
-    activate(&ctx, &mut editor, "Create Behavior…");
-    frame(
-        &ctx,
-        &mut editor,
-        Some(egui::Event::Text("Review Signal".into())),
-    );
-    activate(&ctx, &mut editor, "Create and Save");
-    let project = phoxal_tooling::project::Project::open(&manifest).unwrap();
-    let path = manifest
-        .parent()
-        .unwrap()
-        .join("behaviors/review-signal/behavior.xml");
-    assert!(project.definitions.contains(&path));
-    let saved = DocumentSession::open(&session.entry).unwrap();
-    assert_eq!(
-        saved
-            .root()
-            .definition()
-            .integration()
-            .unwrap()
-            .behaviors
-            .len(),
-        1
-    );
-    assert!(
-        frame(&ctx, &mut editor, None)
-            .iter()
-            .any(|(_, n)| n.label() == Some("Review Signal"))
-    );
-    activate(&ctx, &mut editor, "Undo");
-    assert!(
-        editor
-            .document()
-            .unwrap()
-            .definition()
-            .integration()
-            .unwrap()
-            .behaviors
-            .is_empty()
-    );
-    assert!(path.exists());
 }
 
 #[test]
@@ -164,20 +118,12 @@ fn browser_search_reports_empty_and_escape_restores_each_document() {
     }
     let (dir, mut editor) = fixture();
     verify(&mut editor);
-    Activity::Develop.select(&mut editor);
+    Activity::Devices.select(&mut editor);
     verify(&mut editor);
     drop(editor);
     let mut component =
         Editor::testing(DocumentSession::open(dir.path().join("component/component.xml")).unwrap());
     verify(&mut component);
-    // The Component's driver page has no file browser.
-    Activity::Develop.select(&mut component);
-    let ctx = crate::ui_qualification::context();
-    assert!(
-        frame(&ctx, &mut component, None)
-            .iter()
-            .all(|(_, n)| n.label() != Some("Search Browser"))
-    );
     let worlds = crate::scenario::qualification::fixture();
     for file in ["scene.xml", "scenario.xml"] {
         let mut world = Editor::testing(DocumentSession::open(worlds.path().join(file)).unwrap());
@@ -187,298 +133,7 @@ fn browser_search_reports_empty_and_escape_restores_each_document() {
 }
 
 #[test]
-fn external_code_keeps_the_current_robot_and_selection() {
-    let (_directory, mut editor) = fixture();
-    let ctx = crate::ui_qualification::context();
-    let system = editor.active.clone().unwrap();
-    for action in ["Develop", "Host", "Show Hardware"] {
-        activate(&ctx, &mut editor, action);
-    }
-    assert_eq!(editor.activity.develop.page, Page::Hardware);
-    assert_eq!(editor.activity.develop.selection, Selection::Host);
-    activate(&ctx, &mut editor, "Indicator");
-    assert_eq!(editor.activity.develop.page, Page::Hardware);
-    let target = editor.activity.develop.selection.clone();
-    activate(&ctx, &mut editor, "Show Software");
-    assert_eq!(editor.activity.develop.page, Page::Software);
-    assert_eq!(editor.activity.develop.selection, target);
-    editor.preferences.code_editor = None;
-    activate(&ctx, &mut editor, "Open Code…");
-    assert!(crate::code_editor::busy(&editor));
-    crate::code_editor::cancel(&mut editor);
-    assert_eq!(editor.active.as_ref(), Some(&system));
-    assert_eq!(editor.activity.develop.selection, target);
-    assert_eq!(editor.document_tabs().len(), 1);
-}
-
-#[test]
-fn browser_groups_indent_children_and_share_a_cancellable_behavior_task() {
-    let (_directory, mut editor) = fixture();
-    let before = editor.document().unwrap().digest();
-    let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Develop");
-    for width in [1024., 1440.] {
-        let size = egui::vec2(width, 800.);
-        frame_at_size(&ctx, &mut editor, size, None);
-        let nodes = frame_at_size(&ctx, &mut editor, size, None);
-        let bounds = |name: &str| {
-            nodes
-                .iter()
-                .find_map(|(_, n)| (n.label() == Some(name)).then(|| n.bounds()).flatten())
-                .unwrap_or_else(|| panic!("Missing {name}"))
-        };
-        for (parent, child) in [
-            ("Behaviors", "Indicator"),
-            ("Drivers", "Button and indicator"),
-        ] {
-            assert!(bounds(child).x0 >= bounds(parent).x0 + 14., "{child}");
-            assert!(bounds(child).y0 >= bounds(parent).y1);
-        }
-        assert!(bounds("Add to Behaviors").x0 >= bounds("Behaviors").x1);
-    }
-    activate(&ctx, &mut editor, "Collapse Behaviors");
-    activate(&ctx, &mut editor, "Hide Inspector");
-    activate(&ctx, &mut editor, "Add to Behaviors");
-    activate(&ctx, &mut editor, "Create Behavior…");
-    assert!(!editor.preferences.inspector_hidden);
-    assert!(!editor.activity.develop.behaviors_collapsed);
-    frame(
-        &ctx,
-        &mut editor,
-        Some(egui::Event::Text("Draft name".into())),
-    );
-    activate(&ctx, &mut editor, "Drivers");
-    activate(&ctx, &mut editor, "Add to Behaviors");
-    assert!(
-        frame(&ctx, &mut editor, None)
-            .iter()
-            .any(|(_, n)| n.value() == Some("Draft name"))
-    );
-    activate(&ctx, &mut editor, "Cancel");
-    activate(&ctx, &mut editor, "Inspect Behavior Indicator");
-    assert!(matches!(
-        editor.activity.develop.selection,
-        Selection::Node(NodeKey::Behavior(_))
-    ));
-    assert_eq!(editor.document().unwrap().digest(), before);
-    activate(&ctx, &mut editor, "Hide Browser");
-    activate(&ctx, &mut editor, "Add Behavior");
-    activate(&ctx, &mut editor, "Create Behavior…");
-    activate(&ctx, &mut editor, "Cancel");
-    assert!(!editor.source_dirty());
-}
-
-#[test]
-fn graph_panels_keep_node_positions_and_restore_the_workspace() {
-    let (_directory, mut editor) = fixture();
-    let before = editor.document().unwrap().digest();
-    let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Develop");
-    let graph_node = |editor: &mut Editor| {
-        frame(&ctx, editor, None)
-            .into_iter()
-            .find_map(|(_, node)| {
-                (node.label() == Some("Indicator · Behavior · indicator"))
-                    .then(|| node.bounds())
-                    .flatten()
-            })
-            .expect("Indicator graph node")
-    };
-    let initial = graph_node(&mut editor);
-    for action in [
-        "Hide Inspector",
-        "Hide Browser",
-        "Show Browser",
-        "Show Inspector",
-        "Maximize Work Area",
-    ] {
-        activate(&ctx, &mut editor, action);
-        assert_eq!(graph_node(&mut editor), initial, "{action} moved the graph");
-    }
-    let labels = frame(&ctx, &mut editor, None);
-    assert!(
-        labels
-            .iter()
-            .all(|(_, node)| { !matches!(node.label(), Some("Hide Inspector" | "Hide Browser")) })
-    );
-    activate(&ctx, &mut editor, "Indicator · Behavior · indicator");
-    assert!(crate::workbench::work_area_maximized(&editor));
-    activate(&ctx, &mut editor, "Restore Work Area");
-    activate(&ctx, &mut editor, "Hide Inspector");
-    activate(&ctx, &mut editor, "Table");
-    let labels = frame(&ctx, &mut editor, None);
-    assert!(
-        labels
-            .iter()
-            .any(|(_, node)| node.label() == Some("Show Inspector"))
-    );
-    activate(&ctx, &mut editor, "Graph");
-    assert_eq!(graph_node(&mut editor), initial);
-    assert_eq!(editor.document().unwrap().digest(), before);
-}
-
-#[test]
-fn development_views_keep_the_same_selection_panels_and_graph_camera() {
-    for theme in [egui::Theme::Light, egui::Theme::Dark] {
-        let (_directory, mut editor) = fixture();
-        let ctx = crate::ui_qualification::context();
-        ctx.set_theme(theme);
-        let before = editor.document().unwrap().digest();
-        for action in ["Develop", "Indicator · Behavior · indicator", "Zoom in"] {
-            activate(&ctx, &mut editor, action);
-        }
-        let selection = editor.activity.develop.selection.clone();
-        assert!(matches!(selection, Selection::Node(NodeKey::Behavior(_))));
-        let bounds = |editor: &mut Editor, label: &str| {
-            frame_at_size(&ctx, editor, egui::vec2(1280., 720.), None)
-                .into_iter()
-                .find_map(|(_, node)| {
-                    (node.label() == Some(label))
-                        .then(|| node.bounds())
-                        .flatten()
-                })
-                .unwrap_or_else(|| panic!("Missing {label}"))
-        };
-        let home = bounds(&mut editor, "Home");
-        let system_label = format!("System · {}", editor.document().unwrap().header().name);
-        let document = bounds(&mut editor, &system_label);
-        assert!(
-            home.x1 < document.x0,
-            "Home and document must have separate hit targets: {home:?} {document:?}"
-        );
-        let browser = crate::ui_qualification::structure_rect(&ctx);
-        let software = bounds(&mut editor, "Software");
-        assert!(
-            f64::from(browser.right()) <= software.x0 && f64::from(browser.top()) <= software.y0
-        );
-        let viewport = bounds(&mut editor, "Frame all");
-        assert!(
-            software.y1 <= viewport.y0,
-            "toolbar clipped by viewport: {software:?} {viewport:?}"
-        );
-        let node = bounds(&mut editor, "Indicator · Behavior · indicator");
-        let panels = |editor: &mut Editor| {
-            ["Hide Browser", "Hide Inspector"].map(|label| bounds(editor, label))
-        };
-        let initial = panels(&mut editor);
-        for action in ["Table", "Hardware", "Software", "Graph"] {
-            activate(&ctx, &mut editor, action);
-            assert_eq!(panels(&mut editor), initial, "{action}");
-            assert_eq!(editor.activity.develop.selection, selection);
-        }
-        assert_eq!(
-            bounds(&mut editor, "Indicator · Behavior · indicator"),
-            node
-        );
-        for action in [
-            "Hide Inspector",
-            "Composition",
-            "Hardware",
-            "Software",
-            "Indicator · Behavior · indicator",
-        ] {
-            activate(&ctx, &mut editor, action);
-            assert!(editor.preferences.inspector_hidden);
-        }
-        assert_eq!(editor.document().unwrap().digest(), before);
-    }
-}
-
-#[test]
-fn quick_divider_drags_resize_both_panels_and_survive_view_changes() {
-    let (_directory, mut editor) = fixture();
-    let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Develop");
-    let draw = |editor: &mut Editor, events| {
-        crate::ui_qualification::frame_size(&ctx, editor, events, egui::vec2(1280., 720.))
-    };
-    let browser = egui::Id::new("structure");
-    let inspector = workspace::inspector_id(&editor);
-    let rect = |id| {
-        egui::containers::panel::PanelState::load(&ctx, id)
-            .unwrap()
-            .outer_rect
-    };
-    draw(&mut editor, vec![]);
-    let left = rect(browser);
-    let right = rect(inspector);
-    for (start, delta) in [(left.right_center(), 46.), (right.left_center(), -40.)] {
-        let end = start + egui::vec2(delta, 0.);
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            pressed,
-            button: egui::PointerButton::Primary,
-            modifiers: egui::Modifiers::NONE,
-        };
-        draw(
-            &mut editor,
-            vec![
-                egui::Event::PointerMoved(start),
-                button(start, true),
-                egui::Event::PointerMoved(end),
-                button(end, false),
-            ],
-        );
-        draw(&mut editor, vec![]);
-    }
-    for action in [
-        "Table",
-        "Hardware",
-        "Software",
-        "Graph",
-        "Hide Inspector",
-        "Show Inspector",
-    ] {
-        activate(&ctx, &mut editor, action);
-        draw(&mut editor, vec![]);
-        assert_eq!(rect(browser).width(), left.width() + 46., "{action}");
-        assert_eq!(rect(inspector).width(), right.width() + 40., "{action}");
-    }
-}
-
-#[test]
-fn simulation_from_a_connection_returns_to_the_selected_table_row() {
-    let (_directory, mut editor) = fixture();
-    let system = editor.active.clone().unwrap();
-    let ctx = crate::ui_qualification::context();
-    for action in [
-        "Develop",
-        "Connection observe_button",
-        "Table",
-        "Test in simulation",
-    ] {
-        activate(&ctx, &mut editor, action);
-    }
-    assert!(editor.quick_simulation(), "{:?}", editor.error);
-    assert_eq!(editor.simulation_parent(), Some(system.as_path()));
-    assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
-    activate(&ctx, &mut editor, "Develop");
-    assert_eq!(editor.active.as_ref(), Some(&system));
-    assert!(editor.activity.develop.table);
-    assert_eq!(editor.selected().unwrap().as_str(), "observe_button");
-    assert!(matches!(
-        editor.activity.develop.selection,
-        Selection::Connection(_)
-    ));
-}
-
-#[test]
-fn a_new_connection_stays_in_the_inspector_across_representations() {
-    let (_directory, mut editor) = fixture();
-    let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Develop");
-    for action in ["Add connection", "Table", "Hardware", "Software", "Graph"] {
-        activate(&ctx, &mut editor, action);
-        assert!(editor.activity.develop.connection.is_some(), "{action}");
-        assert_eq!(editor.activity.develop.selection, Selection::NewConnection);
-    }
-    activate(&ctx, &mut editor, "Cancel");
-    assert!(editor.activity.develop.connection.is_none());
-    assert!(!editor.dirty());
-}
-
-#[test]
-fn component_develop_leaves_its_solid_inspector_in_design() {
+fn component_devices_leaves_its_solid_inspector_in_design() {
     let (directory, _) = fixture();
     let source = directory.path().join("component/component.xml");
     let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
@@ -491,9 +146,10 @@ fn component_develop_leaves_its_solid_inspector_in_design() {
             .any(|(_, node)| node.label() == Some(label))
     };
     assert!(has(&mut editor, "Position & Rotation"));
-    activate(&ctx, &mut editor, "Develop");
-    assert!(has(&mut editor, "Configure Driver"));
+    activate(&ctx, &mut editor, "Devices");
     assert!(!has(&mut editor, "Position & Rotation"));
+    activate(&ctx, &mut editor, "Setup");
+    assert!(has(&mut editor, "Configure Driver"));
     activate(&ctx, &mut editor, "Design");
     assert!(has(&mut editor, "Position & Rotation"));
     assert_eq!(editor.document().unwrap().digest(), before);
@@ -511,9 +167,8 @@ fn simulation_only_hardware_test_offers_configuration_before_starting_a_build() 
             .any(|(_, n)| n.label() == Some("Build Candidate"))
     );
     activate(&ctx, &mut editor, "Configure Host");
-    assert_eq!(Activity::current(&editor), Activity::Develop);
-    assert_eq!(editor.activity.develop.page, Page::Hardware);
-    assert_eq!(editor.activity.develop.selection, Selection::Host);
+    assert_eq!(Activity::current(&editor), Activity::Devices);
+    assert_eq!(editor.activity.devices.page, Page::Hardware);
     assert!(!editor.dirty());
 }
 
@@ -521,7 +176,7 @@ fn simulation_only_hardware_test_offers_configuration_before_starting_a_build() 
 fn system_host_platform_edit_writes_only_the_owning_component_and_undoes() {
     let (directory, mut editor) = fixture();
     let ctx = crate::ui_qualification::context();
-    for action in ["Develop", "Hardware", "Open Host Component…"] {
+    for action in ["Devices", "Hardware", "Open Host Component…"] {
         activate(&ctx, &mut editor, action);
     }
     let system = directory.path().join("system.xml");
@@ -562,204 +217,6 @@ fn system_host_platform_edit_writes_only_the_owning_component_and_undoes() {
 }
 
 #[test]
-fn library_system_keeps_inspection_available_in_both_develop_pages() {
-    let catalog = crate::documents::library_directory().unwrap();
-    let source = catalog.join("systems/robots/robot-v1/system.xml");
-    let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
-    assert!(!editor.editable());
-    let before = editor.document().unwrap().digest();
-    let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Develop");
-    let labels = |editor: &mut Editor| {
-        frame(&ctx, editor, None)
-            .into_iter()
-            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
-            .collect::<Vec<_>>()
-    };
-    let software = labels(&mut editor);
-    for label in ["Read-only", "Graph", "Table", "Build"] {
-        assert!(
-            software.iter().any(|entry| entry == label),
-            "{label}: {software:?}"
-        );
-    }
-    for label in ["Add connection", "Validate", "Behavior"] {
-        assert!(!software.iter().any(|entry| entry == label));
-    }
-    let route = software
-        .iter()
-        .find(|label| label.starts_with("Connection "))
-        .unwrap();
-    activate(&ctx, &mut editor, route);
-    let inspector = labels(&mut editor);
-    assert!(matches!(
-        editor.activity.develop.selection,
-        Selection::Connection(_)
-    ));
-    assert!(
-        inspector
-            .iter()
-            .any(|entry| entry == "No current validation result")
-    );
-    assert!(
-        !inspector
-            .iter()
-            .any(|entry| entry == "Replace endpoint" || entry == "Remove connection")
-    );
-    activate(&ctx, &mut editor, "Motion");
-    let behavior = labels(&mut editor);
-    for label in [
-        "Implementation",
-        "Library Rust package · Read-only",
-        "System settings · Read-only",
-        "Ports (3)",
-    ] {
-        assert!(
-            behavior.iter().any(|entry| entry == label),
-            "{label}: {behavior:?}"
-        );
-    }
-    assert!(!behavior.iter().any(|entry| entry == "Open Code"));
-    activate(&ctx, &mut editor, "Left DDSM115");
-    let driver = labels(&mut editor);
-    for label in [
-        "Implementation",
-        "Library Rust package · Read-only",
-        "Driver settings",
-        "View settings…",
-    ] {
-        assert!(
-            driver.iter().any(|entry| entry == label),
-            "{label}: {driver:?}"
-        );
-    }
-    activate(&ctx, &mut editor, "Hardware");
-    let hardware = labels(&mut editor);
-    assert!(hardware.iter().any(|entry| entry == "Read-only"));
-    assert!(hardware.iter().any(|entry| entry == "System Host"));
-    assert!(!hardware.iter().any(|entry| entry == "Add cable"
-        || entry.starts_with("Edit cable")
-        || entry == "Check compilation"));
-    assert_eq!(editor.document().unwrap().digest(), before);
-}
-
-#[test]
-fn graph_browser_and_table_share_selection_without_an_authored_change() {
-    let (_directory, mut editor) = fixture();
-    let doc = editor.document().unwrap();
-    let original = doc.digest();
-    let composition = Composition::read(&mut editor, &doc);
-    assert_eq!(composition.nodes.len(), 2);
-    assert_eq!(composition.edges.len(), 2);
-    assert!(
-        composition
-            .node(&NodeKey::Driver(vec![InstanceId::new("controls").unwrap()]))
-            .is_some()
-    );
-    let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
-    ctx.enable_accesskit();
-    frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Develop");
-    assert!(!editor.activity.develop.table);
-    activate(&ctx, &mut editor, "Connection observe_button");
-    let connection = ObjectId::new("observe_button").unwrap();
-    assert_eq!(editor.selected(), Some(&connection));
-    activate(&ctx, &mut editor, "Table");
-    assert!(editor.activity.develop.table);
-    let nodes = frame(&ctx, &mut editor, None);
-    let table = nodes
-        .iter()
-        .filter_map(|(_, node)| node.label().or_else(|| node.value()))
-        .collect::<Vec<_>>();
-    assert!(
-        table.contains(&"Validate to see payload types."),
-        "Table controls: {table:?}"
-    );
-    for label in ["Unchecked", "Unavailable", "Payload"] {
-        assert!(!table.contains(&label), "Table controls: {table:?}");
-    }
-    assert_eq!(
-        editor.activity.develop.selection,
-        Selection::Connection(connection)
-    );
-    activate(
-        &ctx,
-        &mut editor,
-        "Indicator · light.set to Button and indicator · light.set",
-    );
-    activate(&ctx, &mut editor, "Graph");
-    assert_eq!(
-        editor.selected(),
-        Some(&ObjectId::new("set_indicator").unwrap())
-    );
-    activate(&ctx, &mut editor, "Button and indicator");
-    assert!(matches!(
-        editor.activity.develop.selection,
-        Selection::Node(NodeKey::Driver(_))
-    ));
-    assert_eq!(editor.selected().unwrap().as_str(), "controls");
-    assert_eq!(editor.document().unwrap().digest(), original);
-    assert!(!editor.source_dirty());
-}
-
-#[test]
-fn selecting_controller_public_mappings_keeps_authored_connections_and_source_intact() {
-    let directory = tempfile::tempdir().unwrap();
-    let sample = crate::test_data::path("examples/robotics/differential-drive");
-    crate::run::testing::copy(
-        &sample,
-        directory.path(),
-        &crate::bindings::sdk_directory().unwrap(),
-    );
-    let mut editor =
-        Editor::testing(DocumentSession::open(directory.path().join("system.xml")).unwrap());
-    let doc = editor.document().unwrap();
-    let original = doc.digest();
-    let composition = Composition::read(&mut editor, &doc);
-    assert_eq!(
-        composition
-            .edges
-            .iter()
-            .filter(|edge| matches!(edge.id, EdgeId::Connection(_)))
-            .count(),
-        4
-    );
-    let targets: Vec<_> = composition
-        .edges
-        .iter()
-        .filter_map(|edge| match &edge.id {
-            EdgeId::PublicMapping(port) => Some((port.as_str(), edge.to.1.as_str())),
-            EdgeId::Connection(_) => None,
-        })
-        .collect();
-    assert_eq!(
-        targets,
-        [
-            ("drive", "drive"),
-            ("odometry", "estimate"),
-            ("left_encoder", "encoder.state")
-        ]
-    );
-    let controller = composition.node(&NodeKey::Controller).unwrap();
-    assert!(controller.ports.iter().all(|port| !port.connectable));
-
-    let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
-    ctx.enable_accesskit();
-    frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Develop");
-    activate(&ctx, &mut editor, "Public mapping drive");
-    assert_eq!(
-        editor.activity.develop.selection,
-        Selection::PublicMapping("drive".into())
-    );
-    assert!(editor.selected().is_none());
-    assert_eq!(editor.document().unwrap().digest(), original);
-    assert!(!editor.source_dirty());
-}
-
-#[test]
 fn linked_setting_reveals_its_solids_and_only_applies_an_eligible_pick_on_confirmation() {
     use crate::{assembly::Address, workbench::design_setting_geometry as geometry};
 
@@ -776,7 +233,8 @@ fn linked_setting_reveals_its_solids_and_only_applies_an_eligible_pick_on_confir
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    activate(&ctx, &mut editor, "Develop");
+    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Diagnostics");
     activate(&ctx, &mut editor, "Motion");
     activate(&ctx, &mut editor, "Reveal Track width geometry");
     let left: Address = "left/wheel".parse().unwrap();
@@ -852,7 +310,8 @@ fn track_width_summary_identifies_both_wheels_when_their_regions_have_the_same_n
     let source = crate::test_data::path("examples/robotics/differential-drive/hub/system.xml");
     let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
     let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Develop");
+    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Diagnostics");
     activate(&ctx, &mut editor, "Motion");
 
     let nodes = frame(&ctx, &mut editor, None);
@@ -892,7 +351,8 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    activate(&ctx, &mut editor, "Develop");
+    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Diagnostics");
     activate(&ctx, &mut editor, "Motion");
     activate(&ctx, &mut editor, "Validate");
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -912,8 +372,8 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
         node.label().or_else(|| node.value()) == Some("Ports from last validation")
     }));
     assert_eq!(
-        editor.activity.develop.selection,
-        Selection::Node(NodeKey::Behavior(ObjectId::new("motion").unwrap()))
+        editor.activity.devices.selection,
+        Selection::Behavior(ObjectId::new("motion").unwrap())
     );
     activate(&ctx, &mut editor, "System validation");
 
@@ -933,7 +393,7 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
     let radius = bounds("70 mm");
     assert!(settings.y1 < radius.y0 && radius.y1 < track.y0);
     assert!(bounds("20 rad/s").y1 - settings.y0 < 330.);
-    let wide_node = bounds("Motion · Behavior · motion");
+    assert!(bounds("Motion").x1 < bounds("Odometry").x0);
 
     let compact = egui::vec2(1024., 640.);
     frame_at_size(&ctx, &mut editor, compact, None);
@@ -946,12 +406,12 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
                     .then(|| node.bounds())
                     .flatten()
             })
-            .unwrap_or_else(|| panic!("missing compact graph node {name}"))
+            .unwrap_or_else(|| panic!("missing compact diagnostics tab {name}"))
     };
-    let compact_motion = route_node("Motion · Behavior · motion");
-    let compact_odometry = route_node("Odometry · Behavior · odometry");
+    let compact_motion = route_node("Motion");
+    let compact_odometry = route_node("Odometry");
     assert!(compact_motion.x0 > 100. && compact_odometry.x1 < 770.);
-    assert!(compact_motion.x1 - compact_motion.x0 < wide_node.x1 - wide_node.x0);
+    assert!(compact_motion.x1 < compact_odometry.x0);
 
     activate(&ctx, &mut editor, "Edit Track width");
     activate_control(&ctx, &mut editor, "Value source", |node| {
@@ -1042,7 +502,7 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
     assert!(
         nodes
             .iter()
-            .any(|(_, node)| node.label() == Some("Settings changed"))
+            .any(|(_, node)| node.label().or_else(|| node.value()) == Some("Settings changed"))
     );
     activate(&ctx, &mut editor, "Undo");
     assert_eq!(editor.document().unwrap().digest(), original);
@@ -1113,58 +573,6 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
 }
 
 #[test]
-fn repeated_drivers_show_occurrence_names_and_keep_stable_port_addresses() {
-    let (_directory, mut editor) = fixture();
-    let mut duplicate = editor.document().unwrap().definition().children()[0].clone();
-    duplicate.id = InstanceId::new("spare_controls").unwrap();
-    duplicate.label = Some("Right controls".into());
-    editor
-        .apply(&[
-            crate::source::Edit::Rename {
-                id: ObjectId::new("controls").unwrap(),
-                label: "Left controls".into(),
-            },
-            crate::source::Edit::AddInclude(duplicate),
-        ])
-        .unwrap();
-    let digest = editor.document().unwrap().digest();
-    let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
-    ctx.enable_accesskit();
-    activate(&ctx, &mut editor, "Develop");
-    activate(&ctx, &mut editor, "Left controls");
-    assert_eq!(editor.selected().unwrap().as_str(), "controls");
-    activate(&ctx, &mut editor, "Right controls");
-    assert_eq!(editor.selected().unwrap().as_str(), "spare_controls");
-
-    use crate::workbench::system::connections::endpoint_label;
-    for (address, label) in [
-        ("controls.light.set", "Left controls · light.set"),
-        ("spare_controls.light.set", "Right controls · light.set"),
-        ("indicator.light.set", "indicator.light.set"),
-    ] {
-        let port = crate::source::PortReference::parse(address).unwrap();
-        assert_eq!(endpoint_label(&editor, &port), label);
-        assert_eq!(port.to_string(), address);
-    }
-    assert_eq!(editor.document().unwrap().digest(), digest);
-
-    editor.preferences.code_editor = None;
-    for (name, id) in [
-        ("Left controls", "controls"),
-        ("Right controls", "spare_controls"),
-    ] {
-        activate(&ctx, &mut editor, name);
-        activate(&ctx, &mut editor, "Open Code");
-        assert!(crate::code_editor::busy(&editor));
-        crate::code_editor::cancel(&mut editor);
-        assert_eq!(editor.selected().unwrap().as_str(), id);
-        assert_eq!(editor.document().unwrap().digest(), digest);
-        assert_eq!(editor.document_tabs().len(), 1);
-    }
-}
-
-#[test]
 fn hardware_shows_authored_host_resources_and_wires_without_changing_software_selection() {
     let (directory, initial) = fixture();
     drop(initial);
@@ -1209,14 +617,11 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Develop");
-    activate(&ctx, &mut editor, "Connection observe_button");
-    activate(&ctx, &mut editor, "Table");
-    let selection = editor.activity.develop.selection.clone();
-    assert!(editor.activity.develop.table);
+    activate(&ctx, &mut editor, "Devices");
+    let selection = editor.activity.devices.selection.clone();
 
     activate(&ctx, &mut editor, "Hardware");
-    assert_eq!(editor.activity.develop.page, Page::Hardware);
+    assert_eq!(editor.activity.devices.page, Page::Hardware);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let nodes = loop {
         let nodes = frame(&ctx, &mut editor, None);
@@ -1299,7 +704,7 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     assert!(bounds("Bench board").any(|name| {
         (name.x0 - endpoint.x0).abs() <= 1. && name.y0 < endpoint.y0 && endpoint.y0 - name.y0 < 24.
     }));
-    for label in ["Behaviors", "Drivers", "Hide Inspector", "Hide Browser"] {
+    for label in ["Capabilities", "Diagnostics", "Hide Browser"] {
         assert!(has(label), "missing persistent control {label}");
     }
     for label in ["Graph", "Table", "Add connection", "Play", "Stop"] {
@@ -1308,18 +713,16 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
     assert!(!editor.run.preparing);
 
-    activate(&ctx, &mut editor, "Software");
+    activate(&ctx, &mut editor, "Capabilities");
     let nodes = frame(&ctx, &mut editor, None);
-    assert!(nodes.iter().any(|(_, node)| node.label() == Some("Graph")));
+    assert!(!nodes.iter().any(|(_, node)| node.label() == Some("Graph")));
     assert!(
         !nodes
             .iter()
             .any(|(_, node)| node.value() == Some("System Host")
                 || node.label() == Some("Check compilation"))
     );
-    assert_eq!(editor.activity.develop.selection, selection);
-    assert!(editor.activity.develop.table);
-    assert_eq!(editor.selected().unwrap().as_str(), "observe_button");
+    assert_eq!(editor.activity.devices.selection, selection);
     assert_eq!(editor.document().unwrap().digest(), original);
     assert!(!editor.source_dirty());
 
@@ -1549,7 +952,7 @@ fn hardware_check_reports_applied_source_requirements_and_freshness() {
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Develop");
+    activate(&ctx, &mut editor, "Devices");
     activate(&ctx, &mut editor, "Hardware");
 
     let wait_for = |editor: &mut Editor, expected: &str| {
@@ -1703,7 +1106,7 @@ fn hardware_check_does_not_read_rust_inputs_outside_the_project_packages() {
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Develop");
+    activate(&ctx, &mut editor, "Devices");
     activate(&ctx, &mut editor, "Hardware");
     activate(&ctx, &mut editor, "Check compilation");
 
@@ -1743,219 +1146,4 @@ fn hardware_check_does_not_read_rust_inputs_outside_the_project_packages() {
             .any(|label| label.contains("external-config.txt")),
         "{labels:?}"
     );
-}
-
-#[test]
-fn assemble_and_develop_follow_the_same_component_occurrence() {
-    let (_directory, mut editor) = fixture();
-    let original = editor.document().unwrap().digest();
-    let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
-    ctx.enable_accesskit();
-    frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Button and indicator");
-    assert!(crate::assembly_ui::inspecting_occurrence(&editor));
-    activate(&ctx, &mut editor, "Develop");
-    let driver = Selection::Node(NodeKey::Driver(vec![InstanceId::new("controls").unwrap()]));
-    assert_eq!(editor.activity.develop.selection, driver);
-    let nodes = frame(&ctx, &mut editor, None);
-    let validate = nodes
-        .iter()
-        .find(|(_, node)| node.label() == Some("Validate"))
-        .unwrap();
-    assert!(
-        !validate.1.is_disabled(),
-        "Clean Design inspection blocks Validate"
-    );
-    assert!(!crate::assembly_ui::inspecting_occurrence(&editor));
-    activate(&ctx, &mut editor, "Composition");
-    assert!(editor.selected().is_none());
-    activate(&ctx, &mut editor, "Button and indicator");
-    activate(&ctx, &mut editor, "Assemble");
-    assert_eq!(editor.selected().unwrap().as_str(), "controls");
-    assert!(crate::assembly_ui::inspecting_occurrence(&editor));
-
-    let nodes = frame(&ctx, &mut editor, None);
-    let (field, _) = nodes
-        .iter()
-        .find(|(_, node)| {
-            node.role() == egui::accesskit::Role::TextInput
-                && node.value() == Some("Button and indicator")
-        })
-        .expect("The Design occurrence name field");
-    frame(
-        &ctx,
-        &mut editor,
-        Some(egui::Event::AccessKitActionRequest(
-            egui::accesskit::ActionRequest {
-                action: egui::accesskit::Action::Focus,
-                target_tree: egui::accesskit::TreeId::ROOT,
-                target_node: *field,
-                data: None,
-            },
-        )),
-    );
-    frame(&ctx, &mut editor, Some(egui::Event::Text("-draft".into())));
-    assert!(crate::assembly_ui::has_changes(&editor));
-    activate(&ctx, &mut editor, "Develop");
-    assert_eq!(editor.activity.develop.selection, driver);
-    assert!(crate::assembly_ui::inspecting_occurrence(&editor));
-    assert!(crate::assembly_ui::has_changes(&editor));
-    activate(&ctx, &mut editor, "Assemble");
-    assert!(frame(&ctx, &mut editor, None).iter().any(|(_, node)| {
-        node.role() == egui::accesskit::Role::TextInput
-            && node.value().is_some_and(|name| name.contains("-draft"))
-    }));
-    assert_eq!(editor.document().unwrap().digest(), original);
-    assert!(!editor.source_dirty());
-}
-
-#[test]
-fn a_composite_keeps_its_driver_paths_separate_across_workspace_changes() {
-    let (directory, initial) = fixture();
-    drop(initial);
-    let folder = directory.path();
-    let uid = phoxal::model::identity::DefinitionUid::from_bytes([74; 16]).unwrap();
-    std::fs::write(
-        folder.join("pair.component.xml"),
-        format!(
-            r#"<component schema="1" uid="{uid}" version="0.1.0" name="Pair">
-<include id="first" ownership="owned" path="component/component.xml"/>
-<include id="second" ownership="owned" path="component/component.xml"/>
-</component>"#
-        ),
-    )
-    .unwrap();
-    let system = folder.join("system.xml");
-    let source = std::fs::read_to_string(&system).unwrap().replace(
-        "</system>",
-        r#"<include id="pair" ownership="owned" path="pair.component.xml"/></system>"#,
-    );
-    std::fs::write(&system, &source).unwrap();
-    let mut editor = Editor::testing(DocumentSession::open(system).unwrap());
-    let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
-    ctx.enable_accesskit();
-    frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "pair");
-    activate(&ctx, &mut editor, "Develop");
-    assert_eq!(
-        editor.activity.develop.selection,
-        Selection::Component(InstanceId::new("pair").unwrap())
-    );
-    let doc = editor.document().unwrap();
-    let composition = Composition::read(&mut editor, &doc);
-    let nested = composition
-        .nodes
-        .iter()
-        .find(|n| n.display_title() == "pair / second")
-        .unwrap();
-    assert_eq!(nested.detail(), "Button and indicator");
-    assert_eq!(nested.subtitle, "Driver · Button and indicator");
-    activate(&ctx, &mut editor, "Inspect Driver pair / second");
-    activate(&ctx, &mut editor, "Assemble");
-    assert_eq!(editor.selected().unwrap().as_str(), "pair");
-    activate(&ctx, &mut editor, "Develop");
-    assert_eq!(
-        editor.activity.develop.selection,
-        Selection::Node(NodeKey::Driver(vec![
-            InstanceId::new("pair").unwrap(),
-            InstanceId::new("second").unwrap(),
-        ]))
-    );
-    assert_eq!(editor.document().unwrap().source(), source);
-    assert!(!editor.source_dirty());
-}
-
-#[test]
-fn browser_and_graph_show_driver_occurrence_names_and_disambiguate_repeated_behaviors() {
-    let (directory, mut editor) = fixture();
-    let system = directory.path().join("system.xml").canonicalize().unwrap();
-    let document = editor.document().unwrap();
-    let behavior = directory.path().join("behaviors/indicator/behavior.xml");
-    editor
-        .attach_behavior(system, document.digest(), behavior)
-        .unwrap();
-    let mut duplicate = document.definition().children()[0].clone();
-    duplicate.id = InstanceId::new("backup-controls").unwrap();
-    duplicate.label = Some("Backup controls".into());
-    duplicate.pose.position[0] += 0.3;
-    let driver = NodeKey::Driver(vec![duplicate.id.clone()]);
-    editor
-        .apply(&[crate::source::Edit::AddInclude(duplicate)])
-        .unwrap();
-
-    let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
-    ctx.enable_accesskit();
-    frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Develop");
-    let nodes = frame(&ctx, &mut editor, None);
-    for label in [
-        "indicator · Indicator",
-        "indicator-2 · Indicator",
-        "Button and indicator",
-        "Backup controls",
-        "indicator · Indicator · Behavior",
-        "indicator-2 · Indicator · Behavior",
-        "Button and indicator · Driver",
-        "Backup controls · Driver · Button and indicator",
-    ] {
-        assert_eq!(
-            nodes
-                .iter()
-                .filter(|(_, node)| node.label() == Some(label))
-                .count(),
-            1,
-            "expected one selectable occurrence for {label}"
-        );
-    }
-    activate(&ctx, &mut editor, "indicator-2 · Indicator");
-    assert_eq!(
-        editor.activity.develop.selection,
-        Selection::Node(NodeKey::Behavior(ObjectId::new("indicator-2").unwrap()))
-    );
-    activate(&ctx, &mut editor, "Backup controls");
-    assert_eq!(editor.activity.develop.selection, Selection::Node(driver));
-}
-
-#[test]
-fn graph_labels_two_unlabeled_copies_of_the_same_driver_by_occurrence() {
-    let (_directory, mut editor) = fixture();
-    let mut copy = editor.document().unwrap().definition().children()[0].clone();
-    copy.id = InstanceId::new("spare_controls").unwrap();
-    copy.label = None;
-    copy.pose.position[0] += 0.3;
-    editor
-        .apply(&[crate::source::Edit::AddInclude(copy)])
-        .unwrap();
-    let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
-    ctx.enable_accesskit();
-    activate(&ctx, &mut editor, "Develop");
-    for (label, occurrence) in [
-        ("controls · Driver", "controls"),
-        ("spare_controls · Driver", "spare_controls"),
-    ] {
-        activate(&ctx, &mut editor, label);
-        assert_eq!(editor.selected().unwrap().as_str(), occurrence);
-    }
-}
-
-#[test]
-fn add_controller_preserves_an_existing_unattached_package() {
-    let (dir, mut editor) = fixture();
-    let package = dir.path().join("controller");
-    std::fs::create_dir(&package).unwrap();
-    let manifest = package.join("Cargo.toml");
-    std::fs::write(&manifest, "[package]\nname = \"existing\"\n").unwrap();
-    let session = editor.session.as_mut().unwrap();
-    let previous = session.root().digest();
-    assert!(session.add_rust_controller().is_err());
-    assert_eq!(session.root().digest(), previous);
-    assert_eq!(
-        std::fs::read_to_string(manifest).unwrap(),
-        "[package]\nname = \"existing\"\n"
-    );
-    assert!(!package.join("src").exists());
 }

@@ -1,5 +1,5 @@
 //! Navigation for current authored Problems. The source witness stays separate from log text.
-use super::super::{activity, activity::Activity, develop, object_editor};
+use super::super::{activity, activity::Activity, devices, object_editor};
 use crate::{
     app::Editor,
     assembly::Address,
@@ -26,7 +26,7 @@ pub(super) struct Target {
 enum Focus {
     Definition,
     Object(ObjectId),
-    Software(develop::SearchTarget),
+    Software(devices::SearchTarget),
     Hardware,
     TestProgram(ObjectId),
     ReviewAttachment(ObjectId),
@@ -46,7 +46,7 @@ impl Target {
         }
         match self.workspace {
             Activity::Design => activity::open_design_label(self.document.kind()),
-            Activity::Develop => "Open in Develop",
+            Activity::Devices => "Open in Devices",
             Activity::Test => "Open in Test",
         }
     }
@@ -58,7 +58,7 @@ impl Target {
             .is_some_and(|root| root.entry == self.root)
             && editor.design_draft.is_none()
             && !editor.edit_in_progress_except_occurrence_inspection()
-            && !develop::has_cable_draft(editor)
+            && !devices::has_cable_draft(editor)
             && !crate::scenario_ui::has_draft(editor)
             && !crate::ui::modal::task_owns_input(editor)
             && (self.workspace != Activity::Test
@@ -107,8 +107,8 @@ impl Target {
                 editor.select(id.clone());
                 object_editor::selection_clicked(editor);
             }
-            Focus::Software(target) => develop::reveal_search_target(editor, ctx, target),
-            Focus::Hardware => develop::reveal_hardware(editor),
+            Focus::Software(target) => devices::reveal_search_target(editor, ctx, target),
+            Focus::Hardware => devices::reveal_hardware(editor),
             Focus::TestProgram(id) => crate::scenario_ui::open_program(editor, id.clone()),
             Focus::ReviewAttachment(id) => {
                 editor.select(id.clone());
@@ -265,7 +265,7 @@ fn context(document: &SourceDocument, scope: &[InstanceId]) -> String {
 fn workspace(kind: Kind) -> Activity {
     match kind {
         Kind::Component | Kind::System => Activity::Design,
-        Kind::Behavior => Activity::Develop,
+        Kind::Behavior => Activity::Devices,
         Kind::Scene | Kind::Scenario => Activity::Test,
     }
 }
@@ -278,7 +278,7 @@ fn focus(
     let integration = document.definition().integration();
     match record {
         "host" | "wire" if document.kind() == Kind::System => {
-            return Some((Activity::Develop, Focus::Hardware));
+            return Some((Activity::Devices, Focus::Hardware));
         }
         "behavior" | "connection" | "controller" if document.kind() == Kind::System => {
             let integration = integration?;
@@ -291,24 +291,22 @@ fn focus(
                             .any(|program| program.id == **id)
                     })
                     .cloned()
-                    .map(develop::SearchTarget::Behavior),
+                    .map(devices::SearchTarget::Behavior),
                 "connection" => id
                     .filter(|id| integration.connections.iter().any(|link| link.id == **id))
                     .cloned()
-                    .map(develop::SearchTarget::Connection),
+                    .map(devices::SearchTarget::Connection),
                 _ => integration
                     .controller
                     .as_ref()
-                    .map(|_| develop::SearchTarget::Controller {
-                        executable: integration.controller_program().is_some(),
-                    }),
+                    .map(|_| devices::SearchTarget::Controller),
             };
             return Some((
-                Activity::Develop,
+                Activity::Devices,
                 target.map_or(Focus::Definition, Focus::Software),
             ));
         }
-        "driver" | "driver_configuration" => return Some((Activity::Develop, Focus::Definition)),
+        "driver" | "driver_configuration" => return Some((Activity::Devices, Focus::Definition)),
         "program" => {
             if let Definition::Scenario(scenario) = document.definition()
                 && let Some(program) = &scenario.program

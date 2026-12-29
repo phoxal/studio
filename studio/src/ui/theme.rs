@@ -138,7 +138,6 @@ pub(crate) fn accent_color(accent: Accent, appearance: egui::Theme) -> Color32 {
 }
 
 pub const CANVAS: ThemeColor = ThemeColor::rgb(0xffffff, 0x151e27);
-pub const GRAPH_CANVAS: ThemeColor = ThemeColor::rgb(0xeff2f5, 0x151e27);
 pub const SURFACE: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
 pub const CHROME: ThemeColor = ThemeColor::rgb(0xe9eef2, 0x121a21);
 pub const STRUCTURE: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x1b252e);

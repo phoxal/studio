@@ -37,27 +37,3 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, document: &SourceDocu
                 });
         });
 }
-
-pub(super) fn inspect(ui: &mut egui::Ui, document: &SourceDocument, state: &mut State) {
-    let Definition::Assembly(system) = document.definition() else {
-        return;
-    };
-    if state.selection == Selection::Host {
-        heading(ui, "Host");
-        if let Some(host) = &system.integration.system_host {
-            ui.label(host.component.to_string());
-            ui.weak(host.computing.to_string());
-        } else {
-            ui.weak("No Host configured");
-        }
-    } else {
-        heading(ui, "Wiring");
-        let wires = system.physical_wires();
-        ui.weak(format!("Physical cables · {}", wires.len()));
-        for wire in wires {
-            ui.add_space(theme::GAP);
-            ui.label(wire.id.to_string());
-            ui.weak(format!("{}  /  {}", wire.from, wire.to));
-        }
-    }
-}

@@ -494,6 +494,16 @@ impl Plan {
     }
 
     pub fn resolve(root: &ResolvedRoot, step_ns: u64) -> Self {
+        Self::collect(root, step_ns, true)
+    }
+
+    /// Retain the physical loads, limits, sampling and power assignments for a manual
+    /// simulation. No executable can claim an actuator or require a Computing Host.
+    pub fn devices(root: &ResolvedRoot, step_ns: u64) -> Self {
+        Self::collect(root, step_ns, false)
+    }
+
+    fn collect(root: &ResolvedRoot, step_ns: u64, programs: bool) -> Self {
         const RANGE_RAY_BUDGET: usize = 8192;
         const CAMERA_RAY_BUDGET: usize = 6 * phoxal::physical::MAX_NATIVE_CAMERA_PIXELS;
 
@@ -508,7 +518,9 @@ impl Plan {
             let definition = source.document.definition();
             definitions.insert(scope.clone(), definition);
             paths.insert(scope.clone(), occurrence.source.clone());
-            if let Some(mut driver) = definition.integration().and_then(|i| i.driver.clone()) {
+            if programs
+                && let Some(mut driver) = definition.integration().and_then(|i| i.driver.clone())
+            {
                 driver.configuration = root.driver_configuration(scope, &driver).cloned();
                 plan.drivers.push(DriverInstance {
                     scope: scope.clone(),
@@ -734,7 +746,7 @@ impl Plan {
             let Some(integration) = definition.integration() else {
                 continue;
             };
-            for program in integration.programs() {
+            for program in integration.programs().filter(|_| programs) {
                 let task = child(scope, &InstanceId::new(program.id.as_str()).unwrap());
                 let Some(host) = system_host(scope) else {
                     missing_hosts.insert(scope.clone());

@@ -20,7 +20,7 @@ pub(in crate::workbench) fn navigation_blocker(editor: &Editor) -> Option<&'stat
     } else if crate::try_system::owns_session(editor) || editor.has_scene_return() {
         Some("Return to the owning definition before opening another entity.")
     } else if editor.navigation_has_edit()
-        || super::super::develop::has_cable_draft(editor)
+        || super::super::devices::has_cable_draft(editor)
         || crate::scenario_ui::has_draft(editor)
         || editor.recovery.is_some()
     {
@@ -40,7 +40,8 @@ pub(in crate::workbench) fn can_browse(editor: &Editor) -> bool {
 pub(in crate::workbench) enum Phase {
     Assemble,
     Design,
-    Develop,
+    Devices,
+    Source,
     Test,
     Simulate,
     PreviewScene,
@@ -54,7 +55,8 @@ impl Phase {
         match self {
             Self::Assemble => "Assemble",
             Self::Design => "Design",
-            Self::Develop => "Develop",
+            Self::Devices => "Devices",
+            Self::Source => "Source",
             Self::Test => "Test",
             Self::Simulate => "Simulate",
             Self::PreviewScene => "Preview Scene",
@@ -68,7 +70,8 @@ impl Phase {
         match self {
             Self::Assemble => Icon::System,
             Self::Design => Icon::Sketch,
-            Self::Develop => Icon::FileCode,
+            Self::Devices => Icon::Hardware,
+            Self::Source => Icon::FileCode,
             Self::Test => Icon::Experiment,
             Self::Simulate | Self::PreviewScene | Self::Run => Icon::Play,
             Self::Configure => Icon::Settings,
@@ -83,7 +86,7 @@ impl Phase {
     fn activity(self) -> Activity {
         match self {
             Self::Assemble | Self::Design | Self::Configure => Activity::Design,
-            Self::Develop => Activity::Develop,
+            Self::Devices | Self::Source => Activity::Devices,
             Self::Test | Self::Simulate | Self::PreviewScene | Self::Run | Self::Hardware => {
                 Activity::Test
             }
@@ -114,7 +117,7 @@ impl Phase {
         }
         if matches!(
             self,
-            Self::Assemble | Self::Design | Self::Develop | Self::Hardware
+            Self::Assemble | Self::Design | Self::Devices | Self::Hardware
         ) && let Err(error) = editor.leave_tab_simulation()
         {
             editor.fail(error);
@@ -150,11 +153,11 @@ fn phases(editor: &Editor, kind: Kind) -> &'static [Phase] {
         return &[Test];
     }
     match kind {
-        Kind::System => &[Assemble, Develop, Simulate, Hardware],
-        Kind::Component => &[Design, Develop, Simulate, Hardware],
+        Kind::System => &[Assemble, Devices, Simulate, Hardware],
+        Kind::Component => &[Design, Devices, Simulate, Hardware],
         Kind::Scene => &[Design, PreviewScene],
         Kind::Scenario => &[Configure, Run],
-        Kind::Behavior => &[Develop],
+        Kind::Behavior => &[Source],
     }
 }
 
@@ -168,7 +171,8 @@ fn active_phase(editor: &Editor, kind: Kind) -> Phase {
         (Kind::Scenario, Activity::Design) => Phase::Configure,
         (Kind::System, Activity::Design) => Phase::Assemble,
         (_, Activity::Design) => Phase::Design,
-        (_, Activity::Develop) => Phase::Develop,
+        (Kind::Behavior, Activity::Devices) => Phase::Source,
+        (_, Activity::Devices) => Phase::Devices,
         (_, Activity::Test) => Phase::Test,
     }
 }

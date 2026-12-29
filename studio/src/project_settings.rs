@@ -61,7 +61,6 @@ enum NewResourceKind {
     System,
     Component,
     Scene,
-    Behavior,
 }
 
 impl NewResourceKind {
@@ -70,7 +69,6 @@ impl NewResourceKind {
             Self::System => Kind::System,
             Self::Component => Kind::Component,
             Self::Scene => Kind::Scene,
-            Self::Behavior => Kind::Behavior,
         }
     }
     fn label(self) -> &'static str {
@@ -302,8 +300,7 @@ pub(crate) fn create_resource(editor: &mut Editor, manifest: &Path, kind: Kind) 
         Kind::System => NewResourceKind::System,
         Kind::Component => NewResourceKind::Component,
         Kind::Scene => NewResourceKind::Scene,
-        Kind::Behavior => NewResourceKind::Behavior,
-        Kind::Scenario => return,
+        Kind::Scenario | Kind::Behavior => return,
     };
     open_section(editor, manifest.to_owned(), Section::Resources);
     if let Some(state) = &mut editor.project_settings {
@@ -426,12 +423,6 @@ impl State {
                             phoxal_project::create_owned_system(&mut project, uid, &name)?
                         }
                         NewResourceKind::Component => phoxal_project::create_owned_component(
-                            &mut project,
-                            &folder_name(&name),
-                            uid,
-                            &name,
-                        )?,
-                        NewResourceKind::Behavior => phoxal_project::create_owned_behavior(
                             &mut project,
                             &folder_name(&name),
                             uid,
@@ -865,7 +856,6 @@ fn resource_actions(
             NewResourceKind::System,
             NewResourceKind::Component,
             NewResourceKind::Scene,
-            NewResourceKind::Behavior,
         ] {
             if kind == NewResourceKind::System && project.system.is_some() {
                 continue;
@@ -900,9 +890,6 @@ fn render_resource_form(ui: &mut egui::Ui, draft: &mut NewResourceForm) {
         });
         return;
     }
-    if draft.kind == NewResourceKind::Behavior {
-        ui.weak("Create a reusable Behavior in this Project. Add it to a System from Develop.");
-    }
     let named_folder = draft.kind != NewResourceKind::System;
     ui.add_space(theme::GAP);
     let name = widgets::text_field::labeled(ui, "Name", &mut draft.name);
@@ -916,7 +903,6 @@ fn render_resource_form(ui: &mut egui::Ui, draft: &mut NewResourceForm) {
     if named_folder && !folder.is_empty() {
         ui.weak(match draft.kind {
             NewResourceKind::Scene => format!("scenes/{folder}/scene.xml"),
-            NewResourceKind::Behavior => format!("behaviors/{folder}/behavior.xml"),
             _ => format!("components/{folder}/component.xml"),
         });
     }
@@ -1155,7 +1141,7 @@ mod tests {
     };
 
     #[test]
-    fn project_behavior_opens_source_and_leaves_the_system_untouched() {
+    fn new_component_opens_in_design_and_leaves_the_system_untouched() {
         let directory = tempfile::tempdir().unwrap();
         let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
         let mut session =
@@ -1184,19 +1170,27 @@ mod tests {
                 std::thread::yield_now();
             }
         };
-        wait(&mut editor, "Add Behavior to Project");
-        click(&ctx, &mut editor, "Add Behavior to Project");
+        wait(&mut editor, "Add Component to Project");
+        assert!(!frame(&ctx, &mut editor, vec![]).contains_key("Add Behavior to Project"));
+        click(&ctx, &mut editor, "Add Component to Project");
         wait(&mut editor, "Create and Open");
         frame(&ctx, &mut editor, vec![egui::Event::Text("Blink".into())]);
         click(&ctx, &mut editor, "Create and Open");
-        wait(&mut editor, "Behavior · Blink");
-        assert_eq!(editor.document().unwrap().kind(), Kind::Behavior);
+        wait(&mut editor, "Component · Blink");
+        assert_eq!(editor.document().unwrap().kind(), Kind::Component);
         assert_eq!(std::fs::read(&session.entry).unwrap(), system);
         let project = Project::open(manifest).unwrap();
         assert_eq!(project.definitions.len(), 2);
-        let package = editor.active.as_ref().unwrap().parent().unwrap();
-        assert!(package.join("Cargo.toml").is_file());
-        assert!(package.join("src/lib.rs").is_file());
+        assert!(
+            !editor
+                .active
+                .as_ref()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("Cargo.toml")
+                .exists()
+        );
     }
 
     #[test]

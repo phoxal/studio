@@ -26,10 +26,7 @@ pub enum Command {
         Address,
         Vec<(super::live_inspector::Setting, Option<f64>)>,
     ),
-    Direct(
-        ExecutionIdentity,
-        Option<(Address, super::live_inspector::Direct, Instant)>,
-    ),
+    Direct(ExecutionIdentity, Option<super::live_inspector::Lease>),
     PublicPort {
         identity: ExecutionIdentity,
         call: crate::powered::live::Call,

@@ -25,7 +25,7 @@ const DEFAULT_FILENAME: &str = "gpio-requirements.json";
 const STALE: &str = "The System source changed. Review the current wiring before exporting again.";
 
 #[derive(Default)]
-pub(in crate::workbench::develop) struct GpioRequirements {
+pub(in crate::workbench::devices) struct GpioRequirements {
     view: Option<View>,
     export: Option<Export>,
     feedback: Option<Feedback>,
@@ -268,7 +268,7 @@ impl Destination {
 fn blocked(editor: &Editor) -> Option<&'static str> {
     if crate::try_system::active(editor) {
         Some("Open the saved System to export its GPIO requirements.")
-    } else if editor.activity.develop.cable.is_some()
+    } else if editor.activity.devices.cable.is_some()
         || editor.has_unapplied_editor_draft()
         || editor.edit_in_progress_except_occurrence_inspection()
     {
@@ -334,7 +334,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     };
     let blocked = blocked(editor);
-    let state = &mut editor.activity.develop.gpio;
+    let state = &mut editor.activity.devices.gpio;
     let refresh = match state.view.as_mut() {
         Some(view) if view.checked_revision != editor.revision => {
             view.checked_revision = editor.revision;

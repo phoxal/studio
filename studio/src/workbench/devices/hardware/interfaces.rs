@@ -10,7 +10,7 @@ use egui_extras::{Column, TableBuilder};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(in crate::workbench::develop) struct InterfaceList {
+pub(in crate::workbench::devices) struct InterfaceList {
     revision: Option<u64>,
     rows: Vec<InterfaceRow>,
 }
@@ -39,7 +39,7 @@ pub(super) fn refresh(editor: &mut Editor, wires: &[Wire]) {
     let Some(root) = &editor.resolved else {
         return;
     };
-    let list = &mut editor.activity.develop.interfaces;
+    let list = &mut editor.activity.devices.interfaces;
     if list.revision != Some(editor.revision) {
         let names: BTreeMap<_, _> = root
             .occurrences
@@ -103,8 +103,8 @@ pub(super) fn show(
     }
     let writable = editor.editable();
     let can_connect =
-        writable && !editor.has_active_editor_draft() && editor.activity.develop.cable.is_none();
-    let list = &editor.activity.develop.interfaces;
+        writable && !editor.has_active_editor_draft() && editor.activity.devices.cable.is_none();
+    let list = &editor.activity.devices.interfaces;
     if list.rows.is_empty() {
         return;
     }
@@ -161,7 +161,7 @@ pub(super) fn show(
             });
         });
     if let Some(action) = selected {
-        editor.activity.develop.cable = match action {
+        editor.activity.devices.cable = match action {
             CableAction::Connect(port) => CableDraft::starting_at(editor, document, wires, port),
             CableAction::Edit(id) => CableDraft::editing(editor, document, wires, &id),
         };

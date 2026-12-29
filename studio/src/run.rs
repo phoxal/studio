@@ -22,6 +22,7 @@ use std::time::Duration;
 use std::time::Instant;
 mod camera_sensor;
 mod capture;
+pub(crate) mod device_check;
 pub use capture::Prepared;
 pub(crate) use capture::{EXECUTOR_REVISION, PreparationStage};
 mod charging;
@@ -1002,16 +1003,15 @@ impl Simulation {
         let direct = self
             .powered
             .direct
-            .clone()
+            .as_ref()
             .filter(|lease| Instant::now() < lease.until);
         let motor_target = |address: &Address| {
             direct
-                .as_ref()
-                .filter(|lease| &lease.address == address)
-                .and_then(|lease| match lease.action {
+                .and_then(|lease| lease.commands.get(address).copied())
+                .and_then(|action| match action {
                     live_inspector::Direct::Velocity(value) => Some((MotorMode::Velocity, value)),
                     live_inspector::Direct::Effort(value) => Some((MotorMode::Effort, value)),
-                    live_inspector::Direct::Illuminate => None,
+                    live_inspector::Direct::Illuminate | live_inspector::Direct::Grip => None,
                 })
         };
         let mut available = self.powered.activity_budgets(&demand, step_s);
@@ -3608,6 +3608,21 @@ bindings.joint_axle_actuation.request(ctx,Torque(0.02))
             2
         );
         let mut run = Simulation::new(prepared.clone(), RunGeneration::INITIAL).unwrap();
+        assert!(!prepared.allows_direct());
+        let target = run
+            .observation()
+            .coordinates
+            .keys()
+            .find(|a| a.object.as_str() == "axle")
+            .unwrap()
+            .clone();
+        let lease = live_inspector::Lease::single(
+            target,
+            live_inspector::Direct::Effort(0.01),
+            Instant::now() + std::time::Duration::from_millis(150),
+        );
+        assert!(run.lease(Some(lease)).unwrap_err().contains("Programs own"));
+        assert!(run.powered.direct.is_none());
         let mut saw_effort = false;
         for _ in 0..100 {
             run.step().unwrap();

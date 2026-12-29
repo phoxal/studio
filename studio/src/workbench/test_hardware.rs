@@ -889,7 +889,7 @@ fn candidate(
     if !building
         && state.candidate.is_none()
         && system.is_some()
-        && let Some(message) = super::develop::target_setup(editor)
+        && let Some(message) = super::devices::target_setup(editor)
     {
         ui.label(message);
         let enabled = state.can_act()
@@ -897,7 +897,7 @@ fn candidate(
             && editor.recovery.is_none()
             && !editor.has_unapplied_editor_draft();
         if primary(ui, "Configure Host", enabled).clicked() {
-            super::develop::configure_host(editor, ui.ctx());
+            super::devices::configure_host(editor, ui.ctx());
         }
         return;
     }

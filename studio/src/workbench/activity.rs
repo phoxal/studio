@@ -21,7 +21,7 @@ pub(super) use navigation::{
 pub(super) enum Activity {
     #[default]
     Design,
-    Develop,
+    Devices,
     Test,
 }
 
@@ -55,7 +55,7 @@ pub(crate) struct State {
     pub(super) maximized: bool,
     pub(super) camera_history: super::navigation::History,
     pub(super) panels: super::workspace::Panels,
-    pub(super) develop: super::develop::State,
+    pub(super) devices: super::devices::State,
     pub(super) setting_geometry: Option<super::design_setting_geometry::Task>,
     pub(super) design_targets: Option<super::design_targets::Targets>,
     pub(super) component_properties: Option<super::component_properties::Target>,
@@ -178,7 +178,7 @@ impl Activity {
     fn initial(kind: Kind) -> Self {
         match kind {
             Kind::Component | Kind::System => Self::Design,
-            Kind::Behavior => Self::Develop,
+            Kind::Behavior => Self::Devices,
             Kind::Scene | Kind::Scenario => Self::Test,
         }
     }
@@ -186,7 +186,7 @@ impl Activity {
     pub(super) fn has_model(self, editor: &Editor) -> bool {
         match self {
             Self::Design => workspace(editor) && !crate::scenario_ui::visual_active(editor),
-            Self::Develop => false,
+            Self::Devices => false,
             Self::Test => {
                 !hardware_active(editor)
                     && (scene::active(editor) || crate::scenario_ui::visual_active(editor))
@@ -218,7 +218,7 @@ impl Activity {
         editor.activity.selected = self;
         let current = Self::current(editor);
         if current != previous {
-            if current == Self::Develop && crate::assembly_ui::dismiss_clean_occurrence(editor) {
+            if current == Self::Devices && crate::assembly_ui::dismiss_clean_occurrence(editor) {
                 object_editor::selection_clicked(editor);
             }
             let previous_revision = editor.revision;
@@ -237,7 +237,7 @@ impl Activity {
 
     pub(super) fn switch_here(self, editor: &mut Editor) {
         if self != Self::Design && super::design_setting_geometry::active(editor) {
-            if self == Self::Develop {
+            if self == Self::Devices {
                 super::design_setting_geometry::finish(editor);
                 return;
             }
@@ -324,7 +324,7 @@ pub(super) fn content(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity
         ui.colored_label(theme::document(doc.kind()).color(), doc.kind().label());
         ui.add_space(12.);
         match (activity, doc.kind()) {
-            (Activity::Develop, Kind::Behavior) => {
+            (Activity::Devices, Kind::Behavior) => {
                 ui.label("This Behavior runs as part of a System.");
                 if ui.button("Open Code…").clicked()
                     && let Some(owner) = editor.active.clone()
@@ -332,10 +332,7 @@ pub(super) fn content(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity
                     super::workspace::open_source(editor, &owner);
                 }
             }
-            (Activity::Develop, Kind::Component) => {
-                system::component_development(ui, editor, &doc);
-            }
-            (Activity::Design | Activity::Develop, kind) if kind.is_world() => {
+            (Activity::Design | Activity::Devices, kind) if kind.is_world() => {
                 world_sources(ui, editor, activity);
             }
             (Activity::Test, kind) if kind.is_assembly() => {
@@ -353,8 +350,8 @@ pub(super) fn content(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity
                         "Open a Component or System to design its assembly.",
                         "Open Definition…",
                     ),
-                    Activity::Develop => (
-                        "Open a Component, System, or Behavior to develop.",
+                    Activity::Devices => (
+                        "Open a Component, System, or Behavior to devices.",
                         "Open Definition…",
                     ),
                     Activity::Test => (

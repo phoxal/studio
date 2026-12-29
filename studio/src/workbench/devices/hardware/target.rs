@@ -20,7 +20,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, authored: Option<&Sys
     } else if host.is_some() {
         ui.weak("Simulation only");
     }
-    let editing_cable = editor.activity.develop.cable.is_some();
+    let editing_cable = editor.activity.devices.cable.is_some();
     if let Some((origin, _)) = host
         && widgets::button::icon_action(
             ui,
@@ -114,7 +114,7 @@ fn choose_host(ui: &mut egui::Ui, editor: &mut Editor, authored: Option<&SystemH
     }
 }
 
-pub(in crate::workbench::develop) fn selected_board(
+pub(in crate::workbench::devices) fn selected_board(
     editor: &Editor,
 ) -> Option<(&Origin, &Computing)> {
     let root = editor.resolved.as_ref()?;
