@@ -69,7 +69,7 @@ impl Phase {
     fn icon(self) -> Icon {
         match self {
             Self::Assemble => Icon::System,
-            Self::Design => Icon::Sketch,
+            Self::Design => Icon::Design,
             Self::Devices => Icon::Hardware,
             Self::Source => Icon::FileCode,
             Self::Test => Icon::Experiment,

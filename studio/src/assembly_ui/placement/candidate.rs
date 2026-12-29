@@ -154,11 +154,10 @@ fn check_pose(pose: Pose) -> Result<Pose, String> {
 fn verify_files(assets: &Prepared, cancel: &AtomicBool) -> Result<(), String> {
     let mut paths = BTreeMap::<&Path, [u8; 32]>::new();
     for (key, asset) in assets {
-        if let Some(path) = key.input_path() {
-            let digest = asset.input_digest();
-            if paths.insert(path, digest).is_some_and(|old| old != digest) {
-                return Err(changed_file(path));
-            }
+        let path = &key.path;
+        let digest = asset.source_digest;
+        if paths.insert(path, digest).is_some_and(|old| old != digest) {
+            return Err(changed_file(path));
         }
     }
     let mut remaining = assets::MAX_PREPARED_BYTES;

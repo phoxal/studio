@@ -206,7 +206,7 @@ impl Activity {
         let previous = Self::current(editor);
         if self != previous
             && (editor.design_draft.is_some()
-                || crate::construction::sketch::active(editor)
+                || crate::construction::shaping_active(editor)
                 || crate::construction::import_active(editor)
                 || super::hardware_navigation_allowed(editor).is_err())
         {

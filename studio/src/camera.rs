@@ -37,7 +37,7 @@ pub struct View {
     pub capability_frames: bool,
     /// Design has its own workplane visibility, independent of simulation overlays.
     pub design_grid: bool,
-    pub cad_display: CadDisplay,
+    pub surface_style: SurfaceStyle,
     pub collisions: bool,
     pub attachment_fit: bool,
     pub contact_marks: bool,
@@ -79,7 +79,7 @@ impl Default for View {
             joint_markers: false,
             capability_frames: false,
             design_grid: true,
-            cad_display: CadDisplay::ShadedWithEdges,
+            surface_style: SurfaceStyle::ShadedWithEdges,
             collisions: false,
             attachment_fit: false,
             contact_marks: false,
@@ -102,7 +102,7 @@ impl Default for View {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CadDisplay {
+pub enum SurfaceStyle {
     ShadedWithEdges,
     Shaded,
     ColorByComponent,

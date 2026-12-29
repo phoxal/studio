@@ -58,49 +58,11 @@ pub struct GltfSettings {
     pub source_forward: Axis,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum GeometryFormat {
-    Glb,
-    Step,
+pub fn is_glb(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
 }
 
-impl GeometryFormat {
-    pub fn from_path(path: &std::path::Path) -> Option<Self> {
-        let ext = path.extension()?;
-        if ext.eq_ignore_ascii_case("glb") {
-            Some(Self::Glb)
-        } else if ext.eq_ignore_ascii_case("step") || ext.eq_ignore_ascii_case("stp") {
-            Some(Self::Step)
-        } else {
-            None
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Glb => "glb",
-            Self::Step => "step",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Glb => "GLB",
-            Self::Step => "STEP",
-        }
-    }
-
-    pub fn settings(self) -> GltfSettings {
-        match self {
-            Self::Glb => GltfSettings::default(),
-            Self::Step => GltfSettings {
-                unit_scale: 1.,
-                source_up: Axis::PositiveZ,
-                source_forward: Axis::PositiveX,
-            },
-        }
-    }
-}
 impl Default for GltfSettings {
     fn default() -> Self {
         Self {

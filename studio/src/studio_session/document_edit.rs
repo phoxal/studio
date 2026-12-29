@@ -2,8 +2,7 @@
 pub(super) mod appearance;
 mod assembly;
 pub(super) mod behavior;
-pub(super) mod cad;
-mod cad_proof;
+mod geometry_check;
 mod host;
 pub(super) mod physics;
 pub(super) mod project_batch;

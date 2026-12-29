@@ -48,7 +48,8 @@ fn solid_appearance_round_trips_through_revision_checked_edits() {
     )
     .unwrap();
 
-    let inspect = |definition| success(run(&["cad", "inspect", definition, "--solid", "body"]));
+    let inspect =
+        |definition| success(run(&["geometry", "inspect", definition, "--solid", "body"]));
     let plate_before = inspect(plate);
     let asset_before = inspect(asset);
     let paint = json!({"kind":"surface_color","rgba_srgb":[0.92,0.68,0.04,0.8]});

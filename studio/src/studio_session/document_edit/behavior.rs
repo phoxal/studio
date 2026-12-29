@@ -15,13 +15,9 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::studio_session) enum Binding {
-    CadParameter {
-        solid: String,
-        parameter: String,
-    },
     CylinderRadius {
         solid: String,
-        /// Exact collision cylinder name from cad inspect. Omit for a primitive cylinder.
+        /// Exact collision cylinder name from geometry inspect. Omit for a primitive cylinder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         region: Option<String>,
     },
@@ -65,10 +61,6 @@ impl Binding {
                 })
         };
         Ok(match self {
-            Self::CadParameter { solid, parameter } => DesignSetting::CadParameter {
-                solid: descendant("solid", &solid)?,
-                name: parameter,
-            },
             Self::CylinderRadius { solid, region } => DesignSetting::CylinderRadius {
                 solid: descendant("solid", &solid)?,
                 region,
@@ -93,10 +85,6 @@ impl Binding {
 
     fn from_design(setting: &DesignSetting) -> Self {
         match setting {
-            DesignSetting::CadParameter { solid, name } => Self::CadParameter {
-                solid: solid.to_string(),
-                parameter: name.clone(),
-            },
             DesignSetting::CylinderRadius { solid, region } => Self::CylinderRadius {
                 solid: solid.to_string(),
                 region: region.clone(),

@@ -4627,7 +4627,6 @@ dependencies = [
  "glam 0.33.12",
  "gltf",
  "image",
- "nix 0.31.3",
  "phoxal",
  "phoxal-tooling",
  "rapier3d-f64",

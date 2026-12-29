@@ -200,7 +200,6 @@ fn saved_section_from_a_face_reports_the_rotated_occurrence_frame() {
 }
 
 #[test]
-#[ignore = "requires the Open Cascade worker"]
 fn saved_section_rejects_a_curved_face_without_writing_an_image() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("component.xml");
@@ -226,7 +225,7 @@ fn saved_section_rejects_a_curved_face_without_writing_an_image() {
     let diagnostic = String::from_utf8_lossy(&rejected.stderr);
     assert!(!rejected.status.success(), "{diagnostic}");
     assert!(
-        diagnostic.contains("ball: Choose the interior of a visible flat face"),
+        diagnostic.contains("ball: Choose a flat face or a mesh triangle."),
         "{diagnostic}"
     );
     assert!(!output.exists());

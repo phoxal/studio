@@ -7,7 +7,7 @@ mod surface;
 mod tests;
 
 pub use mesh::Mesh;
-pub use profile::Profile;
+pub use profile::{MAX_POINTS, Profile};
 pub use surface::Surface;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

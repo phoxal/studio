@@ -1,5 +1,5 @@
 //! Select and replace the two local Solid references for a Joint.
-use super::{Editor, JointForm, cad_task, egui, start_joint, theme};
+use super::{Editor, JointForm, egui, start_joint, theme, tool_panel};
 use crate::source::{Definition, Solid, SourceDocument};
 use crate::viewport::SurfaceHit;
 
@@ -53,17 +53,17 @@ pub(super) fn picker(root: &mut egui::Ui, editor: &mut Editor) {
     } else {
         End::Reference
     };
-    let cancel = cad_task::panel(
+    let cancel = tool_panel::panel(
         root,
         "Create Joint",
-        cad_task::Context::Pick,
+        tool_panel::Context::Pick,
         "Joint",
         |ui| {
-            cad_task::body(ui, |ui| {
+            tool_panel::body(ui, |ui| {
                 let reference = first
                     .as_ref()
                     .map(|reference| document.object_name(reference.id()));
-                if cad_task::selection(
+                if tool_panel::selection(
                     ui,
                     End::Reference.role(),
                     reference.as_deref().unwrap_or(End::Reference.pick_label()),
@@ -73,7 +73,7 @@ pub(super) fn picker(root: &mut egui::Ui, editor: &mut Editor) {
                     *first = None;
                     editor.construction.connect_feedback = None;
                 }
-                cad_task::selection(
+                tool_panel::selection(
                     ui,
                     End::Connected.role(),
                     End::Connected.pick_label(),
@@ -86,7 +86,7 @@ pub(super) fn picker(root: &mut egui::Ui, editor: &mut Editor) {
                     ui.weak(picking.prompt());
                 }
             });
-            cad_task::actions(ui, "Create Joint", false).cancel
+            tool_panel::actions(ui, "Create Joint", false).cancel
         },
     );
     let ctx = root.ctx();
@@ -104,7 +104,7 @@ pub(super) fn review(ui: &mut egui::Ui, document: &SourceDocument, form: &mut Jo
         document.object_name(&form.b.id),
     ];
     for (end, name) in End::BOTH.into_iter().zip(names) {
-        if cad_task::selection(
+        if tool_panel::selection(
             ui,
             end.role(),
             &name,

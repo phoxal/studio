@@ -143,8 +143,14 @@ impl Profile {
     /// Revolve radius/height pairs about the local Z axis. A radius of zero
     /// shares one vertex across all slices, keeping the poles watertight.
     pub fn revolve(&self, offset: f64, radians: f64) -> Result<Mesh, String> {
-        if !radians.is_finite() || !(1e-6..=TAU).contains(&radians) || !offset.is_finite() {
+        if !radians.is_finite() || radians <= 0. || radians > TAU {
             return Err("Use an angle greater than 0° and at most 360°.".into());
+        }
+        if radians < 1e-6 {
+            return Err("Increase the angle. This sweep is too small to form a solid.".into());
+        }
+        if !offset.is_finite() {
+            return Err("Enter a finite offset from the axis.".into());
         }
         let steps = (f64::from(SEGMENTS) * radians / TAU).ceil().max(1.) as usize;
         let closed = radians == TAU;

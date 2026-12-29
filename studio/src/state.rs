@@ -174,7 +174,6 @@ pub struct Preferences {
     pub length_unit: String,
     pub angle_unit: String,
     pub decimals: usize,
-    pub(crate) sketch_display: SketchDisplay,
     pub code_editor: Option<crate::code_editor::Configuration>,
     pub solid_editor: Option<crate::code_editor::Configuration>,
     pub translation_snap: f64,
@@ -208,30 +207,6 @@ impl Default for ProjectExplorer {
             width: 240.,
             collapsed: true,
             expanded: [true; 5],
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct SketchDisplay {
-    pub dimensions: bool,
-    pub constraints: bool,
-    pub profiles: bool,
-    pub points: bool,
-    pub grid: bool,
-    pub snap: bool,
-}
-
-impl Default for SketchDisplay {
-    fn default() -> Self {
-        Self {
-            dimensions: true,
-            constraints: true,
-            profiles: true,
-            points: true,
-            grid: true,
-            snap: true,
         }
     }
 }
@@ -284,7 +259,6 @@ impl Default for Preferences {
             length_unit: "mm".into(),
             angle_unit: "deg".into(),
             decimals: 3,
-            sketch_display: SketchDisplay::default(),
             code_editor: None,
             solid_editor: None,
             translation_snap: 0.01,

@@ -1,77 +1,13 @@
-//! Pick exact Joint anchors and directions in the active Component.
+//! Choose a point or normal directly on either joint body.
 use super::{Fields, JointForm, JointKind};
-use crate::{
-    app::Editor,
-    assets::step::{PickHit, PickKind},
-    preparation::Job,
-    viewport,
-};
+use crate::{app::Editor, viewport};
 use bevy::math::DVec3;
 use bevy_egui::egui;
 
 #[derive(Clone, Copy)]
 enum Pick {
     Point,
-    Vertex,
     Face,
-    Edge,
-}
-
-impl Pick {
-    fn kind(self) -> PickKind {
-        match self {
-            Self::Point => PickKind::Face,
-            Self::Vertex => PickKind::Vertex,
-            Self::Face => PickKind::FaceAxis,
-            Self::Edge => PickKind::Edge,
-        }
-    }
-
-    fn prompt(self) -> &'static str {
-        match self {
-            Self::Point => "Pick a point on either Solid",
-            Self::Vertex => "Click near a visible vertex on either Solid",
-            Self::Face => "Pick a planar or cylindrical face",
-            Self::Edge => "Pick a straight or circular edge",
-        }
-    }
-
-    fn candidate(self, hit: Option<PickHit>) -> Result<Reference, String> {
-        let candidate = match (self, hit) {
-            (Self::Point, Some(PickHit::Face { point_m, .. })) => {
-                Reference::point(point_m, "Surface point")
-            }
-            (Self::Vertex, Some(PickHit::Vertex { point_m, .. })) => {
-                Reference::point(point_m, "Vertex")
-            }
-            (Self::Vertex, Some(PickHit::AmbiguousVertex { .. })) => {
-                return Err("More than one vertex is equally close. Zoom in or pick closer to one vertex.".into());
-            }
-            (Self::Vertex, _) => return Err("Click closer to a visible vertex.".into()),
-            (Self::Face, Some(PickHit::Face { surface, axis: Some(axis), .. }))
-                if surface == "cylinder" =>
-            {
-                Reference::direction(axis.origin_m, axis.direction, "Cylinder axis")
-            }
-            (Self::Face, Some(PickHit::Face { surface, point_m, normal: Some(normal), .. }))
-                if surface == "plane" =>
-            {
-                Reference::direction(point_m, normal, "Planar face normal")
-            }
-            (Self::Edge, Some(PickHit::Edge { curve, axis: Some(axis), .. })) => {
-                let label = if curve == "circle" { "Circular edge axis" } else { "Straight edge" };
-                Reference::direction(axis.origin_m, axis.direction, label)
-            }
-            (Self::Edge, _) => return Err(
-                "Choose a unique straight or circular edge. Move away from a corner where the edges meet.".into(),
-            ),
-            (Self::Face, _) => return Err(
-                "Choose the interior of a planar or cylindrical face to define one direction.".into(),
-            ),
-            (Self::Point, _) => return Err("Choose a visible point on either Solid.".into()),
-        };
-        Ok(candidate)
-    }
 }
 
 struct Reference {
@@ -139,7 +75,6 @@ fn set(fields: &mut Fields, prefix: &str, unit: &str, value: f64) {
 #[derive(Default)]
 pub(super) struct State {
     picking: Option<Pick>,
-    pending: Option<Job<Option<PickHit>>>,
     label: Option<String>,
     error: Option<String>,
 }
@@ -147,7 +82,6 @@ pub(super) struct State {
 impl State {
     fn cancel_pick(&mut self) {
         self.picking = None;
-        self.pending = None;
         self.error = None;
     }
 
@@ -176,16 +110,8 @@ pub(super) fn controls(ui: &mut egui::Ui, form: &mut JointForm) {
                 if ui.button("Point on surface…").clicked() {
                     pick = Some(Pick::Point);
                 }
-                if ui.button("Vertex…").clicked() {
-                    pick = Some(Pick::Vertex);
-                }
-                if form.kind != JointKind::Fixed {
-                    if ui.button("Face normal or cylinder axis…").clicked() {
-                        pick = Some(Pick::Face);
-                    }
-                    if ui.button("Straight or circular edge…").clicked() {
-                        pick = Some(Pick::Edge);
-                    }
+                if form.kind != JointKind::Fixed && ui.button("Surface normal…").clicked() {
+                    pick = Some(Pick::Face);
                 }
                 if ui.button("Component origin").clicked() {
                     reference = Some(Reference::point([0.; 3], "Component origin"));
@@ -203,10 +129,9 @@ pub(super) fn controls(ui: &mut egui::Ui, form: &mut JointForm) {
     }
     if let Some(pick) = form.reference.picking {
         ui.horizontal_wrapped(|ui| {
-            ui.weak(if form.reference.pending.is_some() {
-                "Reading exact geometry…"
-            } else {
-                pick.prompt()
+            ui.weak(match pick {
+                Pick::Point => "Choose a point on either body.",
+                Pick::Face => "Pick the surface perpendicular to the joint axis.",
             });
             if ui.button("Cancel Pick").clicked() {
                 form.reference.cancel_pick();
@@ -241,14 +166,6 @@ pub(crate) fn canvas(
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
     {
         form.reference.cancel_pick();
-    } else if let Some(job) = &mut form.reference.pending {
-        if let Some(result) = job.poll() {
-            form.reference.pending = None;
-            match result.and_then(|hit| pick.candidate(hit)) {
-                Ok(reference) => reference.apply(&mut form),
-                Err(error) => form.reference.error = Some(error),
-            }
-        }
     } else if enabled && let Some(cursor) = response.hover_pos() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         let surface = viewport::surface(editor, cursor)
@@ -264,144 +181,17 @@ pub(crate) fn canvas(
             );
         }
         if response.clicked() && !ui.input(|input| input.modifiers.alt) {
-            match surface
-                .as_ref()
-                .ok_or_else(|| "Choose geometry on either Joint endpoint.".to_owned())
-                .and_then(|hit| viewport::pick_joint_reference(editor, hit, cursor, pick.kind()))
-            {
-                Ok(job) => {
-                    form.reference.pending = Some(job);
-                    form.reference.error = None;
-                }
-                Err(error) => form.reference.error = Some(error),
+            if let Some(hit) = surface {
+                let reference = match pick {
+                    Pick::Point => Reference::point(hit.position, "Surface point"),
+                    Pick::Face => Reference::direction(hit.position, hit.normal, "Surface normal"),
+                };
+                reference.apply(&mut form);
+            } else {
+                form.reference.error = Some("Choose a surface on either joint body.".into());
             }
         }
     }
     editor.construction.joint = Some(form);
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        assets::step::PickRay,
-        source::{Geometry, Pose},
-    };
-    use std::sync::atomic::AtomicBool;
-
-    #[test]
-    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
-    fn joint_references_capture_exact_face_and_edge_axes() {
-        let cylinder = Geometry::Cylinder {
-            radius: 0.01,
-            length: 0.03,
-        };
-        let box_shape = Geometry::Box([0.02, 0.02, 0.02]);
-        for (geometry, pick, origin, ray, name, anchor, direction) in [
-            (
-                &cylinder,
-                Pick::Face,
-                [0.05, 0., 0.003],
-                [-1., 0., 0.],
-                "Cylinder axis",
-                [0., 0., 0.003],
-                DVec3::Z,
-            ),
-            (
-                &cylinder,
-                Pick::Face,
-                [0., 0., 0.05],
-                [0., 0., -1.],
-                "Planar face normal",
-                [0., 0., 0.015],
-                DVec3::Z,
-            ),
-            (
-                &cylinder,
-                Pick::Edge,
-                [0.00995, 0., 0.05],
-                [0., 0., -1.],
-                "Circular edge axis",
-                [0., 0., 0.015],
-                DVec3::Z,
-            ),
-            (
-                &box_shape,
-                Pick::Edge,
-                [0.00995, 0., 0.05],
-                [0., 0., -1.],
-                "Straight edge",
-                [0.01, 0., 0.01],
-                DVec3::Y,
-            ),
-        ] {
-            let hit = crate::assets::pick_reference(
-                geometry,
-                None,
-                Pose::default(),
-                PickRay {
-                    kind: pick.kind(),
-                    origin,
-                    direction: ray,
-                    range: 0.1,
-                    tolerance: 0.0002,
-                },
-                &AtomicBool::new(false),
-            )
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-            let reference = pick
-                .candidate(hit)
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert_eq!(reference.label, name);
-            assert!(DVec3::from_array(reference.origin).distance(DVec3::from_array(anchor)) < 1e-8);
-            assert!(
-                (DVec3::from_array(reference.axis.unwrap())
-                    .dot(direction)
-                    .abs()
-                    - 1.)
-                    .abs()
-                    < 1e-10
-            );
-        }
-        assert!(Pick::Edge.candidate(None).err().unwrap().contains("corner"));
-    }
-
-    #[test]
-    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
-    fn joint_vertex_picks_an_exact_visible_corner_and_explains_ties() {
-        let geometry = Geometry::Box([0.02; 3]);
-        let pick = |origin, tolerance| {
-            crate::assets::pick_reference(
-                &geometry,
-                None,
-                Pose::default(),
-                PickRay {
-                    kind: Pick::Vertex.kind(),
-                    origin,
-                    direction: [0., 0., -1.],
-                    range: 0.1,
-                    tolerance,
-                },
-                &AtomicBool::new(false),
-            )
-            .unwrap()
-        };
-        let anchor = Pick::Vertex
-            .candidate(pick([0.00995, 0.00995, 0.05], 0.0002))
-            .expect("a unique front corner");
-        assert_eq!(anchor.label, "Vertex");
-        assert!(DVec3::from_array(anchor.origin).distance(DVec3::splat(0.01)) < 1e-8);
-        assert!(anchor.axis.is_none());
-        assert!(pick([0., 0., 0.05], 0.0002).is_none());
-        let tie = pick([0., 0., 0.05], 0.015);
-        assert!(matches!(tie, Some(PickHit::AmbiguousVertex { .. })));
-        assert!(
-            Pick::Vertex
-                .candidate(tie)
-                .err()
-                .unwrap()
-                .contains("equally close")
-        );
-    }
 }

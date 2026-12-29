@@ -30,6 +30,17 @@ pub(crate) fn frame_size(
     events: Vec<egui::Event>,
     size: egui::Vec2,
 ) -> BTreeMap<String, egui::Pos2> {
+    frame_positions(ctx, editor, events, size)
+        .into_iter()
+        .collect()
+}
+/// Preserve repeated labels, such as a selected row and its inspector title.
+pub(crate) fn frame_positions(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    events: Vec<egui::Event>,
+    size: egui::Vec2,
+) -> Vec<(String, egui::Pos2)> {
     let output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),

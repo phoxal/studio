@@ -14,7 +14,7 @@ use crate::{
     source::{Edit, Kind, Pose, SourceDocument},
 };
 
-use super::super::cad_proof::Plan;
+use super::super::geometry_check::Plan;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

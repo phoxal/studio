@@ -12,7 +12,7 @@ use crate::{
     source::{Attachment, AttachmentMethod, Edit, Endpoint, Kind, Pose, SourceDocument},
 };
 
-use super::super::cad_proof::{Plan, Proof};
+use super::super::geometry_check::{Plan, Proof};
 use super::authoring_graph;
 
 pub(in crate::studio_session::document_edit) enum Change {

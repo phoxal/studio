@@ -350,8 +350,7 @@ fn document_tab(
 
 pub(super) fn document_actions(ui: &mut egui::Ui, editor: &mut Editor) {
     // All callers use a right-to-left layout. Save sits beside the edit history.
-    if !crate::construction::sketch::active(editor)
-        && !crate::construction::feature_task_active(editor)
+    if !crate::construction::viewport_task_active(editor)
         && !crate::construction::import_active(editor)
     {
         save(ui, editor);

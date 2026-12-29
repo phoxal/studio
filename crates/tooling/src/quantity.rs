@@ -1,7 +1,4 @@
 //! Small bounded arithmetic grammar for authored quantities.
-use std::collections::BTreeMap;
-
-type ParameterLookup<'a> = dyn FnMut(&str) -> Result<f64, String> + 'a;
 #[derive(Clone, Copy)]
 struct Value {
     number: f64,
@@ -13,7 +10,6 @@ struct Parser<'a> {
     unit: &'a str,
     nodes: usize,
     used_units: bool,
-    parameters: Option<&'a mut ParameterLookup<'a>>,
 }
 impl Parser<'_> {
     fn space(&mut self) {
@@ -126,35 +122,7 @@ impl Parser<'_> {
     fn number(&mut self) -> Result<Value, String> {
         self.space();
         let start = self.position;
-        let mut value = if let Some(parameters) = self.parameters.as_deref_mut()
-            && self
-                .text
-                .as_bytes()
-                .get(start)
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-        {
-            while self
-                .text
-                .as_bytes()
-                .get(self.position)
-                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            {
-                self.position += 1;
-            }
-            let name = &self.text[start..self.position];
-            match name {
-                "pi" => std::f64::consts::PI,
-                "tau" => std::f64::consts::TAU,
-                _ => {
-                    let number = parameters(name)?;
-                    self.used_units = true;
-                    return Ok(Value {
-                        number,
-                        dimension: 1,
-                    });
-                }
-            }
-        } else if self.text[self.position..].starts_with("pi") {
+        let mut value = if self.text[self.position..].starts_with("pi") {
             self.position += 2;
             std::f64::consts::PI
         } else if self.text[self.position..].starts_with("tau") {
@@ -224,55 +192,7 @@ impl Parser<'_> {
 }
 /// Evaluate an expression in the caller's displayed unit.
 pub fn parse(text: &str, unit: &str) -> Result<f64, String> {
-    evaluate(text.trim(), unit, None).map(|value| value.number)
-}
-
-/// Evaluate a Solid-local length, defaulting to metres for unitless expressions.
-pub fn parse_length(text: &str, parameters: &BTreeMap<String, f64>) -> Result<f64, String> {
-    evaluate_length(text, parameters).map(|(number, _)| number)
-}
-
-pub(crate) fn evaluate_length(
-    text: &str,
-    parameters: &BTreeMap<String, f64>,
-) -> Result<(f64, bool), String> {
-    evaluate_length_with_lookup(text, &mut |name| {
-        parameters
-            .get(name)
-            .copied()
-            .ok_or_else(|| format!("Unknown local parameter {name:?}"))
-    })
-}
-
-pub(crate) fn evaluate_length_with_lookup(
-    text: &str,
-    parameters: &mut ParameterLookup<'_>,
-) -> Result<(f64, bool), String> {
-    evaluate(text.trim(), "m", Some(parameters)).map(|value| (value.number, value.dimension == 1))
-}
-
-pub(crate) fn is_length_literal(text: &str) -> bool {
     let text = text.trim();
-    let atom = text.strip_prefix(['+', '-']).unwrap_or(text).trim_start();
-    if !matches!(atom.as_bytes().first(), Some(b'0'..=b'9' | b'.')) {
-        return false;
-    }
-    let mut parser = Parser {
-        text: atom,
-        position: 0,
-        unit: "m",
-        nodes: 0,
-        used_units: false,
-        parameters: None,
-    };
-    parser.number().is_ok() && parser.position == atom.len()
-}
-
-fn evaluate<'a>(
-    text: &'a str,
-    unit: &'a str,
-    parameters: Option<&'a mut ParameterLookup<'a>>,
-) -> Result<Value, String> {
     if text.len() > 256 {
         return Err("Keep expressions within 256 characters".into());
     }
@@ -282,7 +202,6 @@ fn evaluate<'a>(
         unit,
         nodes: 0,
         used_units: false,
-        parameters,
     };
     let value = parser.expression(0, 0)?;
     parser.space();
@@ -296,7 +215,7 @@ fn evaluate<'a>(
     if (parser.used_units && value.dimension != 1) || (!parser.used_units && value.dimension != 0) {
         return Err(format!("Expression must have the field's units ({unit})"));
     }
-    Ok(value)
+    Ok(value.number)
 }
 
 fn factors(unit: &str) -> &'static [(&'static str, f64)] {

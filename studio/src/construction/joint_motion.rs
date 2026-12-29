@@ -1,5 +1,5 @@
 //! Kinematic motion for a draft Joint, drawn and evaluated in the Component viewport.
-use super::{JointForm, cad_canvas, joint_anchor, joint_guide};
+use super::{JointForm, handles, joint_anchor, joint_guide};
 use crate::{
     app::Editor,
     assembly::Address,
@@ -167,12 +167,12 @@ fn render(
         .unwrap_or(0.)
         .clamp(*range.start(), *range.end());
     let (changed, blocked) = if kind == JointKind::Linear {
-        let (_, changed, blocked) = cad_canvas::length_handle(
+        let (_, changed, blocked) = handles::length_handle(
             ui,
             editor,
             (anchor, axis),
             &mut form.motion_drag,
-            cad_canvas::Control {
+            handles::Control {
                 id,
                 label: "Drag to preview linear travel",
                 value: value * 0.001,
@@ -190,7 +190,7 @@ fn render(
             editor,
             editor.canvas.shrink(18.),
             &mut form.motion_drag,
-            cad_canvas::Control {
+            handles::Control {
                 id,
                 label: "Drag to preview rotation",
                 value,
@@ -211,7 +211,7 @@ fn rotation_handle(
     anchor: DVec3,
     axis: DVec3,
     degrees: f64,
-) -> Option<cad_canvas::Handle> {
+) -> Option<handles::Handle> {
     let camera = editor.view.transform();
     let toward = DVec3::from_array(crate::camera::canonical(camera.rotation * Vec3::Z));
     let radius = f64::from(
@@ -230,7 +230,7 @@ fn rotation_handle(
     let path = (0..=48)
         .filter_map(|step| point(f64::from(step) / 48. * std::f64::consts::TAU))
         .collect();
-    Some(cad_canvas::Handle {
+    Some(handles::Handle {
         path,
         anchor: tip,
         direction: if tangent.length_sq() > 0. {

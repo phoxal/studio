@@ -1,9 +1,9 @@
 //! Private local discovery of the live document owner.
-mod cad_inspection;
 mod document_edit;
 mod project_save;
 mod run_control;
 mod run_observation;
+mod solid_inspection;
 use crate::assets::measurement;
 pub(crate) use run_observation::Query as RunQuery;
 pub(crate) mod viewport_capture;
@@ -178,7 +178,7 @@ enum Operation {
         entry: PathBuf,
         query: AuthoringQuery,
     },
-    MeasureCad {
+    MeasureGeometry {
         entry: PathBuf,
         request: measurement::Request,
     },
@@ -205,7 +205,7 @@ enum Response {
     ProjectRevisions(project_batch::Revisions),
     ProjectSaved(project_save::Report),
     Authoring(AuthoringReport),
-    CadMeasurement(measurement::Report),
+    GeometryMeasurement(measurement::Report),
     Run(run_control::Outcome),
     PublicPort(crate::powered::live::Receipt),
     Observation(run_observation::Report),
@@ -215,16 +215,14 @@ enum Response {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum AuthoringQuery {
     BehaviorSettings { occurrence: String },
-    CadSolid { address: String },
-    CadSketches,
+    InspectedSolid { address: String },
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum AuthoringReport {
     BehaviorSettings(document_edit::behavior::Inventory),
-    CadSolid(Box<cad_inspection::Report>),
-    CadSketches(cad_inspection::SketchCatalog),
+    InspectedSolid(Box<solid_inspection::Report>),
 }
 
 impl AuthoringQuery {
@@ -232,17 +230,15 @@ impl AuthoringQuery {
         self,
         root: &crate::resolution::ResolvedRoot,
         cached: Option<&crate::assembly::Graph>,
+        prepared: Option<&crate::assets::Prepared>,
     ) -> Result<AuthoringReport, String> {
         match self {
             Self::BehaviorSettings { occurrence } => {
                 document_edit::behavior::inspect(root, &occurrence, cached)
                     .map(AuthoringReport::BehaviorSettings)
             }
-            Self::CadSolid { address } => cad_inspection::inspect(root, &address)
-                .map(|report| AuthoringReport::CadSolid(Box::new(report))),
-            Self::CadSketches => {
-                cad_inspection::sketch_catalog(root).map(AuthoringReport::CadSketches)
-            }
+            Self::InspectedSolid { address } => solid_inspection::inspect(root, &address, prepared)
+                .map(|report| AuthoringReport::InspectedSolid(Box::new(report))),
         }
     }
 
@@ -253,7 +249,7 @@ impl AuthoringQuery {
         } else {
             None
         };
-        self.inspect(root.as_ref(), cached)
+        self.inspect(root.as_ref(), cached, Some(&editor.assets.ready))
     }
 }
 
@@ -339,7 +335,7 @@ enum UiRequest {
         expires: Instant,
         reply: oneshot::Sender<Result<AuthoringReport, String>>,
     },
-    MeasureCad {
+    MeasureGeometry {
         entry: PathBuf,
         request: measurement::Request,
         expires: Instant,
@@ -368,12 +364,12 @@ struct Endpoint {
     shutdown: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<()>>,
     run: run_control::State,
-    project_cad: Option<ProjectCadRequest>,
+    project_geometry: Option<ProjectGeometryRequest>,
     measurement: Option<MeasurementRequest>,
 }
 
-struct ProjectCadRequest {
-    validation: project_batch::PendingCad,
+struct ProjectGeometryRequest {
+    validation: project_batch::PendingGeometry,
     expires: Instant,
     reply: oneshot::Sender<Result<project_batch::Report, String>>,
 }
@@ -422,7 +418,7 @@ impl Endpoint {
             shutdown: Some(shutdown),
             worker: Some(worker),
             run: run_control::State::default(),
-            project_cad: None,
+            project_geometry: None,
             measurement: None,
         })
     }
@@ -463,7 +459,7 @@ fn answer(
     let Some(mut endpoint) = endpoint else {
         return;
     };
-    if let Some(mut pending) = endpoint.project_cad.take() {
+    if let Some(mut pending) = endpoint.project_geometry.take() {
         let live = || !pending.reply.is_closed() && Instant::now() < pending.expires;
         if live() {
             if let Some(result) = pending.validation.poll(&mut editor, live) {
@@ -471,7 +467,7 @@ fn answer(
                     .reply
                     .send(result.map(|report| report.with_save(&editor, endpoint.id)));
             } else {
-                endpoint.project_cad = Some(pending);
+                endpoint.project_geometry = Some(pending);
             }
         }
     }
@@ -519,9 +515,9 @@ fn answer(
             } => {
                 let live = || !reply.is_closed() && Instant::now() < expires;
                 if live() {
-                    if request.group.needs_geometry() && endpoint.project_cad.is_some() {
+                    if request.group.needs_geometry() && endpoint.project_geometry.is_some() {
                         let _ =
-                            reply.send(Err("Studio is already preparing a CLI CAD edit.".into()));
+                            reply.send(Err("Studio is already preparing a geometry edit.".into()));
                         continue;
                     }
                     match project_batch::start_live(&mut editor, request, live) {
@@ -529,7 +525,7 @@ fn answer(
                             let _ = reply.send(Ok(report.with_save(&editor, endpoint.id)));
                         }
                         Ok(project_batch::Live::Preparing(validation)) => {
-                            endpoint.project_cad = Some(ProjectCadRequest {
+                            endpoint.project_geometry = Some(ProjectGeometryRequest {
                                 validation,
                                 expires,
                                 reply,
@@ -557,7 +553,7 @@ fn answer(
             } => {
                 let live = || !reply.is_closed() && Instant::now() < expires;
                 if live() {
-                    let result = if endpoint.project_cad.is_some() {
+                    let result = if endpoint.project_geometry.is_some() {
                         Err("Studio is preparing a Project edit. Wait for it to finish before saving.".into())
                     } else {
                         request.execute(&mut editor, endpoint.id, live)
@@ -575,7 +571,7 @@ fn answer(
                     let _ = reply.send(query.live(&editor, endpoint.id, &entry));
                 }
             }
-            UiRequest::MeasureCad {
+            UiRequest::MeasureGeometry {
                 entry,
                 request,
                 expires,
@@ -821,12 +817,12 @@ async fn reply_to_operation(
             };
             (response, Vec::new(), None)
         }
-        Operation::MeasureCad { entry, request } => {
+        Operation::MeasureGeometry { entry, request } => {
             let result = live_reply(
                 &mut stream,
                 &requests,
                 GEOMETRY_TIMEOUT,
-                |expires, reply| UiRequest::MeasureCad {
+                |expires, reply| UiRequest::MeasureGeometry {
                     entry,
                     request,
                     expires,
@@ -835,7 +831,7 @@ async fn reply_to_operation(
             )
             .await?;
             let response = match result {
-                Ok(report) => Response::CadMeasurement(report),
+                Ok(report) => Response::GeometryMeasurement(report),
                 Err(error) => Response::Error(error),
             };
             (response, Vec::new(), None)
@@ -1311,7 +1307,7 @@ fn exchange(
         .build()
         .map_err(|error| error.to_string())?;
     let budget = match &operation {
-        Operation::MeasureCad { .. } => GEOMETRY_TIMEOUT + IO_TIMEOUT,
+        Operation::MeasureGeometry { .. } => GEOMETRY_TIMEOUT + IO_TIMEOUT,
         Operation::EditProject(request) => edit_budget(&request.group) + IO_TIMEOUT,
         _ => CAPTURE_TIMEOUT,
     };
@@ -1322,7 +1318,7 @@ fn exchange(
         };
         tokio::select! {
             response = response => Ok(response),
-            () = wait_for_cancel(cancel) => Err("CAD measurement cancelled."),
+            () = wait_for_cancel(cancel) => Err("geometry measurement cancelled."),
         }
     })?;
     match result {
@@ -1493,12 +1489,8 @@ pub(super) fn inspect_behavior_settings(system: &Path, occurrence: String) -> Re
     inspect_authoring(system, AuthoringQuery::BehaviorSettings { occurrence })
 }
 
-pub(super) fn inspect_cad(source: &Path, address: Option<String>) -> Result<(), String> {
-    let query = match address {
-        Some(address) => AuthoringQuery::CadSolid { address },
-        None => AuthoringQuery::CadSketches,
-    };
-    inspect_authoring(source, query)
+pub(super) fn inspect_solid(source: &Path, address: String) -> Result<(), String> {
+    inspect_authoring(source, AuthoringQuery::InspectedSolid { address })
 }
 
 fn authoring_target(entry: &Path) -> Result<Target, String> {
@@ -1515,7 +1507,7 @@ fn authoring_target(entry: &Path) -> Result<Target, String> {
     }
 }
 
-pub(super) fn measure_cad(
+pub(super) fn measure_geometry(
     source: &Path,
     request: measurement::Request,
     cancel: &AtomicBool,
@@ -1525,10 +1517,10 @@ pub(super) fn measure_cad(
         Target::Live(session) => {
             match exchange(
                 session,
-                Operation::MeasureCad { entry, request },
+                Operation::MeasureGeometry { entry, request },
                 Some(cancel),
             )? {
-                Response::CadMeasurement(report) => Ok(report),
+                Response::GeometryMeasurement(report) => Ok(report),
                 _ => Err("Unexpected Studio reply while measuring surfaces.".into()),
             }
         }
@@ -1545,12 +1537,11 @@ fn inspect_authoring(source: &Path, query: AuthoringQuery) -> Result<(), String>
                 _ => return Err("Unexpected Studio reply while inspecting authored source.".into()),
             }
         }
-        Target::Saved(entry) => query.inspect(&crate::resolution::resolve(entry)?, None)?,
+        Target::Saved(entry) => query.inspect(&crate::resolution::resolve(entry)?, None, None)?,
     };
     match report {
         AuthoringReport::BehaviorSettings(inventory) => print_json(&inventory),
-        AuthoringReport::CadSolid(report) => print_json(&report),
-        AuthoringReport::CadSketches(report) => print_json(&report),
+        AuthoringReport::InspectedSolid(report) => print_json(&report),
     }
 }
 

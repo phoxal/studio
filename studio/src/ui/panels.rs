@@ -249,10 +249,9 @@ fn surface<R>(
 pub(crate) enum WorkspacePanel {
     Simulation,
     Controller { folded: bool },
-    SketchPalette,
     SceneInspector,
     FitInspector { beside_orientation: bool },
-    CadTask(f32),
+    ToolPanel(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -262,19 +261,19 @@ struct PanelDrag {
     resize: bool,
 }
 
-const CAD_TASK: &str = "design-cad-task";
+const TOOL_PANEL: &str = "design-viewport-tool";
 
-pub(crate) fn reset_cad_task(ctx: &egui::Context) {
+pub(crate) fn reset_tool_panel(ctx: &egui::Context) {
     ctx.data_mut(|data| {
-        data.remove::<egui::Vec2>(egui::Id::new((CAD_TASK, "offset")));
-        data.remove::<PanelDrag>(egui::Id::new((CAD_TASK, "panel-drag")));
-        data.remove::<egui::Vec2>(egui::Id::new((CAD_TASK, "size")));
+        data.remove::<egui::Vec2>(egui::Id::new((TOOL_PANEL, "offset")));
+        data.remove::<PanelDrag>(egui::Id::new((TOOL_PANEL, "panel-drag")));
+        data.remove::<egui::Vec2>(egui::Id::new((TOOL_PANEL, "size")));
     });
 }
 
-pub(crate) fn begin_cad_task_frame(ctx: &egui::Context, command: &str) {
+pub(crate) fn begin_tool_panel_frame(ctx: &egui::Context, command: &str) {
     let frame = ctx.cumulative_frame_nr();
-    let key = egui::Id::new((CAD_TASK, "shown"));
+    let key = egui::Id::new((TOOL_PANEL, "shown"));
     let continues = ctx.data_mut(|data| {
         let previous = data.get_temp::<(u64, egui::Id)>(key);
         let command = egui::Id::new(command);
@@ -282,7 +281,7 @@ pub(crate) fn begin_cad_task_frame(ctx: &egui::Context, command: &str) {
         previous.is_some_and(|(last, active)| frame <= last + 1 && active == command)
     });
     if !continues {
-        reset_cad_task(ctx);
+        reset_tool_panel(ctx);
     }
 }
 
@@ -296,18 +295,13 @@ impl WorkspacePanel {
         }
     }
 
-    pub(crate) fn sketch_palette_width(canvas: egui::Rect) -> f32 {
-        (canvas.width() * 0.29).clamp(320., 344.)
-    }
-
     fn preference(self) -> &'static str {
         match self {
             Self::Simulation => crate::analysis_ui::PANEL_ROUTE,
             Self::Controller { .. } => "public-controller",
-            Self::SketchPalette => "sketch-palette-overlay",
             Self::SceneInspector => "scene-environment-overlay",
             Self::FitInspector { .. } => "design-inspector-fit",
-            Self::CadTask(_) => CAD_TASK,
+            Self::ToolPanel(_) => TOOL_PANEL,
         }
     }
 
@@ -326,29 +320,27 @@ impl WorkspacePanel {
 
     fn anchor(self, area: egui::Rect, size: egui::Vec2) -> egui::Pos2 {
         match self {
-            Self::Simulation
-            | Self::SketchPalette
-            | Self::SceneInspector
-            | Self::FitInspector { .. } => egui::pos2(area.right() - size.x, area.top()),
+            Self::Simulation | Self::SceneInspector | Self::FitInspector { .. } => {
+                egui::pos2(area.right() - size.x, area.top())
+            }
             Self::Controller { .. } => area.min,
-            Self::CadTask(_) => area.max - size,
+            Self::ToolPanel(_) => area.max - size,
         }
     }
 
     fn resize_direction(self) -> egui::Vec2 {
         match self {
-            Self::Simulation
-            | Self::SketchPalette
-            | Self::SceneInspector
-            | Self::FitInspector { .. } => egui::vec2(-1., 1.),
+            Self::Simulation | Self::SceneInspector | Self::FitInspector { .. } => {
+                egui::vec2(-1., 1.)
+            }
             Self::Controller { .. } => egui::vec2(1., 1.),
-            Self::CadTask(_) => egui::vec2(-1., -1.),
+            Self::ToolPanel(_) => egui::vec2(-1., -1.),
         }
     }
 
     fn user_size(self, ctx: &egui::Context) -> Option<egui::Vec2> {
-        if matches!(self, Self::CadTask(_)) {
-            ctx.data(|d| d.get_temp(egui::Id::new((CAD_TASK, "size"))))
+        if matches!(self, Self::ToolPanel(_)) {
+            ctx.data(|d| d.get_temp(egui::Id::new((TOOL_PANEL, "size"))))
         } else {
             layout(ctx, self.preference()).size.map(Into::into)
         }
@@ -356,7 +348,7 @@ impl WorkspacePanel {
 
     pub(crate) fn bounds(self, ctx: &egui::Context, canvas: egui::Rect) -> egui::Rect {
         let area = canvas.shrink(10.);
-        if let Self::CadTask(width) = self {
+        if let Self::ToolPanel(width) = self {
             if !area.is_positive() {
                 return canvas;
             }
@@ -366,7 +358,7 @@ impl WorkspacePanel {
                 .min(area.size());
             let width = size.x;
             let offset = ctx
-                .data(|data| data.get_temp::<egui::Vec2>(egui::Id::new((CAD_TASK, "offset"))))
+                .data(|data| data.get_temp::<egui::Vec2>(egui::Id::new((TOOL_PANEL, "offset"))))
                 .unwrap_or_default();
             let right = (area.right() + offset.x).clamp(area.left() + width, area.right());
             let bottom = (area.bottom() + offset.y)
@@ -378,12 +370,11 @@ impl WorkspacePanel {
         }
         let placement = layout(ctx, self.preference());
         let default_size = match self {
-            Self::SketchPalette => egui::vec2(Self::sketch_palette_width(canvas), area.height()),
             Self::Simulation => egui::vec2(390., area.height()),
             Self::Controller { .. } => egui::vec2(340., area.height()),
             Self::SceneInspector => egui::vec2(360., area.height()),
             Self::FitInspector { .. } => egui::vec2(332., area.height()),
-            Self::CadTask(_) => unreachable!(),
+            Self::ToolPanel(_) => unreachable!(),
         };
         let maximum = egui::vec2(area.width().clamp(1., 500.), area.height().max(1.));
         let minimum = egui::vec2(224., 176.).min(maximum);
@@ -401,7 +392,7 @@ impl WorkspacePanel {
             origin + offset
         } else if matches!(self, Self::Simulation) {
             egui::pos2((origin.x - 110.).max(area.left()), origin.y)
-        } else if matches!(self, Self::SketchPalette | Self::Controller { .. }) {
+        } else if matches!(self, Self::Controller { .. }) {
             origin
         } else if matches!(
             self,
@@ -437,16 +428,16 @@ impl WorkspacePanel {
         let footer_id = panel_id.with((content_id, "footer-height"));
         let frame_number = ctx.cumulative_frame_nr();
         let mut bounds = self.bounds(ctx, canvas);
-        let cad_task = matches!(self, Self::CadTask(_));
+        let tool_panel = matches!(self, Self::ToolPanel(_));
         let natural_height = ctx
             .data(|data| data.get_temp::<(u64, f32)>(height_id))
             .filter(|(frame, _)| frame_number <= frame + 1)
             .map(|(_, height)| height);
         let folded = matches!(self, Self::Controller { folded: true });
         let resized = !folded && self.user_size(ctx).is_some();
-        let measuring = !resized && cad_task && natural_height.is_none();
+        let measuring = !resized && tool_panel && natural_height.is_none();
         if let Some(height) = natural_height.filter(|_| !resized) {
-            if cad_task {
+            if tool_panel {
                 let area = canvas.shrink(10.);
                 bounds.max.y = bounds
                     .bottom()
@@ -510,8 +501,8 @@ impl WorkspacePanel {
             }
             header.context_menu(|ui| {
                 if ui.button("Reset panel position and size").clicked() {
-                    if cad_task {
-                        reset_cad_task(ctx);
+                    if tool_panel {
+                        reset_tool_panel(ctx);
                     } else {
                         update(ctx, preference, |layout| *layout = Layout::default());
                     }
@@ -634,11 +625,11 @@ impl WorkspacePanel {
             .clamp(area.top(), (area.bottom() - size.y).max(area.top()));
         let anchor = self.anchor(area, size);
         if min.distance(bounds.min) >= 0.5 || (size - bounds.size()).length() >= 0.5 {
-            if matches!(self, Self::CadTask(_)) {
+            if matches!(self, Self::ToolPanel(_)) {
                 ctx.data_mut(|data| {
-                    data.insert_temp(egui::Id::new((CAD_TASK, "offset")), min - anchor);
+                    data.insert_temp(egui::Id::new((TOOL_PANEL, "offset")), min - anchor);
                     if drag.resize {
-                        data.insert_temp(egui::Id::new((CAD_TASK, "size")), size);
+                        data.insert_temp(egui::Id::new((TOOL_PANEL, "size")), size);
                     }
                 });
             } else {

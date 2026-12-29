@@ -2,8 +2,6 @@
 
 use super::*;
 #[cfg(test)]
-use crate::ui::panels::PANEL_GAP as FIT_GAP;
-#[cfg(test)]
 use crate::ui::panels::viewport_clear_frame as clear_frame;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -59,58 +57,17 @@ pub(super) fn inspector_control(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
-pub(crate) fn reveal_inspector(editor: &mut Editor, route: &str) {
-    let overlay = &mut editor.activity.design_overlay;
-    if overlay.inspector == Some(route) {
-        overlay.inspector_folded = false;
-    }
-}
-
 #[cfg(test)]
 pub(crate) fn frame_rect(editor: &Editor) -> egui::Rect {
     clear_frame(editor.canvas, editor.activity.design_overlay.panel_rect)
 }
 
-#[cfg(test)]
 pub(crate) fn task_rect(editor: &Editor) -> egui::Rect {
-    if crate::construction::feature_task_active(editor) {
+    if crate::construction::viewport_task_active(editor) {
         editor.activity.design_overlay.panel_rect
     } else {
         egui::Rect::NOTHING
     }
-}
-
-#[cfg(test)]
-pub(crate) fn sketch_frame_rect(editor: &Editor) -> egui::Rect {
-    let canvas = editor.canvas;
-    open_regions(
-        canvas,
-        editor.activity.design_overlay.panel_rect.expand(FIT_GAP),
-    )
-    .into_iter()
-    .filter(egui::Rect::is_positive)
-    .max_by(|a, b| a.area().total_cmp(&b.area()))
-    .unwrap_or(canvas)
-}
-
-#[cfg(test)]
-fn open_regions(area: egui::Rect, panel: egui::Rect) -> [egui::Rect; 4] {
-    let blocked = area.intersect(panel);
-    if !blocked.is_positive() {
-        return [
-            area,
-            egui::Rect::NOTHING,
-            egui::Rect::NOTHING,
-            egui::Rect::NOTHING,
-        ];
-    }
-    // A clear rectangle must fit on at least one side of this obstruction.
-    [
-        egui::Rect::from_min_max(area.min, egui::pos2(blocked.left(), area.bottom())),
-        egui::Rect::from_min_max(egui::pos2(blocked.right(), area.top()), area.max),
-        egui::Rect::from_min_max(area.min, egui::pos2(area.right(), blocked.top())),
-        egui::Rect::from_min_max(egui::pos2(area.left(), blocked.bottom()), area.max),
-    ]
 }
 
 #[cfg(test)]

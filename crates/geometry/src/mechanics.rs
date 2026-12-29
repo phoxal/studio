@@ -1,10 +1,7 @@
 //! Canonical rigid transforms and geometry qualification. No execution world lives here.
 use glam::{DQuat, DVec3};
-use phoxal_tooling::{
-    model::GeometryFormat,
-    source::{
-        Collider, Geometry, MassProperties, MaterialDefinition, Pose, ResolvedMaterial, Solid,
-    },
+use phoxal_tooling::source::{
+    Collider, Geometry, MassProperties, MaterialDefinition, Pose, ResolvedMaterial, Solid,
 };
 use rapier3d::prelude::{
     MassProperties as Inertia, Matrix, Pose as RigidPose, Rotation, SharedShape, Vector,
@@ -72,8 +69,18 @@ pub fn primitive(g: &Geometry) -> Result<(SharedShape, RigidPose), String> {
             pose.rotation = Rotation::from_rotation_x(std::f64::consts::FRAC_PI_2);
             SharedShape::cylinder(length * 0.5, *radius)
         }
-        Geometry::Capsule { radius, length } if *length >= 2. * radius => {
-            SharedShape::capsule_z((length - 2. * radius) * 0.5, *radius)
+        Geometry::Capsule { radius, length } => {
+            let span = length - 2. * radius;
+            if span < 0. {
+                return Err(
+                    "Capsule length includes both caps. Use at least twice the radius.".into(),
+                );
+            }
+            if span == 0. {
+                SharedShape::ball(*radius)
+            } else {
+                SharedShape::capsule_z(span * 0.5, *radius)
+            }
         }
         _ => return Err("geometry requires prepared imported collision data".into()),
     };
@@ -139,7 +146,7 @@ pub fn mass(
             "Manual override",
         )),
         MassProperties::Derived => {
-            if s.geometry.requires_preparation() && s.geometry.solid_cylinder().is_none() {
+            if s.geometry.requires_preparation() {
                 let asset = asset.ok_or("Imported geometry is still unprepared")?;
                 return imported_mass(s, materials, asset);
             }
@@ -161,16 +168,6 @@ fn imported_mass(
 ) -> Result<(Inertia, &'static str), String> {
     if matches!(s.collider, Collider::StaticMesh | Collider::Cylinders) {
         return Err("This collision policy requires manual mass properties".into());
-    }
-    if asset.source_format() == GeometryFormat::Step {
-        let mass = asset
-            .step_mass
-            .filter(|_| s.regions.is_empty())
-            .ok_or("Automatic STEP mass requires one closed solid with a uniform material. Enter validated manual mass, center and inertia.")?;
-        return Ok((
-            mass.at_density(materials.primary.properties.density)?,
-            "Calculated from the closed STEP solid and its physical material",
-        ));
     }
     if s.collider == Collider::Surface {
         return Ok((
@@ -422,9 +419,7 @@ pub fn collision_parts(
             "Continuous fixed triangle mesh",
         ));
     }
-    let (shape, pose, label) = if !s.geometry.requires_preparation()
-        || s.geometry.solid_cylinder().is_some()
-    {
+    let (shape, pose, label) = if !s.geometry.requires_preparation() {
         let (shape, pose) = primitive(&s.geometry)?;
         (shape, pose, "Exact analytic primitive")
     } else {

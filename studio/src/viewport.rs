@@ -1,22 +1,20 @@
 //! Presentation-only geometry and camera. This module owns no simulation world or clock.
-use crate::source::{CadBase, Geometry, Pose};
-use crate::{app::Editor, assets::FeaturePreview, camera};
+use crate::source::{Geometry, Pose};
+use crate::{app::Editor, camera};
 use bevy::{
     camera::{ScalingMode, Viewport},
-    gizmos::config::GizmoLineStyle,
     light::cluster::ClusterConfig,
     prelude::*,
 };
-use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
+use phoxal::model::identity::{InstanceId, ObjectId};
 use rapier3d::{
-    parry::query::{Ray, RayCast, RayIntersection},
+    parry::query::{Ray, RayIntersection},
     prelude::Vector,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-mod cad_edges;
 mod grid;
 pub(crate) mod headless;
 mod imported;
@@ -24,43 +22,23 @@ pub(crate) mod independent;
 pub(crate) mod lighting;
 pub(crate) mod measurement;
 pub(crate) mod modeling_context;
+mod outlines;
 mod palette;
 pub(crate) mod png;
 pub(crate) mod section;
 pub(crate) mod selection;
 pub(crate) mod system_camera;
 
-pub(crate) const CAD_ADDED: [f64; 4] = [0.11, 0.63, 0.67, 1.];
-pub(crate) const CAD_REMOVED: [f64; 4] = [0.94, 0.44, 0.22, 0.42];
-pub(crate) const CAD_AFFECTED_EDGE: [f64; 4] = [0.10, 0.48, 1., 1.];
-
 #[derive(Default, Reflect, GizmoConfigGroup)]
-struct CadSelectionGizmos;
+struct AlignmentGizmos;
 
-#[derive(Default, Reflect, GizmoConfigGroup)]
-struct CadHoverGizmos;
+pub(crate) struct OutlinePlugin;
 
-#[derive(Default, Reflect, GizmoConfigGroup)]
-struct CadReferenceGizmos;
-
-pub(crate) struct CadSelectionOverlayPlugin;
-
-impl Plugin for CadSelectionOverlayPlugin {
+impl Plugin for OutlinePlugin {
     fn build(&self, app: &mut App) {
-        cad_edges::install(app);
+        outlines::install(app);
         app.insert_gizmo_config(
-            CadSelectionGizmos,
-            GizmoConfig {
-                depth_bias: -0.00005,
-                line: GizmoLineConfig {
-                    width: 4.,
-                    ..default()
-                },
-                ..default()
-            },
-        )
-        .insert_gizmo_config(
-            CadHoverGizmos,
+            AlignmentGizmos,
             GizmoConfig {
                 depth_bias: -0.000035,
                 line: GizmoLineConfig {
@@ -70,102 +48,15 @@ impl Plugin for CadSelectionOverlayPlugin {
                 ..default()
             },
         )
-        .insert_gizmo_config(
-            CadReferenceGizmos,
-            GizmoConfig {
-                depth_bias: -1.,
-                line: GizmoLineConfig {
-                    width: 2.,
-                    style: GizmoLineStyle::Dashed {
-                        line_scale: 3.,
-                        gap_scale: 2.,
-                    },
-                    ..default()
-                },
-                ..default()
-            },
-        )
-        .add_systems(
-            Update,
-            (draw_cad_selection, draw_cad_hover).after(update_camera),
-        );
+        .add_systems(Update, draw_alignment_hover.after(update_camera));
     }
 }
 
-fn draw_cad_hover(
-    editor: Res<Editor>,
-    mut gizmos: Gizmos<CadHoverGizmos>,
-    mut references: Gizmos<CadReferenceGizmos>,
-) {
+fn draw_alignment_hover(editor: Res<Editor>, mut gizmos: Gizmos<AlignmentGizmos>) {
     let color = Color::srgba(0.10, 0.63, 0.92, 0.92);
-    for &[start, end] in crate::construction::hovered_cad_segments(&editor) {
-        gizmos.line(camera::point(start), camera::point(end), color);
-    }
-    for [start, end] in crate::construction::sketch::hovered_face_segments(&editor) {
-        gizmos.line(camera::point(start), camera::point(end), color);
-    }
     for edge in crate::workbench::spatial::hovered_alignment_boundary(&editor) {
         for pair in edge.windows(2) {
             gizmos.line(camera::point(pair[0]), camera::point(pair[1]), color);
-        }
-    }
-    if !section::active(&editor)
-        && let Some([start, end]) = crate::construction::cad_edge_guide(&editor)
-    {
-        references.line(camera::point(start), camera::point(end), color);
-    }
-}
-
-fn draw_cad_selection(editor: Res<Editor>, mut gizmos: Gizmos<CadSelectionGizmos>) {
-    if section::active(&editor) {
-        return;
-    }
-    let [red, green, blue, _] = CAD_AFFECTED_EDGE.map(|channel| channel as f32);
-    let color = Color::srgb(red, green, blue);
-    for [start, end] in crate::construction::selected_cad_segments(&editor) {
-        gizmos.line(camera::point(start), camera::point(end), color);
-    }
-    if let Some(preview) = cad_preview(&editor)
-        && let Some(FeaturePreview::Edges(edges)) = &preview.geometry.feature
-    {
-        for edge in edges {
-            let [start, end] = edge.map(|point| crate::mechanics::point(preview.pose, point));
-            gizmos.line(camera::point(start), camera::point(end), color);
-        }
-    }
-    let radius =
-        editor.view.distance * camera::VERTICAL_FACTOR * 10. / editor.canvas.height().max(1.);
-    for (point, direction) in crate::construction::cad_pattern_axis_markers(&editor) {
-        let center = camera::point(point);
-        let direction = camera::point(direction).normalize();
-        gizmos.line(
-            center - direction * radius,
-            center + direction * radius,
-            color,
-        );
-    }
-    for (point, normal) in crate::construction::selected_cad_face_markers(&editor) {
-        let normal = camera::point(normal).normalize();
-        let center = camera::point(point) + normal * (radius * 0.025);
-        let (u, v) = normal.any_orthonormal_pair();
-        let corners = [u, v, -u, -v, u].map(|offset| center + offset * radius);
-        gizmos.linestrip(corners, color);
-        gizmos.line(center, center + normal * radius, color);
-    }
-    if let Some((point, normal, radius)) = crate::construction::cad_hole_outline(&editor) {
-        let center = camera::point(point);
-        let (u, v) = camera::point(normal).normalize().any_orthonormal_pair();
-        let radius = radius as f32;
-        gizmos.linestrip(
-            (0..=48).map(|segment| {
-                let angle = segment as f32 * std::f32::consts::TAU / 48.;
-                center + (u * angle.cos() + v * angle.sin()) * radius
-            }),
-            color,
-        );
-        for axis in [u, v] {
-            let arm = axis * radius * 0.32;
-            gizmos.line(center - arm, center + arm, color);
         }
     }
 }
@@ -196,11 +87,8 @@ pub struct ProjectionCache {
     gpu: imported::Cache,
     reference_entities: Vec<Entity>,
     reference_materials: ReferenceMaterials,
-    editing_sketch: bool,
-    cad_preview: Vec<CadPreviewStamp>,
-    edited_sketch_solids: Vec<ObjectId>,
     collision_visible: bool,
-    inspection_coloring: Option<camera::CadDisplay>,
+    inspection_coloring: Option<camera::SurfaceStyle>,
     section_active: bool,
     section: Option<section::Projection>,
     collision_edges: BTreeMap<crate::assembly::Address, CollisionGuide>,
@@ -209,7 +97,6 @@ pub struct ProjectionCache {
 #[derive(Default)]
 struct ReferenceMaterials {
     assembly: Option<Handle<StandardMaterial>>,
-    sketch: Option<Handle<StandardMaterial>>,
     temporary: Option<Handle<StandardMaterial>>,
 }
 
@@ -230,15 +117,6 @@ fn reference_material(
             })
         })
         .clone()
-}
-#[derive(PartialEq)]
-struct CadPreviewStamp {
-    key: crate::assets::Key,
-    cache_key: [u8; 32],
-    replace: Option<crate::assembly::Address>,
-    pose: Pose,
-    color: [f64; 4],
-    material_change: Option<[u8; 32]>,
 }
 struct CollisionGuide {
     solid: crate::source::Solid,
@@ -354,7 +232,7 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
             pose,
             geometry: body.solid.geometry.clone(),
             import_color: body.solid.visual.import_color,
-            solid_color: placement_preview || matches!(body.solid.geometry, Geometry::Cad(_)),
+            solid_color: placement_preview,
             color: if placement_preview {
                 palette::COMPONENT_PLACEMENT
             } else if !runtime
@@ -387,7 +265,7 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
                         geometry: body.solid.geometry.clone(),
                         color: body.surface_color(),
                         import_color: body.solid.visual.import_color,
-                        solid_color: matches!(body.solid.geometry, Geometry::Cad(_)),
+                        solid_color: false,
                     })
                 }),
         );
@@ -395,7 +273,20 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
     if crate::scenario_ui::visual_active(editor) {
         return result;
     }
-    if let Some(s) = &editor.construction.placing {
+    let preview = (!runtime)
+        .then(|| crate::construction::shape_preview(editor))
+        .flatten();
+    if let Some(product) = preview {
+        result.retain(|body| {
+            body.address.scope != editor.occurrence
+                || (body.address.object != product.solid.id
+                    && Some(&body.address.object) != product.tool.as_ref())
+        });
+    }
+    if let Some(s) = preview
+        .map(|p| &p.solid)
+        .or(editor.construction.placing.as_ref())
+    {
         result.push(Body {
             asset: editor
                 .construction
@@ -409,7 +300,11 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
             selection: s.id.clone(),
             pose: s.pose,
             geometry: s.geometry.clone(),
-            color: palette::PLACEMENT,
+            color: if preview.is_some() {
+                palette::SHAPE
+            } else {
+                palette::PLACEMENT
+            },
             import_color: None,
             solid_color: true,
         });
@@ -497,17 +392,6 @@ fn mesh(geometry: &Geometry) -> Option<Mesh> {
         _ => return None,
     })
 }
-fn unmodified_cad_stock(geometry: &Geometry) -> Option<Geometry> {
-    let Geometry::Cad(cad) = geometry else {
-        return None;
-    };
-    match &cad.base {
-        CadBase::Box { size, .. } if cad.features.is_empty() => Some(Geometry::Box(*size)),
-        _ => geometry
-            .solid_cylinder()
-            .map(|(radius, length)| Geometry::Cylinder { radius, length }),
-    }
-}
 pub fn extent(geometry: &Geometry) -> [f64; 3] {
     match geometry {
         Geometry::Box(s) => *s,
@@ -515,7 +399,7 @@ pub fn extent(geometry: &Geometry) -> [f64; 3] {
         Geometry::Cylinder { radius, length } | Geometry::Capsule { radius, length } => {
             [2. * radius, 2. * radius, *length]
         }
-        Geometry::Imported { .. } | Geometry::Cad(_) => [0.; 3],
+        Geometry::Imported { .. } => [0.; 3],
     }
 }
 pub fn fit_all(editor: &mut Editor) {
@@ -533,34 +417,6 @@ pub(crate) fn fit_temporary_references(editor: &mut Editor) {
     if modeling_context::temporary_info(editor).next().is_some() {
         frame(editor, FrameTarget::TemporaryReference);
     }
-}
-
-pub(crate) fn fit_solid_preview(
-    editor: &mut Editor,
-    context: Option<&ObjectId>,
-    include_other_solids: bool,
-) {
-    let mut previews = cad_previews(editor).peekable();
-    if previews.peek().is_none() {
-        return;
-    }
-    let mut points = previews
-        .flat_map(|preview| {
-            let (low, high) = preview.geometry.asset.bounds;
-            body_corners(preview.pose, low, high)
-        })
-        .collect::<Vec<_>>();
-    if context.is_some() || include_other_solids {
-        for body in bodies(editor).into_iter().filter(|body| {
-            body.address.scope == editor.occurrence
-                && (include_other_solids || context == Some(&body.address.object))
-        }) {
-            if let Some((low, high)) = body_bounds(editor, &body) {
-                points.extend(body_corners(body.pose, low, high));
-            }
-        }
-    }
-    fit_model_points(editor, &points);
 }
 
 /// Reveal a new occurrence once, keeping the camera untouched when its
@@ -592,23 +448,47 @@ pub(crate) fn reveal_placement(editor: &mut Editor, panel: bevy_egui::egui::Rect
     if points.is_empty() {
         return;
     }
+    fit_clear_area(editor, clear, &points);
+}
+
+pub(crate) fn frame_shape(editor: &mut Editor, panel: bevy_egui::egui::Rect, force: bool) {
+    let Some((target, tool)) = crate::construction::shape_targets(editor) else {
+        return;
+    };
+    let bodies = bodies(editor);
+    let clear = crate::ui::panels::viewport_clear_frame(editor.canvas, panel);
+    let mut points = Vec::new();
+    let mut visible = !force;
+    for body in bodies.iter().filter(|b| {
+        b.address.scope == editor.occurrence
+            && (&b.address.object == target || Some(&b.address.object) == tool)
+    }) {
+        let Some((lo, hi)) = body_bounds(editor, body) else {
+            continue;
+        };
+        visible &= projected_pose_bounds(editor, body.pose, (lo, hi))
+            .is_some_and(|r| clear.shrink(18.).contains_rect(r) && r.width().max(r.height()) > 56.);
+        points.extend(body_corners(body.pose, lo, hi));
+    }
+    if !visible && !points.is_empty() {
+        fit_clear_area(editor, clear, &points);
+    }
+}
+
+fn fit_clear_area(editor: &mut Editor, clear: bevy_egui::egui::Rect, points: &[Vec3]) {
+    let canvas = editor.canvas;
     let safe = clear.shrink(40.);
+
     if !safe.is_positive() {
         return;
     }
-    fit_points(&mut editor.view, &points, canvas_aspect(safe));
+    fit_points(&mut editor.view, points, canvas_aspect(safe));
     editor.view.distance = (editor.view.distance * canvas.height() / safe.height()).min(100000.);
     let shift = safe.center() - canvas.center();
     editor.view.pan(
         shift / editor.view.pan_sensitivity.max(0.01),
         canvas.height(),
     );
-    editor.pending_frame = None;
-    editor.frame_request = editor.frame_request.wrapping_add(1);
-}
-
-pub(crate) fn fit_model_points(editor: &mut Editor, points: &[Vec3]) {
-    fit_points(&mut editor.view, points, canvas_aspect(editor.canvas));
     editor.pending_frame = None;
     editor.frame_request = editor.frame_request.wrapping_add(1);
 }
@@ -749,7 +629,15 @@ fn authoring_selected(editor: &Editor, body: &Body) -> bool {
 
 pub fn fit(editor: &mut Editor) {
     editor.system_follow = None;
-    frame(editor, FrameTarget::Selection);
+    if crate::construction::shaping_active(editor) {
+        frame_shape(
+            editor,
+            crate::workbench::design_overlay::task_rect(editor),
+            true,
+        );
+    } else {
+        frame(editor, FrameTarget::Selection);
+    }
 }
 
 pub(crate) fn fit_pair(editor: &mut Editor, parts: [crate::assembly::Address; 2]) {
@@ -866,10 +754,7 @@ fn geometry_bounds(
     prepared: Option<&crate::imported::Asset>,
 ) -> Option<([f64; 3], [f64; 3])> {
     if geometry.requires_preparation() {
-        if let Some(asset) = prepared {
-            return Some(asset.bounds);
-        }
-        return unmodified_cad_stock(geometry).and_then(|stock| geometry_bounds(&stock, None));
+        return prepared.map(|asset| asset.bounds);
     }
     let size = extent(geometry);
     Some((
@@ -948,25 +833,6 @@ fn fit_points(view: &mut camera::View, points: &[Vec3], aspect: f32) {
     }
 }
 
-fn cad_preview(editor: &Editor) -> Option<crate::construction::SolidPreview<'_>> {
-    crate::construction::sketch::solid_preview(editor)
-        .or_else(|| crate::construction::cad_modifier_preview(editor))
-}
-
-fn cad_previews(editor: &Editor) -> impl Iterator<Item = crate::construction::SolidPreview<'_>> {
-    (!runtime(editor))
-        .then_some(editor)
-        .into_iter()
-        .flat_map(|editor| {
-            cad_preview(editor)
-                .into_iter()
-                .chain(crate::construction::sketch::additional_solid_previews(
-                    editor,
-                ))
-                .chain(crate::construction::cad_dimension_previews(editor))
-        })
-}
-
 fn solid_material(color: [f64; 4]) -> StandardMaterial {
     let [red, green, blue, alpha] = color.map(|channel| channel as f32);
     StandardMaterial {
@@ -981,24 +847,22 @@ fn solid_material(color: [f64; 4]) -> StandardMaterial {
     }
 }
 
-fn inspection_coloring(editor: &Editor) -> Option<camera::CadDisplay> {
+fn inspection_coloring(editor: &Editor) -> Option<camera::SurfaceStyle> {
     (matches!(
-        editor.view.cad_display,
-        camera::CadDisplay::ColorByComponent | camera::CadDisplay::ColorBySolid
+        editor.view.surface_style,
+        camera::SurfaceStyle::ColorByComponent | camera::SurfaceStyle::ColorBySolid
     ) && crate::workbench::activity::design_active(editor)
         && !runtime(editor)
-        && cad_previews(editor).next().is_none()
-        && !crate::construction::sketch::drawing_active(editor)
         && editor.construction.placing.is_none()
         && crate::assembly_ui::placement_child(editor).is_none()
         && crate::workbench::spatial::preview_graph(editor).is_none())
-    .then_some(editor.view.cad_display)
+    .then_some(editor.view.surface_style)
 }
 
 pub(crate) fn component_browser_colors(
     editor: &Editor,
 ) -> Option<BTreeMap<Vec<InstanceId>, [f64; 4]>> {
-    (inspection_coloring(editor) == Some(camera::CadDisplay::ColorByComponent))
+    (inspection_coloring(editor) == Some(camera::SurfaceStyle::ColorByComponent))
         .then(|| component_colors(editor, &[]))
 }
 
@@ -1054,10 +918,7 @@ fn section_cap(
 ) {
     if let Some(cap) = cut.and_then(section::Cut::finish) {
         let [red, green, blue] = solid_color.map_or_else(
-            || {
-                crate::construction::cad_timeline::solid_color(&address.object)
-                    .map(|channel| f32::from(channel) / 255.)
-            },
+            || [0.94, 0.61, 0.21],
             |[red, green, blue, _]| [red as f32, green as f32, blue as f32],
         );
         let material = StandardMaterial {
@@ -1085,45 +946,6 @@ pub fn project(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let cad = cad_previews(&editor)
-        .map(|preview| {
-            let color = if preview.replace.is_none() {
-                crate::ui::theme::ACCENT
-                    .color()
-                    .to_array()
-                    .map(|channel| f64::from(channel) / 255.)
-            } else {
-                let material = editor
-                    .document()
-                    .and_then(|doc| preview.solid.physical.resolve(doc.materials()));
-                preview.solid.visual.surface_color(material.as_ref())
-            };
-            (preview, color)
-        })
-        .collect::<Vec<_>>();
-    let cad_stamp = cad
-        .iter()
-        .map(|(preview, color)| CadPreviewStamp {
-            key: preview.geometry.key.clone(),
-            cache_key: preview.geometry.asset.cache_key,
-            replace: preview.replace.map(|id| crate::assembly::Address {
-                scope: editor.occurrence.clone(),
-                object: id.clone(),
-            }),
-            pose: preview.pose,
-            color: *color,
-            material_change: match &preview.geometry.feature {
-                Some(FeaturePreview::Added(asset) | FeaturePreview::Removed(asset)) => {
-                    Some(asset.cache_key)
-                }
-                _ => None,
-            },
-        })
-        .collect();
-    let edited_sketch_solids = crate::construction::sketch::edited_sketch_solids(&editor);
-    let editing_sketch = crate::construction::sketch::drawing_active(&editor)
-        && !crate::construction::sketch::picking_plane(&editor)
-        && !crate::construction::sketch::projection_view_active(&editor);
     let coloring = inspection_coloring(&editor);
     let section_active = section::active(&editor);
     let section_projection = section::projection(&editor);
@@ -1132,18 +954,13 @@ pub fn project(
         && cache.inspection_coloring == coloring
         && cache.section_active == section_active
         && cache.section == section_projection
-        && cache.cad_preview == cad_stamp
-        && cache.edited_sketch_solids == edited_sketch_solids
-        && cache.editing_sketch == editing_sketch
     {
         return;
     }
     cache.revision = Some(editor.revision);
-    cache.editing_sketch = editing_sketch;
     cache.inspection_coloring = coloring;
     cache.section_active = section_active;
     cache.section = section_projection;
-    let previous_cad = std::mem::replace(&mut cache.cad_preview, cad_stamp);
     for entity in cache.reference_entities.drain(..) {
         commands.entity(entity).despawn();
     }
@@ -1158,7 +975,6 @@ pub fn project(
     };
     let projected = bodies(&editor);
     if capture.is_some()
-        && previous_cad.is_empty()
         && cache.capture == capture
         && cache.collision_visible == editor.view.collisions
         && projected.len() == cache.bodies.len()
@@ -1196,54 +1012,12 @@ pub fn project(
     }
     cache.bodies = projected;
     let preview = std::mem::take(&mut cache.bodies);
-    let components = (coloring == Some(camera::CadDisplay::ColorByComponent))
+    let components = (coloring == Some(camera::SurfaceStyle::ColorByComponent))
         .then(|| component_colors(&editor, &preview));
-    let solids = (coloring == Some(camera::CadDisplay::ColorBySolid))
+    let solids = (coloring == Some(camera::SurfaceStyle::ColorBySolid))
         .then(|| solid_colors(&editor, &preview));
     let captured = cache.capture.is_some();
-    let join_stock_ids: BTreeSet<_> = cad
-        .iter()
-        .filter_map(|(operation, _)| {
-            let id = operation.replace?;
-            let keep = matches!(&operation.geometry.feature, Some(FeaturePreview::Added(_)))
-                && preview.iter().any(|body| {
-                    body.address.scope == editor.occurrence
-                        && &body.address.object == id
-                        && body
-                            .asset
-                            .as_ref()
-                            .and_then(|key| asset(&editor, key))
-                            .is_some()
-                });
-            keep.then_some(id)
-        })
-        .collect();
-    let replaced_ids: BTreeSet<_> = cad
-        .iter()
-        .filter_map(|(operation, _)| operation.replace)
-        .filter(|id| !join_stock_ids.contains(id))
-        .collect();
-    let replaces = |body: &Body| {
-        editor.occurrence == body.address.scope && replaced_ids.contains(&body.address.object)
-    };
-    let hides_linked_solid = |body: &Body| {
-        body.address.scope == editor.occurrence
-            && edited_sketch_solids.contains(&body.address.object)
-    };
-    // Keep contextual geometry visible without putting opaque faces behind the
-    // Sketch ink. Plane selection still needs the ordinary shaded model.
-    let sketch_reference = editing_sketch.then(|| {
-        reference_material(
-            &mut cache.reference_materials.sketch,
-            &mut materials,
-            palette::SKETCH_REFERENCE,
-            true,
-        )
-    });
-    for body in preview
-        .iter()
-        .filter(|body| !replaces(body) && !hides_linked_solid(body))
-    {
+    for body in &preview {
         let transform = Transform::from_translation(camera::point(body.pose.position))
             .with_rotation(camera::rotation(body.pose.rotation));
         let solid_color = solids
@@ -1259,12 +1033,7 @@ pub fn project(
             })
             .map(|[r, g, b, _]| [r, g, b, body.color[3]]);
         let prepared = body.asset.as_ref().and_then(|k| asset(editor.as_ref(), k));
-        // Keep new analytic stock visible until the CAD worker prepares topology.
-        let fallback = prepared
-            .is_none()
-            .then(|| unmodified_cad_stock(&body.geometry))
-            .flatten();
-        let geometry = fallback.as_ref().unwrap_or(&body.geometry);
+        let geometry = &body.geometry;
         let Some(mesh) = mesh(geometry) else {
             let Some(asset) = prepared else {
                 continue;
@@ -1272,14 +1041,12 @@ pub fn project(
             let gpu = cache
                 .gpu
                 .get(asset, &mut meshes, &mut materials, &mut images);
-            let uniform = sketch_reference.clone().or_else(|| {
-                body.solid_color
-                    .then(|| materials.add(solid_material(inspection_color.unwrap_or(body.color))))
-            });
+            let uniform = body
+                .solid_color
+                .then(|| materials.add(solid_material(inspection_color.unwrap_or(body.color))));
             let recolor = inspection_color
                 .map(|[r, g, b, _]| [r, g, b])
-                .or(body.import_color)
-                .filter(|_| sketch_reference.is_none());
+                .or(body.import_color);
             if recolor.is_some() {
                 gpu.prepare_inspection(asset, &mut meshes, &mut images);
             }
@@ -1323,7 +1090,7 @@ pub fn project(
                         .iter()
                         .any(|light| light.body == body.address.object && light.beam.is_some())
                 });
-            let mut outline = cad_edges::Outline::from_asset(asset)
+            let mut outline = outlines::Outline::from_asset(asset)
                 .and_then(|outline| outline.sectioned(cut.as_ref()));
             for (index, p) in asset.primitives.iter().enumerate() {
                 let Some(handle) = section_surface(cut.as_mut(), &mesh[index], &mut meshes) else {
@@ -1346,9 +1113,7 @@ pub fn project(
                 }
                 // The emitter's angular profile already accounts for its lens. A blended
                 // cover around the source must not turn into an opaque shell in the shadow map.
-                if sketch_reference.is_some()
-                    || (has_emitter
-                        && asset.materials[p.material].alpha == crate::imported::Alpha::Blend)
+                if has_emitter && asset.materials[p.material].alpha == crate::imported::Alpha::Blend
                 {
                     surface.insert(bevy::light::NotShadowCaster);
                 }
@@ -1371,9 +1136,7 @@ pub fn project(
             Some(section::Surface::Clipped(mesh)) => *mesh,
             Some(section::Surface::Hidden) => continue,
         };
-        let material = sketch_reference.clone().unwrap_or_else(|| {
-            materials.add(solid_material(inspection_color.unwrap_or(body.color)))
-        });
+        let material = materials.add(solid_material(inspection_color.unwrap_or(body.color)));
         let mut surface = commands.spawn((
             PreviewBody,
             ProjectedBody(body.address.clone()),
@@ -1382,13 +1145,10 @@ pub fn project(
             MeshMaterial3d(material),
             transform,
         ));
-        if let Some(outline) = cad_edges::Outline::primitive(geometry)
+        if let Some(outline) = outlines::Outline::primitive(geometry)
             .and_then(|outline| outline.sectioned(cut.as_ref()))
         {
             surface.insert(outline);
-        }
-        if sketch_reference.is_some() {
-            surface.insert(bevy::light::NotShadowCaster);
         }
         section_cap(
             cut,
@@ -1400,41 +1160,6 @@ pub fn project(
             &mut materials,
         );
     }
-    for (preview, color) in &cad {
-        let join_stock_visible = preview
-            .replace
-            .is_some_and(|id| join_stock_ids.contains(id));
-        let transform = Transform::from_translation(camera::point(preview.pose.position))
-            .with_rotation(camera::rotation(preview.pose.rotation));
-        let change = match &preview.geometry.feature {
-            Some(FeaturePreview::Added(asset)) if join_stock_visible => {
-                Some((asset.as_ref(), CAD_ADDED))
-            }
-            Some(FeaturePreview::Removed(asset)) => Some((asset.as_ref(), CAD_REMOVED)),
-            _ => None,
-        };
-        let result = (!join_stock_visible).then_some((preview.geometry.asset.as_ref(), *color));
-        for (asset, color) in result.into_iter().chain(change) {
-            let gpu = cache
-                .gpu
-                .get(asset, &mut meshes, &mut materials, &mut images);
-            let material = materials.add(solid_material(color));
-            for (index, mesh) in gpu.meshes.iter().enumerate() {
-                let mut surface = commands.spawn((
-                    PreviewBody,
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    transform,
-                    bevy::light::NotShadowCaster,
-                ));
-                if index == 0
-                    && let Some(outline) = cad_edges::Outline::from_asset(asset)
-                {
-                    surface.insert(outline);
-                }
-            }
-        }
-    }
     let references = if section_active {
         Vec::new()
     } else {
@@ -1442,11 +1167,6 @@ pub fn project(
     };
     for reference in references {
         let (handle, color, unlit) = match &reference.target {
-            modeling_context::Target::Assembly(_) if editing_sketch => (
-                &mut cache.reference_materials.sketch,
-                palette::SKETCH_REFERENCE,
-                true,
-            ),
             modeling_context::Target::Assembly(_) => (
                 &mut cache.reference_materials.assembly,
                 palette::ASSEMBLY_REFERENCE,
@@ -1487,15 +1207,10 @@ pub fn project(
     }
     cache.collision_visible = editor.view.collisions;
     if editor.view.collisions {
-        cache.collision_edges.retain(|address, _| {
-            preview
-                .iter()
-                .any(|b| &b.address == address && !replaces(b) && !hides_linked_solid(b))
-        });
-        for body in preview
-            .iter()
-            .filter(|body| !replaces(body) && !hides_linked_solid(body))
-        {
+        cache
+            .collision_edges
+            .retain(|address, _| preview.iter().any(|b| &b.address == address));
+        for body in preview.iter() {
             let Some(solid) = collision_solid(&editor, body) else {
                 continue;
             };
@@ -1523,7 +1238,6 @@ pub fn project(
     } else {
         cache.collision_edges.clear();
     }
-    cache.edited_sketch_solids = edited_sketch_solids;
     cache.bodies = preview;
     let live = live_asset_keys(&editor);
     cache
@@ -1532,6 +1246,13 @@ pub fn project(
 }
 /// Draw the existing qualified physics shapes, never a visual-mesh or bounds substitute.
 fn collision_solid<'a>(editor: &'a Editor, body: &Body) -> Option<&'a crate::source::Solid> {
+    if !runtime(editor)
+        && body.address.scope == editor.occurrence
+        && let Some(product) = crate::construction::shape_preview(editor)
+        && body.address.object == product.solid.id
+    {
+        return Some(&product.solid);
+    }
     let graph = if runtime(editor) {
         editor.displayed_run().prepared.as_ref().map(|p| &p.graph)
     } else {
@@ -1886,12 +1607,8 @@ pub fn update_camera(
     }
 
     let captured_ground = captured_ground(&editor);
-    let sketch_guides = crate::construction::sketch::drawing_active(&editor)
-        && !crate::construction::sketch::picking_plane(&editor);
-    let grid_visible = !sketch_guides && editor.view.grid_visible(captured_ground);
-    let axes_visible = editor.view.axes_visible(captured_ground)
-        && !sketch_guides
-        && !crate::construction::sketch::operation_active(&editor);
+    let grid_visible = editor.view.grid_visible(captured_ground);
+    let axes_visible = editor.view.axes_visible(captured_ground);
     if grid_visible || axes_visible {
         grid::draw(
             &mut gizmos,
@@ -1913,17 +1630,6 @@ pub struct SurfaceHit {
     pub position: [f64; 3],
     pub normal: [f64; 3],
 }
-pub(crate) fn modeling_reference_at(
-    editor: &Editor,
-    position: bevy_egui::egui::Pos2,
-) -> Option<modeling_context::Target> {
-    if !editor.canvas.contains(position) {
-        return None;
-    }
-    let (ray, range) = surface_ray(editor, position)?;
-    reference_hit(editor, &ray, range).map(|(_, hit)| hit.target)
-}
-
 fn reference_hit<'a>(
     editor: &'a Editor,
     ray: &Ray,
@@ -1956,529 +1662,6 @@ fn surface_ray(editor: &Editor, cursor: bevy_egui::egui::Pos2) -> Option<(Ray, f
             ),
             range,
         )
-    })
-}
-
-fn local_authoring_body(
-    editor: &Editor,
-    address: &crate::assembly::Address,
-) -> Result<Body, String> {
-    let graph = editor
-        .graph
-        .as_ref()
-        .ok_or("Component geometry is unresolved.")?;
-    let authored = graph
-        .bodies
-        .get(address)
-        .filter(|body| Some(&body.source) == editor.active.as_ref())
-        .ok_or("The selected Solid is unavailable in this Component.")?;
-    let frame = graph
-        .placements
-        .get(&editor.occurrence)
-        .copied()
-        .ok_or("The Component frame is unresolved.")?;
-    let displayed = bodies(editor)
-        .into_iter()
-        .find(|body| &body.address == address)
-        .ok_or("The selected Solid is outside the active viewport.")?;
-    if displayed.pose != crate::mechanics::relative(frame, authored.pose)
-        || displayed.geometry != authored.solid.geometry
-    {
-        return Err("Finish the current preview before picking exact geometry.".into());
-    }
-    Ok(displayed)
-}
-
-pub(crate) fn pick_joint_reference(
-    editor: &Editor,
-    hit: &SurfaceHit,
-    cursor: bevy_egui::egui::Pos2,
-    kind: crate::assets::step::PickKind,
-) -> Result<crate::preparation::Job<Option<crate::assets::step::PickHit>>, String> {
-    pick_exact_reference(editor, hit, cursor, kind, None)
-}
-
-pub(crate) fn pick_exact_reference(
-    editor: &Editor,
-    hit: &SurfaceHit,
-    cursor: bevy_egui::egui::Pos2,
-    kind: crate::assets::step::PickKind,
-    fallback: Option<crate::assets::step::PickKind>,
-) -> Result<crate::preparation::Job<Option<crate::assets::step::PickHit>>, String> {
-    use crate::assets::step::PickRay;
-    if !editor.editable() || runtime(editor) || hit.body.scope != editor.occurrence {
-        return Err("Choose geometry on an editable Solid in this Component.".into());
-    }
-    let body = bodies(editor)
-        .into_iter()
-        .find(|body| body.address == hit.body)
-        .ok_or("The selected Solid is unavailable.")?;
-    let asset = body
-        .asset
-        .as_ref()
-        .and_then(|key| editor.assets.ready.get(key))
-        .cloned();
-    let (ray, range) = surface_ray(editor, cursor).ok_or("The viewport ray is unavailable.")?;
-    let tolerance = pick_tolerance(editor, cursor, &ray, hit.position)
-        .ok_or("The viewport scale is unavailable.")?;
-    let request = move |kind| PickRay {
-        kind,
-        origin: ray.origin.to_array(),
-        direction: ray.dir.to_array(),
-        range,
-        tolerance,
-    };
-    Ok(crate::preparation::Job::spawn(move |cancel| {
-        let pick = |kind| {
-            crate::assets::pick_reference(
-                &body.geometry,
-                asset.as_deref(),
-                body.pose,
-                request(kind),
-                &cancel,
-            )
-        };
-        let hit = pick(kind)?;
-        match (hit, fallback) {
-            (None, Some(kind)) => pick(kind),
-            (hit, _) => Ok(hit),
-        }
-    }))
-}
-
-fn pick_tolerance(
-    editor: &Editor,
-    cursor: bevy_egui::egui::Pos2,
-    ray: &Ray,
-    point: [f64; 3],
-) -> Option<f64> {
-    let horizontal = if editor.canvas.right() - cursor.x >= 6. {
-        6.
-    } else {
-        -6.
-    };
-    let (adjacent, _) = surface_ray(editor, cursor + bevy_egui::egui::vec2(horizontal, 0.))?;
-    let point = Vector::from_array(point);
-    let depth = (point - ray.origin).dot(ray.dir);
-    let displacement = (adjacent.origin + depth * adjacent.dir - point).length();
-    Some(displacement.max(1e-6))
-}
-
-pub(crate) fn prepare_stock_edge(
-    editor: &Editor,
-    address: &crate::assembly::Address,
-    cursor: bevy_egui::egui::Pos2,
-) -> Result<
-    (
-        crate::assets::StockPick<Option<crate::assets::StockEdgeHit>>,
-        Pose,
-    ),
-    String,
-> {
-    StockSelection::capture(
-        editor,
-        address,
-        cursor,
-        "Select a straight base edge on the selected Solid.",
-    )?
-    .edge(editor)
-}
-
-pub(crate) fn resolve_stock_edge(
-    editor: &Editor,
-    solid: &ObjectId,
-    reference: crate::source::CadEdge,
-    before: Option<&ObjectId>,
-) -> Result<
-    (
-        crate::assets::StockPick<crate::imported::DisplaySegment>,
-        Pose,
-    ),
-    String,
-> {
-    let address = crate::assembly::Address {
-        scope: editor.occurrence.clone(),
-        object: solid.clone(),
-    };
-    let displayed = local_authoring_body(editor, &address)?;
-    let inputs = || {
-        let Geometry::Cad(cad) = &displayed.geometry else {
-            return None;
-        };
-        let key = displayed.asset.as_ref()?;
-        Some((
-            editor.resolved.as_ref()?,
-            editor.active.as_deref()?,
-            cad,
-            key,
-            editor.assets.ready.get(key)?.as_ref(),
-        ))
-    };
-    let (root, owner, cad, key, asset) =
-        inputs().ok_or("Wait for the Solid's exact geometry to finish rebuilding.")?;
-    let pick = crate::assets::resolve_stock_edge(root, owner, cad, key, asset, reference, before)?;
-    Ok((pick, displayed.pose))
-}
-
-pub(crate) fn prepare_stock_face(
-    editor: &Editor,
-    address: &crate::assembly::Address,
-    cursor: bevy_egui::egui::Pos2,
-) -> Result<
-    (
-        crate::assets::StockPick<crate::assets::step::StockFaceReport>,
-        Pose,
-    ),
-    String,
-> {
-    StockSelection::capture(
-        editor,
-        address,
-        cursor,
-        "Select a planar face on the selected Solid.",
-    )?
-    .face(editor)
-}
-
-/// A viewport selection in the Solid's local geometry, independent of later camera motion.
-pub(crate) struct StockSelection {
-    pub(crate) address: crate::assembly::Address,
-    owner: std::path::PathBuf,
-    key: crate::assets::Key,
-    pose: Pose,
-    ray: crate::assets::step::PickRay,
-}
-
-impl StockSelection {
-    pub(crate) fn capture(
-        editor: &Editor,
-        address: &crate::assembly::Address,
-        cursor: bevy_egui::egui::Pos2,
-        miss_hint: &str,
-    ) -> Result<Self, String> {
-        Self::capture_ray(editor, address, cursor, false, miss_hint)
-    }
-
-    pub(crate) fn capture_feature(
-        editor: &Editor,
-        address: &crate::assembly::Address,
-        cursor: bevy_egui::egui::Pos2,
-    ) -> Result<Self, String> {
-        Self::capture_ray(
-            editor,
-            address,
-            cursor,
-            true,
-            "Click the selected Solid in the viewport.",
-        )
-    }
-
-    fn capture_ray(
-        editor: &Editor,
-        address: &crate::assembly::Address,
-        cursor: bevy_egui::egui::Pos2,
-        allow_through: bool,
-        miss_hint: &str,
-    ) -> Result<Self, String> {
-        use crate::assets::step::{PickKind, PickRay};
-        use bevy::math::{DQuat, DVec3};
-
-        if runtime(editor)
-            || !editor.editable()
-            || !editor.has_current_occurrence()
-            || address.scope != editor.occurrence
-            || editor.construction.placing.is_some()
-            || !editor.canvas.contains(cursor)
-        {
-            return Err("Choose geometry on the visible editable CAD Solid.".into());
-        }
-        let displayed = local_authoring_body(editor, address)?;
-        if !matches!(displayed.geometry, Geometry::Cad(_)) {
-            return Err("Choose geometry on a Solid with CAD history.".into());
-        }
-        let key = displayed
-            .asset
-            .ok_or("The selected Solid's exact geometry is unavailable.")?;
-        let owner = editor.active.clone().ok_or("Open the Solid's Component.")?;
-        let point = match surface(editor, cursor) {
-            Some(hit) if &hit.body == address => hit.position,
-            None if allow_through => displayed.pose.position,
-            _ => return Err(miss_hint.into()),
-        };
-        let (ray, range) = surface_ray(editor, cursor).ok_or("The viewport ray is unavailable.")?;
-        let tolerance = pick_tolerance(editor, cursor, &ray, point)
-            .ok_or("The viewport scale is unavailable.")?;
-        let origin = DVec3::from_array(ray.origin.to_array());
-        let direction = DVec3::from_array(ray.dir.to_array());
-        let inverse = DQuat::from_array(displayed.pose.rotation).conjugate();
-        Ok(Self {
-            address: address.clone(),
-            owner,
-            key,
-            pose: displayed.pose,
-            ray: PickRay {
-                kind: PickKind::StockFace,
-                origin: (inverse * (origin - DVec3::from_array(displayed.pose.position)))
-                    .to_array(),
-                direction: (inverse * direction).to_array(),
-                range,
-                tolerance,
-            },
-        })
-    }
-
-    pub(crate) fn edge(
-        &self,
-        editor: &Editor,
-    ) -> Result<
-        (
-            crate::assets::StockPick<Option<crate::assets::StockEdgeHit>>,
-            Pose,
-        ),
-        String,
-    > {
-        self.prepare(
-            editor,
-            crate::assets::step::PickKind::Edge,
-            crate::assets::prepare_stock_edge,
-        )
-    }
-
-    pub(crate) fn face(
-        &self,
-        editor: &Editor,
-    ) -> Result<
-        (
-            crate::assets::StockPick<crate::assets::step::StockFaceReport>,
-            Pose,
-        ),
-        String,
-    > {
-        self.prepare(
-            editor,
-            crate::assets::step::PickKind::StockFace,
-            crate::assets::prepare_stock_face,
-        )
-    }
-
-    pub(crate) fn repeat_source(
-        &self,
-        editor: &Editor,
-    ) -> Result<crate::preparation::Job<Option<ObjectId>>, String> {
-        self.prepare(
-            editor,
-            crate::assets::step::PickKind::Face,
-            crate::assets::prepare_repeat_source,
-        )
-        .map(|(pick, _)| pick.job)
-    }
-
-    fn current_body(&self, editor: &Editor) -> Result<Body, String> {
-        if editor.active.as_ref() != Some(&self.owner) || self.address.scope != editor.occurrence {
-            return Err("Choose geometry on the active Component.".into());
-        }
-        let displayed = local_authoring_body(editor, &self.address)?;
-        if displayed.asset.as_ref() != Some(&self.key) || displayed.pose != self.pose {
-            return Err("Geometry changed. Choose the reference again in the viewport.".into());
-        }
-        Ok(displayed)
-    }
-
-    fn prepare<T>(
-        &self,
-        editor: &Editor,
-        kind: crate::assets::step::PickKind,
-        prepare: impl FnOnce(
-            &crate::resolution::ResolvedRoot,
-            &std::path::Path,
-            &crate::source::CadGeometry,
-            &crate::assets::Key,
-            &crate::imported::Asset,
-            crate::assets::step::PickRay,
-        ) -> Result<crate::assets::StockPick<T>, String>,
-    ) -> Result<(crate::assets::StockPick<T>, Pose), String> {
-        let displayed = self.current_body(editor)?;
-        let Geometry::Cad(cad) = &displayed.geometry else {
-            return Err("Choose geometry on a Solid with CAD history.".into());
-        };
-        let asset = editor
-            .assets
-            .ready
-            .get(&self.key)
-            .ok_or("Wait for the selected Solid's exact geometry to finish rebuilding.")?;
-        let root = editor
-            .resolved
-            .as_ref()
-            .ok_or("Component geometry is unresolved.")?;
-        let ray = crate::assets::step::PickRay { kind, ..self.ray };
-        let pick = prepare(root, &self.owner, cad, &self.key, asset, ray)?;
-        Ok((pick, self.pose))
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) enum PlanarTarget {
-    Solid(crate::assembly::Address),
-    Reference(modeling_context::Target),
-}
-
-#[derive(Clone)]
-pub(crate) struct PlanarFacePick {
-    pub(crate) revision: SourceDigest,
-    pub(crate) target: PlanarTarget,
-    geometry: Geometry,
-    prepared: Option<Arc<crate::imported::Asset>>,
-    pose: Pose,
-    ray: Ray,
-    range: f64,
-}
-
-impl PlanarFacePick {
-    pub(crate) fn start(self) -> crate::preparation::Job<crate::assets::PlanarFace> {
-        crate::preparation::Job::spawn(move |cancel| {
-            crate::assets::planar_face(
-                &self.geometry,
-                self.prepared.as_deref(),
-                self.pose,
-                self.ray.origin.to_array(),
-                self.ray.dir.to_array(),
-                self.range,
-                &cancel,
-            )
-        })
-    }
-
-    pub(crate) fn section(
-        self,
-        editor: &Editor,
-        cursor: bevy_egui::egui::Pos2,
-        plane: Pose,
-        target: crate::assets::step::SectionTarget,
-    ) -> Result<crate::preparation::Job<crate::assets::step::SketchSection>, String> {
-        use crate::assets::step::{PickKind, PickRay, SectionTarget};
-        let tolerance = if target == SectionTarget::Edge {
-            let point = match &self.target {
-                PlanarTarget::Solid(_) => surface(editor, cursor).map(|hit| hit.position),
-                PlanarTarget::Reference(_) => reference_hit(editor, &self.ray, self.range)
-                    .map(|(depth, _)| self.ray.point_at(depth).to_array()),
-            };
-            point
-                .and_then(|point| pick_tolerance(editor, cursor, &self.ray, point))
-                .ok_or("The viewport scale is unavailable.")?
-        } else {
-            0.
-        };
-        let ray = PickRay {
-            kind: PickKind::Face,
-            origin: self.ray.origin.to_array(),
-            direction: self.ray.dir.to_array(),
-            range: self.range,
-            tolerance,
-        };
-        Ok(crate::preparation::Job::spawn(move |cancel| {
-            crate::assets::sketch_section(
-                &self.geometry,
-                self.prepared.as_deref(),
-                self.pose,
-                plane,
-                target,
-                ray,
-                &cancel,
-            )
-        }))
-    }
-
-    pub(crate) fn same_sample(&self, other: &Self) -> bool {
-        let key = |pick: &Self| pick.prepared.as_ref().map(|asset| asset.cache_key);
-        self.revision == other.revision
-            && self.target == other.target
-            && self.pose == other.pose
-            && self.geometry == other.geometry
-            && self.ray.origin == other.ray.origin
-            && self.ray.dir == other.ray.dir
-            && self.range == other.range
-            && key(self) == key(other)
-    }
-}
-
-/// Capture the foremost visible face candidate, including read-only modeling references.
-pub(crate) fn planar_face_at(
-    editor: &Editor,
-    cursor: bevy_egui::egui::Pos2,
-) -> Result<Option<PlanarFacePick>, String> {
-    let Some((ray, range)) = surface_ray(editor, cursor) else {
-        return Ok(None);
-    };
-    let solid = surface(editor, cursor)
-        .filter(|hit| (Vector::from_array(hit.position) - ray.origin).dot(ray.dir) <= range);
-    let reference = reference_hit(editor, &ray, range);
-    let target = match (solid, reference) {
-        (Some(solid), Some((depth, reference)))
-            if depth + 1e-8 < (Vector::from_array(solid.position) - ray.origin).dot(ray.dir) =>
-        {
-            PlanarTarget::Reference(reference.target)
-        }
-        (Some(solid), _) => PlanarTarget::Solid(solid.body),
-        (None, Some((_, reference))) => PlanarTarget::Reference(reference.target),
-        (None, None) => return Ok(None),
-    };
-    capture_planar_face(editor, target, cursor).map(Some)
-}
-
-/// Capture the click before selecting the Solid can resize or reframe the viewport.
-pub(crate) fn capture_planar_face(
-    editor: &Editor,
-    target: PlanarTarget,
-    cursor: bevy_egui::egui::Pos2,
-) -> Result<PlanarFacePick, String> {
-    if runtime(editor)
-        || !editor.editable()
-        || !editor.has_current_occurrence()
-        || !editor.document().is_some_and(|document| {
-            document.kind() == crate::source::Kind::Component && !document.is_composite_component()
-        })
-    {
-        return Err("Open an editable integrated Component to capture a planar face.".into());
-    }
-    if editor.construction.placing.is_some() {
-        return Err("Finish Solid placement before capturing a planar face.".into());
-    }
-    if !editor.canvas.contains(cursor) {
-        return Err("Choose a visible Solid or assembly reference.".into());
-    }
-    let (ray, range) = surface_ray(editor, cursor).ok_or("The viewport ray is unavailable.")?;
-    let (geometry, pose, prepared) = match &target {
-        PlanarTarget::Solid(address) if address.scope == editor.occurrence => {
-            let displayed = local_authoring_body(editor, address)?;
-            let prepared = displayed
-                .asset
-                .as_ref()
-                .and_then(|key| editor.assets.ready.get(key))
-                .cloned();
-            (displayed.geometry, displayed.pose, prepared)
-        }
-        PlanarTarget::Solid(_) => return Err("Choose a Solid in the active Component.".into()),
-        PlanarTarget::Reference(target) => {
-            let (_, hit) = reference_hit(editor, &ray, range)
-                .filter(|(_, hit)| &hit.target == target)
-                .ok_or("Choose a visible modeling reference.")?;
-            (hit.geometry.clone(), hit.pose, hit.asset.cloned())
-        }
-    };
-    if geometry.requires_preparation() && prepared.is_none() {
-        return Err("The selected Solid's exact CAD geometry is unavailable.".into());
-    }
-    if !crate::assets::SolidExport::supports(&geometry) {
-        return Err("Choose an exact CAD Solid, STEP model or primitive.".into());
-    }
-    Ok(PlanarFacePick {
-        revision: editor.authoring_digest()?,
-        target,
-        geometry,
-        prepared,
-        pose,
-        ray,
-        range,
     })
 }
 
@@ -2618,20 +1801,14 @@ fn cast_surface(
     if let Ok((shape, local)) = crate::mechanics::primitive(geometry) {
         return shape.cast_ray_and_get_normal(&(pose * local), ray, range, false);
     }
-    if prepared.is_none()
-        && let Some(stock) = unmodified_cad_stock(geometry)
-        && let Ok((shape, local)) = crate::mechanics::primitive(&stock)
-    {
-        return shape.cast_ray_and_get_normal(&(pose * local), ray, range, false);
-    }
     let prepared = prepared?;
     let local = ray.inverse_transform_by(&pose);
-    prepared.ray_hit(local.origin.to_array(), local.dir.to_array())?;
-    prepared
-        .primitives
-        .iter()
-        .filter_map(|p| p.surface.cast_ray_and_get_normal(&pose, ray, range, false))
-        .min_by(|a, b| a.time_of_impact.total_cmp(&b.time_of_impact))
+    let hit = prepared.trace(&local, range, crate::imported::SurfaceSample::Geometry)?;
+    Some(RayIntersection::new(
+        hit.distance,
+        pose.rotation * hit.normal,
+        rapier3d::parry::shape::FeatureId::Unknown,
+    ))
 }
 
 pub fn pick(editor: &Editor, position: bevy_egui::egui::Pos2) -> Option<ObjectId> {
@@ -2689,7 +1866,7 @@ fn asset<'a>(
 }
 
 fn live_asset_keys(editor: &Editor) -> BTreeSet<[u8; 32]> {
-    let mut keys: BTreeSet<_> = editor
+    editor
         .assets
         .ready
         .values()
@@ -2713,16 +1890,7 @@ fn live_asset_keys(editor: &Editor) -> BTreeSet<[u8; 32]> {
                 .flat_map(|capture| capture.assets.values()),
         )
         .map(|asset| asset.cache_key)
-        .collect();
-    for preview in cad_previews(editor) {
-        keys.insert(preview.geometry.asset.cache_key);
-        if let Some(FeaturePreview::Added(asset) | FeaturePreview::Removed(asset)) =
-            &preview.geometry.feature
-        {
-            keys.insert(asset.cache_key);
-        }
-    }
-    keys
+        .collect()
 }
 
 /// A small renderer-owned sky gradient. This is presentation, never authored illumination or sensor data.
@@ -2951,66 +2119,6 @@ mod qualification {
     }
 
     #[test]
-    fn sketch_solids_are_translucent_only_after_the_plane_is_chosen() {
-        let folder = tempfile::tempdir().unwrap();
-        let component = folder.path().join("component.xml");
-        let source = r#"<component schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi">
-  <solid id="body" geometry="box" size="0.1 0.1 0.1" color="0.8 0.7 0.6 1"/>
-  <sketch id="outline" plane="xy" offset="0"/>
-  <primary body="body"/>
-</component>"#;
-        std::fs::write(&component, source).unwrap();
-        let editor = Editor::testing(crate::documents::DocumentSession::open(&component).unwrap());
-        let mut app = App::new();
-        app.insert_resource(editor)
-            .init_resource::<ProjectionCache>()
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<Assets<Image>>()
-            .add_systems(Update, project);
-        let surface = |app: &mut App| {
-            let world = app.world_mut();
-            let (material, shadow_disabled) = world
-                .query_filtered::<(
-                    &MeshMaterial3d<StandardMaterial>,
-                    Has<bevy::light::NotShadowCaster>,
-                ), With<ProjectedBody>>()
-                .single(world)
-                .unwrap();
-            let assets = world.resource::<Assets<StandardMaterial>>();
-            let material = assets.get(&material.0).unwrap();
-            (material.base_color, material.alpha_mode, shadow_disabled)
-        };
-        app.update();
-        let authored = surface(&mut app);
-        crate::construction::begin_sketch(&mut app.world_mut().resource_mut::<Editor>());
-        assert!(crate::construction::sketch::picking_plane(
-            app.world().resource::<Editor>()
-        ));
-        app.update();
-        assert_eq!(surface(&mut app), authored);
-
-        assert!(crate::construction::sketch::cancel(
-            &mut app.world_mut().resource_mut::<Editor>()
-        ));
-        crate::construction::open_sketch(
-            &mut app.world_mut().resource_mut::<Editor>(),
-            &ObjectId::new("outline").unwrap(),
-        );
-        app.update();
-        assert_eq!(
-            surface(&mut app),
-            (Color::srgba(0.44, 0.58, 0.72, 0.16), AlphaMode::Blend, true)
-        );
-        assert!(crate::construction::sketch::cancel(
-            &mut app.world_mut().resource_mut::<Editor>()
-        ));
-        app.update();
-        assert_eq!(surface(&mut app), authored);
-        assert_eq!(std::fs::read_to_string(component).unwrap(), source);
-    }
-
-    #[test]
     fn design_component_colors_group_repeated_occurrences_without_editing_materials() {
         let folder = tempfile::tempdir().unwrap();
         let part = folder.path().join("part.component.xml");
@@ -3047,8 +2155,8 @@ mod qualification {
         app.update();
         let authored = colors(&mut app);
         assert_eq!(authored.len(), 4);
-        app.world_mut().resource_mut::<Editor>().view.cad_display =
-            camera::CadDisplay::ColorByComponent;
+        app.world_mut().resource_mut::<Editor>().view.surface_style =
+            camera::SurfaceStyle::ColorByComponent;
         app.update();
         let inspection = colors(&mut app);
         let [left_body, left_cap, right_body, right_cap] = inspection
@@ -3063,16 +2171,16 @@ mod qualification {
         assert_ne!(inspection, authored);
         assert!(!app.world().resource::<Editor>().source_dirty());
 
-        app.world_mut().resource_mut::<Editor>().view.cad_display =
-            camera::CadDisplay::ColorBySolid;
+        app.world_mut().resource_mut::<Editor>().view.surface_style =
+            camera::SurfaceStyle::ColorBySolid;
         app.update();
         let parts = colors(&mut app).into_values().collect::<Vec<_>>();
         for (index, color) in parts.iter().enumerate() {
             assert!(!parts[..index].contains(color));
         }
 
-        app.world_mut().resource_mut::<Editor>().view.cad_display =
-            camera::CadDisplay::ShadedWithEdges;
+        app.world_mut().resource_mut::<Editor>().view.surface_style =
+            camera::SurfaceStyle::ShadedWithEdges;
         app.update();
         assert_eq!(authored, colors(&mut app));
         assert_eq!(std::fs::read_to_string(part).unwrap(), part_source);
@@ -3094,7 +2202,7 @@ mod qualification {
         )
         .unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(&scene).unwrap());
-        editor.view.cad_display = camera::CadDisplay::ColorByComponent;
+        editor.view.surface_style = camera::SurfaceStyle::ColorByComponent;
         editor.run.state.prepared = Some(capture);
         editor.run.state.observation = Some(Arc::new(simulation.observation()));
         editor.run.state.mode = crate::run::Mode::Paused;
@@ -3365,7 +2473,7 @@ mod qualification {
         std::fs::write(&path, source).unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(&path).unwrap());
         editor.select(ObjectId::new("housing").unwrap());
-        editor.view.cad_display = camera::CadDisplay::Shaded;
+        editor.view.surface_style = camera::SurfaceStyle::Shaded;
         // This flag remains set when navigating out of a captured Scene's Inspector.
         editor.run.inspector.open = true;
         let mut app = App::new();

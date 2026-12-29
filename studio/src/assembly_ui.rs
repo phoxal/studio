@@ -306,7 +306,6 @@ struct Attach {
 }
 #[derive(Default)]
 struct AttachmentReview {
-    cad: Option<Result<crate::assets::clearance::Outcome, String>>,
     warnings: Vec<String>,
 }
 
@@ -314,7 +313,6 @@ impl AttachmentReview {
     fn unavailable(error: String) -> Self {
         Self {
             warnings: vec![format!("Overlap review unavailable: {error}")],
-            ..Self::default()
         }
     }
 }
@@ -957,7 +955,6 @@ fn attachment_source_current(editor: &Editor, attach: &Attach) -> Result<bool, S
 fn overlap_job(editor: &Editor, attach: &Attach) -> Result<Job<AttachmentReview>, String> {
     let graph = editor.graph.as_ref().ok_or("No resolved mechanism")?;
     let body = graph.endpoint(&editor.occurrence, &attach.b)?.body;
-    let parent = graph.endpoint(&editor.occurrence, &attach.a)?.body;
     let nodes = graph
         .bodies
         .keys()
@@ -973,31 +970,13 @@ fn overlap_job(editor: &Editor, attach: &Attach) -> Result<Job<AttachmentReview>
     let scope = editor.occurrence.clone();
     let assets = editor.assets.ready.clone();
     Ok(Job::spawn(move |cancel| {
-        let pair = [&candidate.bodies[&parent], &candidate.bodies[&body]];
-        let prepared = pair.map(|body| {
-            crate::assets::key(&body.source, &body.solid.geometry)
-                .and_then(|key| assets.get(&key))
-                .map(AsRef::as_ref)
-                .filter(|asset| asset.source_format() == crate::model::GeometryFormat::Step)
-        });
-        let cad = if prepared.iter().all(Option::is_some) {
-            Some(crate::assets::clearance::measure(
-                pair,
-                prepared,
-                Pose::default(),
-                std::time::Duration::from_secs(3),
-                &cancel,
-            ))
-        } else {
-            None
-        };
         let bodies = candidate
             .bodies
             .into_values()
             .filter(|body| body.address.scope.starts_with(&scope))
             .collect();
         let warnings = review_overlap(bodies, assets, moving, &candidate.names, &cancel)?;
-        Ok(AttachmentReview { cad, warnings })
+        Ok(AttachmentReview { warnings })
     }))
 }
 fn review_overlap(
@@ -1438,35 +1417,11 @@ fn attachment_review_details(
     details_open: Option<&mut bool>,
 ) {
     if let Some(review) = review {
-        if let Some(cad) = &review.cad {
-            use crate::assets::clearance::Outcome;
-            use crate::ui::quantity;
-            match cad {
-                Ok(Outcome::Separated { minimum_m, .. }) => {
-                    ui.label(format!(
-                        "CAD gap {} mm",
-                        quantity::compact(*minimum_m * 1000., 3)
-                    ));
-                }
-                Ok(Outcome::Contact { .. }) => {
-                    ui.label("CAD surfaces in contact");
-                }
-                Ok(Outcome::Interference { overlap_mm3, .. }) => {
-                    ui.colored_label(
-                        theme::WARNING.color(),
-                        format!("CAD overlap {} mm³", quantity::compact(*overlap_mm3, 3)),
-                    );
-                }
-                Err(reason) => {
-                    ui.weak("CAD fit unavailable").on_hover_text(reason);
-                }
-            }
-        }
         if review.warnings.is_empty() {
             ui.weak("No significant collision-shape overlap.");
         } else {
             ui.colored_label(theme::WARNING.color(), "Review collision-shape overlap.")
-                .on_hover_text("Simulation collision shapes can overlap even when there is clearance in the CAD geometry.");
+                .on_hover_text("Simulation collision shapes can overlap even when there is clearance between the visible surfaces.");
             let id = egui::Id::new("attachment-overlap-details");
             let details = |ui: &mut egui::Ui| {
                 for warning in &review.warnings {
@@ -1488,7 +1443,6 @@ fn attachment_review_details(
 }
 
 pub fn poll(editor: &mut Editor) {
-    placement_contact::poll(editor);
     let Some(result) = editor
         .assembly
         .picker
@@ -1622,11 +1576,7 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
         return Some("Component replacement · review");
     }
     if selecting_placement_parent(editor) {
-        return Some(if checking_fasteners(editor) {
-            "Placement preview · checking STEP fasteners"
-        } else {
-            "Placement preview · source unchanged"
-        });
+        return Some("Placement preview · source unchanged");
     }
     if current_attachment::active(editor) {
         return Some("Attachment draft · source unchanged");
@@ -1642,15 +1592,6 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
     } else {
         "Editor draft invalid · source unchanged"
     })
-}
-
-fn checking_fasteners(editor: &Editor) -> bool {
-    editor
-        .assembly
-        .named
-        .as_ref()
-        .and_then(|form| form.placement.as_ref())
-        .is_some_and(placement_contact::Draft::checking_fasteners)
 }
 
 pub(crate) fn selecting_placement_parent(editor: &Editor) -> bool {
@@ -1746,10 +1687,6 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
         (draft.parents.as_slice(), draft.children.as_slice())
     });
     let placing = form.placement.is_some();
-    let checking = form
-        .placement
-        .as_ref()
-        .is_some_and(placement_contact::Draft::checking_fasteners);
     let mut open = true;
     let mut preview = false;
     let mut cancel = false;
@@ -1768,13 +1705,6 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
     .show(ctx, |ui| {
         widgets::numeric::form_scope(ui, |ui| {
             widgets::dialog::body_with_footer(ui, "named-attachment-body", 104., |ui| {
-                if checking {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Checking STEP fastener fit…");
-                    });
-                    return;
-                }
                 if let Some(draft) = &form.placement {
                     ui.weak(draft.reason);
                 } else if choices.len() < 2 {
@@ -1817,12 +1747,8 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
                 );
             }
             let actions = widgets::dialog::Footer {
-                accept: if placing && !checking {
-                    "Place and attach"
-                } else {
-                    ""
-                },
-                enabled: !checking && pair.is_some() && (placing || different_children),
+                accept: if placing { "Place and attach" } else { "" },
+                enabled: pair.is_some() && (placing || different_children),
                 dismiss: "Cancel",
                 remove: None,
             }
@@ -2461,7 +2387,7 @@ mod qualification {
                     source: editor.active.clone().unwrap(), revision: editor.authoring_digest().unwrap(),
                     a: Endpoint::Body { path: vec![InstanceId::new("left").unwrap()], solid: ObjectId::new("body").unwrap() }, b: Endpoint::Body { path: vec![InstanceId::new("right").unwrap()], solid: ObjectId::new("body").unwrap() },
                     frame_a: Pose::default(), frame_b: Pose::default(), base_frame_a:Pose::default(), adjustment_axis:[0.,0.,1.], flip:false, twist:0., fields:Default::default(), preview: vec![], collide: false, error: None,
-                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect(), ..AttachmentReview::default() }), repick: None, scope: editor.occurrence.clone(),
+                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect() }), repick: None, scope: editor.occurrence.clone(),
                 });
             } else {
                 named_connection(&mut editor);
@@ -2481,7 +2407,7 @@ mod qualification {
                         if preview {
                             show(ui.ctx(), editor);
                         } else {
-                            crate::construction::feature_task(ui, editor);
+                            crate::construction::viewport_task(ui, editor);
                         }
                     },
                 )

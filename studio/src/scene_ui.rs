@@ -124,7 +124,7 @@ pub(crate) fn prepared_ground_offset_in(
             Geometry::Capsule { radius, length } => {
                 radius + (length / 2. - radius).max(0.) * normal.z.abs()
             }
-            Geometry::Imported { .. } | Geometry::Cad(_) => {
+            Geometry::Imported { .. } => {
                 let key = crate::assets::key(&body.source, &body.solid.geometry)
                     .ok_or("Restore or repair the Solid geometry")?;
                 let asset = assets

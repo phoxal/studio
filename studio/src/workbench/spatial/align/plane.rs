@@ -271,7 +271,7 @@ impl Selection {
     }
 
     pub(super) fn show_picker(&mut self, ui: &mut egui::Ui, editor: &mut Editor, stamp: &Stamp) {
-        use crate::construction::cad_task::selection;
+        use crate::construction::tool_panel::selection;
 
         let value = self.fixed.as_ref().map_or_else(
             || "Select a planar face".into(),
@@ -444,17 +444,16 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires PHOXAL_STEP_IMPORTER to name the native CAD worker"]
-    fn alignment_preselection_checks_exact_faces_and_moving_points_before_admission() {
-        use crate::{assets, ui_qualification as ui};
-        use std::{sync::atomic::AtomicBool, time::Instant};
+    fn alignment_preselection_checks_planar_faces_and_moving_points_before_admission() {
+        use crate::ui_qualification as ui;
+        use std::time::Instant;
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
         std::fs::write(
             &path,
             r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um">
-  <solid id="fixture" label="Fixture plate" geometry="cad"><cad><box id="stock" size="0.09 0.08 0.04"/></cad></solid>
+<solid id="fixture" label="Fixture plate" geometry="box" size="0.09 0.08 0.04"/>
   <solid id="bracket" label="Moving bracket" geometry="box" size="0.02 0.05 0.05" position="0.055 0.12 0"/>
   <solid id="stop" label="Round stop" geometry="cylinder" radius="0.032" length="0.076" position="0.022 -0.11 0"/>
   <primary body="fixture"/>
@@ -462,10 +461,6 @@ mod tests {
         )
         .unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
-        let requests = assets::requests(editor.resolved.as_ref().unwrap());
-        let (ready, errors) = assets::prepare(requests, &AtomicBool::new(false)).unwrap();
-        assert!(errors.is_empty(), "{errors:?}");
-        editor.assets.ready = ready;
         editor.select(ObjectId::new("bracket").unwrap());
         editor.view.axis(0, 1.);
         editor.view.distance = 1.;
@@ -511,7 +506,7 @@ mod tests {
         hover(
             &mut editor,
             curved,
-            "Choose the interior of a visible flat face.",
+            "Choose a flat face or a mesh triangle.",
         );
         hover(
             &mut editor,
@@ -519,7 +514,12 @@ mod tests {
             "Pick a fixed face on a different part.",
         );
         hover(&mut editor, fixed, "Fixed face available on Fixture plate");
-        assert_eq!(boundary(&editor).len(), 4);
+        let [loop_points] = boundary(&editor) else {
+            panic!("one planar boundary")
+        };
+        assert_eq!(loop_points.len(), 5);
+        assert_eq!(loop_points.first(), loop_points.last());
+        assert!(loop_points.iter().all(|p| (p[0] - 0.045).abs() < 1e-10));
         assert!(super::super::picking(&editor));
         assert_eq!(editor.document().unwrap().digest(), original);
 
@@ -656,7 +656,7 @@ mod tests {
         let panel = ctx
             .data(|data| {
                 data.get_temp::<egui::Rect>(egui::Id::new(
-                    crate::construction::cad_task::PANEL_RECT,
+                    crate::construction::tool_panel::PANEL_RECT,
                 ))
             })
             .unwrap();

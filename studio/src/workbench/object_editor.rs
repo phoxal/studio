@@ -384,11 +384,6 @@ pub fn follow_selection(ctx: &egui::Context, editor: &mut Editor) {
         return;
     }
     let kind = doc.syntax().elements()[element].name();
-    if kind == "sketch" {
-        // A selection reveals its outlines. The edit tool opens only on an explicit action.
-        cancel_clean(editor);
-        return;
-    }
     if !matches!(
         kind,
         "solid"

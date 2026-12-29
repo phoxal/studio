@@ -117,8 +117,8 @@ fn stamp(editor: &Editor) -> Result<Stamp, String> {
     if editor.construction.placing.is_some() {
         return Err("Finish or cancel Solid placement before transforming another object".into());
     }
-    if crate::construction::cad_feature_editor_open(editor) {
-        return Err("Close CAD Features before transforming the Solid.".into());
+    if crate::construction::shaping_active(editor) {
+        return Err("Apply or cancel the shape preview before moving a part.".into());
     }
     if (!tentative && crate::construction::has_draft(editor))
         || crate::mechanism_edit::has_draft(editor)
@@ -636,23 +636,23 @@ pub(crate) fn placement_task_active(editor: &Editor) -> bool {
 }
 
 pub(crate) fn placement_task(root: &mut egui::Ui, editor: &mut Editor) {
-    use crate::construction::cad_task;
+    use crate::construction::tool_panel;
 
     let placement = editor.spatial.placement.as_ref().expect("active placement");
     let names = affected_objects(editor, &placement.target);
-    let actions = cad_task::panel(
+    let actions = tool_panel::panel(
         root,
         "Place & Attach",
-        cad_task::Context::Label(&names),
+        tool_panel::Context::Label(&names),
         "Attach",
         |ui| {
-            cad_task::body(ui, |ui| {
+            tool_panel::body(ui, |ui| {
                 ui.weak("Drag the viewport handles to move or rotate the part.");
                 if let Some(message) = &editor.spatial.message {
                     ui.label(message);
                 }
             });
-            cad_task::actions(ui, "Place", !dragging(editor))
+            tool_panel::actions(ui, "Place", !dragging(editor))
         },
     );
     if actions.cancel {
@@ -761,7 +761,7 @@ pub fn connecting(editor: &Editor) -> bool {
 pub fn connect_available(editor: &Editor) -> bool {
     if editor.construction.placing.is_some()
         || !editor.editable()
-        || crate::construction::cad_feature_editor_open(editor)
+        || crate::construction::shaping_active(editor)
         || crate::construction::has_draft(editor)
         || crate::mechanism_edit::has_draft(editor)
         || crate::integration_ui::has_draft(editor)
@@ -856,14 +856,17 @@ pub(super) fn alignment_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             Icon::Move,
             "Align to Plane…",
             "",
-            crate::construction::cad_command_available(
+            crate::construction::placement_command_available(
                 editor,
-                crate::construction::CadCommand::AlignPlane,
+                crate::construction::PlacementCommand::AlignPlane,
             ),
             "Select the parts to move. Pick a fixed planar face and one point on each mover.",
         )
     {
-        crate::construction::begin_cad_command(editor, crate::construction::CadCommand::AlignPlane);
+        crate::construction::begin_placement_command(
+            editor,
+            crate::construction::PlacementCommand::AlignPlane,
+        );
     }
 }
 
@@ -1161,7 +1164,7 @@ pub fn exact_window(ctx: &egui::Context, editor: &mut Editor) {
 }
 
 fn numeric_editor(ctx: &egui::Context, root: Option<&mut egui::Ui>, editor: &mut Editor) {
-    use crate::{construction::cad_task, ui::widgets};
+    use crate::{construction::tool_panel, ui::widgets};
 
     let Some(mut form) = editor.spatial.numeric.take() else {
         return;
@@ -1239,16 +1242,16 @@ fn numeric_editor(ctx: &egui::Context, root: Option<&mut egui::Ui>, editor: &mut
         let feedback = crate::construction::move_pick_feedback(editor);
         let picking = feedback.is_some();
         let mut pick = false;
-        let actions = cad_task::panel(root, "Move", cad_task::Context::None, "Move", |ui| {
-            cad_task::body(ui, |ui| {
-                pick = cad_task::selection(ui, "Moving parts", &names, current, picking);
+        let actions = tool_panel::panel(root, "Move", tool_panel::Context::None, "Move", |ui| {
+            tool_panel::body(ui, |ui| {
+                pick = tool_panel::selection(ui, "Moving parts", &names, current, picking);
                 if let Some(feedback) = feedback {
                     ui.weak(feedback);
                 }
                 ui.add_enabled_ui(!picking, |ui| fields(ui, &mut form));
             });
             let (label, enabled, _) = action_state(&form);
-            cad_task::actions_with_dismiss(
+            tool_panel::actions_with_dismiss(
                 ui,
                 label,
                 enabled && !picking && !pick,
@@ -3347,7 +3350,13 @@ mod tests {
             Some(&id("a")),
             "an incompatible addition must preserve the existing set"
         );
-        assert!(editor.error.as_deref().unwrap().contains("Select a Joint"));
+        assert!(
+            editor
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Select joints or connections one at a time")
+        );
         editor.error = None;
         crate::construction::select(&mut editor, id("a"), true);
         assert!(editor.selected().is_none());
@@ -3573,7 +3582,7 @@ mod tests {
 
         click_workbench_label(&ctx, &mut editor, "Modify");
         click_workbench_label(&ctx, &mut editor, "Move");
-        assert!(crate::construction::picking_cad_target(&editor));
+        assert!(crate::construction::picking_placement_target(&editor));
         let position = project(&editor, DVec3::new(0.2, 0., 0.)).unwrap();
         for pressed in [true, false] {
             workbench_frame(
@@ -3644,23 +3653,23 @@ mod tests {
         assert_eq!(editor.selected(), Some(&a));
 
         click_workbench_label(&ctx, &mut editor, "a + b");
-        assert!(crate::construction::picking_cad_target(&editor));
+        assert!(crate::construction::picking_placement_target(&editor));
         let empty = editor.canvas.center_top() + egui::vec2(0., 12.);
         click(&mut editor, empty);
-        assert!(crate::construction::picking_cad_target(&editor));
+        assert!(crate::construction::picking_placement_target(&editor));
         crate::construction::move_browser_pick(&mut editor, &ObjectId::new("hinge").unwrap());
         assert_eq!(
             crate::construction::move_pick_feedback(&editor),
             Some("Choose an editable Solid or occurrence.")
         );
         click_workbench_label(&ctx, &mut editor, "Back");
-        assert!(!crate::construction::picking_cad_target(&editor));
+        assert!(!crate::construction::picking_placement_target(&editor));
         assert_eq!(editor.spatial.numeric.as_ref().unwrap().pose, draft);
         assert!(editor.spatial.preview.is_some());
 
         click_workbench_label(&ctx, &mut editor, "a + b");
         click(&mut editor, b_point);
-        assert!(!crate::construction::picking_cad_target(&editor));
+        assert!(!crate::construction::picking_placement_target(&editor));
         assert_eq!(editor.selected(), Some(&b));
         assert_eq!(
             editor.spatial.numeric.as_ref().unwrap().pose.position,

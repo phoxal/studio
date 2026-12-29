@@ -7,7 +7,7 @@ use crate::{
     app::Editor,
     preparation::Job,
     resolution::{self, Overlay, ResolvedRoot},
-    source::{CadBase, Definition, Geometry, Kind, SourceDocument},
+    source::{Definition, Kind, SourceDocument},
     ui::icons::Icon,
 };
 use bevy_egui::egui;
@@ -48,7 +48,6 @@ struct Site {
 enum Focus {
     Definition,
     Object(ObjectId),
-    Cad { solid: ObjectId, feature: ObjectId },
     Software(devices::SearchTarget),
     TestProgram(ObjectId),
 }
@@ -248,35 +247,6 @@ fn add_document(
     let Definition::Assembly(assembly) = document.definition() else {
         return;
     };
-    if editable {
-        for solid in &assembly.solids {
-            let Geometry::Cad(cad) = &solid.geometry else {
-                continue;
-            };
-            let base = match &cad.base {
-                CadBase::Box { .. } => "Box base",
-                CadBase::Cylinder { .. } => "Cylinder base",
-                CadBase::Step { .. } => "STEP base",
-                CadBase::Sweep { sweep, .. } => sweep.operation.name(),
-            };
-            for (id, operation) in std::iter::once((cad.base.id(), base)).chain(
-                cad.features
-                    .iter()
-                    .map(|feature| (feature.id(), feature.operation.name())),
-            ) {
-                site.push(
-                    rows,
-                    id.to_string(),
-                    format!("CAD {operation} · {}", document.object_name(&solid.id)),
-                    Icon::Solid,
-                    Focus::Cad {
-                        solid: solid.id.clone(),
-                        feature: id.clone(),
-                    },
-                );
-            }
-        }
-    }
     let integration = &assembly.integration;
     for behavior in &integration.behaviors {
         let display_name = root
@@ -355,9 +325,6 @@ fn open(editor: &mut Editor, ctx: &egui::Context, entry: &Entry) -> Result<(), S
         Focus::Object(id) => {
             editor.select(id.clone());
             super::super::object_editor::selection_clicked(editor);
-        }
-        Focus::Cad { solid, feature } => {
-            crate::construction::reveal_cad_feature(editor, solid, feature)?
         }
         Focus::Software(target) => devices::reveal_search_target(editor, ctx, target),
         Focus::TestProgram(id) => crate::scenario_ui::open_program(editor, id.clone()),

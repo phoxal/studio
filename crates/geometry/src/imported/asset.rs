@@ -1,7 +1,6 @@
 use super::limits::IMPORTER_VERSION;
-use super::step_mass::StepMass;
-use super::{DisplaySegment, Image, Material, Pixels, Primitive, Result, Texture, Vertex, Volume};
-use phoxal_tooling::model::{GeometryFormat, GltfSettings};
+use super::{Image, Material, Pixels, Primitive, Result, Texture, Vertex, Volume};
+use phoxal_tooling::model::GltfSettings;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -20,14 +19,19 @@ pub struct Asset {
     pub textures: Vec<Texture>,
     pub images: Vec<Image>,
     pub bounds: ([f64; 3], [f64; 3]),
-    pub display_edges: Arc<[DisplaySegment]>,
     pub volumes: Result<Vec<Volume>>,
+    pub(super) creases: std::sync::OnceLock<Arc<[[[f64; 3]; 2]]>>,
     pub(super) surface: std::sync::OnceLock<Result<crate::prototype::Surface>>,
-    pub(crate) step_mass: Option<StepMass>,
-    pub(super) derived_mesh: Option<(Arc<[u8]>, [u8; 32])>,
-    pub(super) cad_base_digest: Option<[u8; 32]>,
 }
 impl Asset {
+    /// Highlight only hard edges. Coplanar triangulation and smooth curves stay clear.
+    pub fn creases(&self) -> &Arc<[[[f64; 3]; 2]]> {
+        self.creases.get_or_init(|| {
+            crate::prototype::Mesh::from_asset(self)
+                .map_or_else(|_| Arc::default(), |mesh| mesh.creases().into())
+        })
+    }
+
     /// Only prepare triangle contacts when explicitly requested. Most GLBs
     /// contain decoration and can use simpler independent collision shapes.
     pub fn surface(&self) -> Result<&crate::prototype::Surface> {
@@ -40,57 +44,10 @@ impl Asset {
             .map_err(Clone::clone)
     }
 
-    /// Exact volume reported by the CAD evaluator, in cubic metres.
-    pub fn volume(&self) -> Option<f64> {
-        self.step_mass.map(StepMass::volume)
-    }
-
-    /// Digest of the authored file used to prepare this asset.
-    pub fn input_digest(&self) -> [u8; 32] {
-        self.cad_base_digest.unwrap_or(self.source_digest)
-    }
-
-    /// Bind an evaluated STEP asset to the exact revision of its imported CAD base.
-    #[must_use]
-    pub fn with_cad_base(mut self, base: &[u8]) -> Self {
-        use sha2::{Digest, Sha256};
-        let digest: [u8; 32] = Sha256::digest(base).into();
-        let mut key = Sha256::new();
-        key.update(b"phoxal.cad-base.v1\0");
-        key.update(self.cache_key);
-        key.update(digest);
-        self.cache_key = key.finalize().into();
-        self.cad_base_digest = Some(digest);
-        self
-    }
-
-    pub fn source_format(&self) -> GeometryFormat {
-        if self.derived_mesh.is_some() {
-            GeometryFormat::Step
-        } else {
-            GeometryFormat::Glb
-        }
-    }
-
-    /// Render-ready bytes. A STEP asset retains its exact source separately.
-    pub fn mesh_bytes(&self) -> &Arc<[u8]> {
-        self.derived_mesh
-            .as_ref()
-            .map_or(&self.source, |mesh| &mesh.0)
-    }
-
-    pub fn mesh_digest(&self) -> [u8; 32] {
-        self.derived_mesh
-            .as_ref()
-            .map_or(self.source_digest, |mesh| mesh.1)
-    }
-
     /// Conservative retained allocation accounting for a collection of decoded assets. Shared
     /// results are counted once by their owner; in-flight decoder workspace has its own budget.
     pub fn retained_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>() + self.source.len();
-        bytes = bytes.saturating_add(self.derived_mesh.as_ref().map_or(0, |mesh| mesh.0.len()));
-        bytes = bytes.saturating_add(std::mem::size_of_val(self.display_edges.as_ref()));
         bytes = bytes.saturating_add(self.nodes.capacity() * std::mem::size_of::<SourceNode>());
         for node in &self.nodes {
             bytes = bytes.saturating_add(node.name.as_ref().map_or(0, String::capacity));
@@ -128,7 +85,7 @@ impl Asset {
             .map(|p| p.triangles.len())
             .sum::<usize>();
         if count <= crate::prototype::MAX_FACES {
-            bytes = bytes.saturating_add(count * 448);
+            bytes = bytes.saturating_add(count * 528);
         }
         bytes
     }
@@ -145,13 +102,11 @@ pub fn decoder_identity() -> [u8; 32] {
         for source in [
             include_bytes!("asset.rs").as_slice(),
             include_bytes!("decode.rs"),
-            include_bytes!("display_edges.rs"),
             include_bytes!("limits.rs"),
             include_bytes!("container.rs"),
             include_bytes!("material.rs"),
             include_bytes!("mesh.rs"),
             include_bytes!("picking.rs"),
-            include_bytes!("step_mass.rs"),
             include_bytes!("volume.rs"),
             include_bytes!("../prototype.rs"),
             include_bytes!("../prototype/mesh.rs"),

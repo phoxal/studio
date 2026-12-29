@@ -1,15 +1,11 @@
 //! Prepare an imported Solid for placement without writing to the destination.
-use super::{Editor, Geometry, ImportedFile, Job, imported_solid_label, stage_import};
-use crate::{
-    assets::{self, StepImport, StepImportStage},
-    model::GeometryFormat,
-    ui::widgets,
-};
+use super::{Editor, ImportedFile, imported_solid_label, stage_import};
+use crate::{assets, preparation::Job, ui::widgets};
 use bevy_egui::egui;
 use phoxal::model::identity::{InstanceId, SourceDigest};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{Arc, atomic::AtomicBool},
 };
 
 struct Destination {
@@ -50,8 +46,6 @@ struct Picker {
 struct Import {
     destination: Destination,
     file_name: String,
-    format: GeometryFormat,
-    stage: Arc<Mutex<Option<StepImportStage>>>,
     job: Job<ImportedFile>,
 }
 
@@ -85,11 +79,7 @@ pub(super) fn begin(editor: &mut Editor) {
     if let Some(destination) = Destination::current(editor) {
         editor.construction.import.0 = Task::Picking(Picker {
             destination,
-            job: crate::dialogs::pick_file(
-                "Import Solid geometry",
-                "GLB or STEP geometry",
-                &["glb", "step", "stp"],
-            ),
+            job: crate::dialogs::pick_file("Import Solid geometry", "GLB mesh", &["glb"]),
         });
     }
 }
@@ -98,22 +88,7 @@ pub(super) fn progress(ui: &egui::Ui, editor: &mut Editor, bounds: egui::Rect) -
     let Task::Preparing(import) = &editor.construction.import.0 else {
         return false;
     };
-    let stage = *import
-        .stage
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let (heading, detail) = match import.format {
-        GeometryFormat::Glb => ("Importing GLB geometry", "Reading and checking the mesh…"),
-        GeometryFormat::Step => (
-            "Importing STEP geometry",
-            match stage {
-                None => "Reading the STEP file…",
-                Some(StepImportStage::Inspect) => "Checking the solid topology…",
-                Some(StepImportStage::Evaluate) => "Building the editable CAD solid…",
-                Some(StepImportStage::Preview) => "Preparing geometry for placement…",
-            },
-        ),
-    };
+    let (heading, detail) = ("Importing GLB geometry", "Reading and checking the mesh…");
     if widgets::progress::viewport(
         ui,
         (bounds, egui::Align2::CENTER_CENTER),
@@ -160,59 +135,29 @@ pub(super) fn poll(editor: &mut Editor) {
 
 fn start(editor: &mut Editor, destination: Destination, path: PathBuf) -> Result<(), String> {
     destination.check(editor)?;
-    let format = GeometryFormat::from_path(&path).ok_or("Choose a GLB or STEP geometry file")?;
+    if !crate::model::is_glb(&path) {
+        return Err("Choose a GLB mesh.".into());
+    }
     let file_name = path
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let stage = Arc::new(Mutex::new(None));
-    let worker_stage = Arc::clone(&stage);
-    let job = Job::spawn(move |cancel| {
-        load(&path, format, &cancel, |status| {
-            *worker_stage
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(status);
-            crate::preparation::wake();
-        })
-    });
+    let job = Job::spawn(move |cancel| load(&path, &cancel));
     editor.construction.import.0 = Task::Preparing(Import {
         destination,
         file_name,
-        format,
-        stage,
         job,
     });
     Ok(())
 }
 
-pub(super) fn load(
-    path: &Path,
-    format: GeometryFormat,
-    cancel: &AtomicBool,
-    progress: impl Fn(StepImportStage),
-) -> Result<ImportedFile, String> {
+pub(super) fn load(path: &Path, cancel: &AtomicBool) -> Result<ImportedFile, String> {
     let label = imported_solid_label(path);
-    Ok(match format {
-        GeometryFormat::Glb => ImportedFile::mesh(
-            label,
-            Arc::new(assets::decode_file(
-                path,
-                format,
-                format.settings(),
-                cancel,
-            )?),
-        ),
-        GeometryFormat::Step => match assets::import_step_geometry(path, cancel, progress)? {
-            StepImport::Cad(cad, input, asset) => ImportedFile {
-                label,
-                geometry: Geometry::Cad(cad),
-                input,
-                asset,
-            },
-            StepImport::Assembly(asset) => ImportedFile::mesh(label, asset),
-        },
-    })
+    Ok(ImportedFile::mesh(
+        label,
+        Arc::new(assets::decode_file(path, Default::default(), cancel)?),
+    ))
 }
 
 #[cfg(test)]
@@ -231,63 +176,40 @@ mod tests {
 
     #[test]
     fn progress_replaces_the_empty_intro_and_cancel_discards_worker_output() {
-        for (format, file, heading, detail) in [
-            (
-                GeometryFormat::Step,
-                "Supplier plate.step",
-                "Importing STEP geometry",
-                "Checking the solid topology…",
-            ),
-            (
-                GeometryFormat::Glb,
-                "Supplier enclosure.glb",
-                "Importing GLB geometry",
-                "Reading and checking the mesh…",
-            ),
-        ] {
-            let (directory, mut editor) = component();
-            let digest = editor.document().unwrap().digest();
-            let destination = Destination::current(&editor).unwrap();
-            let (release, wait) = mpsc::channel();
-            let job = Job::spawn(move |_| {
-                let _ = wait.recv();
-                Err("A detached worker must not surface a failure".into())
-            });
-            let cancelled = job.cancelled.clone();
-            let stage = Arc::new(Mutex::new(Some(StepImportStage::Inspect)));
-            editor.construction.import.0 = Task::Preparing(Import {
-                destination,
-                file_name: file.into(),
-                format,
-                stage: stage.clone(),
-                job,
-            });
-            let ctx = context();
-            frame(&ctx, &mut editor, Vec::new());
-            let labels = frame(&ctx, &mut editor, Vec::new());
-            assert!(labels.contains_key(heading));
-            assert!(labels.contains_key(file));
-            assert!(labels.contains_key(detail));
-            assert!(!labels.contains_key("Create your first Sketch"));
-            assert!(!labels.contains_key("Save"));
-            assert!(editor.edit_in_progress());
-            if matches!(format, GeometryFormat::Step) {
-                *stage.lock().unwrap() = Some(StepImportStage::Evaluate);
-                assert!(
-                    frame(&ctx, &mut editor, Vec::new())
-                        .contains_key("Building the editable CAD solid…")
-                );
-            }
-            click(&ctx, &mut editor, "Cancel import");
-            release.send(()).unwrap();
-            poll(&mut editor);
-            assert!(cancelled.load(Ordering::Acquire));
-            assert!(!editor.construction.import.active());
-            assert!(editor.construction.placing.is_none());
-            assert!(editor.error.is_none());
-            assert_eq!(editor.document().unwrap().digest(), digest);
-            assert!(!directory.path().join("assets").exists());
-        }
+        let file = "Supplier enclosure.glb";
+        let heading = "Importing GLB geometry";
+        let detail = "Reading and checking the mesh…";
+        let (directory, mut editor) = component();
+        let digest = editor.document().unwrap().digest();
+        let destination = Destination::current(&editor).unwrap();
+        let (release, wait) = mpsc::channel();
+        let job = Job::spawn(move |_| {
+            let _ = wait.recv();
+            Err("A detached worker must not surface a failure".into())
+        });
+        let cancelled = job.cancelled.clone();
+        editor.construction.import.0 = Task::Preparing(Import {
+            destination,
+            file_name: file.into(),
+            job,
+        });
+        let ctx = context();
+        frame(&ctx, &mut editor, Vec::new());
+        let labels = frame(&ctx, &mut editor, Vec::new());
+        assert!(labels.contains_key(heading));
+        assert!(labels.contains_key(file));
+        assert!(labels.contains_key(detail));
+        assert!(!labels.contains_key("Save"));
+        assert!(editor.edit_in_progress());
+        click(&ctx, &mut editor, "Cancel import");
+        release.send(()).unwrap();
+        poll(&mut editor);
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(!editor.construction.import.active());
+        assert!(editor.construction.placing.is_none());
+        assert!(editor.error.is_none());
+        assert_eq!(editor.document().unwrap().digest(), digest);
+        assert!(!directory.path().join("assets").exists());
     }
 
     #[test]
@@ -297,7 +219,7 @@ mod tests {
         editor
             .apply(&[crate::source::Edit::RenameRoot("Later edit".into())])
             .unwrap();
-        let error = start(&mut editor, destination, PathBuf::from("Supplied.step")).unwrap_err();
+        let error = start(&mut editor, destination, PathBuf::from("Supplied.glb")).unwrap_err();
         assert!(error.contains("destination changed"));
         assert!(!editor.construction.import.active());
     }

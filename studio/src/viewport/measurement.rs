@@ -41,7 +41,7 @@ pub(crate) struct Witness {
     reference: Option<modeling_context::Target>,
 }
 
-pub(crate) struct Pending {
+struct Pending {
     revision: SourceDigest,
     reference: Option<modeling_context::Target>,
     point: Job<[f64; 3]>,
@@ -200,7 +200,7 @@ pub(crate) fn pick(editor: &mut Editor, response: &egui::Response, ctx: &egui::C
     match &mut state.picks {
         Picks::Distance(distance) if distance.pending.is_none() && distance.points.len() < 2 => {
             distance.error = None;
-            match prepare(editor, pointer, false) {
+            match prepare(editor, pointer) {
                 Ok(pending) => distance.pending = Some(pending),
                 Err(error) => distance.error = Some(error),
             }
@@ -211,11 +211,7 @@ pub(crate) fn pick(editor: &mut Editor, response: &egui::Response, ctx: &egui::C
     editor.measurement = Some(state);
 }
 
-pub(crate) fn capture_reference(editor: &Editor, cursor: egui::Pos2) -> Result<Pending, String> {
-    prepare(editor, cursor, true)
-}
-
-fn prepare(editor: &Editor, cursor: egui::Pos2, reference_only: bool) -> Result<Pending, String> {
+fn prepare(editor: &Editor, cursor: egui::Pos2) -> Result<Pending, String> {
     let revision = editor.authoring_digest()?;
     let (ray, range) =
         super::surface_ray(editor, cursor).ok_or("The viewport ray is unavailable.")?;
@@ -256,23 +252,13 @@ fn prepare(editor: &Editor, cursor: egui::Pos2, reference_only: bool) -> Result<
     let (_, candidate) = local
         .chain(reference)
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .ok_or(if reference_only {
-            "Choose a visible assembly or temporary reference."
-        } else {
-            "Choose a visible surface to measure."
-        })?;
+        .ok_or("Choose a visible surface to measure.")?;
     let Candidate {
         geometry,
         pose,
         prepared,
         reference,
     } = candidate;
-    if reference_only && reference.is_none() {
-        return Err("Choose an assembly or temporary reference outside the editable Solid.".into());
-    }
-    if reference_only && geometry.requires_preparation() && prepared.is_none() {
-        return Err("Wait for the selected reference’s exact geometry to be available.".into());
-    }
     let origin = ray.origin.to_array();
     let direction = ray.dir.to_array();
     let point = Job::spawn(move |cancel| {

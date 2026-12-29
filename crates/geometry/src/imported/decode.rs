@@ -167,6 +167,7 @@ pub fn decode(source: Arc<[u8]>, settings: GltfSettings, cancel: &AtomicBool) ->
     Ok(Asset {
         volumes,
         surface: Default::default(),
+        creases: Default::default(),
         source,
         source_digest,
         cache_key,
@@ -177,39 +178,7 @@ pub fn decode(source: Arc<[u8]>, settings: GltfSettings, cancel: &AtomicBool) ->
         textures,
         images,
         bounds: (lo, hi),
-        display_edges: Arc::default(),
-        step_mass: None,
-        derived_mesh: None,
-        cad_base_digest: None,
     })
-}
-
-/// Admit the private tessellation and reports produced from one captured STEP revision.
-pub fn decode_step(
-    source: Arc<[u8]>,
-    mesh: Arc<[u8]>,
-    mass_report: &str,
-    display_edges: &str,
-    settings: GltfSettings,
-    cancel: &AtomicBool,
-) -> Result<Asset> {
-    use sha2::{Digest, Sha256};
-    let step_mass = super::step_mass::StepMass::parse(mass_report, settings)?;
-    let mut asset = decode(mesh, settings, cancel)?;
-    asset.display_edges = super::display_edges::parse(display_edges, settings)?.into();
-    let original_digest: [u8; 32] = Sha256::digest(&source).into();
-    let mut key = Sha256::new();
-    key.update(b"phoxal.step.v2\0");
-    key.update(original_digest);
-    key.update(asset.cache_key);
-    key.update(mass_report.as_bytes());
-    key.update(display_edges.as_bytes());
-    asset.cache_key = key.finalize().into();
-    let mesh_digest = asset.source_digest;
-    asset.source_digest = original_digest;
-    asset.derived_mesh = Some((std::mem::replace(&mut asset.source, source), mesh_digest));
-    asset.step_mass = step_mass;
-    Ok(asset)
 }
 
 #[cfg(test)]

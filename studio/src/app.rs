@@ -729,8 +729,7 @@ impl Editor {
     }
     /// A viewport command owns its preview until another command or workspace takes over.
     pub(crate) fn viewport_command_active(&self) -> bool {
-        crate::construction::feature_task_active(self)
-            || crate::construction::sketch::active(self)
+        crate::construction::viewport_task_active(self)
             || self.construction.placing.is_some()
             || self.construction.connect_pick.is_some()
             || crate::assembly_ui::tentative_active(self)
@@ -2442,7 +2441,7 @@ impl Editor {
     }
     pub(crate) fn select_primary(&mut self, id: ObjectId) {
         crate::workbench::clear_inspection(self);
-        self.construction.sketch_profile = None;
+
         if let (Some(path), Some(session)) = (&self.active, &mut self.session) {
             session.selection = Some(Selection {
                 source: path.clone(),
@@ -2953,7 +2952,7 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
         .add_plugins((
             crate::ui::modal::Plugin,
             crate::ui::frosted::Plugin,
-            crate::viewport::CadSelectionOverlayPlugin,
+            crate::viewport::OutlinePlugin,
         ))
         .init_resource::<crate::viewport::ProjectionCache>()
         .add_systems(

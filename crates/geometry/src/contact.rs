@@ -1,10 +1,7 @@
 //! Contact evidence for a deliberate mechanical placement.
 use crate::{assembly::Body, imported::Asset, mechanics};
 use glam::{DQuat, DVec3};
-use phoxal_tooling::{
-    model::GeometryFormat,
-    source::{Collider, Geometry},
-};
+use phoxal_tooling::source::{Collider, Geometry};
 use rapier3d::{
     parry::{
         bounding_volume::{Aabb, BoundingVolume},
@@ -14,19 +11,17 @@ use rapier3d::{
 };
 
 /// Evidence for a round shaft already engaged in a compatible, physically open bore.
-/// The bore must survive collision lowering. Only qualified closed convex parts are used.
+/// The bore must survive collision lowering. Only closed collision shapes are used.
 pub fn shaft_fits_bore(shaft: &Body, bore: &Body, asset: &Asset) -> bool {
     use rapier3d::parry::query::Ray;
 
     let Some((radius, length)) = shaft.solid.geometry.solid_cylinder() else {
         return false;
     };
-    let exact =
-        shaft.solid.collider == Collider::Exact || matches!(shaft.solid.geometry, Geometry::Cad(_));
+    let exact = shaft.solid.collider == Collider::Exact;
     if !exact
-        || bore.solid.collider != Collider::Compound
+        || !matches!(bore.solid.collider, Collider::Compound | Collider::Surface)
         || !matches!(bore.solid.geometry, Geometry::Imported { .. })
-        || asset.source_format() != GeometryFormat::Glb
     {
         return false;
     }

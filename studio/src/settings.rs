@@ -19,7 +19,6 @@ struct Values {
     console_capacity: usize,
     interface: crate::state::Interface,
     view: crate::state::ViewDefaults,
-    sketch: crate::state::SketchDisplay,
     reopen_last: bool,
     show_recents: bool,
     translation_snap: f64,
@@ -46,7 +45,6 @@ impl From<&Preferences> for Values {
             build_output_on_start: p.build_output_on_start,
             console_capacity: p.console_capacity,
             interface: p.interface,
-            sketch: p.sketch_display,
             reopen_last: p.reopen_last,
             show_recents: p.show_recents,
             translation_snap: p.translation_snap,
@@ -117,7 +115,6 @@ impl Values {
                 self.invert_y = defaults.invert_y;
             }
             Page::Modeling => {
-                self.sketch = defaults.sketch;
                 self.translation_snap = defaults.translation_snap;
                 self.angular_snap = defaults.angular_snap;
             }
@@ -183,7 +180,6 @@ impl Values {
         next.build_output_on_start = self.build_output_on_start;
         next.console_capacity = self.console_capacity;
         next.interface = self.interface;
-        next.sketch_display = self.sketch;
         next.reopen_last = self.reopen_last;
         next.show_recents = self.show_recents;
         next.translation_snap = self.translation_snap;
@@ -584,7 +580,7 @@ mod tests {
         values.view.joints = true;
         values.interface.accent = crate::state::Accent::Teal;
         values.mass_unit = crate::state::MassUnit::Grams;
-        values.sketch.snap = false;
+        values.translation_snap = 0.005;
         editor.view.world_axes = false;
         values.apply(&mut editor.preferences).unwrap();
         values.update_view(&baseline, &mut editor.view);
@@ -593,14 +589,14 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&editor.preferences).unwrap()).unwrap();
         let new_view = saved.view();
         assert!(!new_view.grid && new_view.world_axes && new_view.joint_markers);
-        assert!(!saved.sketch_display.snap);
+        assert_eq!(saved.translation_snap, 0.005);
         assert_eq!(saved.interface.accent, crate::state::Accent::Teal);
         let ctx = egui::Context::default();
         crate::ui::measurements(&ctx, &editor);
         assert_eq!(crate::ui::quantity::preferred(&ctx, "kg", 1.), ("g", 0.001));
         values.reset_page(Page::Viewport, baseline);
         assert!(values.view.grid && values.view.joints);
-        assert!(!values.sketch.snap);
+        assert_eq!(values.translation_snap, 0.005);
     }
 
     #[test]

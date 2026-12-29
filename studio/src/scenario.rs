@@ -222,21 +222,7 @@ fn asset_revisions(scene: &Scene) -> BTreeMap<String, String> {
     scene
         .assets
         .iter()
-        .flat_map(|(key, asset)| {
-            let name = match key {
-                crate::assets::Key::File(path, ..) => path.display().to_string(),
-                crate::assets::Key::Cad { source, model, .. } => {
-                    format!("{}#cad:{}", source.display(), hex(model))
-                }
-            };
-            let base_revision = match key {
-                crate::assets::Key::Cad {
-                    base: Some(path), ..
-                } => Some((path.display().to_string(), hex(&asset.input_digest()))),
-                _ => None,
-            };
-            std::iter::once((name, hex(&asset.source_digest))).chain(base_revision)
-        })
+        .map(|(key, asset)| (key.path.display().to_string(), hex(&asset.source_digest)))
         .collect()
 }
 

@@ -333,7 +333,7 @@ fn empty_component_entry_yields_to_placement_and_has_no_dead_back_action() {
     assert!(
         !nodes
             .iter()
-            .any(|(_, n)| n.label() == Some("Create your first Sketch")),
+            .any(|(_, n)| n.label() == Some("Start with a shape or mesh")),
         "the introductory controls must not intercept placement"
     );
     assert_eq!(editor.document().unwrap().digest(), digest);
@@ -388,7 +388,7 @@ fn component_introduction_dismissal_is_local_and_does_not_hide_construction_or_c
     assert!(
         !nodes
             .iter()
-            .any(|(_, n)| n.label() == Some("Create your first Sketch"))
+            .any(|(_, n)| n.label() == Some("Start with a shape or mesh"))
     );
     assert_eq!(editor.document().unwrap().digest(), digest);
     click(&ctx, &mut editor, button(&nodes, "Add to Solids").0);

@@ -34,7 +34,7 @@ pub(super) enum ProjectCommand {
     /// Validate or apply an atomic edit batch to owned Project definitions.
     #[cfg(unix)]
     #[command(
-        after_help = "Use project edit-schema --grouped for CAD, Solid physics, Component placement, attachments, Host selection, ports, and Scenario edits. Grouped inputs support up to 128 edits across 32 owned definitions, a 1 MiB file, and a 256 KiB parsed batch. Use system inspect to discover saved Solid endpoints before connecting them. Run project revisions --definition <PATH>, repeating --definition for each target. Use --dry-run to review the candidate revisions before applying."
+        after_help = "Use project edit-schema --grouped for Solid physics, Component placement, attachments, Host selection, ports, and Scenario edits. Grouped inputs support up to 128 edits across 32 owned definitions, a 1 MiB file, and a 256 KiB parsed batch. Use system inspect to discover saved Solid endpoints before connecting them. Run project revisions --definition <PATH>, repeating --definition for each target. Use --dry-run to review the candidate revisions before applying."
     )]
     Apply {
         /// Project directory, subdirectory, or project.xml.
@@ -56,7 +56,7 @@ pub(super) enum ProjectCommand {
     /// Print the JSON Schema for a typed document-edit batch.
     #[cfg(unix)]
     EditSchema {
-        /// Include CAD, assembly, software and Scenario operations with per-definition revisions.
+        /// Include assembly, software and Scenario operations with per-definition revisions.
         #[arg(long)]
         grouped: bool,
     },

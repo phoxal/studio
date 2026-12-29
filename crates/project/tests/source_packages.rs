@@ -7,10 +7,9 @@ use phoxal_tooling::{
     resolution,
     resources::Plan,
     source::{
-        Battery, CadLength, CadPlane, CadProfile, CadSketchPlane, ChargeStorage, ComponentSketch,
-        Computing, ConfigurationValue, Definition, Driver, DriverConfiguration, Edit, Environment,
-        Geometry, Kind, LightBeam, MaterialRef, Reference, RelativeOccurrencePath, ResourceTarget,
-        SketchConstructionLine, SketchProfile, SourceDocument, TestProgram, WorldLighting,
+        Battery, ChargeStorage, Computing, ConfigurationValue, Definition, Driver,
+        DriverConfiguration, Edit, Environment, Geometry, Kind, LightBeam, MaterialRef, Reference,
+        RelativeOccurrencePath, ResourceTarget, SourceDocument, TestProgram, WorldLighting,
     },
 };
 use std::{
@@ -1206,18 +1205,16 @@ fn extracted_owned_geometry_closure_opens_after_original_files_are_removed() {
             .unwrap()
             .replace(
                 "</component>",
-                r#"<solid id="bracket" geometry="cad"><cad>
-                <step id="stock" asset="assets/bracket.step"/>
-                <hole id="mount" center="0 0" diameter="0.01" depth="through"/>
-            </cad></solid><joint id="mount" kind="fixed" a="body" b="bracket"/></component>"#,
+                 r#"<solid id="bracket" geometry="glb" asset="assets/bracket.glb" collider="surface"/>
+                <joint id="mount" kind="fixed" a="body" b="bracket"/></component>"#,
             ),
     );
     fs::create_dir(temp.0.join("part/assets")).unwrap();
     let asset = temp.0.join("part/assets/cube.glb");
     let bytes = fs::read(fixture.join("assets/cube.glb")).unwrap();
     fs::write(&asset, &bytes).unwrap();
-    temp.put("part/assets/cube.step", "matching CAD source");
-    let step = temp.put("part/assets/bracket.step", "authored CAD base");
+    let bracket = temp.0.join("part/assets/bracket.glb");
+    fs::write(&bracket, &bytes).unwrap();
     let entry = temp.put("system.xml", &root("system", 125,
         "<include id=\"left\" ownership=\"owned\" path=\"part/component.xml\"/><include id=\"right\" ownership=\"owned\" path=\"part/component.xml\"/>"));
     let mut session = DocumentSession::open(&entry).unwrap();
@@ -1231,7 +1228,7 @@ fn extracted_owned_geometry_closure_opens_after_original_files_are_removed() {
     fs::remove_file(entry).unwrap();
     fs::remove_file(part).unwrap();
     fs::remove_file(asset).unwrap();
-    fs::remove_file(step).unwrap();
+    fs::remove_file(bracket).unwrap();
     let resolved = resolution::resolve(copy).unwrap();
     resolved.require_valid().unwrap();
     assert_eq!(resolved.definitions.len(), 3);
@@ -1246,11 +1243,15 @@ fn extracted_owned_geometry_closure_opens_after_original_files_are_removed() {
             };
             let asset = definition.path.parent().unwrap().join(asset);
             assert_eq!(fs::read(&asset).unwrap(), bytes);
-            assert!(!asset.with_extension("step").exists());
-            let bracket = &component.solids[1];
-            let asset = bracket.geometry.external_asset().unwrap();
-            let asset = definition.path.parent().unwrap().join(asset);
-            assert_eq!(fs::read_to_string(asset).unwrap(), "authored CAD base");
+            let bracket = component.solids[1].geometry.external_asset().unwrap();
+            assert_eq!(
+                fs::read(definition.path.parent().unwrap().join(bracket)).unwrap(),
+                bytes
+            );
+            assert_eq!(
+                component.solids[1].collider,
+                phoxal_tooling::source::Collider::Surface
+            );
         }
     }
 }
@@ -2151,193 +2152,6 @@ fn transactions_are_atomic_and_selection_survives_reorder_rename_undo() {
     assert_eq!(session.selection, None);
     session.undo().unwrap();
     assert_eq!(session.selection, Some(selection));
-}
-
-#[test]
-fn component_sketch_edits_save_and_reopen_without_a_solid() {
-    let temp = Temp::new();
-    let initial = root("component", 1, "<!-- keep this note -->");
-    let path = temp.put("component.xml", &initial);
-    let manifest_text = format!(
-        r#"<project schema="1" uid="{}" name="Bracket Project" entry="component.xml">
-            <definition path="component.xml"/>
-        </project>"#,
-        uid(2),
-    );
-    let manifest = temp.put("project.xml", &manifest_text);
-    let mut session = DocumentSession::open(&path).unwrap();
-    let model = |document: &SourceDocument| match document.definition() {
-        Definition::Assembly(assembly) => {
-            assert!(assembly.solids.is_empty());
-            assembly.sketches.clone()
-        }
-        _ => panic!("expected Component"),
-    };
-    let length = |m| CadLength::literal_metres(m).unwrap();
-    let id = ObjectId::new("bracket").unwrap();
-    let mut sketch = ComponentSketch {
-        id: id.clone(),
-        label: "Bracket & jig".into(),
-        plane: CadSketchPlane::Principal(CadPlane::Xz),
-        face_reference: None,
-        offset: length(0.002),
-        profiles: vec![],
-        construction_lines: vec![],
-        open_paths: vec![],
-        points: Vec::new(),
-        point_symmetries: Vec::new(),
-        equal_diameters: Vec::new(),
-        line_constraints: Vec::new(),
-        offsets: Vec::new(),
-        tangent_arcs: Vec::new(),
-    };
-    session
-        .apply(&path, &[Edit::UpsertSketch(sketch.clone())])
-        .unwrap();
-    assert_eq!(model(session.root()), [sketch.clone()]);
-    assert_eq!(fs::read_to_string(&path).unwrap(), initial);
-    assert!(session.undo().unwrap());
-    assert!(model(session.root()).is_empty());
-    assert!(session.redo().unwrap());
-
-    sketch.construction_lines.push(SketchConstructionLine {
-        id: ObjectId::new("centerline").unwrap(),
-        start: [length(-0.02), length(0.)],
-        end: [length(0.02), length(0.)],
-    });
-    session
-        .apply(&path, &[Edit::UpsertSketch(sketch.clone())])
-        .unwrap();
-    assert_eq!(model(session.root()), [sketch.clone()]);
-    assert!(session.undo().unwrap());
-    assert!(model(session.root())[0].construction_lines.is_empty());
-    assert!(session.redo().unwrap());
-
-    let mut profile = SketchProfile {
-        id: ObjectId::new("outer").unwrap(),
-        exterior: CadProfile::Rectangle {
-            center: [length(0.), length(0.)],
-            size: [length(0.04), length(0.02)],
-        },
-        cutouts: vec![CadProfile::Circle {
-            center: [length(0.), length(0.)],
-            diameter: length(0.005),
-        }],
-        section: None,
-        source_paths: Vec::new(),
-    };
-    sketch.profiles.push(profile.clone());
-    profile.id = ObjectId::new("other").unwrap();
-    profile.cutouts.clear();
-    sketch.profiles.push(profile);
-    let mut invalid = sketch.clone();
-    invalid.profiles[1].id = invalid.profiles[0].id.clone();
-    assert!(
-        session
-            .apply(&path, &[Edit::UpsertSketch(invalid)])
-            .is_err()
-    );
-    assert!(model(session.root())[0].profiles.is_empty());
-    session
-        .apply(&path, &[Edit::UpsertSketch(sketch.clone())])
-        .unwrap();
-    assert_eq!(model(session.root()), [sketch.clone()]);
-    assert!(session.undo().unwrap());
-    assert!(model(session.root())[0].profiles.is_empty());
-    assert!(session.redo().unwrap());
-    sketch.label = "Revised bracket".into();
-    session
-        .apply(
-            &path,
-            &[Edit::Rename {
-                id: id.clone(),
-                label: sketch.label.clone(),
-            }],
-        )
-        .unwrap();
-    session.save().unwrap();
-    let xml = fs::read_to_string(&path).unwrap();
-    assert!(xml.contains("<!-- keep this note -->"));
-    assert!(xml.contains("<construction_line id=\"centerline\""));
-    assert!(!xml.contains("<solid"));
-    assert_eq!(fs::read_to_string(manifest).unwrap(), manifest_text);
-    drop(session);
-    let mut reopened = DocumentSession::open(&path).unwrap();
-    assert_eq!(model(reopened.root()), [sketch.clone()]);
-    reopened.apply(&path, &[Edit::Remove(id)]).unwrap();
-    assert!(model(reopened.root()).is_empty());
-    assert!(reopened.undo().unwrap());
-    assert_eq!(model(reopened.root()), [sketch]);
-}
-
-#[test]
-fn a_shared_sketch_updates_both_solids_in_one_project_undo() {
-    let temp = Temp::new();
-    let initial = root(
-        "component",
-        1,
-        r#"
-        <cad_parameter name="width" value="40 mm"/>
-        <sketch id="outer" plane="xy">
-            <profile id="plate"><rectangle width="width" height="30 mm"/></profile>
-        </sketch>
-        <solid id="first" geometry="cad"><cad>
-            <extrude id="base" sketch="outer" profile="plate" depth="3 mm"/>
-        </cad></solid>
-        <solid id="second" geometry="cad" position="0.1 0 0"><cad>
-            <extrude id="base" sketch="outer" profile="plate" depth="4 mm"/>
-        </cad></solid>
-    "#,
-    );
-    let path = temp.put("component.xml", &initial);
-    temp.put(
-        "project.xml",
-        &format!(
-            r#"<project schema="1" uid="{}" name="Shared Sketch Project" entry="component.xml">
-            <definition path="component.xml"/>
-        </project>"#,
-            uid(2),
-        ),
-    );
-    let mut session = DocumentSession::open(&path).unwrap();
-    let widths = |document: &SourceDocument| {
-        let Definition::Assembly(assembly) = document.definition() else {
-            panic!("expected Component");
-        };
-        assert_eq!(assembly.sketches.len(), 1);
-        assembly
-            .solids
-            .iter()
-            .map(|solid| {
-                let Geometry::Cad(cad) = &solid.geometry else {
-                    panic!("expected CAD");
-                };
-                let sweep = cad.sweep(cad.base.id()).unwrap();
-                let CadProfile::Rectangle { size, .. } = &sweep.evaluated_sketch().profile else {
-                    panic!("expected plate profile");
-                };
-                size[0].metres()
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(widths(session.root()), [0.04, 0.04]);
-    session
-        .apply(
-            &path,
-            &[Edit::SetComponentCadParameter {
-                name: "width".into(),
-                expression: "60 mm".into(),
-            }],
-        )
-        .unwrap();
-    assert_eq!(widths(session.root()), [0.06, 0.06]);
-    assert!(session.undo().unwrap());
-    assert_eq!(session.root().source(), initial);
-    assert!(session.redo().unwrap());
-    session.save().unwrap();
-    let reopened = DocumentSession::open(&path).unwrap();
-    assert_eq!(widths(reopened.root()), [0.06, 0.06]);
-    assert_eq!(reopened.root().source().matches("<sketch id=").count(), 1);
 }
 
 #[test]

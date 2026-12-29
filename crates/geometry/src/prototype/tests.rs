@@ -39,6 +39,7 @@ fn saved(mesh: &Mesh, volume: f64, relative: f64) -> Surface {
 fn shelf_ramp_and_hollow_container_round_trip_with_consistent_mass_and_contacts() {
     let chassis = block([0.12, 0.10, 0.08]);
     saved(&chassis, 0.00096, 1e-6);
+    assert_eq!(chassis.asset(&READY).unwrap().creases().len(), 12);
     let triangle = Profile::polygon(&[[-0.06, 0.], [0.06, 0.04], [0.06, 0.]]).unwrap();
     for (from, to) in [(0., 0.08), (0., -0.08), (-0.04, 0.04)] {
         let ramp = triangle.extrude(from, to).unwrap();
@@ -72,6 +73,17 @@ fn full_and_partial_turns_are_closed_at_the_axis_and_around_a_bore() {
         saved(&disk, 0.008_f64.powi(2) * 0.004 * angle / 2., 0.001);
     }
     assert!(profile.revolve(0., TAU).is_err());
+    for invalid in [0., -PI, TAU + 0.001, f64::NAN] {
+        assert!(profile.revolve(0.015, invalid).is_err());
+    }
+    assert!(
+        profile
+            .revolve(0.015, 1e-8)
+            .err()
+            .unwrap()
+            .contains("too small")
+    );
+    assert!(profile.revolve(f64::INFINITY, TAU).is_err());
 }
 #[test]
 fn supported_primitives_and_rounded_boxes_have_closed_collision_surfaces() {

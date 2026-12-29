@@ -14,7 +14,6 @@ library_repository=${3:-https://github.com/phoxal/library.git}
 studio_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 build_target=${CARGO_TARGET_DIR:-"$studio_root/target"}
 export MACOSX_DEPLOYMENT_TARGET=15.0
-export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$(sysctl -n hw.ncpu)}
 profile=${PHOXAL_BUILD_PROFILE:-release}
 case "$profile" in
   release) profile_dir=release ;;
@@ -44,7 +43,13 @@ else
   set --
 fi
 "$build_target/$profile_dir/phoxal-studio" bundle-linux-vm-tools "$bundle/Contents" "$@"
-sh "$studio_root/scripts/bundle-cad.sh" "$bundle/Contents" "$build_target/bundle-cad" >&2
+# Ship the exact unmodified Rust geometry dependency and its license offline.
+mesh_manifest=$(cargo metadata --manifest-path "$studio_root/Cargo.toml" --locked --offline \
+  --format-version 1 --filter-platform aarch64-apple-darwin |
+  jq -er '.packages[] | select(.name == "boolmesh" and .license == "MPL-2.0") | .manifest_path')
+mesh_source=$(dirname "$mesh_manifest")
+mkdir -p "$resources/licenses/boolmesh"
+cp -R "$mesh_source/src" "$mesh_manifest" "$mesh_source/LICENSE" "$mesh_source/README.md" "$resources/licenses/boolmesh/"
 assets="$studio_root/studio/assets"
 iconset="$bundle/Phoxal.iconset"
 mkdir -p "$resources" "$iconset"
@@ -96,10 +101,7 @@ if [ "$signing_identity" = '-' ]; then
 else
   set -- --timestamp --options runtime
 fi
-for code in "$bundle/Contents/Frameworks/"*.dylib "$bundle/Contents/MacOS/phoxal-step-import" "$bundle"; do
-  [ ! -L "$code" ] || continue
-  codesign --force --sign "$signing_identity" "$@" "$code"
-done
+codesign --force --sign "$signing_identity" "$@" "$bundle"
 codesign --verify --deep --strict "$bundle"
 rm -rf "$output"
 mv "$bundle" "$output"

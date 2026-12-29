@@ -186,7 +186,7 @@ fn short_native_preview_confirmation_shows_both_lines_and_actions() {
 }
 
 #[test]
-fn assembly_reference_control_stays_available_in_sketch_editing() {
+fn assembly_reference_control_stays_available_while_shaping() {
     use crate::{construction, viewport::modeling_context};
     use phoxal::model::identity::InstanceId;
 
@@ -198,13 +198,11 @@ fn assembly_reference_control_stays_available_in_sketch_editing() {
     click(&ctx, &mut editor, "Assembly references");
     assert!(!modeling_context::visible(&editor));
 
-    construction::begin_sketch(&mut editor);
-    click(&ctx, &mut editor, "XY");
-    assert!(!draw(&ctx, &mut editor).contains_key("Project Reference Line"));
+    construction::begin_shape(&mut editor, construction::Shape::Extrude);
     click(&ctx, &mut editor, "Assembly references");
     assert!(modeling_context::visible(&editor));
-    assert!(draw(&ctx, &mut editor).contains_key("Project Reference Line"));
-    click(&ctx, &mut editor, "Cancel Sketch");
+    assert!(construction::shaping_active(&editor));
+    click(&ctx, &mut editor, "Cancel");
     assert_eq!(editor.document().unwrap().digest(), original);
     assert!(modeling_context::visible(&editor));
 }
@@ -465,8 +463,7 @@ fn attach_at_current_positions(same_position: bool) {
                 body,
                 normal: [0., 0., 1.],
             };
-            let selection =
-                crate::construction::capture_viewport_selection(&editor, hit, None).unwrap();
+            let selection = crate::construction::capture_viewport_selection(&editor, hit).unwrap();
             crate::construction::select(&mut editor, id(occurrence), index != 0);
             editor.construction.remember_viewport_selection(selection);
         }

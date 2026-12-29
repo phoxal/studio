@@ -35,7 +35,7 @@ pub(super) fn button(ui: &mut egui::Ui, editor: &mut Editor) {
         "Component properties",
         "Review physical materials and mass properties, and set self-collision.",
         Some(active(editor)),
-        !editor.edit_in_progress() && !crate::construction::sketch::active(editor),
+        !editor.edit_in_progress(),
     )
     .clicked()
     {
@@ -247,24 +247,11 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
     };
     let mut open = true;
     let mut adjustment = None;
-    let mut parameters = false;
     widgets::dialog::object_editor(ctx, format!("{} · Properties", document.header().name))
         .route(ROUTE)
         .open(&mut open)
         .show(ctx, |ui| {
             crate::ui::panels::fitted_body(ui, "component-physics", 0., |ui| {
-                if !document.is_composite_component() {
-                    parameters = widgets::button::icon_action(
-                        ui,
-                        Icon::FileCode,
-                        "CAD Parameters",
-                        widgets::Action::Ordinary,
-                        editor.editable() && !editor.edit_in_progress(),
-                    )
-                    .on_hover_text("Edit the named dimensions shared by this Component.")
-                    .clicked();
-                    ui.separator();
-                }
                 super::system::collision_policy(ui, editor, component.self_collision);
                 ui.separator();
                 ui.strong("Mass properties");
@@ -338,11 +325,8 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
     {
         editor.fail(error);
     }
-    if !open || parameters {
+    if !open {
         editor.activity.component_properties = None;
-    }
-    if parameters {
-        crate::construction::open_component_parameters(editor);
     }
 }
 

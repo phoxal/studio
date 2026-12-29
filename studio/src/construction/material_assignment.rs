@@ -1,5 +1,5 @@
 //! Assign one physical material to a local Solid by picking or dropping in the viewport.
-use super::{cad_task, clear_preview, egui, widgets};
+use super::{clear_preview, egui, tool_panel, widgets};
 use crate::{
     app::Editor,
     source::{Definition, Edit, Solid, SourceDocument},
@@ -201,8 +201,8 @@ impl Task {
             return None;
         };
         let current = self.current(editor);
-        let actions = cad_task::panel(root, TITLE, cad_task::Context::Pick, TITLE, |ui| {
-            cad_task::body(ui, |ui| {
+        let actions = tool_panel::panel(root, TITLE, tool_panel::Context::Pick, TITLE, |ui| {
+            tool_panel::body(ui, |ui| {
                 ui.add_enabled_ui(current, |ui| {
                     let name = self.solid.as_ref().map(|id| document.object_name(id));
                     widgets::form::choice(
@@ -235,7 +235,7 @@ impl Task {
                     ui.colored_label(crate::ui::theme::ERROR.color(), error);
                 }
             });
-            cad_task::actions(
+            tool_panel::actions(
                 ui,
                 "Apply Material",
                 current

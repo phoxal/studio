@@ -1,7 +1,6 @@
 //! Direct primitive placement on the construction plane or a visible Solid face.
 
 use super::{DQuat, DVec3, Editor, Geometry, Pose, Solid, egui, theme, widgets};
-use crate::source::{CadBase, CadGeometry, Collider};
 use crate::{camera, viewport, workbench::spatial};
 
 const MIN_LENGTH: f64 = 1e-6;
@@ -19,6 +18,7 @@ enum Kind {
     Box,
     Sphere,
     Cylinder,
+    Capsule,
 }
 
 pub(super) struct Task {
@@ -27,7 +27,7 @@ pub(super) struct Task {
     fields: [String; 3],
     focused_dimension: Option<usize>,
     preferred_dimension: usize,
-    handles: [super::cad_canvas::Drag; 3],
+    handles: [super::handles::Drag; 3],
 }
 
 impl Task {
@@ -36,6 +36,7 @@ impl Task {
             Geometry::Box(_) => Kind::Box,
             Geometry::Sphere(_) => Kind::Sphere,
             Geometry::Cylinder { .. } => Kind::Cylinder,
+            Geometry::Capsule { .. } => Kind::Capsule,
             _ => return None,
         };
         Some(Self {
@@ -59,7 +60,7 @@ impl Task {
 
 impl Kind {
     fn maximum(self, index: usize) -> f64 {
-        if matches!(self, Self::Cylinder) && index == 0 {
+        if matches!(self, Self::Cylinder | Self::Capsule) && index == 0 {
             MAX_LENGTH / 2.
         } else {
             MAX_LENGTH
@@ -70,7 +71,7 @@ impl Kind {
         match self {
             Self::Box => &["Width", "Depth", "Height"],
             Self::Sphere => &["Radius"],
-            Self::Cylinder => &["Radius", "Length"],
+            Self::Cylinder | Self::Capsule => &["Radius", "Length"],
         }
     }
 
@@ -79,6 +80,7 @@ impl Kind {
             Self::Box => "Create Box",
             Self::Sphere => "Create Sphere",
             Self::Cylinder => "Create Cylinder",
+            Self::Capsule => "Create Capsule",
         }
     }
 
@@ -86,7 +88,10 @@ impl Kind {
         match (self, geometry) {
             (Self::Box, Geometry::Box(size)) => Some(*size),
             (Self::Sphere, Geometry::Sphere(radius)) => Some([*radius, 0., 0.]),
-            (Self::Cylinder, Geometry::Cylinder { radius, length }) => Some([*radius, *length, 0.]),
+            (Self::Capsule, Geometry::Capsule { radius, length })
+            | (Self::Cylinder, Geometry::Cylinder { radius, length }) => {
+                Some([*radius, *length, 0.])
+            }
             _ => None,
         }
     }
@@ -98,6 +103,13 @@ impl Kind {
             Self::Sphere => (Geometry::Sphere(first), first * 2.),
             Self::Cylinder => (
                 Geometry::Cylinder {
+                    radius: first,
+                    length: second,
+                },
+                second,
+            ),
+            Self::Capsule => (
+                Geometry::Capsule {
                     radius: first,
                     length: second,
                 },
@@ -130,7 +142,7 @@ impl Kind {
                     (anchor.point, axis),
                 ]
             }
-            Self::Cylinder => {
+            Self::Cylinder | Self::Capsule => {
                 let top = anchor.point + axis * length;
                 let radial = screen_right(editor, top, radius, frame, &[DVec3::X, DVec3::Y])
                     .unwrap_or(frame * DVec3::X);
@@ -258,12 +270,12 @@ pub(crate) fn canvas(
             .or_else(|| spatial::project(editor, anchor.point))
         {
             for (index, label) in labels.iter().enumerate() {
-                let (_, changed, _) = super::cad_canvas::length_handle(
+                let (_, changed, _) = super::handles::length_handle(
                     ui,
                     editor,
                     controls[index],
                     &mut task.handles[index],
-                    super::cad_canvas::Control {
+                    super::handles::Control {
                         id: canvas.id.with(("primitive-handle", index)),
                         label,
                         value: dimensions[index],
@@ -299,7 +311,7 @@ pub(crate) fn canvas(
                                 let ids = [0, 1, 2]
                                     .map(|index| canvas.id.with(("primitive-field", index)));
                                 let ids = &ids[..labels.len()];
-                                super::cad_canvas::cycle_dimensions(
+                                super::handles::cycle_dimensions(
                                     ui,
                                     ids,
                                     task.focused_dimension,
@@ -332,7 +344,7 @@ pub(crate) fn canvas(
                                     });
                                 }
                                 task.focused_dimension =
-                                    super::cad_canvas::lock_dimension_focus(ui, ids);
+                                    super::handles::lock_dimension_focus(ui, ids);
                                 let error = labels.iter().zip(&task.fields).enumerate().find_map(
                                     |(index, (label, field))| {
                                         spec(index)
@@ -340,11 +352,15 @@ pub(crate) fn canvas(
                                             .err()
                                             .map(|error| format!("{label} · {error}"))
                                     },
-                                );
+ ).or_else(|| {
+    if matches!(task.kind,Kind::Capsule) && spec(1).parse(&task.fields[1]).ok()? < 2.*spec(0).parse(&task.fields[0]).ok()? {
+        Some("Length must include both rounded ends. Use at least twice the radius.".into())
+    }else{None}
+ });
                                 if let Some(error) = &error {
                                     ui.colored_label(theme::ERROR.color(), error);
                                 }
-                                let actions = super::cad_task::actions(
+                                let actions = super::tool_panel::actions(
                                     ui,
                                     task.kind.create_label(),
                                     error.is_none(),
@@ -368,7 +384,11 @@ pub(crate) fn canvas(
                 Err(_) => accept = false,
             }
         }
-        task.kind.position(&mut solid, anchor, next);
+        if matches!(task.kind, Kind::Capsule) && next[1] < next[0] * 2. {
+            accept = false;
+        } else {
+            task.kind.position(&mut solid, anchor, next);
+        }
     } else if enabled {
         let anchor = canvas
             .hover_pos()
@@ -409,26 +429,6 @@ pub(crate) fn canvas(
     if cancel {
         super::cancel_placement(editor);
     } else {
-        if accept {
-            let id = || super::ObjectId::new("stock").expect("valid CAD base identifier");
-            let base = match solid.geometry {
-                Geometry::Box(size) => Some(CadBase::Box { id: id(), size }),
-                Geometry::Cylinder { radius, length } => Some(CadBase::Cylinder {
-                    id: id(),
-                    radius,
-                    length,
-                }),
-                _ => None,
-            };
-            if let Some(base) = base {
-                solid.geometry = Geometry::Cad(Box::new(CadGeometry {
-                    parameters: Vec::new(),
-                    base,
-                    features: Vec::new(),
-                }));
-                solid.collider = Collider::Convex;
-            }
-        }
         if editor.construction.placing.as_ref() != Some(&solid) {
             editor.construction.placing = Some(solid);
             editor.revision = editor.revision.wrapping_add(1);
@@ -448,7 +448,7 @@ pub(super) struct Duplicate {
     offsets: [String; 3],
     focused_dimension: Option<usize>,
     preferred_dimension: usize,
-    handles: [super::cad_canvas::Drag; 3],
+    handles: [super::handles::Drag; 3],
 }
 
 impl Duplicate {
@@ -476,7 +476,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
     let mut spec = widgets::numeric::Spec::for_geometry(&ctx, unit, 0.1);
     spec.show_unit = true;
     spec.hard_range = Some(-1e3 / factor..=1e3 / factor);
-    let mut actions = super::cad_task::Actions {
+    let mut actions = super::tool_panel::Actions {
         accept: false,
         cancel: false,
     };
@@ -493,7 +493,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
     .enumerate()
     {
         let value = spec.parse(&draft.offsets[index]).unwrap_or(0.) * factor;
-        if let (_, Some(next), _) = super::cad_canvas::length_handle(
+        if let (_, Some(next), _) = super::handles::length_handle(
             ui,
             editor,
             (
@@ -501,7 +501,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
                 axis,
             ),
             &mut draft.handles[index],
-            super::cad_canvas::Control {
+            super::handles::Control {
                 id: egui::Id::new(("duplicate-translation", index)),
                 label,
                 value: value + start,
@@ -514,7 +514,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
         }
     }
     let anchor = spatial::project(editor, origin);
-    super::cad_canvas::anchored(
+    super::handles::anchored(
         ui,
         editor,
         "duplicate-offsets",
@@ -523,7 +523,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
         |ui| {
             ui.strong("Duplicate and move");
             let ids = [0, 1, 2].map(|index| egui::Id::new(("duplicate-offset", index)));
-            super::cad_canvas::cycle_dimensions(
+            super::handles::cycle_dimensions(
                 ui,
                 &ids,
                 draft.focused_dimension,
@@ -551,7 +551,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
                     }
                 }
             });
-            draft.focused_dimension = super::cad_canvas::lock_dimension_focus(ui, &ids);
+            draft.focused_dimension = super::handles::lock_dimension_focus(ui, &ids);
             let invalid = draft
                 .offsets
                 .iter()
@@ -563,7 +563,7 @@ pub(crate) fn duplicate_canvas(ui: &mut egui::Ui, editor: &mut Editor, enabled: 
                     format!("Enter a valid {axis} offset."),
                 );
             }
-            actions = super::cad_task::actions(ui, "Create copy", invalid.is_none());
+            actions = super::tool_panel::actions(ui, "Create copy", invalid.is_none());
         },
     );
     let cancel = actions.cancel
@@ -752,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn box_and_sphere_use_viewport_dimensions_and_one_undo() {
+    fn all_primitives_use_viewport_dimensions_and_one_undo() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
         std::fs::write(
@@ -778,6 +778,15 @@ mod tests {
                     length: 0.019,
                 },
                 0.0095,
+            ),
+            (
+                "Capsule",
+                &["3 mm", "10 mm"][..],
+                Geometry::Capsule {
+                    radius: 0.003,
+                    length: 0.01,
+                },
+                0.005,
             ),
             ("Sphere", &["3 mm"][..], Geometry::Sphere(0.003), 0.003),
         ] {
@@ -828,31 +837,8 @@ mod tests {
             assert_eq!(component.solids.len(), 1);
             assert_eq!(document.object_name(&component.solids[0].id), "Solid 1");
             let solid = &component.solids[0];
-            let geometry = match (&expected, &solid.geometry) {
-                (Geometry::Box(_), Geometry::Cad(cad)) => {
-                    let CadBase::Box { id, size } = &cad.base else {
-                        panic!("direct Box should have a CAD Box base");
-                    };
-                    assert_eq!(id.as_str(), "stock");
-                    assert!(cad.features.is_empty());
-                    assert_eq!(solid.collider, Collider::Convex);
-                    Geometry::Box(*size)
-                }
-                (Geometry::Cylinder { .. }, Geometry::Cad(cad)) => {
-                    let CadBase::Cylinder { id, radius, length } = &cad.base else {
-                        panic!("direct Cylinder should have a CAD Cylinder base");
-                    };
-                    assert_eq!(id.as_str(), "stock");
-                    assert!(cad.features.is_empty());
-                    assert_eq!(solid.collider, Collider::Convex);
-                    Geometry::Cylinder {
-                        radius: *radius,
-                        length: *length,
-                    }
-                }
-                (Geometry::Sphere(_), Geometry::Sphere(radius)) => Geometry::Sphere(*radius),
-                _ => panic!("unexpected direct Solid geometry"),
-            };
+            assert_eq!(solid.collider, crate::source::Collider::Exact);
+            let geometry = solid.geometry.clone();
             let kind = Task::new(&expected).unwrap().kind;
             let dimensions = kind.dimensions(&geometry).unwrap();
             for (actual, expected) in dimensions

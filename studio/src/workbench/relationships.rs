@@ -119,7 +119,7 @@ pub fn related(ui: &mut egui::Ui, editor: &mut Editor, owner: &ObjectId) {
         let detail = match method {
             AttachmentMethod::Contact => Some("Face contact"),
             AttachmentMethod::ShaftBore => Some("Shaft and bore"),
-            AttachmentMethod::Fastener => Some("Seated STEP fasteners"),
+
             AttachmentMethod::Placement => Some("Rigid offset · Move to reposition"),
             AttachmentMethod::Explicit => None,
         };

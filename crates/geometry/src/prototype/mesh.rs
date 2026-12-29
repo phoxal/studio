@@ -88,6 +88,26 @@ impl Mesh {
         Ok(result)
     }
 
+    pub(crate) fn creases(&self) -> Vec<[[f64; 3]; 2]> {
+        let mut normals = BTreeMap::<(u32, u32), DVec3>::new();
+        let mut edges = Vec::new();
+        for face in &self.faces {
+            let [a, b, c] = face.map(|id| self.vertices[id as usize]);
+            let normal = (b - a).cross(c - a).normalize();
+            for i in 0..3 {
+                let (u, v) = (face[i], face[(i + 1) % 3]);
+                if let Some(other) = normals.remove(&(v, u)) {
+                    if normal.dot(other) < 30_f64.to_radians().cos() {
+                        edges.push([u, v].map(|id| self.vertices[id as usize].to_array()));
+                    }
+                } else {
+                    normals.insert((u, v), normal);
+                }
+            }
+        }
+        edges
+    }
+
     pub fn from_asset(asset: &Asset) -> Result<Self, String> {
         let mut vertices = Vec::new();
         let mut faces = Vec::new();

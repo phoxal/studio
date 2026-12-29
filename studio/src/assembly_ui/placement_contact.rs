@@ -1,13 +1,11 @@
 //! Select a physical parent and save it in the same transaction as the placed group.
-mod step;
 
 use super::{Named, attachment_endpoint_name, body_endpoint};
 use crate::{
     app::Editor,
     assembly::{Address, Graph},
     assets::Prepared,
-    construction::cad_task,
-    preparation::Job,
+    construction::tool_panel,
     source::{Attachment, AttachmentMethod, Collider, Edit, Endpoint},
     ui::{icons::Icon, theme, widgets},
 };
@@ -102,7 +100,7 @@ fn attachment_method(
     assets: &Prepared,
 ) -> Option<AttachmentMethod> {
     for (shaft, bore) in [(a, b), (b, a)] {
-        if bore.solid.collider == Collider::Compound
+        if matches!(bore.solid.collider, Collider::Surface | Collider::Compound)
             && let Some(asset) = crate::assets::key(&bore.source, &bore.solid.geometry)
                 .and_then(|key| assets.get(&key))
             && contact::shaft_fits_bore(shaft, bore, asset)
@@ -122,9 +120,6 @@ pub(super) struct Draft {
     pub(super) reason: &'static str,
     pub(super) parents: Vec<(String, Endpoint)>,
     pub(super) children: Vec<(String, Endpoint)>,
-    inspection: Option<Job<step::Fit>>,
-    connected: BTreeSet<Address>,
-    fallback: Option<(Endpoint, Endpoint, AttachmentMethod)>,
     picking: Option<BodyRole>,
 }
 
@@ -135,10 +130,6 @@ pub(super) enum BodyRole {
 }
 
 impl Draft {
-    pub(super) fn checking_fasteners(&self) -> bool {
-        self.inspection.is_some()
-    }
-
     pub(super) fn commit(
         &self,
         editor: &mut Editor,
@@ -253,7 +244,7 @@ pub(crate) fn viewport_input(editor: &mut Editor, response: &egui::Response, all
         return;
     };
     let Some(draft) = &form.placement else { return };
-    let Some(role) = draft.picking.filter(|_| !draft.checking_fasteners()) else {
+    let Some(role) = draft.picking else {
         return;
     };
     if !allowed || response.dragged() || response.ctx.input(|input| input.modifiers.alt) {
@@ -354,7 +345,7 @@ pub(super) fn reference_picker<T>(
                 .allocate_ui_with_layout(
                     egui::vec2(width, widgets::button::TOOLBAR_ICON_SIZE),
                     egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| cad_task::selection_button(ui, name, !choices.is_empty(), picking),
+                    |ui| tool_panel::selection_button(ui, name, !choices.is_empty(), picking),
                 )
                 .inner;
             let list = widgets::button::toolbar_icon(
@@ -388,23 +379,15 @@ pub(crate) fn task(root: &mut egui::Ui, editor: &mut Editor) {
         .take()
         .expect("active placement review");
     let draft = form.placement.as_ref().expect("active placement draft");
-    let checking = draft.checking_fasteners();
     let mut pick = None;
     let mut choice = None;
-    let actions = cad_task::panel(
+    let actions = tool_panel::panel(
         root,
         "Place & Attach",
-        cad_task::Context::None,
+        tool_panel::Context::None,
         "Attach",
         |ui| {
-            cad_task::body(ui, |ui| {
-                if checking {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Checking STEP fastener fit…");
-                    });
-                    return;
-                }
+            tool_panel::body(ui, |ui| {
                 if let Some(error) = &form.error {
                     ui.colored_label(theme::WARNING.color(), error);
                 } else if draft.parents.get(form.a).is_none() && !draft.reason.is_empty() {
@@ -423,11 +406,10 @@ pub(crate) fn task(root: &mut egui::Ui, editor: &mut Editor) {
                     }
                 }
             });
-            cad_task::actions(
+            tool_panel::actions(
                 ui,
                 "Place and attach",
-                !checking
-                    && draft.picking.is_none()
+                draft.picking.is_none()
                     && draft.parents.get(form.a).is_some()
                     && draft.children.get(form.b).is_some(),
             )
@@ -484,7 +466,7 @@ pub(crate) fn place(
                 method,
             )
         });
-    let mut draft = Draft {
+    let draft = Draft {
         source: editor.active.clone().ok_or("The authoring source closed")?,
         revision: editor.authoring_digest()?,
         scope: editor.occurrence.clone(),
@@ -493,19 +475,10 @@ pub(crate) fn place(
         reason: contact.as_ref().err().copied().unwrap_or_default(),
         parents: choices(&bodies.connected),
         children: choices(&bodies.moving),
-        connected: bodies.connected.clone(),
-        inspection: None,
-        fallback: contact.ok(),
         picking: Some(BodyRole::Parent),
     };
-    match step::start(bodies, &draft.graph, &editor.assets.ready) {
-        Ok(None) => {
-            if let Some((parent, moving, method)) = draft.fallback.take() {
-                return draft.commit(editor, parent, moving, method);
-            }
-        }
-        Ok(Some(job)) => draft.inspection = Some(job),
-        Err(error) => draft.reason = error.message(),
+    if let Ok((parent, moving, method)) = contact {
+        return draft.commit(editor, parent, moving, method);
     }
     editor.assembly.named = Some(Named {
         a: usize::MAX,
@@ -519,63 +492,6 @@ pub(crate) fn place(
     });
     editor.revision = editor.revision.wrapping_add(1);
     Ok(())
-}
-
-pub(super) fn poll(editor: &mut Editor) {
-    let Some(result) = editor
-        .assembly
-        .named
-        .as_mut()
-        .and_then(|form| form.placement.as_mut())
-        .and_then(|draft| draft.inspection.as_mut())
-        .and_then(Job::poll)
-    else {
-        return;
-    };
-    let mut form = editor.assembly.named.take().unwrap();
-    let draft = form.placement.as_mut().unwrap();
-    draft.inspection = None;
-    let result = result.unwrap_or(Err(step::FitError::Unavailable));
-    let attachment = match result {
-        Ok(Some((parent, child))) if draft.connected.contains(&parent) => {
-            let endpoints =
-                body_endpoint(&draft.scope, &parent).zip(body_endpoint(&draft.scope, &child));
-            if draft.fallback.as_ref().is_some_and(|(a, b, _)| {
-                endpoints
-                    .as_ref()
-                    .is_some_and(|(parent, child)| a != parent || b != child)
-            }) {
-                draft.reason = "The fasteners and surface contact identify different bodies. Choose the attachment bodies.";
-                None
-            } else {
-                endpoints.map(|(parent, child)| (parent, child, AttachmentMethod::Fastener))
-            }
-        }
-        Ok(Some(_)) => {
-            draft.reason =
-                "The fastened body has no path to the primary body. Choose a connected parent.";
-            None
-        }
-        Ok(None) => draft.fallback.take(),
-        Err(error) => {
-            draft.reason = error.message();
-            None
-        }
-    };
-    if let Some((parent, child, method)) = attachment {
-        match draft.commit(editor, parent, child, method) {
-            Ok(()) => {
-                editor.revision = editor.revision.wrapping_add(1);
-                return;
-            }
-            Err(error) => form.error = Some(error),
-        }
-    }
-    if draft.reason.is_empty() {
-        draft.reason = "Review this placement and choose the attachment bodies.";
-    }
-    editor.assembly.named = Some(form);
-    editor.revision = editor.revision.wrapping_add(1);
 }
 
 #[cfg(test)]
@@ -822,164 +738,5 @@ mod tests {
             )
             .is_none()
         );
-    }
-
-    #[test]
-    #[ignore = "requires the Open Cascade STEP importer and fixture generator"]
-    fn step_placement_commits_a_unique_fastener_pair_and_defers_uncertain_pairs() {
-        use std::{
-            fmt::Write as _,
-            process::{Command, Stdio},
-            sync::atomic::AtomicBool,
-            time::{Duration, Instant},
-        };
-
-        let fixtures = tempfile::tempdir().unwrap();
-        let generator = std::env::var_os("PHOXAL_STEP_FIXTURES").unwrap();
-        assert!(
-            Command::new(generator)
-                .arg(fixtures.path())
-                .stdout(Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-        );
-        for (camera, bracket, extras, manual_reason) in [
-            ("camera", "bracket", &["left", "right"][..], None),
-            ("camera-with-screws", "bracket", &[][..], None),
-            ("camera", "bracket-with-screws", &[][..], None),
-            (
-                "camera",
-                "bracket",
-                &["left"][..],
-                Some("One seated STEP fastener"),
-            ),
-            (
-                "camera-with-raised-screw",
-                "bracket",
-                &[][..],
-                Some("One seated STEP fastener"),
-            ),
-            (
-                "camera",
-                "bracket",
-                &["left", "right", "competing"][..],
-                Some("more than one body pair"),
-            ),
-        ] {
-            let package = tempfile::tempdir().unwrap();
-            let mut xml =
-                r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Camera mount">"#
-                    .to_owned();
-            let parts = [("camera", camera), ("bracket", bracket)]
-                .into_iter()
-                .chain(
-                    extras
-                        .iter()
-                        .copied()
-                        .map(|part| (part, if part == "competing" { "bracket" } else { part })),
-                );
-            for (index, (part, model)) in parts.enumerate() {
-                let pose = if part == "camera" {
-                    "0 0 0.001"
-                } else {
-                    "0 0 0"
-                };
-                std::fs::copy(
-                    fixtures.path().join(format!("{model}.step")),
-                    package.path().join(format!("{part}.step")),
-                )
-                .unwrap();
-                component(
-                    package.path(),
-                    part,
-                    229 + index as u8,
-                    &format!(r#"geometry="step" asset="{part}.step""#),
-                );
-                writeln!(
-                    xml,
-                    r#"<include id="{part}" ownership="owned" path="{part}.xml" position="{pose}"/>"#
-                )
-                .unwrap();
-                if part != "bracket" && part != "camera" {
-                    writeln!(
-                        xml,
-                        r#"<attachment id="seat-{part}" a="bracket.solid:bracket" b="{part}.solid:{part}"/>"#
-                    )
-                    .unwrap();
-                }
-            }
-            xml.push_str(r#"<primary child="bracket"/></system>"#);
-            let path = package.path().join("system.xml");
-            std::fs::write(&path, xml).unwrap();
-            let mut editor = Editor::testing(DocumentSession::open(path).unwrap());
-            let requests = crate::assets::requests(editor.resolved.as_ref().unwrap());
-            let (assets, errors) =
-                crate::assets::prepare(requests, &AtomicBool::new(false)).unwrap();
-            assert!(errors.is_empty(), "{errors:?}");
-            editor.assets.ready = assets;
-            let before = editor.document().unwrap().digest();
-            let groups = Bodies::new(&editor, &BTreeSet::from([address("camera")])).unwrap();
-            let edits = vec![Edit::SetPose {
-                id: address("camera").object,
-                pose: Pose::default(),
-            }];
-            let staged = crate::mechanism_edit::preview_graph(&editor, &edits).unwrap();
-            place(&mut editor, &groups, staged, edits).unwrap();
-            assert_eq!(editor.document().unwrap().digest(), before);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while editor
-                .assembly
-                .named
-                .as_ref()
-                .and_then(|form| form.placement.as_ref())
-                .is_some_and(Draft::checking_fasteners)
-            {
-                assert!(Instant::now() < deadline, "STEP inspection did not settle");
-                poll(&mut editor);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            if let Some(reason) = manual_reason {
-                let draft = editor
-                    .assembly
-                    .named
-                    .as_ref()
-                    .unwrap()
-                    .placement
-                    .as_ref()
-                    .unwrap();
-                assert!(draft.reason.contains(reason), "{}", draft.reason);
-                assert_eq!(editor.document().unwrap().digest(), before);
-                assert!(cancel(&mut editor));
-                continue;
-            }
-            assert!(editor.assembly.named.is_none());
-            let doc = editor.document().unwrap();
-            assert!(doc.source().contains("method=\"fastener\""));
-            let integration = doc.definition().integration().unwrap();
-            assert_eq!(integration.attachments.len(), extras.len() + 1);
-            assert_eq!(
-                editor.graph.as_ref().unwrap().bodies.len(),
-                extras.len() + 2
-            );
-            let attachment = integration.attachments.last().unwrap();
-            assert_eq!(
-                attachment.a,
-                body_endpoint(&[], &address("bracket")).unwrap()
-            );
-            assert_eq!(
-                attachment.b,
-                body_endpoint(&[], &address("camera")).unwrap()
-            );
-            assert!(attachment.geometry_a.is_some() && attachment.geometry_b.is_some());
-            assert_eq!(attachment.method, AttachmentMethod::Fastener);
-            assert_eq!(
-                editor.graph.as_ref().unwrap().bodies[&address("camera")].pose,
-                Pose::default()
-            );
-            assert!(editor.session.as_mut().unwrap().undo().unwrap());
-            editor.refresh().unwrap();
-            assert_eq!(editor.document().unwrap().digest(), before);
-        }
     }
 }

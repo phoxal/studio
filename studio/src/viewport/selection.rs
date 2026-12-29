@@ -10,7 +10,7 @@ use bevy_egui::egui;
 use phoxal::model::identity::ObjectId;
 
 use super::{
-    ProjectedBody, ProjectionCache, cad_edges, displayed_selection, palette, runtime, surface_among,
+    ProjectedBody, ProjectionCache, displayed_selection, outlines, palette, runtime, surface_among,
 };
 use crate::workbench::design_setting_geometry::{self, BodyRole};
 use crate::{app::Editor, assembly::Address};
@@ -108,7 +108,7 @@ pub(crate) fn update(
     editor: Res<Editor>,
     cache: Res<ProjectionCache>,
     mut hover: Local<Hover>,
-    outlines: Query<&ProjectedBody, With<cad_edges::Outline>>,
+    outlines: Query<&ProjectedBody, With<outlines::Outline>>,
     mut surfaces: Query<(
         &ProjectedBody,
         &mut SurfaceMaterial,
@@ -121,7 +121,7 @@ pub(crate) fn update(
     }
     let hovered = hover.update(&editor, &cache);
     let appearance_target = crate::construction::appearance_target(&editor);
-    let outlined: BTreeSet<_> = if cad_edges::enabled(&editor) {
+    let outlined: BTreeSet<_> = if outlines::enabled(&editor) {
         outlines.iter().map(|body| &body.0).collect()
     } else {
         BTreeSet::new()

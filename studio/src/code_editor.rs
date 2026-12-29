@@ -330,8 +330,7 @@ struct SolidTarget {
 }
 impl SolidTarget {
     fn label(&self) -> &'static str {
-        crate::model::GeometryFormat::from_path(&self.asset)
-            .map_or("geometry", crate::model::GeometryFormat::label)
+        "GLB"
     }
 
     fn validate(&self, editor: &Editor) -> Result<(), String> {
@@ -361,7 +360,7 @@ impl SolidTarget {
 }
 
 fn validate_solid_asset(path: &Path) -> Result<(), String> {
-    if crate::model::GeometryFormat::from_path(path).is_none()
+    if !crate::model::is_glb(path)
         || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
         || !path.canonicalize().is_ok_and(|canonical| canonical == path)
     {

@@ -341,7 +341,7 @@ mod tests {
                 |ui| {
                     let _ = ui.button("Earlier toolbar control");
                     trigger = stacked_choice(ui, "axis", "Axis reference", selected, |ui| {
-                        for label in ["X axis", "Y axis", "Sketch · Segment 3"] {
+                        for label in ["X axis", "Y axis", "World · Vertical"] {
                             menu_choice(ui, &mut selected, label, label);
                         }
                     })
@@ -362,7 +362,7 @@ mod tests {
         assert!(second.is_some() && second != first && second != Some(trigger));
         draw(Some(egui::Key::End));
         let (_, selected) = draw(Some(egui::Key::Enter));
-        assert_eq!(selected, "Sketch · Segment 3");
+        assert_eq!(selected, "World · Vertical");
         assert!(!egui::ComboBox::is_open(&ctx, trigger));
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(trigger));
     }

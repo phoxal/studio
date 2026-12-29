@@ -68,13 +68,7 @@ impl Simulation {
                     asset: &self.prepared.assets[key],
                     albedo: self.body_model(address).and_then(|body| {
                         let solid = &body.solid;
-                        let color = match solid.geometry {
-                            crate::source::Geometry::Cad(_) => {
-                                let [r, g, b, _] = body.surface_color();
-                                Some([r, g, b])
-                            }
-                            _ => solid.visual.import_color,
-                        }?;
+                        let color = solid.visual.import_color?;
                         Some(color.map(srgb_to_linear))
                     }),
                 }

@@ -5,7 +5,8 @@ use super::Editor;
 use crate::{
     assets::PlanarFace,
     preparation::Job,
-    source::{CadPlane, Pose},
+    prototype::Plane as PrincipalPlane,
+    source::Pose,
     ui::{icons::Icon, quantity, theme, widgets},
 };
 use bevy::{
@@ -22,7 +23,7 @@ pub(super) use cut::{Cut, Surface};
 
 #[derive(Clone, Copy)]
 enum Datum {
-    Principal(CadPlane),
+    Principal(PrincipalPlane),
     Face(Plane),
 }
 
@@ -36,18 +37,18 @@ impl Datum {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Principal(CadPlane::Xy) => "XY Plane",
-            Self::Principal(CadPlane::Xz) => "XZ Plane",
-            Self::Principal(CadPlane::Yz) => "YZ Plane",
+            Self::Principal(PrincipalPlane::Xy) => "XY Plane",
+            Self::Principal(PrincipalPlane::Xz) => "XZ Plane",
+            Self::Principal(PrincipalPlane::Yz) => "YZ Plane",
             Self::Face(_) => "Planar Face",
         }
     }
 
     fn plane(self) -> Plane {
         let normal = match self {
-            Self::Principal(CadPlane::Xy) => DVec3::Z,
-            Self::Principal(CadPlane::Xz) => DVec3::Y,
-            Self::Principal(CadPlane::Yz) => DVec3::X,
+            Self::Principal(PrincipalPlane::Xy) => DVec3::Z,
+            Self::Principal(PrincipalPlane::Xz) => DVec3::Y,
+            Self::Principal(PrincipalPlane::Yz) => DVec3::X,
             Self::Face(plane) => return plane,
         };
         Plane {
@@ -67,7 +68,7 @@ pub(crate) struct SavedSection {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum SavedPlane {
-    Principal(#[serde(serialize_with = "serialize_plane")] CadPlane),
+    Principal(#[serde(serialize_with = "serialize_plane")] PrincipalPlane),
     Face(SavedFace),
 }
 
@@ -85,7 +86,10 @@ struct FacePlane {
     normal: [f64; 3],
 }
 
-fn serialize_plane<S: Serializer>(plane: &CadPlane, serializer: S) -> Result<S::Ok, S::Error> {
+fn serialize_plane<S: Serializer>(
+    plane: &PrincipalPlane,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(plane.name())
 }
 
@@ -236,7 +240,7 @@ pub(crate) fn active(editor: &Editor) -> bool {
 }
 
 pub(crate) fn begin(editor: &mut Editor) {
-    let datum = Datum::Principal(CadPlane::Xy);
+    let datum = Datum::Principal(PrincipalPlane::Xy);
     open(editor, datum, first_offset(editor, datum), false);
 }
 
@@ -341,7 +345,7 @@ pub(crate) fn poll(editor: &mut Editor) {
                     state.set_datum(Datum::from_face(face.plane));
                     state.face_revision = Some((editor.revision, digest));
                 }
-                Err(_) => state.message = Some("Choose a flat face on exact CAD geometry.".into()),
+                Err(_) => state.message = Some("Choose a planar face or a mesh triangle.".into()),
             }
         } else {
             state.message = Some("Geometry changed. Pick the face again.".into());
@@ -388,13 +392,6 @@ fn render_axes(point: DVec3) -> DVec3 {
 pub(super) struct Projection(Plane);
 
 pub(super) fn projection(editor: &Editor) -> Option<Projection> {
-    if let Some(frame) = crate::construction::sketch::slice_plane(editor) {
-        let plane = Datum::from_face(frame).plane();
-        return Some(Projection(Plane {
-            origin: render_axes(plane.origin),
-            normal: render_axes(plane.normal),
-        }));
-    }
     let section = editor.section.as_ref()?;
     if section.picking || !active(editor) {
         return None;
@@ -491,7 +488,7 @@ fn controls(ui: &mut egui::Ui, state: &mut State, selected_plane: &mut Option<Da
         .selected_text(label)
         .width(91.)
         .show_ui(ui, |ui| {
-            for plane in [CadPlane::Xy, CadPlane::Xz, CadPlane::Yz] {
+            for plane in [PrincipalPlane::Xy, PrincipalPlane::Xz, PrincipalPlane::Yz] {
                 let datum = Datum::Principal(plane);
                 if ui
                     .selectable_label(

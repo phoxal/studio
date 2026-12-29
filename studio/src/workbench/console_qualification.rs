@@ -72,13 +72,13 @@ fn severity_badges_filter_current_issues_and_clearing_history_preserves_them() {
     let log = crate::diagnostics::Log::default();
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(log.layer()));
     editor.console_view.log = log.clone();
-    let current = "STEP importer unavailable";
+    let current = "Invalid GLB header";
     let warning = "Check the authored mechanism";
     let retained = "Previous simulation disconnected";
     for _ in 0..3 {
         editor.assets.errors.push(crate::assets::LoadFailure {
             location: editor.active.clone(),
-            message: crate::assets::step::IMPORTER_UNAVAILABLE.into(),
+            message: current.into(),
         });
     }
     editor.graph.as_mut().unwrap().issues.push(warning.into());
@@ -96,7 +96,12 @@ fn severity_badges_filter_current_issues_and_clearing_history_preserves_them() {
         assert!(issues.contains_key("Current issues"));
         assert!(issues.contains_key("Errors only"));
         assert!(issues.contains_key(current), "{issues:?}");
-        assert!(issues.contains_key("Error · Asset · 3 models affected"));
+        assert!(
+            issues
+                .keys()
+                .any(|label| label.ends_with("3 models affected")),
+            "{issues:?}"
+        );
         assert!(!issues.contains_key(warning));
         assert!(!issues.contains_key(retained));
         assert!(!issues.contains_key("Clear"));

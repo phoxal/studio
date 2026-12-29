@@ -7,7 +7,7 @@ use phoxal_tooling::resolution::{self, Overlay, ResolvedRoot};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::super::super::cad_proof::Plan;
+use super::super::super::geometry_check::Plan;
 use super::{integrated, local_joint};
 use crate::{
     mechanism_edit::{require_independent_joint, validate_joint_travel},

@@ -57,7 +57,7 @@ fn solid_physics_is_revision_checked_and_validates_calculated_mass() {
         include_bytes!("../../../tests/fixtures/workbench/imported/assets/cube.glb"),
     )
     .unwrap();
-    let inspect = |solid: &str| success(run(&["cad", "inspect", entry_arg, "--solid", solid]));
+    let inspect = |solid: &str| success(run(&["geometry", "inspect", entry_arg, "--solid", solid]));
     let input = scratch.path().join("edits.json");
     let save_batch = |baseline: &Value, edits: Value| {
         fs::write(&input, json!({"documents": [{

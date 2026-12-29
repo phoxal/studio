@@ -6,7 +6,7 @@ use super::{
 use crate::{
     app::Editor,
     assembly::Address,
-    construction::{self, ConnectReference, cad_task},
+    construction::{self, ConnectReference, tool_panel},
     mechanics,
     source::Pose,
     ui::{theme, widgets},
@@ -238,13 +238,13 @@ pub(crate) fn task(root: &mut egui::Ui, editor: &mut Editor) {
     let mut pick = None;
     let mut alignment = None;
     let mut in_place = false;
-    let mut actions = cad_task::panel(
+    let mut actions = tool_panel::panel(
         root,
         "Connect surfaces",
-        cad_task::Context::None,
+        tool_panel::Context::None,
         "Attach",
         |ui| {
-            cad_task::body(ui, |ui| {
+            tool_panel::body(ui, |ui| {
                 for (reference, label, empty) in [
                     (Reference::Fixed, "Fixed surface", "Select fixed surface"),
                     (Reference::Moving, "Moving surface", "Select moving surface"),
@@ -256,7 +256,7 @@ pub(crate) fn task(root: &mut egui::Ui, editor: &mut Editor) {
                     ui.label(label);
                     if ui
                         .push_id(label, |ui| {
-                            cad_task::selection_button(
+                            tool_panel::selection_button(
                                 ui,
                                 name.as_deref().unwrap_or(empty),
                                 true,
@@ -292,7 +292,7 @@ pub(crate) fn task(root: &mut egui::Ui, editor: &mut Editor) {
                     .clicked();
                 }
             });
-            cad_task::actions(
+            tool_panel::actions(
                 ui,
                 "Apply attachment",
                 editor.editable()

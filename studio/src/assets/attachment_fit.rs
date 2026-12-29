@@ -1,10 +1,7 @@
 //! Shared attachment measurements over applied source and prepared collision geometry.
 use crate::{
     assembly::{Address, Constraint, Graph},
-    assets::{
-        self, Prepared,
-        clearance::{self, CONTACT_TOLERANCE_M, Outcome, VOLUME_TOLERANCE_MM3},
-    },
+    assets::{self, Prepared, clearance::CONTACT_TOLERANCE_M},
     mechanics,
     source::{Kind, Pose},
 };
@@ -15,11 +12,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
 };
 
 const PAIR_LIMIT: usize = 4096;
-const CAD_INSPECTION_TIME: Duration = Duration::from_secs(8);
 
 #[derive(Default, Serialize)]
 pub(crate) struct Inspection {
@@ -72,7 +67,6 @@ pub(crate) struct Mark {
 pub(crate) struct Contact {
     #[serde(flatten)]
     pub(crate) pair: Pair,
-    pub(crate) method: Method,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,13 +74,6 @@ pub(crate) struct Unavailable {
     #[serde(flatten)]
     pub(crate) pair: Pair,
     pub(crate) reason: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Method {
-    Cad,
-    Collider,
 }
 
 struct Measurement {
@@ -97,10 +84,6 @@ struct Measurement {
 #[derive(Serialize)]
 #[serde(tag = "metric", content = "value")]
 pub(crate) enum Metric {
-    #[serde(rename = "cad_gap_m")]
-    CadGap(f64),
-    #[serde(rename = "cad_overlap_mm3")]
-    CadOverlap(f64),
     #[serde(rename = "collider_gap_m")]
     ColliderGap(f64),
     #[serde(rename = "collider_interference_m")]
@@ -109,21 +92,14 @@ pub(crate) enum Metric {
 
 impl Metric {
     pub(crate) fn is_gap(&self) -> bool {
-        matches!(self, Self::CadGap(_) | Self::ColliderGap(_))
+        matches!(self, Self::ColliderGap(_))
     }
 
     fn compare(&self, other: &Self) -> std::cmp::Ordering {
-        let sort = |metric: &Self| match *metric {
-            Self::CadOverlap(volume) => (true, volume),
-            Self::CadGap(metres)
-            | Self::ColliderGap(metres)
-            | Self::ColliderInterference(metres) => (false, metres),
+        let metres = |metric: &Self| match *metric {
+            Self::ColliderGap(value) | Self::ColliderInterference(value) => value,
         };
-        let (volume, size) = sort(self);
-        let (other_volume, other_size) = sort(other);
-        volume
-            .cmp(&other_volume)
-            .then_with(|| size.total_cmp(&other_size))
+        metres(self).total_cmp(&metres(other))
     }
 }
 
@@ -132,7 +108,6 @@ pub(crate) struct Report {
     source: PathBuf,
     frame: &'static str,
     contact_tolerance_m: f64,
-    cad_volume_tolerance_mm3: f64,
     preparation_issues: Vec<String>,
     #[serde(flatten)]
     inspection: Inspection,
@@ -179,7 +154,6 @@ pub(crate) fn inspect_saved(
         source: root.entry,
         frame: "system",
         contact_tolerance_m: CONTACT_TOLERANCE_M,
-        cad_volume_tolerance_mm3: VOLUME_TOLERANCE_MM3,
         preparation_issues,
         inspection,
     })
@@ -206,7 +180,6 @@ pub(crate) fn measure(
 ) -> Result<Inspection, String> {
     let mut result = Inspection::default();
     let mut shapes = BTreeMap::<&Address, Result<CollisionShape, String>>::new();
-    let started = Instant::now();
     let world = mechanics::rigid(graph.placements.get(scope).copied().unwrap_or_default());
     let to_scope = mechanics::source(world.inverse());
     for constraint in pairs(graph, scope, includes) {
@@ -245,39 +218,24 @@ pub(crate) fn measure(
                 .and_then(|key| assets.get(&key))
                 .map(AsRef::as_ref)
         });
-        let (method, fit) = if let [Some(first), Some(second)] = prepared
-            && [first, second]
-                .iter()
-                .all(|asset| asset.source_format() == crate::model::GeometryFormat::Step)
-        {
-            let timeout = CAD_INSPECTION_TIME
-                .saturating_sub(started.elapsed())
-                .min(Duration::from_secs(3));
-            (
-                Method::Cad,
-                cad_fit(bodies, [first, second], timeout, cancel),
-            )
-        } else {
-            for ((address, body), asset) in [a, b].into_iter().zip(bodies).zip(prepared) {
-                shapes
-                    .entry(address)
-                    .or_insert_with(|| CollisionShape::new(body, asset));
-            }
-            let fit = match (&shapes[a], &shapes[b]) {
-                (Ok(a), Ok(b)) => a.separation(b).map(|distance| {
-                    let metric = if distance.metres > 0. {
-                        Metric::ColliderGap(distance.metres)
-                    } else {
-                        Metric::ColliderInterference(-distance.metres)
-                    };
-                    (distance.metres.abs() > CONTACT_TOLERANCE_M).then_some(Measurement {
-                        metric,
-                        points: distance.points,
-                    })
-                }),
-                (Err(error), _) | (_, Err(error)) => Err(error.clone()),
-            };
-            (Method::Collider, fit)
+        for ((address, body), asset) in [a, b].into_iter().zip(bodies).zip(prepared) {
+            shapes
+                .entry(address)
+                .or_insert_with(|| CollisionShape::new(body, asset));
+        }
+        let fit = match (&shapes[a], &shapes[b]) {
+            (Ok(a), Ok(b)) => a.separation(b).map(|distance| {
+                let metric = if distance.metres > 0. {
+                    Metric::ColliderGap(distance.metres)
+                } else {
+                    Metric::ColliderInterference(-distance.metres)
+                };
+                (distance.metres.abs() > CONTACT_TOLERANCE_M).then_some(Measurement {
+                    metric,
+                    points: distance.points,
+                })
+            }),
+            (Err(error), _) | (_, Err(error)) => Err(error.clone()),
         };
         match fit {
             Ok(Some(Measurement { metric, points })) => {
@@ -292,7 +250,7 @@ pub(crate) fn measure(
                     points: points.map(|point| mechanics::point(to_scope, point)),
                 });
             }
-            Ok(None) => result.contacts.push(Contact { pair, method }),
+            Ok(None) => result.contacts.push(Contact { pair }),
             Err(reason) => result.unavailable.push(Unavailable { pair, reason }),
         }
     }
@@ -301,29 +259,4 @@ pub(crate) fn measure(
     }
     result.marks.sort_by(|a, b| b.metric.compare(&a.metric));
     Ok(result)
-}
-
-fn cad_fit(
-    bodies: [&crate::assembly::Body; 2],
-    assets: [&crate::imported::Asset; 2],
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> Result<Option<Measurement>, String> {
-    match clearance::measure(bodies, assets.map(Some), Pose::default(), timeout, cancel)? {
-        Outcome::Separated {
-            minimum_m,
-            witnesses_m,
-        } => Ok(Some(Measurement {
-            metric: Metric::CadGap(minimum_m),
-            points: witnesses_m,
-        })),
-        Outcome::Interference {
-            overlap_mm3,
-            centre_m,
-        } => Ok(Some(Measurement {
-            metric: Metric::CadOverlap(overlap_mm3),
-            points: [centre_m; 2],
-        })),
-        Outcome::Contact { .. } => Ok(None),
-    }
 }

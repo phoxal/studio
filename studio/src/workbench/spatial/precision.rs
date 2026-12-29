@@ -2,7 +2,7 @@ use super::{Motion, Target, axis, edits, preview, project, stamp};
 use crate::{
     app::Editor,
     assembly::Graph,
-    construction::{self, cad_canvas, cad_task},
+    construction::{self, handles, tool_panel},
     source::Pose,
     ui::{quantity, theme, widgets},
 };
@@ -32,7 +32,7 @@ struct Actions {
 }
 
 pub(super) fn begin_requested(ui: &egui::Ui) -> bool {
-    !ui.ctx().text_edit_focused() && cad_canvas::take_dimension_tab(ui, false).is_some()
+    !ui.ctx().text_edit_focused() && handles::take_dimension_tab(ui, false).is_some()
 }
 
 impl Draft {
@@ -132,8 +132,8 @@ impl Draft {
                 memory.request_focus(ids[self.active]);
             });
         } else {
-            let focused = cad_canvas::lock_dimension_focus(ui, &ids);
-            cad_canvas::cycle_dimensions(ui, &ids, focused, self.active);
+            let focused = handles::lock_dimension_focus(ui, &ids);
+            handles::cycle_dimensions(ui, &ids, focused, self.active);
         }
         let spec = self.spec(ui.ctx());
         let title = self.title();
@@ -163,7 +163,7 @@ impl Draft {
             controls.commit |= input.apply && !input.drag_stopped;
             controls.cancel |= input.cancel;
         }
-        cad_canvas::lock_dimension_focus(ui, &ids);
+        handles::lock_dimension_focus(ui, &ids);
         if let Some(error) = &self.error {
             ui.colored_label(theme::ERROR.color(), error);
         }
@@ -198,7 +198,7 @@ impl Draft {
                     .y
             }) + ui.spacing().item_spacing.y
         });
-        cad_canvas::anchored_avoiding(
+        handles::anchored_avoiding(
             ui,
             editor,
             "viewport-transform",
@@ -211,7 +211,7 @@ impl Draft {
                 let ready = self
                     .requested(ui.ctx())
                     .is_ok_and(|delta| delta != Pose::default());
-                let actions = cad_task::actions(ui, "Apply", ready);
+                let actions = tool_panel::actions(ui, "Apply", ready);
                 controls.commit |= actions.accept;
                 controls.cancel |= actions.cancel;
             },

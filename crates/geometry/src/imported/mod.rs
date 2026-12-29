@@ -2,17 +2,14 @@
 mod asset;
 mod container;
 mod decode;
-mod display_edges;
 mod limits;
 mod material;
 mod mesh;
 mod picking;
-mod step_mass;
 mod volume;
 
 pub use asset::{Asset, SourceNode, asset_key, decoder_identity};
-pub use decode::{decode, decode_step};
-pub use display_edges::{DisplaySegment, MAX_DISPLAY_EDGE_BYTES};
+pub use decode::decode;
 pub use limits::MAX_SOURCE_BYTES;
 pub use material::{Alpha, Image, Material, Pixels, Texture, TextureSlot};
 pub use mesh::{Primitive, Vertex};

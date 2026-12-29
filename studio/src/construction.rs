@@ -1,28 +1,21 @@
 //! Explicit Solid authoring gestures. A completed gesture is one source transaction.
-pub(crate) mod cad_canvas;
-mod cad_edge_treatment;
-mod cad_edit;
-mod cad_features;
-mod cad_hole;
-mod cad_parameters;
-mod cad_repetition;
-mod cad_shell;
-pub(crate) mod cad_task;
-pub(crate) mod cad_timeline;
+pub(crate) mod handles;
+
 mod geometry_import;
+pub(crate) mod group;
+mod shaping;
+pub(crate) mod tool_panel;
+pub(crate) use shaping::{
+    Shape, begin_shape, shape_prerequisite, shape_preview, shape_targets, shaping_active,
+};
 mod joint_endpoints;
 pub(crate) mod joint_motion;
 pub(crate) mod joint_reference;
 pub(crate) mod material_assignment;
 pub(crate) mod primitive;
-pub(crate) mod sketch;
-mod solid_export;
-mod step_replacement;
-mod stock_hover;
 use crate::{
     app::Editor,
     mechanics,
-    preparation::Job,
     ui::{icons::Icon, theme, widgets},
     viewport::SurfaceHit,
 };
@@ -30,19 +23,18 @@ use crate::{documents::DraftKey, source::*};
 use bevy::math::{DQuat, DVec3, EulerRot};
 use bevy_egui::egui;
 use phoxal::model::identity::{ObjectId, SourceDigest};
-pub(crate) use solid_export::ROUTE as SOLID_EXPORT_ROUTE;
+
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 struct ImportedFile {
+    collider: Collider,
     label: String,
     geometry: Geometry,
     asset: Arc<crate::imported::Asset>,
-    input: Arc<[u8]>,
 }
 
 impl ImportedFile {
@@ -50,7 +42,7 @@ impl ImportedFile {
         Self {
             label,
             geometry: crate::assets::imported_geometry(&asset),
-            input: asset.source.clone(),
+            collider: imported_collider(&asset),
             asset,
         }
     }
@@ -62,7 +54,6 @@ struct PreparedGeometry {
     key: crate::assets::Key,
     import_label: String,
     asset: Arc<crate::imported::Asset>,
-    input: Arc<[u8]>,
 }
 
 #[derive(Default)]
@@ -70,15 +61,12 @@ pub struct State {
     pub graph: Option<crate::assembly::Graph>,
     pub placing: Option<Solid>,
     primitive: Option<primitive::Task>,
+    shaping: Option<shaping::Task>,
     duplicate: Option<primitive::Duplicate>,
-    sketch: Option<sketch::Task>,
-    pub(crate) sketch_profile: Option<sketch::ProfileSelection>,
     solid: Option<SolidForm>,
     material_assignment: Option<material_assignment::Task>,
-    component_parameters: Option<cad_parameters::ComponentTask>,
-    cad_target: Option<CadTarget>,
+    placement_target: Option<PlacementTarget>,
     viewport_selections: BTreeMap<ObjectId, ViewportSelection>,
-    export: Option<solid_export::Task>,
     joint: Option<JointForm>,
     pub additional: BTreeSet<ObjectId>,
     pub joint_preview: Option<BTreeMap<ObjectId, Pose>>,
@@ -86,7 +74,6 @@ pub struct State {
     connect_feedback: Option<String>,
     import: geometry_import::State,
     prepared_geometry: Option<PreparedGeometry>,
-    stock_hover: stock_hover::Hover,
 }
 impl State {
     pub(crate) fn remember_viewport_selection(&mut self, selection: ViewportSelection) {
@@ -120,6 +107,13 @@ impl State {
     pub(crate) fn prepared_preview(
         &self,
     ) -> Option<(&crate::assets::Key, &Arc<crate::imported::Asset>)> {
+        if let Some((key, asset)) = self
+            .shaping
+            .as_ref()
+            .and_then(|task| task.preview.as_ref()?.asset.as_ref())
+        {
+            return Some((key, asset));
+        }
         let prepared = self.prepared_geometry.as_ref()?;
         Some((&prepared.key, &prepared.asset))
     }
@@ -145,87 +139,21 @@ struct SolidForm {
     materials: crate::ui::material::Draft,
     fields: Fields,
     error: Option<String>,
-    cad_panel: Option<CadPanel>,
-    replacement: Option<step_replacement::Task>,
 }
-enum CadPanel {
-    Parameters(cad_parameters::Task),
-    Features(cad_features::Task),
-    Hole(Box<cad_hole::Task>),
-    EdgeTreatment(Box<cad_edge_treatment::Task>),
-    Shell(Box<cad_shell::Task>),
-    Repetition(Box<cad_repetition::Task>),
-}
-
-impl CadPanel {
-    fn stock_picker(&self) -> Option<(stock_hover::Tool, bool)> {
-        Some(match self {
-            Self::Hole(task) => (stock_hover::Tool::Hole, task.can_pick()),
-            Self::EdgeTreatment(task) => (stock_hover::Tool::Edge, task.can_pick()),
-            Self::Shell(task) => (stock_hover::Tool::Shell, task.can_pick()),
-            _ => return None,
-        })
-    }
-
-    fn feature_command(&self) -> Option<&'static str> {
-        match self {
-            Self::Hole(_) => Some("Hole"),
-            Self::EdgeTreatment(task) => Some(task.command_label()),
-            Self::Shell(_) => Some("Shell"),
-            Self::Repetition(task) => Some(task.label()),
-            Self::Parameters(_) | Self::Features(_) => None,
-        }
-    }
-
-    fn feature_title(&self) -> Option<&'static str> {
-        match self {
-            Self::EdgeTreatment(task) => Some(task.title()),
-            Self::Repetition(task) => Some(task.title()),
-            _ => self.feature_command(),
-        }
-    }
-
-    fn editing_feature(&self) -> Option<&ObjectId> {
-        match self {
-            Self::EdgeTreatment(task) => task.editing_feature(),
-            Self::Repetition(task) => task.editing_feature(),
-            _ => None,
-        }
-    }
-}
-
-enum CadTool {
-    Parameters,
-    Features,
-    Hole,
-    EdgeTreatment(cad_edge_treatment::Kind),
-    Shell,
-    Repetition { mirror: bool },
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CadCommand {
-    Hole,
-    Fillet,
-    Chamfer,
-    Shell,
-    Pattern,
-    Mirror,
+pub(crate) enum PlacementCommand {
     Move,
     AlignPlane,
 }
 
-struct CadTarget {
-    command: CadCommand,
-    pending: Option<(ObjectId, FirstStockPick)>,
+struct PlacementTarget {
+    command: PlacementCommand,
     feedback: Option<String>,
 }
 
 pub(crate) struct ViewportSelection {
     revision: SourceDigest,
     surface: SurfaceHit,
-    face: Option<crate::viewport::PlanarFacePick>,
-    stock: Option<crate::viewport::StockSelection>,
 }
 
 pub(crate) enum ConnectReference {
@@ -249,20 +177,9 @@ impl ConnectReference {
     }
 }
 
-enum FirstStockPick {
-    Edge(PendingStockPick<Option<crate::assets::StockEdgeHit>>),
-    Face(PendingStockPick<crate::assets::step::StockFaceReport>),
-}
-
-impl CadCommand {
+impl PlacementCommand {
     fn label(self) -> &'static str {
         match self {
-            Self::Hole => "Hole",
-            Self::Fillet => "Fillet",
-            Self::Chamfer => "Chamfer",
-            Self::Shell => "Shell",
-            Self::Pattern => "Pattern",
-            Self::Mirror => "Mirror",
             Self::Move => "Move",
             Self::AlignPlane => "Align to Plane",
         }
@@ -270,115 +187,51 @@ impl CadCommand {
 
     fn target_hint(self) -> &'static str {
         match self {
-            Self::Hole => "Select a planar face on a CAD Solid.",
-            Self::Fillet | Self::Chamfer => "Select a straight base edge on a CAD Solid.",
-            Self::Shell => "Select a planar face to remove from the CAD Solid.",
-            Self::Pattern | Self::Mirror => "Select a CAD Solid with an active repeatable feature.",
             Self::Move => "Select a Solid or an occurrence to move.",
             Self::AlignPlane => "Select a moving part, then pick its destination plane.",
         }
     }
 
-    fn uses_object_placement(self) -> bool {
-        matches!(self, Self::Move | Self::AlignPlane)
-    }
-
-    fn stock_tool(self) -> Option<stock_hover::Tool> {
-        match self {
-            Self::Hole => Some(stock_hover::Tool::Hole),
-            Self::Fillet | Self::Chamfer => Some(stock_hover::Tool::Edge),
-            Self::Shell => Some(stock_hover::Tool::Shell),
-            _ => None,
-        }
-    }
-
-    fn selection_label(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Hole => ("Entry face", "Select a planar face"),
-            Self::Fillet | Self::Chamfer => ("Edges", "Select straight edges"),
-            Self::Shell => ("Openings", "Select planar faces"),
-            Self::Pattern | Self::Mirror => ("Solid", "Select a CAD Solid"),
-            Self::Move | Self::AlignPlane => ("Moving parts", "Select parts"),
-        }
-    }
-
     fn apply_label(self) -> &'static str {
         match self {
-            Self::Hole => "Add Hole",
-            Self::Fillet => "Add Fillet",
-            Self::Chamfer => "Add Chamfer",
-            Self::Shell => "Add Shell",
-            Self::Pattern => "Add Pattern",
-            Self::Mirror => "Add Mirror",
             Self::Move => "Apply",
             Self::AlignPlane => "Apply Alignment",
         }
     }
-
-    fn accepts(self, geometry: &Geometry) -> bool {
-        matches!(geometry, Geometry::Cad(cad)
-            if cad.features.len() < CadGeometry::MAX_FEATURES
-                && (!self.repeats_feature()
-                    || cad.active_features().any(|feature| feature.operation.can_repeat())))
+}
+pub(crate) fn placement_prerequisite(
+    editor: &Editor,
+    command: PlacementCommand,
+) -> Option<&'static str> {
+    if command == PlacementCommand::Move
+        && editor.document().is_some_and(|doc| doc.kind().is_world())
+    {
+        return None;
     }
-
-    fn repeats_feature(self) -> bool {
-        matches!(self, Self::Pattern | Self::Mirror)
-    }
+    editor
+        .graph
+        .as_ref()
+        .is_none_or(|graph| graph.bodies.is_empty())
+        .then_some("Add a Solid or an occurrence to use this tool.")
 }
 
-pub(crate) fn cad_prerequisite(editor: &Editor, command: CadCommand) -> Option<&'static str> {
-    if command.uses_object_placement() {
-        if command == CadCommand::Move && editor.document().is_some_and(|doc| doc.kind().is_world())
-        {
-            return None;
-        }
-        return editor
-            .graph
-            .as_ref()
-            .is_none_or(|graph| graph.bodies.is_empty())
-            .then_some("Add a Solid or an occurrence to use this tool.");
-    }
-    let eligible = editor.document().is_some_and(|doc| {
-        matches!(doc.definition(),Definition::Assembly(component)
-        if component.solids.iter().any(|solid|command.accepts(&solid.geometry)))
-    });
-    (!eligible).then_some(if command.repeats_feature() {
-        "Create a Hole or Boolean feature before repeating it."
-    } else {
-        "Create or import a CAD Solid to use this tool."
-    })
-}
-
-pub(crate) fn cad_command_available(editor: &Editor, command: CadCommand) -> bool {
-    selected_cad_command_available(editor, command)
+pub(crate) fn placement_command_available(editor: &Editor, command: PlacementCommand) -> bool {
+    selected_placement_command_available(editor, command)
         || (editor.editable()
             && !editor.edit_in_progress()
-            && cad_prerequisite(editor, command).is_none()
+            && placement_prerequisite(editor, command).is_none()
             && editor.document().is_some_and(|doc| match command {
-                CadCommand::Move => doc.kind().is_assembly() || doc.kind().is_world(),
-                CadCommand::AlignPlane => doc.kind().is_assembly(),
-                _ => doc.kind() == Kind::Component && !doc.is_composite_component(),
+                PlacementCommand::Move => doc.kind().is_assembly() || doc.kind().is_world(),
+                PlacementCommand::AlignPlane => doc.kind().is_assembly(),
             }))
 }
 
-pub(crate) fn begin_cad_command(editor: &mut Editor, command: CadCommand) {
-    if selected_cad_command_available(editor, command) {
-        let selection = (command.stock_tool().is_some() || command.repeats_feature())
-            .then(|| take_viewport_selection(editor)?.stock)
-            .flatten();
-        begin_selected_cad_command(editor, command);
-        if let Some(selection) = selection {
-            if command.repeats_feature() {
-                select_repetition_source(editor, Ok(selection));
-            } else {
-                select_cad_reference(editor, Ok(selection), false);
-            }
-        }
-    } else if cad_command_available(editor, command) {
-        editor.construction.cad_target = Some(CadTarget {
+pub(crate) fn begin_placement_command(editor: &mut Editor, command: PlacementCommand) {
+    if selected_placement_command_available(editor, command) {
+        begin_selected_placement_command(editor, command);
+    } else if placement_command_available(editor, command) {
+        editor.construction.placement_target = Some(PlacementTarget {
             command,
-            pending: None,
             feedback: None,
         });
         editor.revision = editor.revision.wrapping_add(1);
@@ -388,36 +241,14 @@ pub(crate) fn begin_cad_command(editor: &mut Editor, command: CadCommand) {
 pub(crate) fn capture_viewport_selection(
     editor: &Editor,
     surface: SurfaceHit,
-    pointer: Option<egui::Pos2>,
 ) -> Option<ViewportSelection> {
     if !crate::workbench::activity::design_active(editor)
         || !surface.body.scope.starts_with(&editor.occurrence)
     {
         return None;
     }
-    let target = crate::viewport::PlanarTarget::Solid(surface.body.clone());
-    let face = pointer
-        .filter(|_| surface.body.scope == editor.occurrence)
-        .and_then(|pointer| crate::viewport::capture_planar_face(editor, target, pointer).ok());
-    let revision = face
-        .as_ref()
-        .map(|face| face.revision)
-        .or_else(|| editor.authoring_digest().ok())?;
-    let stock = pointer.filter(|_| face.is_some()).and_then(|pointer| {
-        crate::viewport::StockSelection::capture(
-            editor,
-            &surface.body,
-            pointer,
-            "Select geometry on the current Solid.",
-        )
-        .ok()
-    });
-    Some(ViewportSelection {
-        revision,
-        surface,
-        face,
-        stock,
-    })
+    let revision = editor.authoring_digest().ok()?;
+    Some(ViewportSelection { revision, surface })
 }
 
 pub(crate) fn preselected_attachment_bodies(
@@ -450,52 +281,39 @@ pub(crate) fn preselected_attachment_surfaces(editor: &Editor) -> [Option<&Surfa
     }
 }
 
-fn take_viewport_selection(editor: &mut Editor) -> Option<ViewportSelection> {
-    if !editor.construction.additional.is_empty() {
-        return None;
-    }
-    let id = editor.selected()?.clone();
-    editor
-        .construction
-        .viewport_selections
-        .remove(&id)
-        .filter(|selection| viewport_selection_current(editor, selection))
-}
-
 fn viewport_selection_current(editor: &Editor, selection: &ViewportSelection) -> bool {
     editor.occurrence == selection.surface.body.scope
         && editor.authoring_digest().as_ref() == Ok(&selection.revision)
 }
 
-pub(crate) fn picking_cad_target(editor: &Editor) -> bool {
-    editor.construction.cad_target.is_some()
+pub(crate) fn picking_placement_target(editor: &Editor) -> bool {
+    editor.construction.placement_target.is_some()
 }
 
-pub(crate) fn cad_target_is(editor: &Editor, command: CadCommand) -> bool {
+pub(crate) fn placement_target_is(editor: &Editor, command: PlacementCommand) -> bool {
     editor
         .construction
-        .cad_target
+        .placement_target
         .as_ref()
         .is_some_and(|target| target.command == command)
 }
 
 pub(crate) fn begin_move_repick(editor: &mut Editor) {
-    editor.construction.cad_target = Some(CadTarget {
-        command: CadCommand::Move,
-        pending: None,
+    editor.construction.placement_target = Some(PlacementTarget {
+        command: PlacementCommand::Move,
         feedback: None,
     });
 }
 
 pub(crate) fn end_move_repick(editor: &mut Editor) {
-    if cad_target_is(editor, CadCommand::Move) {
-        editor.construction.cad_target = None;
+    if placement_target_is(editor, PlacementCommand::Move) {
+        editor.construction.placement_target = None;
     }
 }
 
 pub(crate) fn move_pick_feedback(editor: &Editor) -> Option<&str> {
-    let task = editor.construction.cad_target.as_ref()?;
-    (task.command == CadCommand::Move).then(|| {
+    let task = editor.construction.placement_target.as_ref()?;
+    (task.command == PlacementCommand::Move).then(|| {
         task.feedback
             .as_deref()
             .unwrap_or("Choose a Solid or occurrence to load its current position and rotation.")
@@ -503,136 +321,50 @@ pub(crate) fn move_pick_feedback(editor: &Editor) -> Option<&str> {
 }
 
 pub(crate) fn move_browser_pick(editor: &mut Editor, id: &ObjectId) -> bool {
-    if cad_target_is(editor, CadCommand::Move) {
-        accept_cad_target(editor, id.clone());
+    if placement_target_is(editor, PlacementCommand::Move) {
+        accept_placement_target(editor, id.clone());
         return true;
     }
     false
 }
 
-fn cad_target_guidance(editor: &Editor, command: CadCommand) -> &'static str {
-    if command == CadCommand::Move && editor.document().is_some_and(|doc| doc.kind().is_world()) {
+fn placement_target_guidance(editor: &Editor, command: PlacementCommand) -> &'static str {
+    if command == PlacementCommand::Move
+        && editor.document().is_some_and(|doc| doc.kind().is_world())
+    {
         return "Select a participant in the viewport or the browser.";
     }
-    cad_prerequisite(editor, command).unwrap_or_else(|| command.target_hint())
+    command.target_hint()
 }
 
-pub(crate) fn selected_cad_command_available(editor: &Editor, command: CadCommand) -> bool {
-    if command.uses_object_placement() {
-        return editor.editable()
-            && !editor.edit_in_progress_except_occurrence_inspection()
-            && match command {
-                CadCommand::Move => crate::workbench::spatial::transform_available(editor),
-                CadCommand::AlignPlane => crate::workbench::spatial::alignment_available(editor),
-                _ => unreachable!("only placement tools use object selection"),
-            };
-    }
-    if !editor.editable() || !editor.construction.additional.is_empty() {
-        return false;
-    }
-    let history = if command.repeats_feature() {
-        editor
-            .selected()
-            .and_then(|solid| current_feature_history(editor, solid))
-    } else {
-        None
-    };
-    let clean_history =
-        history.is_some_and(cad_features::Task::clean) && !editor.has_unapplied_editor_draft();
-    if editor.edit_in_progress() && !clean_history {
-        return false;
-    }
-    let Some(document) = editor.document() else {
-        return false;
-    };
-    let Definition::Assembly(component) = document.definition() else {
-        return false;
-    };
-    component
-        .solids
-        .iter()
-        .any(|solid| editor.selected() == Some(&solid.id) && command.accepts(&solid.geometry))
+pub(crate) fn selected_placement_command_available(
+    editor: &Editor,
+    command: PlacementCommand,
+) -> bool {
+    editor.editable()
+        && !editor.edit_in_progress_except_occurrence_inspection()
+        && match command {
+            PlacementCommand::Move => crate::workbench::spatial::transform_available(editor),
+            PlacementCommand::AlignPlane => crate::workbench::spatial::alignment_available(editor),
+        }
 }
-
-pub(crate) fn begin_selected_cad_command(editor: &mut Editor, command: CadCommand) {
-    if !selected_cad_command_available(editor, command) {
-        return;
-    }
+pub(crate) fn begin_selected_placement_command(editor: &mut Editor, command: PlacementCommand) {
     match command {
-        CadCommand::Move => {
+        PlacementCommand::Move => {
             crate::workbench::spatial::open_exact(editor);
-            return;
         }
-        CadCommand::AlignPlane => {
+        PlacementCommand::AlignPlane => {
             crate::workbench::spatial::align_to_plane(editor);
-            return;
         }
-        _ => {}
-    }
-    let Some(solid) = editor.document().and_then(|doc| {
-        let Definition::Assembly(component) = doc.definition() else {
-            return None;
-        };
-        component
-            .solids
-            .iter()
-            .find(|solid| editor.selected() == Some(&solid.id))
-            .cloned()
-    }) else {
-        return;
-    };
-    let tool = match command {
-        CadCommand::Hole => CadTool::Hole,
-        CadCommand::Fillet => CadTool::EdgeTreatment(cad_edge_treatment::Kind::Fillet),
-        CadCommand::Chamfer => CadTool::EdgeTreatment(cad_edge_treatment::Kind::Chamfer),
-        CadCommand::Shell => CadTool::Shell,
-        CadCommand::Pattern => CadTool::Repetition { mirror: false },
-        CadCommand::Mirror => CadTool::Repetition { mirror: true },
-        CadCommand::Move | CadCommand::AlignPlane => {
-            unreachable!("placement tools use the spatial editor")
-        }
-    };
-    let history = command.repeats_feature() && current_feature_history(editor, &solid.id).is_some();
-    let seed = if history {
-        selected_history_feature(editor, &solid.id).cloned()
-    } else {
-        open_solid(editor, solid);
-        None
-    };
-    if let Some(mut form) = editor.construction.solid.take() {
-        form.cad_panel = cad_panel(editor, &form, tool);
-        if let (Some(CadPanel::Repetition(task)), Some(seed)) = (&mut form.cad_panel, seed) {
-            task.preselect(&seed);
-        }
-        editor.construction.solid = Some(form);
     }
 }
-
 impl SolidForm {
     fn changed(&self) -> bool {
         self.solid != self.original || self.name != self.original_name || self.materials.changed()
     }
 
-    fn has_draft(&self) -> bool {
-        self.cad_panel
-            .as_ref()
-            .is_some_and(|panel| !matches!(panel, CadPanel::Features(_)))
-            || self.has_unapplied_changes()
-    }
-
     fn has_unapplied_changes(&self) -> bool {
-        let cad_changes = match self.cad_panel.as_ref() {
-            Some(CadPanel::Parameters(task)) => task.has_changes(),
-            Some(CadPanel::Features(task)) => !task.clean(),
-            Some(CadPanel::Repetition(task)) => task.has_changes(),
-            Some(CadPanel::Hole(task)) => task.has_changes(),
-            Some(CadPanel::EdgeTreatment(task)) => task.has_changes(),
-            Some(CadPanel::Shell(task)) => task.has_changes(),
-            None => false,
-        };
-        cad_changes
-            || self.replacement.is_some()
-            || !self.fields.dirty.is_empty()
+        !self.fields.dirty.is_empty()
             || self.changed()
             || self.materials.showing_editor()
             || !self.numeric_valid
@@ -643,21 +375,38 @@ impl SolidForm {
             self.solid.mass == MassProperties::Derived && is_manual_mass_field(key)
         })
     }
-    fn physics_valid(&self) -> bool {
+    fn collision_issue(&self, editor: &Editor) -> Option<String> {
+        // A change of import orientation or scale leaves the faces and their
+        // connectivity intact. Use the original mesh until Apply reloads it.
+        if !self.solid.geometry.requires_preparation() {
+            return mechanics::primitive(&self.solid.geometry).err();
+        }
+        let asset = [&self.solid.geometry, &self.original.geometry]
+            .into_iter()
+            .find_map(|geometry| {
+                editor
+                    .assets
+                    .ready
+                    .get(&crate::assets::key(&self.source, geometry)?)
+            });
+        match self.solid.collider {
+            Collider::Surface => asset?.surface().err().map(|error| {
+                format!("Closed mesh unavailable. {error} Choose a different collision shape or repair the GLB.")
+            }),
+            Collider::Compound => asset?.volumes.as_ref().err().map(|error| {
+                format!("Convex parts unavailable. {error} Choose a different collision shape or repair the GLB.")
+            }),
+            _ => None,
+        }
+    }
+
+    fn physics_valid(&self, editor: &Editor) -> bool {
         let prepared = self.solid.geometry.requires_preparation();
-        let step = match &self.solid.geometry {
-            Geometry::Cad(_) => true,
-            Geometry::Imported { asset, .. } => {
-                crate::model::GeometryFormat::from_path(Path::new(asset))
-                    == Some(crate::model::GeometryFormat::Step)
-            }
-            _ => false,
-        };
         self.solid.mass.is_valid()
+            && self.collision_issue(editor).is_none()
             && (!prepared || self.solid.collider != Collider::Exact)
             && (!prepared
                 || matches!(self.solid.collider, Collider::Compound | Collider::Surface)
-                || (step && self.solid.collider == Collider::Convex)
                 || self.solid.mass != MassProperties::Derived)
             && (!matches!(self.solid.collider, Collider::Convex | Collider::Surface)
                 || self.solid.regions.is_empty())
@@ -685,7 +434,7 @@ struct JointForm {
     precision_open: bool,
     preview_motion: Option<f64>,
     moving_group: BTreeMap<ObjectId, Pose>,
-    motion_drag: cad_canvas::Drag,
+    motion_drag: handles::Drag,
     surfaces: [Option<crate::viewport::SurfaceHit>; 2],
     endpoint_pick: Option<joint_endpoints::End>,
     reference: joint_reference::State,
@@ -1006,10 +755,6 @@ impl Fields {
         self.discard_fields(&format!("construction.{key}"));
     }
 
-    pub(crate) fn discard_number(&mut self, key: &str) {
-        self.discard_fields(&format!("construction.{key}@"));
-    }
-
     fn discard_fields(&mut self, prefix: &str) {
         let removed = self
             .values
@@ -1242,7 +987,7 @@ fn physical_regions(
                     egui::Id::new("material"),
                     false,
                     |ui| {
-                        if solid.collider == Collider::Convex {
+                        if matches!(solid.collider, Collider::Convex | Collider::Surface) {
                             if let Some(i) = index
                                 && ui.button("Clear assignment").clicked()
                             {
@@ -1292,40 +1037,7 @@ fn physical_regions(
 }
 
 pub fn new_solid(g: Geometry) -> Solid {
-    Solid {
-        id: id("solid"),
-        pose: Pose::default(),
-        geometry: g,
-        visual: VisualMaterial {
-            color: None,
-            import_color: None,
-        },
-        physical: MaterialRef::Default,
-        regions: Vec::new(),
-        collider: Collider::Exact,
-        mass: MassProperties::Derived,
-        manual_mass_review: false,
-        linear_damping: 0.,
-        angular_damping: 0.,
-        rolling_resistance_m: 0.,
-    }
-}
-
-pub(crate) fn new_cad_sweep_edits(
-    component: &Assembly,
-    id: ObjectId,
-    label: Option<String>,
-    base: ObjectId,
-    sweep: CadSweep,
-) -> Vec<Edit> {
-    let mut solid = new_solid(Geometry::Cad(Box::new(CadGeometry {
-        parameters: Vec::new(),
-        base: CadBase::Sweep { id: base, sweep },
-        features: Vec::new(),
-    })));
-    solid.id = id;
-    solid.collider = Collider::Convex;
-    solid_placement_edits(component, solid, label)
+    Solid::new(id("solid"), g, Collider::Exact)
 }
 
 pub(crate) fn solid_placement_edits(
@@ -1350,9 +1062,13 @@ pub(crate) fn solid_placement_edits(
     edits
 }
 
-pub(crate) fn imported_collider(geometry: &Geometry, asset: &crate::imported::Asset) -> Collider {
-    if matches!(geometry, Geometry::Imported { .. }) && asset.volumes.is_ok() {
+/// Prefer simple convex parts. A closed concave shape can supply its own mass and
+/// contact surface. Decorative or open meshes still require a physical proxy.
+pub(crate) fn imported_collider(asset: &crate::imported::Asset) -> Collider {
+    if asset.volumes.is_ok() {
         Collider::Compound
+    } else if asset.surface().is_ok() {
+        Collider::Surface
     } else {
         Collider::Convex
     }
@@ -1376,10 +1092,10 @@ pub(crate) fn add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     if widgets::submenu::command(
         ui,
         Icon::Folder,
-        "Import Geometry…",
+        "Import GLB…",
         "",
-        can_begin_sketch(editor),
-        "Open a GLB mesh, a single STEP body for CAD, or a STEP assembly as rigid geometry.",
+        !editor.edit_in_progress(),
+        "Use a GLB mesh from your design tool.",
     ) {
         begin_import(editor);
         ui.close();
@@ -1406,6 +1122,14 @@ pub(crate) fn primitive_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             "Sphere",
             crate::ui::icons::Icon::Sphere,
             Geometry::Sphere(size / 2.),
+        ),
+        (
+            "Capsule",
+            crate::ui::icons::Icon::Sphere,
+            Geometry::Capsule {
+                radius: size / 4.,
+                length: size,
+            },
         ),
     ] {
         if widgets::submenu::command(
@@ -1447,13 +1171,6 @@ pub(crate) fn pending_import_label(editor: &Editor) -> Option<&str> {
         .prepared_geometry
         .as_ref()
         .map(|preview| preview.import_label.as_str())
-}
-
-pub(crate) fn placing_step_assembly(editor: &Editor) -> bool {
-    editor.construction.placing.as_ref().is_some_and(|solid| {
-        matches!(&solid.geometry, Geometry::Imported { asset, .. }
-            if crate::model::GeometryFormat::from_path(Path::new(asset)) == Some(crate::model::GeometryFormat::Step))
-    })
 }
 
 pub(crate) fn cancel_placement(editor: &mut Editor) {
@@ -1539,359 +1256,7 @@ fn selected_joint_solids(editor: &Editor) -> Option<(Solid, Solid)> {
     Some((solid(first)?, solid(second)?))
 }
 
-pub(crate) fn can_begin_sketch(editor: &Editor) -> bool {
-    !editor.edit_in_progress()
-}
-
-pub(crate) fn begin_sketch(editor: &mut Editor) {
-    if can_begin_sketch(editor) {
-        if let Some(face) = take_viewport_selection(editor).and_then(|selection| selection.face) {
-            sketch::begin_on_face(editor, Ok(face));
-        } else {
-            sketch::begin_independent(editor);
-        }
-    }
-}
-
-pub(crate) fn begin_sketch_sweep(editor: &mut Editor, kind: sketch::SweepKind) {
-    sketch::begin_new_sweep(editor, kind);
-}
-
-pub(crate) fn open_sketch(editor: &mut Editor, id: &ObjectId) {
-    if editor.editable() {
-        sketch::begin_existing(editor, id);
-    }
-}
-
-pub(crate) fn sketch_add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
-    if widgets::submenu::command(
-        ui,
-        Icon::Sketch,
-        "Create Sketch",
-        "",
-        can_begin_sketch(editor),
-        "Start a blank Sketch on a plane.",
-    ) {
-        begin_sketch(editor);
-        ui.close();
-    }
-}
-
-pub(crate) fn begin_sketch_on_face(
-    editor: &mut Editor,
-    pick: Result<crate::viewport::PlanarFacePick, String>,
-) {
-    sketch::begin_on_face(editor, pick);
-}
-
-pub(crate) fn stock_edge_treatment_actions(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    body: &crate::assembly::Address,
-    pointer: egui::Pos2,
-) {
-    let Some(document) = editor.document() else {
-        return;
-    };
-    let Definition::Assembly(component) = document.definition() else {
-        return;
-    };
-    let Some(solid) = component
-        .solids
-        .iter()
-        .find(|solid| solid.id == body.object)
-        .cloned()
-    else {
-        return;
-    };
-    let Geometry::Cad(cad) = &solid.geometry else {
-        return;
-    };
-    let enabled = can_begin_sketch(editor) && cad.features.len() < CadGeometry::MAX_FEATURES;
-    for (label, kind) in [
-        ("Fillet This Edge…", cad_edge_treatment::Kind::Fillet),
-        ("Chamfer This Edge…", cad_edge_treatment::Kind::Chamfer),
-    ] {
-        if widgets::submenu::command(
-            ui,
-            Icon::Solid,
-            label,
-            "",
-            enabled,
-            "Select a nearby visible straight edge from this CAD base.",
-        ) {
-            let selection = editor.authoring_digest().and_then(|revision| {
-                let pick = crate::viewport::prepare_stock_edge(editor, body, pointer)?;
-                let parameters = cad_parameter_values(&component.cad_parameters, &cad.parameters);
-                let mut task = cad_edge_treatment::Task::new(
-                    cad,
-                    parameters,
-                    kind,
-                    editor.length_display_unit(),
-                );
-                task.select_from_viewport(revision, Ok(pick), true);
-                Ok(task)
-            });
-            match selection {
-                Ok(task) => {
-                    open_solid(editor, solid);
-                    if let Some(form) = &mut editor.construction.solid
-                        && form.solid.id == body.object
-                    {
-                        form.cad_panel = Some(CadPanel::EdgeTreatment(Box::new(task)));
-                    }
-                }
-                Err(error) => editor.fail(error),
-            }
-            ui.close();
-            return;
-        }
-    }
-}
-
-struct PendingStockPick<T> {
-    revision: SourceDigest,
-    pick: crate::assets::StockPick<T>,
-    pose: Pose,
-    explicit: bool,
-}
-
-struct StockResult<T> {
-    revision: SourceDigest,
-    base_digest: Option<[u8; 32]>,
-    pose: Pose,
-    explicit: bool,
-    result: Result<T, String>,
-}
-
-impl<T: Send + 'static> PendingStockPick<T> {
-    fn new(
-        revision: SourceDigest,
-        (pick, pose): (crate::assets::StockPick<T>, Pose),
-        explicit: bool,
-    ) -> Self {
-        Self {
-            revision,
-            pick,
-            pose,
-            explicit,
-        }
-    }
-
-    fn poll(&mut self) -> Option<StockResult<T>> {
-        Some(StockResult {
-            revision: self.revision,
-            base_digest: self.pick.base_digest,
-            pose: self.pose,
-            explicit: self.explicit,
-            result: self.pick.job.poll()?,
-        })
-    }
-}
-
-enum FirstStockResult {
-    Edge(StockResult<Option<crate::assets::StockEdgeHit>>),
-    Face(StockResult<crate::assets::step::StockFaceReport>),
-}
-
-impl FirstStockPick {
-    fn poll(&mut self) -> Option<FirstStockResult> {
-        match self {
-            Self::Edge(pick) => pick.poll().map(FirstStockResult::Edge),
-            Self::Face(pick) => pick.poll().map(FirstStockResult::Face),
-        }
-    }
-}
-
-impl FirstStockResult {
-    fn compatible(&self, editor: &Editor, command: CadCommand) -> Result<(), String> {
-        let (revision, hit) = match self {
-            Self::Edge(pick) => (pick.revision, pick.result.as_ref().map(Option::is_some)),
-            Self::Face(pick) => (
-                pick.revision,
-                pick.result.as_ref().map(|report| {
-                    report
-                        .hit
-                        .as_ref()
-                        .is_some_and(|hit| crate::model::Axis::parse(&hit.side).is_some())
-                }),
-            ),
-        };
-        if editor.authoring_digest().as_ref() != Ok(&revision) {
-            return Err("Geometry changed. Choose the reference again in the viewport.".into());
-        }
-        if !hit.map_err(Clone::clone)? {
-            return Err(command.target_hint().into());
-        }
-        Ok(())
-    }
-}
-
-fn cad_modifier(editor: &Editor) -> Option<(&SolidForm, &CadPanel)> {
-    let form = editor.construction.solid.as_ref()?;
-    let panel = form.cad_panel.as_ref()?;
-    (matches!(
-        panel,
-        CadPanel::Hole(_)
-            | CadPanel::EdgeTreatment(_)
-            | CadPanel::Shell(_)
-            | CadPanel::Repetition(_)
-    ) && editor.active.as_ref() == Some(&form.source)
-        && editor
-            .document()
-            .is_some_and(|doc| doc.digest() == form.revision))
-    .then_some((form, panel))
-}
-
-pub(crate) fn cad_selection_label(editor: &Editor) -> Option<&'static str> {
-    if editor.construction.material_assignment.is_some() {
-        return Some(if editor.construction.graph.is_some() {
-            "Material preview"
-        } else {
-            "Assign Material"
-        });
-    }
-    let (_, panel) = cad_modifier(editor)?;
-    let (label, preview) = match panel {
-        CadPanel::Hole(task) => ("Place Hole", &task.preview),
-        CadPanel::EdgeTreatment(task) => ("Select Edges", &task.preview),
-        CadPanel::Shell(task) => ("Select Openings", &task.preview),
-        CadPanel::Repetition(task) => (task.label(), &task.preview),
-        _ => return None,
-    };
-    Some(if preview.ready() {
-        "3D Preview"
-    } else if preview.pending() {
-        if preview.prepared().is_some() {
-            "Updating preview"
-        } else {
-            "Preparing preview"
-        }
-    } else {
-        label
-    })
-}
-
-pub(crate) struct SolidPreview<'a> {
-    pub(crate) replace: Option<&'a ObjectId>,
-    pub(crate) solid: &'a Solid,
-    pub(crate) pose: Pose,
-    pub(crate) geometry: &'a crate::assets::PreparedCad,
-}
-
-pub(crate) fn cad_modifier_preview(editor: &Editor) -> Option<SolidPreview<'_>> {
-    let (form, panel) = cad_modifier(editor)?;
-    let preview = match panel {
-        CadPanel::Hole(task) => &task.preview,
-        CadPanel::EdgeTreatment(task) => &task.preview,
-        CadPanel::Shell(task) => &task.preview,
-        CadPanel::Repetition(task) => &task.preview,
-        _ => return None,
-    };
-    let graph = editor.graph.as_ref()?;
-    let body = graph.bodies.get(&crate::assembly::Address {
-        scope: editor.occurrence.clone(),
-        object: form.solid.id.clone(),
-    })?;
-    let frame = graph.placements.get(&editor.occurrence)?;
-    preview.solid(&form.solid.id, mechanics::relative(*frame, body.pose))
-}
-
-pub(crate) fn cad_dimension_previews(editor: &Editor) -> impl Iterator<Item = SolidPreview<'_>> {
-    let prepared = editor
-        .construction
-        .component_parameters
-        .as_ref()
-        .and_then(|task| task.preview(editor))
-        .or_else(|| {
-            let form = editor.construction.solid.as_ref()?;
-            if editor.active.as_ref() != Some(&form.source)
-                || editor.document()?.digest() != form.revision
-            {
-                return None;
-            }
-            match form.cad_panel.as_ref()? {
-                CadPanel::Parameters(task) => task.prepared(),
-                CadPanel::Features(task) => task.prepared(),
-                _ => None,
-            }
-        });
-    prepared
-        .into_iter()
-        .flat_map(cad_edit::Prepared::solids)
-        .filter_map(|draft| {
-            let graph = editor.graph.as_ref()?;
-            let body = graph.bodies.get(&crate::assembly::Address {
-                scope: editor.occurrence.clone(),
-                object: draft.solid.id.clone(),
-            })?;
-            let frame = graph.placements.get(&editor.occurrence)?;
-            Some(SolidPreview {
-                replace: Some(&draft.solid.id),
-                solid: &draft.solid,
-                pose: mechanics::relative(*frame, body.pose),
-                geometry: &draft.geometry,
-            })
-        })
-}
-
-pub(crate) fn selected_cad_segments(editor: &Editor) -> impl Iterator<Item = [[f64; 3]; 2]> + '_ {
-    let panel = cad_modifier(editor).map(|(_, panel)| panel);
-    panel
-        .and_then(|panel| match panel {
-            CadPanel::EdgeTreatment(task) => Some(task.visible_segments()),
-            _ => None,
-        })
-        .into_iter()
-        .flatten()
-        .chain(
-            panel
-                .and_then(|panel| match panel {
-                    CadPanel::Shell(task) => Some(task.segments()),
-                    _ => None,
-                })
-                .into_iter()
-                .flatten(),
-        )
-}
-
-pub(crate) fn selected_cad_face_markers(
-    editor: &Editor,
-) -> impl Iterator<Item = ([f64; 3], [f64; 3])> + '_ {
-    cad_modifier(editor)
-        .and_then(|(_, panel)| match panel {
-            CadPanel::Shell(task) => Some(task.markers()),
-            _ => None,
-        })
-        .into_iter()
-        .flatten()
-        .chain(cad_modifier(editor).and_then(|(_, panel)| match panel {
-            CadPanel::Repetition(task) => task.face_marker(),
-            _ => None,
-        }))
-}
-
-pub(crate) fn cad_pattern_axis_markers(
-    editor: &Editor,
-) -> impl Iterator<Item = ([f64; 3], [f64; 3])> + '_ {
-    cad_modifier(editor)
-        .and_then(|(_, panel)| match panel {
-            CadPanel::Repetition(task) => Some(task.axis_markers()),
-            _ => None,
-        })
-        .into_iter()
-        .flatten()
-        .flatten()
-}
-
-pub(crate) fn cad_hole_outline(editor: &Editor) -> Option<([f64; 3], [f64; 3], f64)> {
-    match cad_modifier(editor)?.1 {
-        CadPanel::Hole(task) => task.outline(),
-        _ => None,
-    }
-}
-
-pub(crate) fn cad_reference_input(
+pub(crate) fn placement_input(
     ui: &mut egui::Ui,
     editor: &mut Editor,
     response: &egui::Response,
@@ -1900,219 +1265,39 @@ pub(crate) fn cad_reference_input(
     if material_assignment::canvas(editor, response, allowed) {
         return true;
     }
-    if editor.construction.cad_target.is_some() {
-        cad_target_input(ui, editor, response, allowed);
+    if editor.construction.placement_target.is_some() {
+        placement_target_input(ui, editor, response, allowed);
         return true;
     }
-    let task = cad_modifier(editor);
-    if matches!(task, Some((_, CadPanel::Repetition(_)))) {
-        let allowed = allowed && !response.ctx.input(|input| input.modifiers.alt);
-        let mut form = editor
-            .construction
-            .solid
-            .take()
-            .expect("active repetition task");
-        let blocked = if let Some(CadPanel::Repetition(task)) = &mut form.cad_panel {
-            let current = editor.editable()
-                && editor
-                    .document()
-                    .is_some_and(|doc| doc.digest() == form.revision);
-            current && task.viewport(ui, editor, &form.solid.id, allowed)
-        } else {
-            false
-        };
-        editor.construction.solid = Some(form);
-        if allowed
-            && !blocked
-            && response.clicked()
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            pick_repetition_reference(editor, pointer);
-        }
-        return true;
-    }
-    let owns_input = task.is_some();
-    let hole = matches!(task, Some((_, CadPanel::Hole(_))));
-    let allowed = allowed && !response.ctx.input(|input| input.modifiers.alt);
-    if hole {
-        let mut form = editor.construction.solid.take().expect("active Hole task");
-        if let Some(CadPanel::Hole(task)) = &mut form.cad_panel {
-            task.sketch_points(ui, editor, &form.solid, response, allowed);
-        }
-        editor.construction.solid = Some(form);
-    }
-    let task = cad_modifier(editor);
-    let active = task.and_then(|(form, panel)| {
-        let (tool, enabled) = panel.stock_picker()?;
-        let body = crate::assembly::Address {
-            scope: editor.occurrence.clone(),
-            object: form.solid.id.clone(),
-        };
-        Some((stock_hover::Target { body, tool }, enabled))
-    });
-    let mut blocked = false;
-    if active
-        .as_ref()
-        .is_some_and(|(target, _)| target.tool == stock_hover::Tool::Edge)
-    {
-        let mut form = editor.construction.solid.take().expect("active CAD task");
-        if let Some(CadPanel::EdgeTreatment(task)) = &mut form.cad_panel {
-            blocked = task.viewport(ui, editor, &form.solid.id, allowed);
-        }
-        editor.construction.solid = Some(form);
-    }
-    let pointer_allowed = allowed && !blocked;
-    let pointer = (pointer_allowed && !response.dragged())
-        .then(|| response.hover_pos())
-        .flatten();
-    let clicked = pointer_allowed && response.clicked();
-    stock_hover::show(ui, editor, active, if clicked { None } else { pointer });
-    if clicked && let Some(pointer) = response.interact_pointer_pos() {
-        pick_cad_geometry(editor, pointer);
-    }
-    owns_input
+    false
 }
-
-fn cad_target_input(
+fn placement_target_input(
     ui: &mut egui::Ui,
     editor: &mut Editor,
     response: &egui::Response,
     allowed: bool,
 ) {
-    let target = editor
-        .construction
-        .cad_target
-        .as_ref()
-        .expect("active target picker");
-    let command = target.command;
-    let pointer = (allowed
-        && target.pending.is_none()
-        && !response.dragged()
-        && !response.ctx.input(|input| input.modifiers.alt))
-    .then(|| response.hover_pos().or(response.interact_pointer_pos()))
-    .flatten();
-    if command.uses_object_placement() {
-        if let Some(id) = pointer.and_then(|pointer| crate::viewport::pick(editor, pointer)) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            if response.clicked() {
-                accept_cad_target(editor, id);
-            }
-        }
-        return;
-    }
-    let body = pointer.and_then(|pointer| crate::viewport::surface(editor, pointer))
-        .map(|hit| hit.body)
-        .filter(|body| body.scope == editor.occurrence && editor.document().is_some_and(|doc| {
-            matches!(doc.definition(), Definition::Assembly(component)
-                if component.solids.iter().any(|solid| solid.id == body.object && command.accepts(&solid.geometry)))
-        }));
-    let tool = command.stock_tool();
-    let hover = body
-        .clone()
-        .zip(tool)
-        .map(|(body, tool)| (stock_hover::Target { body, tool }, true));
-    stock_hover::show(ui, editor, hover, pointer);
-    if tool.is_none() && body.is_some() {
+    let pointer =
+        (allowed && !response.dragged() && !response.ctx.input(|input| input.modifiers.alt))
+            .then(|| response.hover_pos().or(response.interact_pointer_pos()))
+            .flatten();
+    if let Some(id) = pointer.and_then(|pointer| crate::viewport::pick(editor, pointer)) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if !response.clicked() || pointer.is_none() {
-        return;
-    }
-    if let Some((pointer, body)) = pointer.zip(body) {
-        if let Some(tool) = tool {
-            let pick = prepare_first_stock_pick(editor, &body, pointer, tool);
-            let target = editor
-                .construction
-                .cad_target
-                .as_mut()
-                .expect("active target picker");
-            match pick {
-                Ok(pick) => {
-                    target.pending = Some((body.object, pick));
-                    target.feedback = None;
-                    ui.ctx().request_repaint();
-                }
-                Err(error) => target.feedback = Some(error),
-            }
-        } else {
-            accept_cad_target(editor, body.object);
-            if command.repeats_feature() {
-                pick_repetition_reference(editor, pointer);
-            }
+        if response.clicked() {
+            accept_placement_target(editor, id);
         }
-    } else {
-        let feedback = cad_target_guidance(editor, command);
-        editor
-            .construction
-            .cad_target
-            .as_mut()
-            .expect("active target picker")
-            .feedback = Some(feedback.into());
     }
 }
-
-fn pick_repetition_reference(editor: &mut Editor, pointer: egui::Pos2) {
-    if !matches!(cad_modifier(editor), Some((_, CadPanel::Repetition(_)))) {
-        return;
-    }
-    let mut form = editor
-        .construction
-        .solid
-        .take()
-        .expect("active repetition task");
-    if let Some(CadPanel::Repetition(task)) = &mut form.cad_panel {
-        task.pick_viewport(editor, &form.solid.id, pointer);
-    }
-    editor.construction.solid = Some(form);
-}
-
-fn select_repetition_source(
-    editor: &mut Editor,
-    selection: Result<crate::viewport::StockSelection, String>,
-) {
-    if !matches!(cad_modifier(editor), Some((_, CadPanel::Repetition(_)))) {
-        return;
-    }
-    let mut form = editor
-        .construction
-        .solid
-        .take()
-        .expect("active repetition task");
-    if let Some(CadPanel::Repetition(task)) = &mut form.cad_panel {
-        task.pick_source(editor, selection);
-    }
-    editor.construction.solid = Some(form);
-}
-
-fn prepare_first_stock_pick(
-    editor: &Editor,
-    body: &crate::assembly::Address,
-    pointer: egui::Pos2,
-    tool: stock_hover::Tool,
-) -> Result<FirstStockPick, String> {
-    let revision = editor.authoring_digest()?;
-    let selection =
-        crate::viewport::StockSelection::capture(editor, body, pointer, tool.reference_hint())?;
-    match tool {
-        stock_hover::Tool::Edge => Ok(FirstStockPick::Edge(PendingStockPick::new(
-            revision,
-            selection.edge(editor)?,
-            true,
-        ))),
-        stock_hover::Tool::Hole | stock_hover::Tool::Shell => Ok(FirstStockPick::Face(
-            PendingStockPick::new(revision, selection.face(editor)?, true),
-        )),
-    }
-}
-
-fn accept_cad_target(editor: &mut Editor, id: ObjectId) {
-    let Some(mut target) = editor.construction.cad_target.take() else {
+fn accept_placement_target(editor: &mut Editor, id: ObjectId) {
+    let Some(mut target) = editor.construction.placement_target.take() else {
         return;
     };
-    if target.command == CadCommand::Move && crate::workbench::spatial::move_task_active(editor) {
+    if target.command == PlacementCommand::Move
+        && crate::workbench::spatial::move_task_active(editor)
+    {
         if let Err(message) = crate::workbench::spatial::replace_move_target(editor, id) {
             target.feedback = Some(message);
-            editor.construction.cad_target = Some(target);
+            editor.construction.placement_target = Some(target);
         }
         return;
     }
@@ -2122,161 +1307,36 @@ fn accept_cad_target(editor: &mut Editor, id: ObjectId) {
         .and_then(|session| session.selection.clone());
     let previous_additional = editor.construction.additional.clone();
     editor.select(id);
-    if selected_cad_command_available(editor, target.command) {
-        begin_selected_cad_command(editor, target.command);
+    if selected_placement_command_available(editor, target.command) {
+        begin_selected_placement_command(editor, target.command);
     } else {
         if let Some(session) = &mut editor.session {
             session.selection = previous_selection;
         }
         editor.construction.additional = previous_additional;
         target.feedback = Some(target.command.target_hint().into());
-        editor.construction.cad_target = Some(target);
-    }
-}
-
-fn poll_cad_target(editor: &mut Editor) {
-    let Some(target) = &mut editor.construction.cad_target else {
-        return;
-    };
-    let Some((id, pick)) = target
-        .pending
-        .as_mut()
-        .and_then(|(id, pick)| Some((id.clone(), pick.poll()?)))
-    else {
-        return;
-    };
-    target.pending = None;
-    let command = target.command;
-    if let Err(error) = pick.compatible(editor, command) {
-        editor
-            .construction
-            .cad_target
-            .as_mut()
-            .expect("active target picker")
-            .feedback = Some(error);
-        return;
-    }
-    accept_cad_target(editor, id);
-    if let Some(mut form) = editor.construction.solid.take() {
-        match (form.cad_panel.as_mut(), pick) {
-            (Some(CadPanel::EdgeTreatment(task)), FirstStockResult::Edge(pick)) => {
-                task.accept_pick(editor, pick)
-            }
-            (Some(CadPanel::Hole(task)), FirstStockResult::Face(pick)) => {
-                task.accept_pick(editor, pick)
-            }
-            (Some(CadPanel::Shell(task)), FirstStockResult::Face(pick)) => {
-                task.accept_pick(editor, pick)
-            }
-            _ => {}
-        }
-        editor.construction.solid = Some(form);
-    }
-}
-
-pub(crate) fn hovered_cad_segments(editor: &Editor) -> &[[[f64; 3]; 2]] {
-    if (picking_cad_target(editor) || cad_selection_label(editor).is_some())
-        && !sketch::active(editor)
-    {
-        editor.construction.stock_hover.segments()
-    } else {
-        &[]
-    }
-}
-
-pub(crate) fn cad_edge_guide(editor: &Editor) -> Option<crate::imported::DisplaySegment> {
-    let (_, CadPanel::EdgeTreatment(task)) = cad_modifier(editor)? else {
-        return None;
-    };
-    task.guide_segment()
-}
-
-fn pick_cad_geometry(editor: &mut Editor, pointer: egui::Pos2) {
-    let Some((form, panel)) = cad_modifier(editor) else {
-        return;
-    };
-    let Some((tool, true)) = panel.stock_picker() else {
-        return;
-    };
-    let body = crate::assembly::Address {
-        scope: editor.occurrence.clone(),
-        object: form.solid.id.clone(),
-    };
-    let selection =
-        crate::viewport::StockSelection::capture(editor, &body, pointer, tool.reference_hint());
-    select_cad_reference(editor, selection, true);
-}
-
-fn select_cad_reference(
-    editor: &mut Editor,
-    selection: Result<crate::viewport::StockSelection, String>,
-    explicit: bool,
-) {
-    let Some((form, panel)) = cad_modifier(editor) else {
-        return;
-    };
-    let Some((tool, true)) = panel.stock_picker() else {
-        return;
-    };
-    if selection
-        .as_ref()
-        .is_ok_and(|selection| selection.address.object != form.solid.id)
-    {
-        return;
-    }
-    let Ok(revision) = editor.authoring_digest() else {
-        return;
-    };
-    if tool != stock_hover::Tool::Edge {
-        let pick = selection.and_then(|selection| selection.face(editor));
-        match editor
-            .construction
-            .solid
-            .as_mut()
-            .and_then(|form| form.cad_panel.as_mut())
-        {
-            Some(CadPanel::Hole(task)) => task.select_from_viewport(revision, pick, explicit),
-            Some(CadPanel::Shell(task)) => task.select_from_viewport(revision, pick, explicit),
-            _ => {}
-        }
-    } else {
-        let pick = selection.and_then(|selection| selection.edge(editor));
-        if let Some(CadPanel::EdgeTreatment(task)) = editor
-            .construction
-            .solid
-            .as_mut()
-            .and_then(|form| form.cad_panel.as_mut())
-        {
-            task.select_from_viewport(revision, pick, explicit);
-        }
+        editor.construction.placement_target = Some(target);
     }
 }
 
 pub(crate) fn has_draft(editor: &Editor) -> bool {
-    sketch::active(editor)
-        || picking_cad_target(editor)
+    picking_placement_target(editor)
         || editor.construction.material_assignment.is_some()
-        || editor.construction.component_parameters.is_some()
         || crate::workbench::spatial::has_draft(editor)
         || has_other_draft(editor)
         || editor
             .construction
             .solid
             .as_ref()
-            .is_some_and(SolidForm::has_draft)
+            .is_some_and(SolidForm::has_unapplied_changes)
 }
 pub(crate) fn has_unapplied_changes(editor: &Editor) -> bool {
-    sketch::has_unapplied_changes(editor)
+    editor.construction.placing.is_some()
         || editor
             .construction
             .material_assignment
             .as_ref()
             .is_some_and(material_assignment::Task::has_changes)
-        || editor
-            .construction
-            .component_parameters
-            .as_ref()
-            .is_some_and(cad_parameters::ComponentTask::has_changes)
         || crate::workbench::spatial::has_unapplied_changes(editor)
         || has_other_draft(editor)
         || editor
@@ -2286,47 +1346,20 @@ pub(crate) fn has_unapplied_changes(editor: &Editor) -> bool {
             .is_some_and(SolidForm::has_unapplied_changes)
 }
 fn has_other_draft(editor: &Editor) -> bool {
-    crate::workbench::object_editor::has_draft(editor)
+    shaping_active(editor)
+        || crate::workbench::object_editor::has_draft(editor)
         || crate::assembly_ui::has_changes(editor)
         || editor.construction.joint.is_some()
 }
 pub(crate) fn editing(editor: &Editor) -> Option<&ObjectId> {
     editor.construction.solid.as_ref().map(|f| &f.solid.id)
 }
-pub(crate) fn cad_feature_editor_open(editor: &Editor) -> bool {
-    editor.construction.solid.as_ref().is_some_and(|form| {
-        editor.active.as_ref() == Some(&form.source)
-            && matches!(form.cad_panel, Some(CadPanel::Features(_)))
-    })
-}
 pub(crate) fn connecting(editor: &Editor) -> bool {
     editor.construction.joint.is_some()
 }
 pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
-    if let Some(status) = sketch::draft_status(editor) {
-        return Some(status);
-    }
     if let Some(status) = crate::workbench::spatial::draft_status(editor) {
         return Some(status);
-    }
-    if let Some((_, panel)) = cad_modifier(editor) {
-        let preview = match panel {
-            CadPanel::Hole(task) => &task.preview,
-            CadPanel::EdgeTreatment(task) => &task.preview,
-            CadPanel::Shell(task) => &task.preview,
-            CadPanel::Repetition(task) => &task.preview,
-            _ => unreachable!("a CAD modifier owns a preview"),
-        };
-        if preview.pending() {
-            return Some(if preview.prepared().is_some() {
-                "Updating CAD preview…"
-            } else {
-                "Preparing CAD preview…"
-            });
-        }
-        if preview.ready() {
-            return Some("Exact CAD preview");
-        }
     }
     let fields = editor
         .construction
@@ -2343,9 +1376,6 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn adjusting_cad_edges(editor: &Editor) -> bool {
-    cad_modifier(editor).is_some_and(|(_, panel)| matches!(panel, CadPanel::EdgeTreatment(_)))
-}
 pub(crate) fn length_display(editor: &Editor) -> (&'static str, f64) {
     let unit = editor.length_display_unit();
     (unit.as_str(), unit.metres_per_unit())
@@ -2373,17 +1403,6 @@ fn refresh_solid_form(editor: &mut Editor, mut form: SolidForm) {
         let revision = doc.digest();
         if form.revision != revision {
             form.materials = crate::ui::material::Draft::new(&doc);
-            if let Some(CadPanel::Features(task)) = &mut form.cad_panel {
-                if let Geometry::Cad(cad) = &solid.geometry {
-                    task.refresh(
-                        cad,
-                        cad_parameter_values(&c.cad_parameters, &cad.parameters),
-                        doc.cad_feature_labels(&solid.id).collect(),
-                    );
-                } else {
-                    form.cad_panel = None;
-                }
-            }
         }
         form.revision = revision;
         form.original = solid.clone();
@@ -2440,8 +1459,6 @@ pub fn open_solid(editor: &mut Editor, solid: Solid) {
         materials: crate::ui::material::Draft::new(&doc),
         solid,
         error: None,
-        cad_panel: None,
-        replacement: None,
     });
 }
 
@@ -2455,280 +1472,6 @@ pub(crate) fn open_solid_physics(editor: &mut Editor, solid: Solid) {
     }
 }
 
-fn open_feature_history(editor: &mut Editor, solid: Solid, selected: Option<&ObjectId>) {
-    let inspect_failure = editor.editable()
-        && editor.construction.additional.is_empty()
-        && selected.is_some()
-        && selected == failed_history_feature(editor, &solid.id);
-    if !feature_history_available(editor, &solid.id) && !inspect_failure {
-        return;
-    }
-    crate::workbench::design_overlay::reveal_inspector(editor, "solid-editor");
-    if let Some(form) = &mut editor.construction.solid
-        && form.solid.id == solid.id
-        && let Some(CadPanel::Features(task)) = &mut form.cad_panel
-    {
-        if let Some(feature) = selected {
-            task.select(feature);
-        }
-        return;
-    }
-    let Geometry::Cad(cad) = &solid.geometry else {
-        return;
-    };
-    let Some(document) = editor.document() else {
-        return;
-    };
-    let Definition::Assembly(component) = document.definition() else {
-        return;
-    };
-    let parameters = cad_parameter_values(&component.cad_parameters, &cad.parameters);
-    let mut task = cad_features::Task::new(
-        cad,
-        parameters,
-        document.cad_feature_labels(&solid.id).collect(),
-        editor.length_display_unit(),
-    );
-    if let Some(feature) = selected {
-        task.select(feature);
-    }
-    let id = solid.id.clone();
-    let frame_when_ready = crate::viewport::model_frame_awaits_geometry(editor);
-    open_solid(editor, solid);
-    if let Some(form) = &mut editor.construction.solid
-        && form.solid.id == id
-    {
-        form.cad_panel = Some(CadPanel::Features(task));
-        if frame_when_ready {
-            // Opening the history selects the Solid, so renew the frame request for that selection.
-            crate::viewport::fit(editor);
-        }
-    }
-}
-
-fn change_feature_history(
-    editor: &mut Editor,
-    solid: Solid,
-    feature: &ObjectId,
-    change: cad_features::HistoryChange,
-) {
-    if !feature_history_available(editor, &solid.id) {
-        return;
-    }
-    let id = solid.id.clone();
-    open_feature_history(editor, solid, Some(feature));
-    let Some(mut form) = editor.construction.solid.take() else {
-        return;
-    };
-    if form.solid.id == id
-        && let Some(CadPanel::Features(task)) = &mut form.cad_panel
-        && task.selection() == Some(feature)
-    {
-        task.start_history_change(editor, &form.source, &id, change);
-    }
-    editor.construction.solid = Some(form);
-}
-
-fn cad_parameter_values(
-    component: &[CadParameter],
-    solid: &[CadParameter],
-) -> BTreeMap<String, f64> {
-    component
-        .iter()
-        .chain(solid)
-        .map(|parameter| (parameter.name.clone(), parameter.value.metres()))
-        .collect()
-}
-
-pub(crate) fn open_component_parameters(editor: &mut Editor) {
-    if !editor.editable() || editor.edit_in_progress_except_occurrence_inspection() {
-        return;
-    }
-    if let Some(task) = cad_parameters::ComponentTask::new(editor) {
-        cancel(editor);
-        editor.construction.component_parameters = Some(task);
-    }
-}
-
-fn cad_panel(editor: &Editor, form: &SolidForm, tool: CadTool) -> Option<CadPanel> {
-    let Geometry::Cad(cad) = &form.solid.geometry else {
-        return None;
-    };
-    let document = editor.document()?;
-    let Definition::Assembly(component) = document.definition() else {
-        return None;
-    };
-    let parameters = || cad_parameter_values(&component.cad_parameters, &cad.parameters);
-    let unit = editor.length_display_unit();
-    Some(match tool {
-        CadTool::Parameters => {
-            CadPanel::Parameters(cad_parameters::Task::new(cad, &component.cad_parameters))
-        }
-        CadTool::Features => CadPanel::Features(cad_features::Task::new(
-            cad,
-            parameters(),
-            document.cad_feature_labels(&form.solid.id).collect(),
-            unit,
-        )),
-        CadTool::Hole => {
-            let center = crate::assets::key(&form.source, &form.solid.geometry)
-                .and_then(|key| editor.assets.ready.get(&key))
-                .map_or([0.; 3], |asset| {
-                    let (low, high) = asset.bounds;
-                    std::array::from_fn(|axis| low[axis].midpoint(high[axis]))
-                });
-            CadPanel::Hole(Box::new(cad_hole::Task::new(
-                cad,
-                parameters(),
-                center,
-                unit,
-            )))
-        }
-        CadTool::EdgeTreatment(treatment) => CadPanel::EdgeTreatment(Box::new(
-            cad_edge_treatment::Task::new(cad, parameters(), treatment, unit),
-        )),
-        CadTool::Shell => CadPanel::Shell(Box::new(cad_shell::Task::new(cad, parameters(), unit))),
-        CadTool::Repetition { mirror } => {
-            CadPanel::Repetition(Box::new(cad_repetition::Task::new(
-                cad,
-                parameters(),
-                document.cad_feature_labels(&form.solid.id).collect(),
-                mirror,
-                unit,
-            )))
-        }
-    })
-}
-
-fn begin_cad_feature_edit(editor: &mut Editor, solid: &Solid, feature: &ObjectId) -> bool {
-    if !feature_history_available(editor, &solid.id) {
-        return false;
-    }
-    let Geometry::Cad(cad) = &solid.geometry else {
-        return false;
-    };
-    let Some(feature) = cad.active_features().find(|item| item.id() == feature) else {
-        return false;
-    };
-    let Some(document) = editor.document() else {
-        return false;
-    };
-    let Definition::Assembly(component) = document.definition() else {
-        return false;
-    };
-    let parameters = cad_parameter_values(&component.cad_parameters, &cad.parameters);
-    let unit = editor.length_display_unit();
-    let panel = match &feature.operation {
-        crate::source::CadOperation::EdgeTreatment {
-            edges, treatment, ..
-        } => CadPanel::EdgeTreatment(Box::new(cad_edge_treatment::Task::edit(
-            cad,
-            feature.id(),
-            edges,
-            treatment,
-            parameters,
-            unit,
-        ))),
-        crate::source::CadOperation::Repeat { source, placement } => {
-            let task = cad_repetition::Task::edit(
-                cad,
-                feature.id(),
-                source,
-                placement,
-                parameters,
-                document.cad_feature_labels(&solid.id).collect(),
-                unit,
-            );
-            CadPanel::Repetition(Box::new(task))
-        }
-        _ => return false,
-    };
-    let frame_when_ready = crate::viewport::model_frame_awaits_geometry(editor);
-    if current_feature_history(editor, &solid.id).is_none() {
-        open_solid(editor, solid.clone());
-    }
-    let Some(mut form) = editor.construction.solid.take() else {
-        return false;
-    };
-    if form.solid.id != solid.id {
-        editor.construction.solid = Some(form);
-        return false;
-    }
-    form.cad_panel = Some(panel);
-    editor.construction.solid = Some(form);
-    if frame_when_ready {
-        // The selected Solid can change the revision of the pending fit.
-        crate::viewport::fit(editor);
-    }
-    true
-}
-
-pub(crate) fn reveal_cad_feature(
-    editor: &mut Editor,
-    solid: &ObjectId,
-    feature: &ObjectId,
-) -> Result<(), String> {
-    let document = editor.document().ok_or("The Solid source is unresolved.")?;
-    let Definition::Assembly(assembly) = document.definition() else {
-        return Err("The Solid source is unavailable.".into());
-    };
-    let solid = assembly
-        .solids
-        .iter()
-        .find(|candidate| &candidate.id == solid)
-        .ok_or("The Solid no longer exists.")?;
-    let Geometry::Cad(cad) = &solid.geometry else {
-        return Err("The Solid no longer has CAD features.".into());
-    };
-    if cad.base.id() != feature && !cad.features.iter().any(|item| item.id() == feature) {
-        return Err("The CAD feature no longer exists.".into());
-    }
-    if !feature_history_available(editor, &solid.id) {
-        return Err("The CAD feature editor is unavailable at this occurrence.".into());
-    }
-    open_feature_history(editor, solid.clone(), Some(feature));
-    Ok(())
-}
-
-fn current_feature_history<'a>(
-    editor: &'a Editor,
-    solid: &ObjectId,
-) -> Option<&'a cad_features::Task> {
-    let form = editor.construction.solid.as_ref()?;
-    if &form.solid.id == solid
-        && editor.active.as_ref() == Some(&form.source)
-        && editor
-            .document()
-            .is_some_and(|document| document.digest() == form.revision)
-        && let Some(CadPanel::Features(task)) = &form.cad_panel
-    {
-        Some(task)
-    } else {
-        None
-    }
-}
-
-fn feature_history_available(editor: &Editor, solid: &ObjectId) -> bool {
-    editor.editable()
-        && current_feature_history(editor, solid)
-            .map_or_else(|| !editor.edit_in_progress(), cad_features::Task::clean)
-}
-
-fn selected_history_feature<'a>(editor: &'a Editor, solid: &ObjectId) -> Option<&'a ObjectId> {
-    if let Some(task) = current_feature_history(editor, solid) {
-        return task.selection();
-    }
-    let (form, panel) = cad_modifier(editor)?;
-    if &form.solid.id == solid {
-        panel.editing_feature()
-    } else {
-        None
-    }
-}
-
-fn failed_history_feature<'a>(editor: &'a Editor, solid: &ObjectId) -> Option<&'a ObjectId> {
-    current_feature_history(editor, solid)?.failed_feature(solid)
-}
 #[cfg(test)]
 fn begin_joint(
     editor: &mut Editor,
@@ -2906,7 +1649,7 @@ pub fn select(editor: &mut Editor, id: ObjectId, shift: bool) {
         })
         };
         if !physical(&primary) || !physical(&id) {
-            editor.fail("Shift-selection combines Solids and System occurrences in this owner. Select a Joint, Attachment or feature separately.".into());
+            editor.fail("Shift-select parts in the same assembly. Select joints or connections one at a time.".into());
             return;
         }
         additional.insert(primary);
@@ -2986,7 +1729,12 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
         return;
     };
     if let Some(preview) = &prepared
-        && let Err(error) = publish_import(editor, preview)
+        && let Err(error) = publish_asset(
+            editor,
+            &preview.owner,
+            &preview.key.path,
+            &preview.asset.source,
+        )
     {
         editor.construction.placing = Some(solid);
         editor.construction.prepared_geometry = prepared;
@@ -3169,7 +1917,7 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
                     };
                     let s = editor.construction.placing.as_ref().unwrap();
                     let bottom = match &s.geometry {
-                        Geometry::Imported { .. } | Geometry::Cad(_) => {
+                        Geometry::Imported { .. } => {
                             let Some(asset) = editor
                                 .construction
                                 .prepared_preview()
@@ -3244,15 +1992,15 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     if editor.pending.is_some() || editor.error.is_some() || editor.recovery.is_some() {
         return;
     }
-    if editor.construction.sketch.is_some() || feature_task_active(editor) {
+    if viewport_task_active(editor) {
         return;
     }
     solid_window(ctx, editor);
-    solid_export::show(ctx, editor);
 }
 
-pub(crate) fn feature_task_active(editor: &Editor) -> bool {
-    crate::workbench::spatial::alignment_active(editor)
+pub(crate) fn viewport_task_active(editor: &Editor) -> bool {
+    shaping_active(editor)
+        || crate::workbench::spatial::alignment_active(editor)
         || crate::workbench::spatial::move_task_active(editor)
         || crate::workbench::spatial::placement_task_active(editor)
         || crate::assembly_ui::placement_contact::task_active(editor)
@@ -3260,26 +2008,14 @@ pub(crate) fn feature_task_active(editor: &Editor) -> bool {
         || crate::assembly_ui::surface_attachment::active(editor)
         || local_joint_picker(editor)
         || connecting(editor)
-        || picking_cad_target(editor)
-        || component_parameters_active(editor)
+        || picking_placement_target(editor)
         || editor.construction.material_assignment.is_some()
-        || sketch::operation_active(editor)
-        || sketch::picking_plane(editor)
-        || editor.construction.solid.as_ref().is_some_and(|form| {
-            editor.active.as_ref() == Some(&form.source)
-                && form
-                    .cad_panel
-                    .as_ref()
-                    .and_then(CadPanel::feature_title)
-                    .is_some()
-        })
 }
 
-pub(crate) fn component_parameters_active(editor: &Editor) -> bool {
-    editor.construction.component_parameters.is_some()
-}
-
-pub(crate) fn active_feature_title(editor: &Editor) -> Option<&'static str> {
+pub(crate) fn active_tool_title(editor: &Editor) -> Option<&'static str> {
+    if let Some(task) = &editor.construction.shaping {
+        return Some(task.title());
+    }
     if crate::workbench::spatial::alignment_active(editor) {
         return Some("Align");
     }
@@ -3296,36 +2032,30 @@ pub(crate) fn active_feature_title(editor: &Editor) -> Option<&'static str> {
     if local_joint_picker(editor) || connecting(editor) {
         return Some("Joint");
     }
-    if component_parameters_active(editor) {
-        return Some(cad_parameters::TITLE);
-    }
     if editor.construction.material_assignment.is_some() {
         return Some(material_assignment::TITLE);
     }
-    if let Some(target) = &editor.construction.cad_target {
+    if let Some(target) = &editor.construction.placement_target {
         return Some(target.command.label());
     }
-    if let Some(kind) = sketch::operation_kind(editor) {
-        return Some(match kind {
-            sketch::SweepKind::Extrusion => "Extrude",
-            sketch::SweepKind::Revolution => "Revolve",
-        });
-    }
-    cad_modifier(editor)?.1.feature_command()
+    None
 }
 
-pub(crate) fn feature_task(root: &mut egui::Ui, editor: &mut Editor) -> egui::Rect {
-    let key = egui::Id::new(cad_task::PANEL_RECT);
+pub(crate) fn viewport_task(root: &mut egui::Ui, editor: &mut Editor) -> egui::Rect {
+    let key = egui::Id::new(tool_panel::PANEL_RECT);
     root.data_mut(|data| data.remove::<egui::Rect>(key));
-    show_feature_task(root, editor);
-    if !feature_task_active(editor) {
-        crate::ui::panels::reset_cad_task(root.ctx());
+    show_viewport_task(root, editor);
+    if !viewport_task_active(editor) {
+        crate::ui::panels::reset_tool_panel(root.ctx());
     }
     root.data(|data| data.get_temp(key))
         .unwrap_or(egui::Rect::NOTHING)
 }
 
-fn show_feature_task(root: &mut egui::Ui, editor: &mut Editor) {
+fn show_viewport_task(root: &mut egui::Ui, editor: &mut Editor) {
+    if shaping_active(editor) {
+        return shaping::show(root, editor);
+    }
     if crate::workbench::spatial::alignment_active(editor) {
         crate::workbench::spatial::alignment_task(root, editor);
         return;
@@ -3362,138 +2092,40 @@ fn show_feature_task(root: &mut egui::Ui, editor: &mut Editor) {
         editor.construction.material_assignment = task.show(root, editor);
         return;
     }
-    if let Some(task) = editor.construction.component_parameters.take() {
-        editor.construction.component_parameters = task.show(root, editor);
-        return;
+    if editor.construction.placement_target.is_some() {
+        placement_target_panel(root, editor);
     }
-    poll_cad_target(editor);
-    if editor.construction.cad_target.is_some() {
-        cad_target_panel(root, editor);
-        return;
-    }
-    if sketch::picking_plane(editor) {
-        sketch::choose_start_plane(root, editor);
-        return;
-    }
-    if sketch::operation_active(editor) {
-        sketch::operation_panel(root, editor);
-        return;
-    }
-    let Some(mut form) = editor.construction.solid.take() else {
-        return;
-    };
-    let Some(panel) = &mut form.cad_panel else {
-        editor.construction.solid = Some(form);
-        return;
-    };
-    let Some(title) = panel.feature_title() else {
-        editor.construction.solid = Some(form);
-        return;
-    };
-    let applied = match panel {
-        CadPanel::Hole(task) => task.poll(editor, &form.source, form.revision),
-        CadPanel::EdgeTreatment(task) => task.poll(editor, &form.source, form.revision),
-        CadPanel::Shell(task) => task.poll(editor, &form.source, form.revision),
-        CadPanel::Repetition(task) => task.poll(editor, &form.source, form.revision),
-        _ => unreachable!("only modeling operations use this Task Panel"),
-    };
-    let history = panel.editing_feature().cloned();
-    if applied {
-        clear_preview(editor);
-
-        if let Some(feature) = history {
-            let _ = reveal_cad_feature(editor, &form.solid.id, &feature);
-        }
-        root.ctx().request_repaint();
-        return;
-    }
-    let editable = editor.editable()
-        && editor
-            .document()
-            .is_some_and(|doc| doc.digest() == form.revision);
-    let context = if let Some(feature) = &history {
-        let document = editor.document();
-        let label = document.as_ref().and_then(|document| {
-            document
-                .cad_feature_labels(&form.solid.id)
-                .find_map(|(id, label)| (id == feature.as_str()).then_some(label))
-        });
-        Cow::Owned(format!(
-            "{} · {}",
-            label.unwrap_or(feature.as_str()),
-            form.original_name
-        ))
-    } else {
-        Cow::Borrowed(form.original_name.as_str())
-    };
-    let command = panel.feature_command().unwrap_or(title);
-    let cancel = cad_task::panel(
-        root,
-        title,
-        cad_task::Context::Label(&context),
-        command,
-        |ui| match panel {
-            CadPanel::Hole(task) => task.show(ui, editor, &form.source, &form.solid.id, editable),
-            CadPanel::EdgeTreatment(task) => {
-                task.show(ui, editor, &form.source, &form.solid.id, editable)
-            }
-            CadPanel::Shell(task) => task.show(ui, editor, &form.source, &form.solid.id, editable),
-            CadPanel::Repetition(task) => {
-                task.show(ui, editor, &form.source, &form.solid.id, editable)
-            }
-            _ => unreachable!("only modeling operations use this Task Panel"),
-        },
-    );
-    if cancel {
-        clear_preview(editor);
-        if let Some(feature) = history {
-            let _ = reveal_cad_feature(editor, &form.solid.id, &feature);
-            return;
-        }
-        form.cad_panel = None;
-    }
-    editor.construction.solid = Some(form);
 }
-
-fn cad_target_panel(root: &mut egui::Ui, editor: &mut Editor) {
+fn placement_target_panel(root: &mut egui::Ui, editor: &mut Editor) {
     let command = editor
         .construction
-        .cad_target
+        .placement_target
         .as_ref()
         .expect("active target picker")
         .command;
-    let guidance = cad_target_guidance(editor, command);
+    let guidance = placement_target_guidance(editor, command);
     let target = editor
         .construction
-        .cad_target
+        .placement_target
         .as_mut()
         .expect("active target picker");
-    let (label, action) = command.selection_label();
-    let working = target.pending.is_some();
-    let cancel = cad_task::panel(
+    let cancel = tool_panel::panel(
         root,
         command.label(),
-        cad_task::Context::Pick,
+        tool_panel::Context::Pick,
         command.label(),
         |ui| {
-            cad_task::body(ui, |ui| {
-                if cad_task::selection(ui, label, action, !working, !working) {
+            tool_panel::body(ui, |ui| {
+                if tool_panel::selection(ui, "Moving parts", "Select parts", true, true) {
                     target.feedback = None;
                 }
-                if working {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Checking geometry…");
-                    });
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(50));
-                } else if let Some(feedback) = &target.feedback {
+                if let Some(feedback) = &target.feedback {
                     ui.colored_label(theme::WARNING.color(), feedback);
                 } else {
                     ui.weak(guidance);
                 }
             });
-            cad_task::actions(ui, command.apply_label(), false).cancel
+            tool_panel::actions(ui, command.apply_label(), false).cancel
         },
     );
     if cancel {
@@ -3501,22 +2133,14 @@ fn cad_target_panel(root: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
-pub(crate) fn exporting_solid(editor: &Editor) -> bool {
-    editor.construction.export.is_some()
-}
-
-pub(crate) fn cancel_solid_export(editor: &mut Editor) {
-    editor.construction.export = None;
-}
 fn clear_preview(editor: &mut Editor) {
     if editor.construction.graph.take().is_some() {
         editor.revision = editor.revision.wrapping_add(1);
     }
 }
 pub fn cancel(editor: &mut Editor) -> bool {
-    let mut changed = sketch::cancel(editor);
-    changed |= editor.construction.cad_target.take().is_some();
-    changed |= editor.construction.component_parameters.take().is_some();
+    let mut changed = editor.construction.shaping.take().is_some();
+    changed |= editor.construction.placement_target.take().is_some();
     if editor.construction.material_assignment.take().is_some() {
         clear_preview(editor);
         changed = true;
@@ -3542,6 +2166,270 @@ pub fn cancel(editor: &mut Editor) -> bool {
     }
     changed
 }
+fn solid_geometry(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    form: &mut SolidForm,
+    (unit, factor): (&str, f64),
+) {
+    let editable = editor.editable();
+    widgets::text_field::labeled(ui, "Name", &mut form.name);
+    crate::workbench::relationships::related(ui, editor, &form.solid.id);
+
+    match &mut form.solid.geometry {
+        Geometry::Box(s) => {
+            *s = form
+                .fields
+                .vector(ui, "size", "Dimensions", *s, (unit, factor), true)
+        }
+        Geometry::Sphere(r) => {
+            *r = form
+                .fields
+                .number(ui, "radius", "Radius", *r, (unit, factor), true)
+        }
+        Geometry::Cylinder { radius, length } | Geometry::Capsule { radius, length } => {
+            *radius = form
+                .fields
+                .number(ui, "radius", "Radius", *radius, (unit, factor), true);
+            *length = form
+                .fields
+                .number(ui, "length", "Length", *length, (unit, factor), true);
+        }
+        Geometry::Imported {
+            asset,
+            scale,
+            up,
+            forward,
+        } => {
+            if widgets::button::animated_icon_action(
+                ui,
+                crate::ui::icons::Icon::Solid,
+                "Open in CAD…",
+                !crate::code_editor::busy(editor) && !crate::code_editor::launching(editor),
+            )
+            .on_hover_text("Open this Solid's original geometry in a CAD tool.")
+            .clicked()
+            {
+                let selected = crate::assets::key(
+                    &form.source,
+                    &Geometry::Imported {
+                        asset: asset.clone(),
+                        scale: *scale,
+                        up: *up,
+                        forward: *forward,
+                    },
+                );
+                match selected.as_ref().map(|key|key.path.as_path()) {
+                            Some(path) if editor.resolved.as_ref().is_some_and(|r|r.assets.contains(path))=>{
+                                if let Err(error)=crate::code_editor::open_solid(editor,&form.source,path) {form.error=Some(error);}
+                            }
+                            _=>form.error=Some("The authored geometry file is missing or outside this resolved package. Restore or replace its source reference before opening an editor.".into()),
+                        }
+            }
+            if editable {
+                ui.weak("Edits to this file update every Solid that uses it. Restart an existing Run to load them.");
+            }
+            widgets::dialog::disclosure(
+                ui,
+                "GLB file details",
+                egui::Id::new("solid-geometry-file"),
+                false,
+                |ui| {
+                    ui.label("Path in project");
+                    ui.add(egui::Label::new(asset.as_str()).wrap().selectable(true));
+                },
+            );
+            *scale = form
+                .fields
+                .number(ui, "scale", "Uniform scale", *scale, ("", 1.), true);
+            for (label, direction) in [("Source up", up), ("Source forward", forward)] {
+                widgets::form::stacked_choice(ui, label, label, direction.name(), |ui| {
+                    for axis in axes() {
+                        widgets::form::menu_choice(ui, direction, axis, axis.name());
+                    }
+                });
+            }
+            if let Some(asset) = crate::assets::key(&form.source, &form.solid.geometry)
+                .and_then(|key| editor.assets.ready.get(&key))
+            {
+                for (label, point) in [("Minimum", asset.bounds.0), ("Maximum", asset.bounds.1)] {
+                    ui.label(format!(
+                        "{label} bounds · [{}] {unit}",
+                        point
+                            .map(|value| crate::ui::quantity::compact(value / factor, 3))
+                            .join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    if form.fields.unreviewed.iter().any(|key| {
+        key.starts_with("construction.position") || key.starts_with("construction.rotation")
+    }) {
+        widgets::dialog::reveal_disclosure(ui, egui::Id::new("solid-pose"));
+    }
+    let pose = widgets::dialog::disclosure(
+        ui,
+        "Position & Rotation",
+        egui::Id::new("solid-pose"),
+        false,
+        |ui| {
+            form.solid.pose.position = form.fields.vector(
+                ui,
+                "position",
+                "Position",
+                form.solid.pose.position,
+                (unit, factor),
+                false,
+            );
+            let (x, y, z) = DQuat::from_array(form.solid.pose.rotation).to_euler(EulerRot::XYZ);
+            let angles = form.fields.vector(
+                ui,
+                "rotation",
+                "Rotation XYZ",
+                [x.to_degrees(), y.to_degrees(), z.to_degrees()],
+                ("deg", 1.),
+                false,
+            );
+            if angles != [x.to_degrees(), y.to_degrees(), z.to_degrees()] {
+                form.solid.pose.rotation = DQuat::from_euler(
+                    EulerRot::XYZ,
+                    angles[0].to_radians(),
+                    angles[1].to_radians(),
+                    angles[2].to_radians(),
+                )
+                .to_array();
+            }
+        },
+    );
+    if pose.header_response.clicked() && pose.body_response.is_some() {
+        pose.header_response.scroll_to_me(Some(egui::Align::Min));
+    }
+}
+
+fn solid_settings(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    form: &mut SolidForm,
+    source_current: bool,
+) {
+    let (unit, factor) = length_display(editor);
+    match form.section {
+        0 => solid_geometry(ui, editor, form, (unit, factor)),
+        1 => solid_appearance(ui, form, editor),
+        _ => solid_physics(ui, form, editor, (unit, factor)),
+    }
+    form.numeric_valid = widgets::numeric::form_valid(ui.ctx());
+    if source_current {
+        ui.add_space(6.);
+        ui.weak(if form.has_unapplied_changes() {
+            "Unapplied changes"
+        } else {
+            "Applied settings"
+        });
+    }
+    if let Some(error) = &form.error {
+        ui.colored_label(theme::ERROR.color(), error);
+    }
+    if !source_current {
+        ui.colored_label(
+            theme::WARNING.color(),
+            "Source changed. Close and reopen this Solid to review current values.",
+        );
+    }
+    if matches!(form.solid.geometry, Geometry::Imported { .. })
+        && form.solid.geometry != form.original.geometry
+    {
+        ui.weak(
+            "Apply to reload the mesh. The viewport still shows its previous size and orientation.",
+        );
+    }
+    if !form.fields_valid() {
+        ui.colored_label(
+            theme::WARNING.color(),
+            "Correct the highlighted fields before applying.",
+        );
+    }
+    if !form.physics_valid(editor) && form.section != 2 {
+        if let Some(error) = form.collision_issue(editor) {
+            ui.colored_label(theme::ERROR.color(), error);
+        } else {
+            ui.weak("Review mass and collision settings in Physics before applying.");
+        }
+    }
+}
+
+fn solid_controls(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    form: &mut SolidForm,
+    source_current: bool,
+) -> (bool, bool, Option<Solid>) {
+    let mut assign_material = None;
+    form.fields.valid = true;
+    let editable = editor.editable();
+    if form.materials.showing_editor() {
+        let result = form.materials.assignment_editor(
+            ui,
+            editable && source_current,
+            Some((&form.name, form.error.as_deref())),
+            |id, target| {
+                let mut solid = form.solid.clone();
+                if let Some(target) = target {
+                    target.apply_to_solid(&mut solid, MaterialRef::Local(id.clone()));
+                }
+                editor.document().map_or_else(Vec::new, |doc| {
+                    doc.material_users_with_solid(id, &solid, &form.name)
+                })
+            },
+        );
+        if let Some((target, material)) = result {
+            let mut solid = form.solid.clone();
+            target.apply_to_solid(&mut solid, material);
+            assign_material = Some(solid);
+        }
+        if !form.materials.showing_editor() {
+            form.solid.regions.retain(|region| {
+                region.cylinder.is_some() || region.physical != MaterialRef::Default
+            });
+        }
+        return (false, false, assign_material);
+    }
+    widgets::tabs::select(
+        ui,
+        egui::Id::new(("solid-section", &form.solid.id)),
+        &mut form.section,
+        &["Geometry", "Appearance", "Physics"],
+    );
+    ui.add_enabled_ui(editable, |ui| {
+        let footer = if widgets::dialog::uses_compact_footer(ui.ctx()) {
+            48.
+        } else {
+            64.
+        };
+        widgets::dialog::compact_body_with_footer(ui, "solid-properties-body", footer, |ui| {
+            solid_settings(ui, editor, form, source_current)
+        });
+    });
+    let draft = form.has_unapplied_changes();
+    let actions = widgets::dialog::Footer {
+        accept: if draft { "Apply" } else { "" },
+        enabled: editable
+            && form.changed()
+            && source_current
+            && form.fields.valid
+            && form.fields_valid()
+            && form.materials.valid()
+            && form.numeric_valid
+            && form.physics_valid(editor),
+        dismiss: if draft { "Cancel" } else { "Done" },
+        remove: None,
+    }
+    .show(ui);
+
+    (actions.accept, actions.dismiss, None)
+}
+
 fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
     if editor.construction.solid.as_ref().is_some_and(|form| {
         editor
@@ -3561,34 +2449,7 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
     let mut open = true;
     let mut apply = false;
     let mut cancel = false;
-    let mut edit_sweep = None;
-    let mut edit_feature = None;
-    let mut edit_sketch = None;
-    let mut cad_tool = None;
-    let mut back_from_cad = false;
     let mut assign_material = None;
-    let mut replacement_action = step_replacement::Action::Wait;
-    if let Some(task) = form.replacement.take() {
-        match task.poll(editor, &form.source, &form.original) {
-            Ok(next) => form.replacement = next,
-            Err(error) => form.error = Some(error),
-        }
-    }
-    let cad_applied = match &mut form.cad_panel {
-        Some(CadPanel::Parameters(task)) => task.poll(editor, &form.source, form.revision),
-        Some(CadPanel::Features(task)) => {
-            task.poll(editor, &form.source, &form.solid.id, form.revision)
-        }
-        _ => false,
-    };
-    if cad_applied {
-        clear_preview(editor);
-        if matches!(form.cad_panel, Some(CadPanel::Features(_))) {
-            refresh_solid_form(editor, form);
-        }
-        return;
-    }
-    let (unit, factor) = length_display(editor);
     let source_current = editor
         .document()
         .is_some_and(|doc| doc.digest() == form.revision);
@@ -3597,311 +2458,19 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
     } else {
         format!("{} · Solid", form.original_name)
     };
-    widgets::dialog::object_editor(ctx,title).route("solid-editor").id(egui::Id::new(("solid-properties", &editor.active, &form.solid.id))).open(&mut open).show(ctx,|ui| widgets::numeric::form_scope(ui, |ui| {
-        form.fields.valid=true;
-        let editable=editor.editable() && editor.construction.sketch.is_none();
-        if let Some(panel) = &mut form.cad_panel {
-            back_from_cad = match panel {
-                CadPanel::Parameters(task) => task.show(ui, editor, &form.source, &form.solid.id, editable && source_current),
-                CadPanel::Features(task) => match task.show(ui, editor, &form.source, &form.solid.id, editable && source_current) {
-                    cad_features::Action::Wait => false,
-                    cad_features::Action::Back => true,
-                    cad_features::Action::EditSweep(feature) => {
-                        edit_sweep = Some((feature, true));
-                        true
-                    }
-                    cad_features::Action::EditFeature(feature) => {
-                        edit_feature = Some(feature);
-                        true
-                    }
-                    cad_features::Action::EditSketch(sketch) => {
-                        edit_sketch = Some(sketch);
-                        true
-                    }
-                },
-                _ => unreachable!("modeling operations are docked outside the Solid Inspector"),
-            };
-            return;
-        }
-        if let Some(task) = &form.replacement {
-            replacement_action = task.show(ui, editable && source_current);
-            if let Some(error) = &form.error {
-                ui.colored_label(theme::ERROR.color(), error);
-            }
-            return;
-        }
-        if form.materials.showing_editor() {
-            let result = form.materials.assignment_editor(ui, editable && source_current, Some((&form.name, form.error.as_deref())), |id, target| {
-                let mut solid = form.solid.clone();
-                if let Some(target) = target {
-                    target.apply_to_solid(&mut solid, MaterialRef::Local(id.clone()));
-                }
-                editor.document().map_or_else(Vec::new, |doc| doc.material_users_with_solid(id, &solid, &form.name))
+    widgets::dialog::object_editor(ctx, title)
+        .route("solid-editor")
+        .id(egui::Id::new((
+            "solid-properties",
+            &editor.active,
+            &form.solid.id,
+        )))
+        .open(&mut open)
+        .show(ctx, |ui| {
+            (apply, cancel, assign_material) = widgets::numeric::form_scope(ui, |ui| {
+                solid_controls(ui, editor, &mut form, source_current)
             });
-            if let Some((target, material)) = result {
-                let mut solid = form.solid.clone();
-                target.apply_to_solid(&mut solid, material);
-                assign_material = Some(solid);
-            }
-            if !form.materials.showing_editor() {
-                form.solid.regions.retain(|region| region.cylinder.is_some() || region.physical != MaterialRef::Default);
-            }
-            return;
-        }
-        widgets::tabs::select(ui, egui::Id::new(("solid-section", &form.solid.id)), &mut form.section, &["Geometry", "Appearance", "Physics"]);
-        if form.section == 0 {
-            let disabled = if editor.design_draft.is_some() {
-                Some("Finish the Component before exporting its Solid.")
-            } else if !source_current || form.has_draft() {
-                Some("Apply or cancel the current Solid edits before exporting.")
-            } else if !crate::assets::SolidExport::supports(&form.original.geometry) {
-                Some("GLB is a display mesh. Choose a primitive, CAD Solid or STEP source.")
-            } else {
-                None
-            };
-            let response = widgets::button::icon_action(
-                ui, Icon::Save, "Export Solid…", widgets::Action::Ordinary,
-                disabled.is_none() && !exporting_solid(editor),
-            );
-            let response = if let Some(reason) = disabled {
-                response.on_disabled_hover_text(reason)
-            } else {
-                response.on_hover_text("Export this Solid’s applied geometry as STEP, STL or 3MF.")
-            };
-            if response.clicked() {
-                form.error = solid_export::begin(ctx, editor, &form.source, &form.solid.id).err();
-            }
-        }
-        ui.add_enabled_ui(editable,|ui| {
-            let fields = |ui: &mut egui::Ui| {
-            if form.section==0 {
-            widgets::text_field::labeled(ui, "Name", &mut form.name);
-            crate::workbench::relationships::related(ui, editor, &form.solid.id);
-
-            let can_edit_cad = source_current && !form.has_draft();
-            match &mut form.solid.geometry {
-                Geometry::Box(s)=>*s=form.fields.vector(ui, "size", "Dimensions", *s, (unit, factor), true),
-                Geometry::Sphere(r)=>*r=form.fields.number(ui, "radius", "Radius", *r, (unit, factor), true),
-                Geometry::Cylinder{radius,length}|Geometry::Capsule{radius,length}=>{
-                    *radius=form.fields.number(ui, "radius", "Radius", *radius, (unit, factor), true);
-                    *length=form.fields.number(ui, "length", "Length", *length, (unit, factor), true);
-                }
-                Geometry::Imported{asset,scale,up,forward}=>{
-                    let format = crate::model::GeometryFormat::from_path(Path::new(asset.as_str()))
-                        .map_or("geometry", crate::model::GeometryFormat::label);
-                    if widgets::button::animated_icon_action(ui,crate::ui::icons::Icon::Solid,"Open in CAD…",!crate::code_editor::busy(editor)&&!crate::code_editor::launching(editor)).on_hover_text("Open this Solid's original geometry in a CAD tool.").clicked() {
-                        let selected=crate::assets::key(&form.source,&Geometry::Imported{asset:asset.clone(),scale:*scale,up:*up,forward:*forward});
-                        match selected.as_ref().and_then(crate::assets::Key::file_path) {
-                            Some(path) if editor.resolved.as_ref().is_some_and(|r|r.assets.contains(path))=>{
-                                if let Err(error)=crate::code_editor::open_solid(editor,&form.source,path) {form.error=Some(error);}
-                            }
-                            _=>form.error=Some("The authored geometry file is missing or outside this resolved package. Restore or replace its source reference before opening an editor.".into()),
-                        }
-                    }
-                    if editable {
-                        ui.weak("Edits to this file update every Solid that uses it. Restart an existing Run to load them.");
-                    }
-                    widgets::dialog::disclosure(ui, &format!("{format} file details"), egui::Id::new("solid-geometry-file"), false, |ui| {
-                        ui.label("Path in project");
-                        ui.add(egui::Label::new(asset.as_str()).wrap().selectable(true));
-                    });
-                    *scale=form.fields.number(ui, "scale", "Uniform scale", *scale, ("", 1.), true);
-                    for (label, direction) in [("Source up", up), ("Source forward", forward)] {
-                        widgets::form::stacked_choice(ui, label, label, direction.name(), |ui| {
-                            for axis in axes() {
-                                widgets::form::menu_choice(ui, direction, axis, axis.name());
-                            }
-                        });
-                    }
-                    if let Some(asset)=crate::assets::key(&form.source,&form.solid.geometry).and_then(|key|editor.assets.ready.get(&key)) {
-                        for (label,point) in [("Minimum",asset.bounds.0),("Maximum",asset.bounds.1)] {
-                            ui.label(format!("Bounds {label}: [{}] {unit}",point.map(|value|crate::ui::quantity::compact(value/factor,3)).join(", ")));
-                        }
-                    }
-                }
-                Geometry::Cad(cad) => {
-                    let has_features = !cad.features.is_empty();
-                    let has_room = cad.features.len() < CadGeometry::MAX_FEATURES;
-                    let can_add = can_edit_cad && has_room;
-                    let can_repeat = cad.active_features().any(|feature| feature.operation.can_repeat());
-                    if !has_features {
-                        match &mut cad.base {
-                            CadBase::Box { size, .. } => {
-                                *size = form.fields.vector(ui, "size", "Dimensions", *size, (unit, factor), true);
-                            }
-                            CadBase::Cylinder { radius, length, .. } => {
-                                *radius = form.fields.number(ui, "radius", "Radius", *radius, (unit, factor), true);
-                                *length = form.fields.number(ui, "length", "Length", *length, (unit, factor), true);
-                            }
-                            _ => {}
-                        }
-                    }
-                    if let Some(kind) = sketch::edit_kind(cad) {
-                        let base = cad.base.id().clone();
-                        if ui
-                            .add_enabled(can_edit_cad, egui::Button::new(kind.edit_label()))
-                            .on_hover_text("Review the operation using its linked Sketch profile.")
-                            .clicked()
-                        {
-                            edit_sweep = Some((base, false));
-                        }
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(can_edit_cad, egui::Button::new("Edit CAD Parameters…"))
-                            .clicked()
-                        {
-                            cad_tool = Some(CadTool::Parameters);
-                        }
-                        if has_features
-                            && ui.add_enabled(can_edit_cad, egui::Button::new("Edit CAD Features…")).clicked()
-                        {
-                            cad_tool = Some(CadTool::Features);
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(can_add, egui::Button::new("Add Hole…"))
-                            .on_disabled_hover_text(if has_room {
-                                "Finish the current Solid edit before adding a hole."
-                            } else {
-                                "A CAD Solid can contain up to 64 features."
-                            })
-                            .clicked()
-                        {
-                            cad_tool = Some(CadTool::Hole);
-                        }
-                        for (label, treatment) in [
-                            ("Add Fillet…", cad_edge_treatment::Kind::Fillet),
-                            ("Add Chamfer…", cad_edge_treatment::Kind::Chamfer),
-                        ] {
-                            if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
-                                cad_tool = Some(CadTool::EdgeTreatment(treatment));
-                            }
-                        }
-                        if ui.add_enabled(can_add, egui::Button::new("Add Shell…")).clicked() {
-                            cad_tool = Some(CadTool::Shell);
-                        }
-                        if can_repeat {
-                            for (label, mirror) in [("Pattern…", false), ("Mirror…", true)] {
-                                if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
-                                    cad_tool = Some(CadTool::Repetition { mirror });
-                                }
-                            }
-                        }
-                    });
-                }
-            }
-            if ui.add_enabled(source_current && !form.has_draft() && form.solid.regions.is_empty(), egui::Button::new("Replace geometry…"))
-                .on_hover_text("Review an external STEP as the new base for this Solid.")
-                .clicked() {
-                form.error = None;
-                form.replacement = Some(step_replacement::Task::start());
-            }
-            }
-            if form.section==0 {
-                if form.fields.unreviewed.iter().any(|key| key.starts_with("construction.position") || key.starts_with("construction.rotation")) {
-                    widgets::dialog::reveal_disclosure(ui, egui::Id::new("solid-pose"));
-                }
-                let pose = widgets::dialog::disclosure(ui, "Position & Rotation", egui::Id::new("solid-pose"), false, |ui| {
-            form.solid.pose.position=form.fields.vector(ui, "position", "Position", form.solid.pose.position, (unit, factor), false);
-            let (x,y,z)=DQuat::from_array(form.solid.pose.rotation).to_euler(EulerRot::XYZ);
-            let angles=form.fields.vector(ui, "rotation", "Rotation XYZ", [x.to_degrees(),y.to_degrees(),z.to_degrees()], ("deg", 1.), false);
-            if angles!=[x.to_degrees(),y.to_degrees(),z.to_degrees()] {form.solid.pose.rotation=DQuat::from_euler(EulerRot::XYZ,angles[0].to_radians(),angles[1].to_radians(),angles[2].to_radians()).to_array();}
-                });
-                if pose.header_response.clicked() && pose.body_response.is_some() {
-                    pose.header_response.scroll_to_me(Some(egui::Align::Min));
-                }
-            }
-            if form.section==1 {
-                solid_appearance(ui, &mut form, editor);
-            }
-            if form.section == 2 {
-                solid_physics(ui, &mut form, editor, (unit, factor));
-            }
-            form.numeric_valid = widgets::numeric::form_valid(ctx);
-            if source_current {
-                ui.add_space(6.);
-                ui.weak(if form.has_draft() { "Unapplied changes" } else { "Applied settings" });
-            }
-            if let Some(error)=&form.error {ui.colored_label(theme::ERROR.color(),error);}
-            if !source_current{ui.colored_label(theme::WARNING.color(),"Source changed. Close and reopen this Solid to review current values.");}
-            if matches!(form.solid.geometry,Geometry::Imported{..}) && form.solid.geometry != form.original.geometry {
-                ui.weak("Apply prepares the changed import. The viewport retains its previous source geometry until then.");
-            }
-            if !form.fields_valid(){ui.colored_label(theme::WARNING.color(),"Review unfinished fields in the editor sections, or Cancel to discard the draft.");}
-            if !form.physics_valid() && form.section != 2 {
-                ui.weak("Review mass and collision settings in Physics before applying.");
-            }
-            };
-            let footer = if widgets::dialog::uses_compact_footer(ctx) { 48. } else { 64. };
-            widgets::dialog::compact_body_with_footer(ui, "solid-properties-body", footer, fields);
         });
-        let draft = form.has_draft();
-        let actions = widgets::dialog::Footer {
-            accept: if draft { "Apply" } else { "" },
-            enabled: editable
-                && form.changed()
-                && source_current
-                && form.fields.valid
-                && form.fields_valid()
-                && form.materials.valid()
-                && form.numeric_valid
-                && form.physics_valid(),
-            dismiss: if draft { "Cancel" } else { "Done" },
-            remove: None,
-        }.show(ui);
-        apply = actions.accept;
-        cancel = actions.dismiss;
-    }));
-    if open
-        && !form.has_draft()
-        && let Some(tool) = cad_tool
-    {
-        form.cad_panel = cad_panel(editor, &form, tool);
-    }
-    if back_from_cad {
-        form.cad_panel = None;
-    }
-    if (edit_sketch.is_some() || edit_sweep.is_some() || edit_feature.is_some())
-        && open
-        && !cancel
-        && !form.has_draft()
-    {
-        clear_preview(editor);
-        if let Some((feature, return_to_history)) = edit_sweep {
-            sketch::begin_edit(editor, &form.solid, &feature, return_to_history);
-        } else if let Some(feature) = edit_feature {
-            begin_cad_feature_edit(editor, &form.solid, &feature);
-        } else if let Some(id) = edit_sketch {
-            open_sketch(editor, &id);
-        }
-        return;
-    }
-    match replacement_action {
-        step_replacement::Action::Back => {
-            form.replacement = None;
-            form.error = None;
-        }
-        step_replacement::Action::Apply => {
-            if let Some(step_replacement::Task::Review(proposal)) = form.replacement.take() {
-                match step_replacement::apply(editor, &form.source, form.revision, &proposal) {
-                    Ok(()) => {
-                        clear_preview(editor);
-                        return;
-                    }
-                    Err(error) => {
-                        form.error = Some(error);
-                        form.replacement = Some(step_replacement::Task::Review(proposal));
-                    }
-                }
-            }
-        }
-        step_replacement::Action::Wait => {}
-    }
-    if form.replacement.is_some() && open {
-        editor.construction.solid = Some(form);
-        return;
-    }
     if let Some(solid) = assign_material {
         let mut edits = form.materials.edits();
         edits.push(Edit::ReplaceSolid(solid));
@@ -3927,7 +2496,7 @@ fn solid_window(ctx: &egui::Context, editor: &mut Editor) {
         && form.fields.valid
         && form.fields_valid()
         && form.materials.valid()
-        && form.physics_valid()
+        && form.physics_valid(editor)
         && (form.solid != form.original || form.materials.changed())
         && editor
             .document()
@@ -4054,12 +2623,12 @@ fn solid_appearance(ui: &mut egui::Ui, form: &mut SolidForm, editor: &mut Editor
         }
     }
 
-    if editor.view.cad_display == crate::camera::CadDisplay::ColorByComponent
+    if editor.view.surface_style == crate::camera::SurfaceStyle::ColorByComponent
         && widgets::button::action(ui, "Show Solid colors", widgets::Action::Ordinary, true)
             .on_hover_text("Switch the viewport from Color by Component to Shaded with Edges.")
             .clicked()
     {
-        editor.view.cad_display = crate::camera::CadDisplay::ShadedWithEdges;
+        editor.view.surface_style = crate::camera::SurfaceStyle::ShadedWithEdges;
     }
 }
 
@@ -4105,11 +2674,6 @@ fn solid_physics(ui: &mut egui::Ui, form: &mut SolidForm, editor: &Editor, lengt
     match form.solid.collider {
         Collider::Surface if form.solid.regions.is_empty() => {
             ui.weak("Keeps openings and recesses. Use a single closed shape.");
-            if let Some(asset) = asset
-                && let Err(error) = asset.surface()
-            {
-                ui.colored_label(theme::WARNING.color(), error);
-            }
         }
         Collider::StaticMesh => {
             ui.weak("Keeps concave surfaces. Use a fixed placement for this single-Solid System.");
@@ -4129,14 +2693,8 @@ fn solid_physics(ui: &mut egui::Ui, form: &mut SolidForm, editor: &Editor, lengt
         _ => {}
     }
 
-    if form.solid.collider == Collider::Compound
-        && let Some(asset) = asset
-        && let Err(error) = &asset.volumes
-    {
-        ui.colored_label(
-            theme::WARNING.color(),
-            format!("Convex parts unavailable. Choose Convex hull or repair the source geometry. {error}"),
-        );
+    if let Some(error) = form.collision_issue(editor) {
+        ui.colored_label(theme::ERROR.color(), error);
     }
     let materials = form.materials.capture_solid(&form.solid);
     let result = |solid: &Solid| {
@@ -4210,7 +2768,10 @@ fn solid_physics(ui: &mut egui::Ui, form: &mut SolidForm, editor: &Editor, lengt
             ui.colored_label(theme::WARNING.color(), error);
         }
     }
-    if imported && (form.solid.collider != Collider::Convex || !form.solid.regions.is_empty()) {
+    if imported
+        && (!matches!(form.solid.collider, Collider::Convex | Collider::Surface)
+            || !form.solid.regions.is_empty())
+    {
         physical_regions(
             ui,
             &mut form.solid,
@@ -4465,7 +3026,11 @@ fn commit_joint(editor: &mut Editor, form: &JointForm) -> Result<(), String> {
         brake: None,
         mechanics: None,
     };
-    let mut next = (*editor.document().unwrap()).clone();
+    let document = editor.document().ok_or("Choose a component.")?;
+    add_named_joint(&document, &mut edits, joint);
+    apply_joint_edits(editor, edits)
+}
+fn add_named_joint(next: &SourceDocument, edits: &mut Vec<Edit>, joint: Joint) {
     let label = format!(
         "{} ↔ {}",
         next.object_name(&joint.a),
@@ -4477,6 +3042,9 @@ fn commit_joint(editor: &mut Editor, form: &JointForm) -> Result<(), String> {
         id: joint_id,
         label,
     });
+}
+fn apply_joint_edits(editor: &mut Editor, edits: Vec<Edit>) -> Result<(), String> {
+    let mut next = (*editor.document().ok_or("Choose a component.")?).clone();
     for edit in &edits {
         next = next.apply(edit).map_err(|e| e.to_string())?;
     }
@@ -4535,14 +3103,14 @@ fn joint_window(root: &mut egui::Ui, editor: &mut Editor) {
         return;
     }
     let ctx = root.ctx().clone();
-    let actions = cad_task::panel(
+    let actions = tool_panel::panel(
         root,
         "Create Joint",
-        cad_task::Context::None,
+        tool_panel::Context::None,
         "Joint",
         |ui| {
             form.fields.valid = true;
-            cad_task::body(ui, |ui| {
+            tool_panel::body(ui, |ui| {
                 if let Some(doc) = editor.document() {
                     joint_endpoints::review(ui, &doc, &mut form);
                 }
@@ -4737,7 +3305,7 @@ fn joint_window(root: &mut egui::Ui, editor: &mut Editor) {
                 && form.fields.valid
                 && form.fields.all_valid()
                 && widgets::numeric::form_valid(&ctx);
-            cad_task::actions(ui, "Create Joint", ready)
+            tool_panel::actions(ui, "Create Joint", ready)
         },
     );
     let mut commit = actions.accept;
@@ -4804,19 +3372,24 @@ fn stage_import(editor: &mut Editor, owner: PathBuf, imported: ImportedFile) -> 
             "Import owner changed. Choose the file again in the intended Component.".into(),
         );
     }
+    if editor.edit_in_progress() {
+        return Err("Apply or cancel the current edit, then import the mesh again.".into());
+    }
     let document = editor.document().ok_or("No import source")?;
     let revision = document.digest();
     let first_solid = matches!(document.definition(), Definition::Assembly(component) if component.solids.is_empty())
         && editor.design_draft.is_none();
     let ImportedFile {
+        collider,
         label,
         geometry,
         asset,
-        input,
     } = imported;
-    let key = crate::assets::import_preview_key(&owner, &geometry).ok_or("Invalid asset path")?;
-    let mut solid = new_solid(geometry);
-    solid.collider = imported_collider(&solid.geometry, &asset);
+    let key = crate::assets::source_key(&owner, &geometry).ok_or("Invalid asset path")?;
+    let solid = Solid::new(id("solid"), geometry, collider);
+    // The picker may have been open while another edit started. Close only
+    // an unchanged inspector, after checking the destination and current work.
+    cancel(editor);
     editor.construction.place_prepared_import(
         solid,
         PreparedGeometry {
@@ -4825,7 +3398,6 @@ fn stage_import(editor: &mut Editor, owner: PathBuf, imported: ImportedFile) -> 
             key,
             import_label: label,
             asset,
-            input,
         },
     );
     if first_solid {
@@ -4835,24 +3407,26 @@ fn stage_import(editor: &mut Editor, owner: PathBuf, imported: ImportedFile) -> 
     Ok(())
 }
 
-fn publish_import(editor: &mut Editor, import: &PreparedGeometry) -> Result<(), String> {
+fn publish_asset(
+    editor: &mut Editor,
+    source: &Path,
+    input: &Path,
+    bytes: &[u8],
+) -> Result<(), String> {
     editor.verify_write_owner()?;
     let package = &editor.session.as_ref().ok_or("No import package")?.package;
-    let input = import.key.input_path().ok_or("Invalid asset path")?;
-    let bytes = import.input.as_ref();
+
     if let Some(draft) = &mut editor.design_draft {
-        return draft.assets.publish(&import.owner, package, input, bytes);
+        return draft.assets.publish(source, package, input, bytes);
     }
-    let owner = import.owner.parent().ok_or("Invalid asset owner")?;
+    let owner = source.parent().ok_or("Invalid asset owner")?;
     let relative = input
         .strip_prefix(owner)
         .ok()
         .and_then(Path::to_str)
         .ok_or("Invalid package asset path")?;
-    if let Some(path) =
-        crate::assets::replacement::asset_destination(&import.owner, package, relative, bytes)?
-    {
-        crate::assets::replacement::publish_immutable(&path, bytes)?;
+    if let Some(path) = crate::assets::asset_destination(source, package, relative, bytes)? {
+        crate::assets::publish_immutable(&path, bytes)?;
     }
     Ok(())
 }
@@ -4864,114 +3438,88 @@ mod qualification {
     use phoxal::model::identity::DefinitionUid;
 
     #[test]
-    #[ignore = "requires the native Open Cascade worker"]
-    fn step_assembly_placement_preserves_every_supplier_body_and_the_original_file() {
-        use crate::model::GeometryFormat;
-        use std::sync::atomic::AtomicBool;
-
-        let supplier = crate::test_data::path(
-            "library/components/motion-and-mechanics/tt-gearmotor/assets/tt-gearmotor.step",
-        );
-        let original = std::fs::read(&supplier).unwrap();
-        let stages = std::cell::RefCell::new(Vec::new());
-        let imported = geometry_import::load(
-            &supplier,
-            GeometryFormat::Step,
-            &AtomicBool::new(false),
-            |stage| {
-                stages.borrow_mut().push(stage);
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            stages.into_inner(),
-            [
-                crate::assets::StepImportStage::Inspect,
-                crate::assets::StepImportStage::Preview
-            ],
-        );
-        assert_eq!(imported.asset.source_format(), GeometryFormat::Step);
-        assert_eq!(imported.input.as_ref(), original.as_slice());
-        assert_eq!(imported.asset.primitives.len(), 16);
-        let Geometry::Imported { asset, .. } = &imported.geometry else {
-            panic!("a supplier assembly must remain an imported STEP Solid");
-        };
-        assert_eq!(
-            GeometryFormat::from_path(Path::new(asset)),
-            Some(GeometryFormat::Step)
-        );
-
-        let (temp, mut editor, _, _) = fixture(0.4);
-        let destination = temp.path().join(asset);
+    fn an_open_glb_cannot_replace_the_hull_with_a_closed_contact_surface() {
+        use crate::ui_qualification as ui;
+        let (_temp, mut editor, _, _) = fixture(0.4);
         let owner = editor.active.clone().unwrap();
-        let original_source = editor.document().unwrap().digest();
-        stage_import(&mut editor, owner, imported).unwrap();
-        assert!(placing_step_assembly(&editor));
-        assert!(!destination.exists());
-        assert_eq!(editor.document().unwrap().digest(), original_source);
-        accept_placement(&mut editor);
-        assert_eq!(std::fs::read(destination).unwrap(), original);
-    }
-
-    #[test]
-    fn opening_cad_history_keeps_the_initial_frame_request_while_geometry_loads() {
-        let solid = ObjectId::new("tray").unwrap();
-        let feature = ObjectId::new("cavity").unwrap();
-        for manual_zoom in [false, true] {
-            let package = tempfile::tempdir().unwrap();
-            let source = package.path().join("component.xml");
-            std::fs::write(
-                &source,
-                r#"<component schema="1" uid="uid://2bvtoaklbfeoxh2jjscvw5vh5u" name="Tray">
-              <solid id="tray" geometry="cad"><cad>
-                <box id="stock" size="0.06 0.038 0.024"/>
-                <shell id="cavity" feature="stock" open="+Z" thickness="2 mm"/>
-              </cad></solid><primary body="tray"/>
-            </component>"#,
+        // Keep the cube's vertices but omit the last triangle.
+        let mut bytes =
+            include_bytes!("../../tests/fixtures/workbench/imported/assets/cube.glb").to_vec();
+        let indices = br#""count":36"#;
+        let end = bytes
+            .windows(indices.len())
+            .position(|s| s == indices)
+            .unwrap()
+            + indices.len();
+        bytes[end - 1] = b'3';
+        let asset = Arc::new(
+            crate::imported::decode(
+                bytes.into(),
+                crate::model::GltfSettings::default(),
+                &std::sync::atomic::AtomicBool::new(false),
             )
-            .unwrap();
-            let mut editor = Editor::testing(DocumentSession::open(&source).unwrap());
-            crate::viewport::fit(&mut editor);
-            assert!(crate::viewport::model_frame_awaits_geometry(&editor));
-            if manual_zoom {
-                editor.view.distance *= 1.5;
-            }
-            let distance = editor.view.distance;
-            reveal_cad_feature(&mut editor, &solid, &feature).unwrap();
-            assert_eq!(editor.selected(), Some(&solid));
-            assert_eq!(
-                crate::viewport::model_frame_awaits_geometry(&editor),
-                !manual_zoom
-            );
-            assert_eq!(editor.view.distance, distance);
+            .unwrap(),
+        );
+        assert!(asset.surface().is_err());
+        let imported = ImportedFile::mesh("Open cube".into(), asset);
+        assert_eq!(imported.collider, Collider::Convex);
+        stage_import(&mut editor, owner, imported).unwrap();
+        accept_placement(&mut editor);
+        let before = editor.document().unwrap().digest();
+        let form = editor.construction.solid.as_mut().unwrap();
+        form.section = 2;
+        form.solid.mass = MassProperties::Manual {
+            mass: 1.,
+            center: [0.; 3],
+            inertia: [0.002, 0.002, 0.002, 0., 0., 0.],
+        };
+        form.solid.collider = Collider::Surface;
+        let ctx = ui::context();
+        for _ in 0..3 {
+            ui::frame(&ctx, &mut editor, vec![]);
         }
+        let form = editor.construction.solid.as_ref().unwrap();
+        assert!(
+            !form.physics_valid(&editor),
+            "The closed mesh option must reject an open surface"
+        );
+        assert_eq!(editor.document().unwrap().digest(), before);
+        editor.construction.solid.as_mut().unwrap().solid.collider = Collider::Convex;
+        ui::click(&ctx, &mut editor, "Apply");
+        assert!(editor.construction.solid.is_none(), "{:?}", editor.error);
+        assert_ne!(editor.document().unwrap().digest(), before);
     }
 
     #[test]
-    fn solid_geometry_export_opens_the_format_and_destination_task() {
-        use crate::ui_qualification::{click, context, frame};
-
+    fn placing_a_mesh_closes_the_previous_inspector_and_protects_unsaved_edits() {
         let (_temp, mut editor, housing, _) = fixture(0.4);
+        let owner = editor.active.clone().unwrap();
+        let before = editor.document().unwrap().digest();
+        let asset = Arc::new(
+            crate::imported::decode(
+                include_bytes!("../../tests/fixtures/workbench/imported/assets/cube.glb")
+                    .as_slice()
+                    .into(),
+                crate::model::GltfSettings::default(),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap(),
+        );
         open_solid(&mut editor, housing.clone());
-        let ctx = context();
-        click(&ctx, &mut editor, "Export Solid…");
-        let labels = frame(&ctx, &mut editor, vec![]);
-        assert!(exporting_solid(&editor));
-        assert!(labels.contains_key("Format"));
-        assert!(labels.contains_key("Choose destination…"));
-
-        editor
-            .apply(&[Edit::RenameRoot("Renamed Component".into())])
-            .unwrap();
-        assert!(!frame(&ctx, &mut editor, vec![]).contains_key("Solid changed"));
-        let mut changed = housing;
-        changed.geometry = Geometry::Box([0.3, 0.1, 0.1]);
-        editor.apply(&[Edit::ReplaceSolid(changed)]).unwrap();
-        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Solid changed"));
-
-        crate::workbench::cancel_native_dialog(&mut editor, SOLID_EXPORT_ROUTE);
-        assert!(!exporting_solid(&editor));
-        assert!(editor.construction.solid.is_some());
+        let next = || ImportedFile::mesh("Ramp".into(), asset.clone());
+        stage_import(&mut editor, owner.clone(), next()).unwrap();
+        assert!(editor.construction.solid.is_none());
+        assert_eq!(pending_import_label(&editor), Some("Ramp"));
+        cancel(&mut editor);
+        open_solid(&mut editor, housing);
+        editor.construction.solid.as_mut().unwrap().name = "Draft name".into();
+        assert!(stage_import(&mut editor, owner, next()).is_err());
+        assert_eq!(
+            editor.construction.solid.as_ref().unwrap().name,
+            "Draft name"
+        );
+        assert!(pending_import_label(&editor).is_none());
+        assert_eq!(editor.document().unwrap().digest(), before);
     }
 
     #[test]
@@ -4999,7 +3547,7 @@ mod qualification {
         )
         .unwrap();
         let (preview_key, _) = editor.construction.prepared_preview().unwrap();
-        let path = preview_key.file_path().unwrap().to_path_buf();
+        let path = preview_key.path.clone();
         let ghost = crate::viewport::bodies(&editor).pop().unwrap();
         assert_eq!(ghost.asset.as_ref(), Some(preview_key));
         assert_eq!(ghost.pose.position[2], -asset.bounds.0[2]);
@@ -5080,8 +3628,7 @@ mod qualification {
                 .prepared_preview()
                 .unwrap()
                 .0
-                .file_path()
-                .unwrap()
+                .path
                 .to_path_buf();
             assert!(!path.exists());
             accept_placement(editor);
@@ -5103,84 +3650,6 @@ mod qualification {
         editor.save().unwrap();
         assert!(owner.is_file());
         assert_eq!(std::fs::read(path).unwrap().as_slice(), bytes.as_ref());
-    }
-
-    #[test]
-    fn step_placement_publishes_the_original_source_and_keeps_the_render_mesh_private() {
-        let (temp, mut editor, _, _) = fixture(0.4);
-        let owner = editor.active.clone().unwrap();
-        let source: Arc<[u8]> = std::fs::read(crate::test_data::path(
-            "library/components/sensing/realsense-d435/assets/realsense-d435.step",
-        ))
-        .unwrap()
-        .into();
-        let evaluated = [source.as_ref(), b"\n"].concat();
-        let mesh: Arc<[u8]> =
-            include_bytes!("../../tests/fixtures/workbench/imported/assets/cube.glb")
-                .as_slice()
-                .into();
-        let step = crate::model::GeometryFormat::Step;
-        let asset = Arc::new(
-            crate::imported::decode_step(
-                evaluated.into(),
-                mesh.clone(),
-                "step-mass-v1 unavailable",
-                "cad-edges-v1\n",
-                step.settings(),
-                &std::sync::atomic::AtomicBool::new(false),
-            )
-            .unwrap()
-            .with_cad_base(&source),
-        );
-        assert_ne!(asset.mesh_digest(), asset.source_digest);
-        assert_eq!(asset.mesh_bytes().as_ref(), mesh.as_ref());
-        let geometry = Geometry::Cad(Box::new(CadGeometry {
-            parameters: Vec::new(),
-            base: CadBase::Step {
-                id: ObjectId::new("base").unwrap(),
-                asset: "assets/housing.step".into(),
-            },
-            features: Vec::new(),
-        }));
-        stage_import(
-            &mut editor,
-            owner,
-            ImportedFile {
-                label: "Camera housing".into(),
-                geometry,
-                asset,
-                input: source.clone(),
-            },
-        )
-        .unwrap();
-        let (key, _) = editor.construction.prepared_preview().unwrap();
-        let path = key.input_path().unwrap().to_path_buf();
-        assert_eq!(path.extension().unwrap(), "step");
-        assert!(!path.exists());
-        accept_placement(&mut editor);
-        assert!(editor.error.is_none(), "{:?}", editor.error);
-        assert_eq!(std::fs::read(&path).unwrap().as_slice(), source.as_ref());
-        assert!(
-            editor
-                .document()
-                .unwrap()
-                .source()
-                .contains("<step id=\"base\" asset=\"assets/housing.step\"/>")
-        );
-        assert_eq!(
-            std::fs::read_dir(temp.path().join("assets"))
-                .unwrap()
-                .count(),
-            1
-        );
-        assert!(
-            editor
-                .resolved
-                .as_ref()
-                .unwrap()
-                .assets
-                .contains(&path.canonicalize().unwrap())
-        );
     }
 
     #[test]
@@ -5215,7 +3684,7 @@ mod qualification {
             let first_hit = crate::viewport::surface(&editor, at).unwrap();
             assert_eq!(first_hit.id, first.id);
             let selection = from_viewport
-                .then(|| capture_viewport_selection(&editor, first_hit.clone(), Some(at)).unwrap());
+                .then(|| capture_viewport_selection(&editor, first_hit.clone()).unwrap());
             select(&mut editor, first.id.clone(), false);
             if let Some(selection) = selection {
                 editor.construction.remember_viewport_selection(selection);
@@ -5268,7 +3737,7 @@ mod qualification {
                     let hit = crate::viewport::surface(&editor, at).unwrap();
                     assert_eq!(hit.id, solid.id);
                     picked[index] = Some(hit.position);
-                    capture_viewport_selection(&editor, hit, (index == 0).then_some(at)).unwrap()
+                    capture_viewport_selection(&editor, hit).unwrap()
                 });
                 select(&mut editor, solid.id.clone(), index != 0);
                 if let Some(selection) = selection {

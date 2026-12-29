@@ -437,11 +437,7 @@ fn input_stamps(
     cancel: &AtomicBool,
 ) -> Result<Vec<(PathBuf, Stamp)>, String> {
     let mut paths: BTreeSet<_> = sources.keys().cloned().collect();
-    paths.extend(
-        assets::requests(root)
-            .keys()
-            .filter_map(|key| key.input_path().map(Path::to_owned)),
-    );
+    paths.extend(assets::requests(root).keys().map(|key| key.path.clone()));
     paths
         .into_iter()
         .map(|path| {

@@ -139,9 +139,12 @@ fn floating_forms_fit_the_fields_and_actual_action_height() {
         (232., 0., 220., 52., true),
         (232., 0., 96., 52., false),
     ] {
-        let panel = WorkspacePanel::CadTask(width);
+        let panel = WorkspacePanel::ToolPanel(width);
         ctx.data_mut(|data| {
-            data.insert_temp(egui::Id::new((CAD_TASK, "offset")), egui::vec2(offset, 0.));
+            data.insert_temp(
+                egui::Id::new((TOOL_PANEL, "offset")),
+                egui::vec2(offset, 0.),
+            );
         });
         let mut footer_bottom = 0.;
         let mut card = egui::Rect::NOTHING;
@@ -195,8 +198,7 @@ fn diagonal_grips_resize_both_axes_and_hold_the_opposite_corner() {
             beside_orientation: true,
         },
         WorkspacePanel::SceneInspector,
-        WorkspacePanel::SketchPalette,
-        WorkspacePanel::CadTask(310.),
+        WorkspacePanel::ToolPanel(310.),
     ] {
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);

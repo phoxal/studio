@@ -67,11 +67,7 @@ pub(super) fn validate(
         require_digest(path, source.document.digest())?;
     }
     for (key, asset) in &capture.scene.assets {
-        // For native CAD, only the authored STEP base is an independent file.
-        // The evaluated shape derives from that base and the verified XML.
-        if let Some(path) = key.input_path() {
-            require_digest(path, SourceDigest::from_bytes(asset.input_digest()))?;
-        }
+        require_digest(&key.path, SourceDigest::from_bytes(asset.source_digest))?;
     }
 
     for (origin, artifact) in &capture.scene.powered.hosts {

@@ -155,9 +155,6 @@ pub(super) fn source(editor: &Editor, diagnostic: &Diagnostic) -> Option<Target>
                     element
                         .attribute("id")
                         .is_some_and(|attr| attr.value() == *id)
-                        && !element
-                            .parent()
-                            .is_some_and(|parent| elements[parent].name() == "cad")
                 })
                 .take(2)
                 .count()

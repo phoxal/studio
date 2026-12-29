@@ -212,7 +212,7 @@ pub(in crate::workbench) fn input(
 }
 
 pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor, mut task: Task) {
-    use crate::construction::cad_task;
+    use crate::construction::tool_panel;
 
     if task.picking() {
         if !task.current(editor) {
@@ -223,11 +223,11 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor, mut task: Task) {
         let Mode::Plane(selection) = &mut task.mode else {
             unreachable!("only plane alignment uses viewport picking");
         };
-        let cancel = cad_task::panel(root, title, cad_task::Context::Pick, "Align", |ui| {
-            cad_task::body(ui, |ui| {
+        let cancel = tool_panel::panel(root, title, tool_panel::Context::Pick, "Align", |ui| {
+            tool_panel::body(ui, |ui| {
                 selection.show_picker(ui, editor, &task.stamp);
             });
-            cad_task::actions(ui, "Apply Alignment", false).cancel
+            tool_panel::actions(ui, "Apply Alignment", false).cancel
         });
         if !cancel {
             editor.spatial.alignment = Some(task);
@@ -245,13 +245,13 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor, mut task: Task) {
     }
     let mut repeat = false;
     let (unit, factor) = crate::construction::length_display(editor);
-    let actions = cad_task::panel(
+    let actions = tool_panel::panel(
         root,
         task.mode.title(),
-        cad_task::Context::None,
+        tool_panel::Context::None,
         "Align",
         |ui| {
-            cad_task::body(ui, |ui| {
+            tool_panel::body(ui, |ui| {
                 let before_offset = task.offset;
                 let mut inputs_changed = false;
                 ui.add_enabled_ui(current, |ui| {
@@ -261,7 +261,7 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor, mut task: Task) {
                         }
                         Mode::Plane(selection) => {
                             let fixed = &selection.fixed().id;
-                            repeat = cad_task::selection(
+                            repeat = tool_panel::selection(
                                 ui,
                                 "Fixed face",
                                 &part_label(editor, fixed),
@@ -309,7 +309,7 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor, mut task: Task) {
                     ui.colored_label(theme::SECONDARY.color(), notice);
                 }
             });
-            cad_task::actions(
+            tool_panel::actions(
                 ui,
                 "Apply Alignment",
                 current && !repeat && task.review.is_some(),

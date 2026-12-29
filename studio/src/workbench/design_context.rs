@@ -241,7 +241,7 @@ mod tests {
     use phoxal::model::identity::{DefinitionUid, InstanceId};
 
     #[test]
-    fn design_scopes_follow_the_active_definition_and_its_own_cad_history() {
+    fn design_tools_follow_the_active_definition() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let files = [
@@ -263,8 +263,7 @@ mod tests {
                 "module/plate/component.xml",
                 "component",
                 "Plate",
-                r#"<solid id="plate" geometry="cad"><cad><box id="stock" size="0.06 0.03 0.012"/>
-                   <hole id="bore" center="0 0" diameter="0.004" depth="through"/></cad></solid>
+                r#"<solid id="plate" geometry="box" size="0.06 0.03 0.012"/>
                    <primary body="plate"/>"#,
             ),
             (
@@ -291,15 +290,14 @@ mod tests {
         </project>"#).unwrap();
         let mut editor = Editor::testing(DocumentSession::open(&manifest).unwrap());
         let ctx = context();
-        let assert_scope = |editor: &mut Editor, active: &str, cad: bool| {
+        let assert_scope = |editor: &mut Editor, active: &str, shaping: bool| {
             let labels = frame(&ctx, editor, vec![]);
             assert!(
                 labels.contains_key(active),
                 "missing {active}: {:?}",
                 labels.keys()
             );
-            assert_eq!(labels.contains_key("CAD Timeline"), cad);
-            assert_eq!(labels.contains_key("Hole · bore"), cad);
+            assert_eq!(labels.contains_key("Extrude"), shaping);
         };
         let instance = |id| InstanceId::new(id).unwrap();
         assert_scope(&mut editor, "System · Robot", false);
@@ -331,7 +329,7 @@ mod tests {
         );
         assert!(minimum["Editing Mounting Bracket"].x < minimum["Rename Component"].x);
         assert!(minimum["Rename Component"].x < minimum["Cancel design"].x);
-        assert!(minimum.contains_key("Sketch"));
+        assert!(minimum.contains_key("Solid"));
         assert!(minimum["Cancel design"].x < minimum["Finish Component"].x);
         assert!(minimum["Finish Component"].x < 1280.);
         assert!(!minimum.contains_key("Done"));
@@ -354,8 +352,7 @@ mod tests {
         editor.enter(&instance("spacer")).unwrap();
         let spacer = frame(&ctx, &mut editor, vec![]);
         assert!(spacer.contains_key("Component · Spacer"));
-        assert!(spacer.contains_key("CAD Timeline"));
-        assert!(!spacer.contains_key("Hole · bore"));
+        assert!(spacer.contains_key("Extrude"));
     }
 
     #[test]

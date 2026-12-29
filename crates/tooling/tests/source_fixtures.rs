@@ -47,35 +47,38 @@ fn scalar_controls_are_unsupported_source_elements() {
 }
 
 #[test]
-fn replacing_a_revolved_solid_preserves_its_axis_and_expressions() {
-    let source = SourceDocument::parse(
-        r#"<component schema="1" uid="uid://2bvtoaklbfeoxh2jjscvw5vh5u">
-          <cad_parameter name="hub_axis" value="3 mm"/>
-          <sketch id="outline" plane="yz">
-            <profile id="main"><rectangle x="hub_axis + 4 mm" width="2 mm" height="5 mm"/></profile>
-          </sketch>
-          <solid id="part" geometry="cad">
-            <cad>
-              <revolve id="stock" sketch="outline" profile="main" axis="z" axis_offset="hub_axis" angle="360 deg / 2"/>
-              <revolve id="close" sketch="outline" profile="main" axis="z" axis_offset="hub_axis" mode="add"/>
-            </cad>
-          </solid>
-          <primary body="part"/>
-        </component>"#,
-    )
-    .unwrap();
-    assert!(source.is_valid(), "{:?}", source.issues());
-    let Definition::Assembly(assembly) = source.definition() else {
-        panic!("Expected assembly data");
-    };
-    let mut solid = assembly.solids[0].clone();
-    solid.visual.color = Some([0.1, 0.2, 0.3, 1.]);
-    let edited = source.apply(&Edit::ReplaceSolid(solid.clone())).unwrap();
-    let Definition::Assembly(assembly) = edited.definition() else {
-        panic!("Expected edited assembly data");
-    };
-    assert_eq!(assembly.solids[0].geometry, solid.geometry);
-    assert_eq!(assembly.solids[0].visual.color, solid.visual.color);
+fn obsolete_design_records_fail_with_a_specific_diagnostic_and_preserve_the_original() {
+    for (record, name) in [
+        (
+            r#"<solid id="base" geometry="step" asset="plate.stp"/>"#,
+            "base",
+        ),
+        (
+            r#"<solid id="plate" geometry="cad"><cad/></solid>"#,
+            "plate",
+        ),
+        (r#"<sketch id="profile" plane="xy"/>"#, "profile"),
+        (
+            r#"<cad_parameter name="thickness" value="2 mm"/>"#,
+            "thickness",
+        ),
+    ] {
+        let input = format!(
+            r#"<component schema="1" uid="uid://2bvtoaklbfeoxh2jjscvw5vh5u">{record}</component>"#
+        );
+        let document = SourceDocument::parse(&input).unwrap();
+        assert!(!document.is_valid());
+        assert!(
+            document
+                .issues()
+                .iter()
+                .any(|issue| issue.diagnostic.message.contains(name)
+                    && issue.diagnostic.message.contains("GLB")),
+            "{:?}",
+            document.issues()
+        );
+        assert_eq!(document.write(), input);
+    }
 }
 
 #[test]
@@ -83,33 +86,30 @@ fn imported_color_override_round_trips_without_changing_geometry_or_physics() {
     let template = r#"<component schema="1" uid="uid://2bvtoaklbfeoxh2jjscvw5vh5u">
   <solid id="part" geometry="glb" asset="part.glb" color="1 1 1 1" collider="convex" mass="1" inertia="0.01 0.01 0.01 0 0 0"/>
 </component>"#;
-    for (geometry, asset) in [("glb", "part.glb"), ("step", "part.step")] {
-        let authored = template.replace("glb", geometry);
-        let source = SourceDocument::parse(&authored).unwrap();
-        assert!(source.is_valid(), "{asset}: {:?}", source.issues());
-        let Definition::Assembly(component) = source.definition() else {
-            panic!("expected Component");
-        };
-        let original = &component.solids[0];
-        assert_eq!(original.visual.import_color, None);
-        let mut override_solid = original.clone();
-        override_solid.visual.import_color = Some([0.13, 0.48, 0.41]);
-        let edited = source
-            .apply(&Edit::ReplaceSolid(override_solid.clone()))
-            .unwrap();
-        assert!(edited.is_valid(), "{asset}: {:?}", edited.issues());
-        assert!(
-            edited
-                .source()
-                .contains("color_override=\"0.13 0.48 0.41\"")
-        );
-        let Definition::Assembly(component) = edited.definition() else {
-            panic!("expected Component");
-        };
-        assert_eq!(component.solids[0], override_solid);
-        let reset = edited.apply(&Edit::ReplaceSolid(original.clone())).unwrap();
-        assert!(!reset.source().contains("color_override"));
-    }
+    let source = SourceDocument::parse(template).unwrap();
+    assert!(source.is_valid(), "{:?}", source.issues());
+    let Definition::Assembly(component) = source.definition() else {
+        panic!("expected Component");
+    };
+    let original = &component.solids[0];
+    assert_eq!(original.visual.import_color, None);
+    let mut override_solid = original.clone();
+    override_solid.visual.import_color = Some([0.13, 0.48, 0.41]);
+    let edited = source
+        .apply(&Edit::ReplaceSolid(override_solid.clone()))
+        .unwrap();
+    assert!(edited.is_valid(), "{:?}", edited.issues());
+    assert!(
+        edited
+            .source()
+            .contains("color_override=\"0.13 0.48 0.41\"")
+    );
+    let Definition::Assembly(component) = edited.definition() else {
+        panic!("expected Component");
+    };
+    assert_eq!(component.solids[0], override_solid);
+    let reset = edited.apply(&Edit::ReplaceSolid(original.clone())).unwrap();
+    assert!(!reset.source().contains("color_override"));
 
     for source in [
         template.replace("color=\"1 1 1 1\"", "color_override=\"0.1 0.2 0.3 1\""),

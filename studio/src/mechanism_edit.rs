@@ -1025,13 +1025,7 @@ mod qualification {
                 )
                 .unwrap(),
             );
-            let key = crate::assets::Key::File(
-                path,
-                settings.unit_scale.to_bits(),
-                settings.source_up.name(),
-                settings.source_forward.name(),
-                crate::model::GeometryFormat::Glb,
-            );
+            let key = crate::assets::Key::new(path, settings);
             let ctx = context();
             edit_joint(&mut editor, &hinge);
             let form = editor.mechanism.form.as_mut().unwrap();

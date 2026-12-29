@@ -52,7 +52,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) -> egui::Rect {
                 "rad/s"
             };
             let text = format!("Truth  {speed:.2} {unit}");
-            let color = theme::SKETCH_LINK.color();
+            let color = theme::SIMULATION_LINK.color();
             let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.), color);
             let offset = if anchor.x < canvas.center().x {
                 -1.
@@ -131,7 +131,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) -> egui::Rect {
                             let color = if !enabled {
                                 theme::DISABLED
                             } else if *value {
-                                theme::SKETCH_LINK
+                                theme::SIMULATION_LINK
                             } else {
                                 theme::TEXT
                             }

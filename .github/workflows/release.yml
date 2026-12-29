@@ -33,8 +33,6 @@ jobs:
       - name: Install build tools
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-unknown-linux-musl
-          command -v cmake >/dev/null || brew install cmake
-          command -v ninja >/dev/null || brew install ninja
       - name: Confirm the Studio version tag
         shell: bash
         run: |
@@ -103,7 +101,7 @@ jobs:
           This alpha is ad hoc signed and has no Apple notarization ticket.
           Verify the ZIP against the published SHA-256 checksum before opening it.
           macOS may require you to approve Phoxal individually in Privacy & Security after attempting to open it. [Apple’s guidance for opening downloaded apps](https://support.apple.com/en-us/102445)
-          The bundle includes Studio’s CLI, CAD worker, and the pinned offline Library.
+          The bundle includes Studio’s CLI, physical prototyping tools and the pinned offline Library.
           Studio prepares the managed Linux environment when a Project first needs it.
           NOTES
           gh release create --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \

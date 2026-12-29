@@ -55,7 +55,7 @@ pub(crate) fn remember(editor: &mut Editor, before: crate::camera::View) {
 
 fn record(editor: &mut Editor, before: crate::camera::View, gesture: Option<Gesture>) {
     if !super::activity::design_active(editor)
-        || crate::construction::sketch::active(editor)
+        || crate::construction::shaping_active(editor)
         || before == editor.view
     {
         return;

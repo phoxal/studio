@@ -7,7 +7,7 @@ use super::{
 use crate::{
     app::Editor,
     assembly::Address,
-    construction::cad_task,
+    construction::tool_panel,
     ui::{theme, widgets},
 };
 use bevy_egui::egui;
@@ -182,8 +182,8 @@ pub(crate) fn task(root: &mut egui::Ui, editor: &mut Editor) {
     let mut choice = None;
     let mut frame = false;
     let bodies = attachment_bodies(editor);
-    let actions = cad_task::panel(root, TITLE, cad_task::Context::None, "Attach", |ui| {
-        cad_task::body(ui, |ui| {
+    let actions = tool_panel::panel(root, TITLE, tool_panel::Context::None, "Attach", |ui| {
+        tool_panel::body(ui, |ui| {
             for role in [BodyRole::Parent, BodyRole::Attached] {
                 let choices: Vec<_> = bodies
                     .iter()
@@ -228,7 +228,7 @@ pub(crate) fn task(root: &mut egui::Ui, editor: &mut Editor) {
                 });
             }
         });
-        cad_task::actions(
+        tool_panel::actions(
             ui,
             "Apply attachment",
             draft.picking.is_none()

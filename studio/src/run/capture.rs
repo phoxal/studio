@@ -486,12 +486,11 @@ impl Prepared {
             hash.update(revision.as_bytes());
         }
         for (key, asset) in &assets {
-            if let Some(path) = key.input_path() {
-                let check =
-                    file_io::read(path, imported::MAX_SOURCE_BYTES).map_err(|e| e.to_string())?;
-                if <[u8; 32]>::from(Sha256::digest(check)) != asset.input_digest() {
-                    return Err("Asset changed during capture; retry preparation".into());
-                }
+            let path = &key.path;
+            let check =
+                file_io::read(path, imported::MAX_SOURCE_BYTES).map_err(|e| e.to_string())?;
+            if <[u8; 32]>::from(Sha256::digest(check)) != asset.source_digest {
+                return Err("Asset changed during capture; retry preparation".into());
             }
             hash.update(asset.cache_key);
             hash.update(asset.settings.unit_scale.to_le_bytes());

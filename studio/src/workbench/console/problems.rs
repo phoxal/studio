@@ -5,10 +5,7 @@ use crate::{
     ui::{icons::Icon, theme, widgets},
 };
 use bevy_egui::egui;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 use tracing::Level;
 
 #[derive(Default)]
@@ -141,76 +138,28 @@ pub(super) fn capture(editor: &Editor) -> Vec<Problem> {
 }
 
 fn asset_problems(editor: &Editor, rows: &mut Vec<Problem>) {
-    use crate::assets::step::IMPORTER_UNAVAILABLE;
-
-    let mut groups = BTreeMap::<_, Vec<&Path>>::new();
+    let mut groups = BTreeMap::new();
     for failure in &editor.assets.errors {
-        if let Some(path) = failure.location.as_deref() {
-            let location = (failure.message != IMPORTER_UNAVAILABLE).then_some(path);
-            groups
-                .entry((failure.message.as_str(), location))
-                .or_default()
-                .push(path);
-        } else {
-            rows.push(Problem::plain("Asset", Level::ERROR, &failure.message, ""));
-        }
+        *groups
+            .entry((&failure.message, failure.location.as_deref()))
+            .or_insert(0_u32) += 1;
     }
     let package = editor.resolved.as_ref().map(|root| root.package.as_path());
-    let relative = |path: &Path| {
-        package
-            .and_then(|folder| path.strip_prefix(folder).ok())
-            .unwrap_or(path)
-            .display()
-            .to_string()
-    };
-    for ((cause, location), paths) in groups {
-        let detail = paths
-            .into_iter()
-            .fold(BTreeMap::new(), |mut locations, path| {
-                *locations.entry(path).or_insert(0_u32) += 1;
-                locations
-            });
-        let count = detail.values().sum::<u32>();
-        let affected = if count == 1 {
-            "1 model affected".into()
-        } else {
-            format!("{count} models affected")
+    for ((cause, location), count) in groups {
+        let relative = location.map(|path| {
+            package
+                .and_then(|folder| path.strip_prefix(folder).ok())
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        });
+        let context = match (relative, count) {
+            (Some(path), 1) => path,
+            (None, 1) => String::new(),
+            (Some(path), _) => format!("{path} · {count} models affected"),
+            (None, _) => format!("{count} models affected"),
         };
-        let missing_worker = cause == IMPORTER_UNAVAILABLE;
-        let mut problem = Problem::plain(
-            "Asset",
-            Level::ERROR,
-            if missing_worker {
-                "STEP importer unavailable"
-            } else {
-                cause
-            },
-            &location.map_or_else(
-                || affected.clone(),
-                |path| format!("{} · {affected}", relative(path)),
-            ),
-        );
-        if missing_worker {
-            problem.guidance = Some(
-                "Install phoxal-step-import beside Studio or set PHOXAL_STEP_IMPORTER to its path.",
-            );
-        }
-        if missing_worker || count > 1 {
-            problem.detail = Some(
-                detail
-                    .into_iter()
-                    .map(|(path, count)| {
-                        if count == 1 {
-                            relative(path)
-                        } else {
-                            format!("{} · {count} models", relative(path))
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
-        }
-        rows.push(problem);
+        rows.push(Problem::plain("Asset", Level::ERROR, cause, &context));
     }
 }
 

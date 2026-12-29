@@ -1,7 +1,7 @@
 //! Rendering-free commands over the same source and execution owners as the desktop.
 mod build;
 #[cfg(unix)]
-mod cad_import;
+mod geometry_import;
 #[cfg(unix)]
 mod hardware_commands;
 mod library;
@@ -72,10 +72,10 @@ enum Command {
         #[command(subcommand)]
         command: BehaviorCommand,
     },
-    /// Inspect attachment fit, exchange exact CAD, and prepare Solids for manufacturing.
-    Cad {
+    /// Import GLB meshes and inspect geometry and collision shapes.
+    Geometry {
         #[command(subcommand)]
-        command: CadCommand,
+        command: GeometryCommand,
     },
     /// Prepare and install the Ubuntu runtime and Cargo builder for Linux VM Hosts.
     #[command(hide = true)]
@@ -202,22 +202,57 @@ enum Command {
 }
 
 #[derive(Subcommand)]
-enum CadCommand {
-    /// Review and import a GLB mesh or one STEP Solid into an editable Component.
+enum GeometryCommand {
+    /// Build or reshape a local solid from a short JSON operation.
     #[cfg(unix)]
-    Import(cad_import::Import),
-    /// Inspect editable Sketches or a Solid's geometry and appearance as JSON.
+    #[command(
+        after_help = r#"Use metres. Omit --accept for a preview, then pass the returned token to save.
+Create a solid with a new solid ID and an action. Optional name and position_m [x,y,z] belong beside action.
+  box       size_m [x,y,z]
+  sphere    radius_m
+  cylinder  radius_m and length_m
+  capsule   radius_m and total length_m including both caps
+  extrude   profile, distance_m, optional plane (xy, xz, yz) and direction (forward, reverse, symmetric)
+  revolve   profile, offset_m, angle_deg up to 360, optional axis (x, y, z)
+A profile has kind rectangle (width_m, height_m), circle (radius_m) or polygon (points_m as [x,y] pairs).
+A revolution uses the first coordinate as radius plus offset and the second as height.
+
+Use an existing solid ID to change a shape in place.
+  round_edges   radius_m below half the shortest box dimension
+  combine       tool (second solid ID) and mode (merge, cut, intersect)
+Combine removes the tool and keeps the target's placement and physical material.
+
+Example with a 10 mm thick symmetric extrusion
+{"solid":"plate","action":{"op":"extrude","direction":"symmetric","distance_m":0.01,"profile":{"kind":"rectangle","width_m":0.25,"height_m":0.16}}}
+
+To cut a second solid from the plate in the same component
+{"solid":"plate","action":{"op":"combine","tool":"drill","mode":"cut"}}"#
+    )]
+    Shape {
+        /// Closed, saved Component XML or its package directory.
+        source: PathBuf,
+        /// JSON operation with a local solid ID and an action.
+        #[arg(long)]
+        input: PathBuf,
+        /// Commit this exact preview if the source, inputs and result still match.
+        #[arg(long)]
+        accept: Option<String>,
+    },
+    /// Review and import a GLB mesh into an editable Component.
+    #[cfg(unix)]
+    Import(geometry_import::Import),
+    /// Inspect a Solid’s geometry and physical properties as JSON.
     #[cfg(unix)]
     Inspect {
         /// Component, assembly, or Project source.
         source: PathBuf,
         /// Exact Solid address, such as drive/adapter or adapter in its owning Component.
         #[arg(long)]
-        solid: Option<String>,
+        solid: String,
     },
-    /// Measure two exact Solid surface hits in the active definition's frame.
+    /// Measure between two visible surface hits.
     #[command(
-        after_help = r#"Use two Solid-local rays. For example, save this JSON and run cad measure system.xml --input rays.json.
+        after_help = r#"Use two Solid-local rays. For example, save this JSON and run geometry measure system.xml --input rays.json.
 {"from":{"solid":"left/plate","origin_m":[0,0,0.1],"direction":[0,0,-1]},"to":{"solid":"right/plate","origin_m":[0,0,0.1],"direction":[0,0,-1]}}
 Set range_m to change the 10 m default. Returns both surface hits, the distance in metres, and the source revisions.
 
@@ -232,15 +267,15 @@ The source path is relative to the input JSON file. The pose places the referenc
         #[arg(long)]
         input: PathBuf,
     },
-    /// Capture an exact planar face as a custom Sketch plane in the active definition's frame.
+    /// Measure a planar face or mesh triangle in the active definition.
     #[command(
-        after_help = r#"Save this JSON and run cad plane component.xml --input face.json.
+        after_help = r#"Save this JSON and run geometry plane component.xml --input face.json.
 {"face":{"solid":"plate","origin_m":[0,0,0.1],"direction":[0,0,-1]}}
 
 For a face on a separate saved Component or System, add this property alongside face:
 "reference":{"source":"motor/system.xml","position_m":[0,0,0.06],"rotation_xyzw":[0,0,0,1]}
 Use the reference's Solid address in face.solid. The source path is relative to the input JSON file.
-The face ray uses Solid-local metres and axes. The reported plane can be passed directly to upsert_cad_sketch."#
+The face ray uses Solid-local metres and axes. The result includes the position and orientation in the active frame."#
     )]
     Plane {
         /// Component or System definition. An open Project supplies applied source drafts.
@@ -251,7 +286,7 @@ The face ray uses Solid-local metres and axes. The reported plane can be passed 
     },
     /// Check exact minimum clearance, contact, or interference between two Solids.
     #[command(
-        after_help = "Use complete Solid addresses, for example cad clearance system.xml --between chassis/deck motor/housing. Reports root-frame witnesses or overlap volume from exact CAD geometry or primitives. An open Project supplies applied source drafts."
+        after_help = "Use complete Solid addresses, for example geometry clearance system.xml --between chassis/deck motor/housing. Reports collision-shape witnesses or penetration depth. An open Project supplies applied source drafts."
     )]
     Clearance {
         /// Component or System definition.
@@ -262,7 +297,7 @@ The face ray uses Solid-local metres and axes. The reported plane can be passed 
     },
     /// Measure gaps, contact, and overlap at saved System attachment endpoints.
     #[command(
-        after_help = "STEP pairs use CAD surfaces and common volume. Other pairs use collision shapes. Measurements use the root System frame. Each result includes the saved parent_offset and attached_offset relative to the endpoints.\n\nTo repair an editable connection, use set_attachment_offsets in a grouped project apply batch. Edit the definition that owns the connection and use its local attachment ID. Omit an offset to keep it. The parent stays fixed and the attached group moves."
+        after_help = "Pairs use the collision shapes from simulation. Measurements use the root System frame. Each result includes the saved parent_offset and attached_offset relative to the endpoints.\n\nTo repair an editable connection, use set_attachment_offsets in a grouped project apply batch. Edit the definition that owns the connection and use its local attachment ID. Omit an offset to keep it. The parent stays fixed and the attached group moves."
     )]
     AttachmentFit {
         /// Saved System definition.
@@ -270,77 +305,6 @@ The face ray uses Solid-local metres and axes. The reported plane can be passed 
         /// Inspect one attachment by its full occurrence path and ID.
         #[arg(long)]
         attachment: Option<String>,
-    },
-    /// Export a STEP assembly or one Solid as STEP, STL, or 3MF.
-    #[command(
-        after_help = "Export a placed assembly with phoxal-studio cad export system.xml --output assembly.step.\n\nExport one closed Solid for manufacturing with phoxal-studio cad export system.xml --solid drive/adapter --output adapter.3mf. STL and 3MF use millimetres and place the lower bounds at the print origin."
-    )]
-    Export {
-        /// Component or System XML.
-        source: PathBuf,
-        /// Write a new .step, .stp, .stl, or .3mf file.
-        #[arg(long)]
-        output: PathBuf,
-        /// Select a Solid by occurrence path and ID. Required for .stl and .3mf.
-        #[arg(long)]
-        solid: Option<String>,
-    },
-    /// Resolve an exact face, edge, bore opening, or authored CAD reference from a Solid-local ray.
-    Pick {
-        /// Component or System XML.
-        source: PathBuf,
-        /// Select a Solid by occurrence path and ID.
-        #[arg(long)]
-        solid: String,
-        /// Target geometry to query.
-        #[arg(long, value_enum, default_value = "face")]
-        kind: crate::assets::step::PickKind,
-        /// Ray origin in Solid-local metres.
-        #[arg(long, num_args = 3, allow_negative_numbers = true, required = true)]
-        origin: Vec<f64>,
-        /// Ray direction in Solid-local XYZ.
-        #[arg(long, num_args = 3, allow_negative_numbers = true, required = true)]
-        direction: Vec<f64>,
-        /// Maximum ray length in metres.
-        #[arg(long, default_value_t = 10.)]
-        range: f64,
-        /// Edge and bore snap distance in metres.
-        #[arg(long, default_value_t = 0.001)]
-        tolerance: f64,
-    },
-    /// Check a retained CAD Box face and a Solid-local anchor against saved geometry.
-    ResolveStockFace {
-        /// Component or System XML.
-        source: PathBuf,
-        /// Select a Solid by occurrence path and ID.
-        #[arg(long)]
-        solid: String,
-        /// Base feature ID returned by a stock-face pick.
-        #[arg(long)]
-        base: String,
-        /// Signed axis of the stock face, such as +Z or -X.
-        #[arg(long, allow_hyphen_values = true)]
-        side: String,
-        /// Coordinates in metres along the other two axes, in X/Y/Z order.
-        #[arg(long, num_args = 2, allow_negative_numbers = true, required = true)]
-        anchor: Vec<f64>,
-    },
-    /// Review an external STEP as the new CAD base of one Solid.
-    #[command(
-        after_help = "For example, run phoxal-studio cad replace components/mount/component.xml --solid adapter --with revised.step. Run without --accept to compare the old and new local dimensions and review the new frame. Repeat with the returned review token to write the saved package. If the source is open, use Replace geometry in the Solid context menu."
-    )]
-    Replace {
-        /// XML file of the integrated Component that owns the Solid.
-        source: PathBuf,
-        /// Local Solid ID in this definition.
-        #[arg(long)]
-        solid: String,
-        /// External .step or .stp in the Solid's local frame.
-        #[arg(long = "with")]
-        step: PathBuf,
-        /// Accept the reviewed STEP and source revision by token.
-        #[arg(long)]
-        accept: Option<String>,
     },
 }
 
@@ -366,12 +330,12 @@ enum StudioCommand {
   {"op":"bind_behavior_setting","occurrence":"drive","setting":"wheel_radius","source":{"kind":"cylinder_radius","solid":"left.solid:wheel"}}
 
 For rename_solid, pass the owning integrated Component's XML with --project and use the local Solid ID.
-For Solid appearance, use the local Solid ID and the appearance object reported by cad inspect --solid.
+For Solid appearance, use the local Solid ID and the appearance object reported by geometry inspect --solid.
 For Scene physics, target the Scene XML. Set the solver to standard or high and give the step in nanoseconds.
 Move uses an absolute position in metres and a unit quaternion, and preserves any fixed anchor.
 Behavior setting operations target the owning System. Inspect its settings with behavior settings inspect.
-Binding sources are cad_parameter (solid, parameter), cylinder_radius (solid, optional region), origin_distance (a, b), and cylinder_center_distance (a, a_region, b, b_region).
-Run cad inspect SYSTEM --solid COMPONENT/SOLID for the exact collision cylinder names to use as regions.
+Binding sources are cylinder_radius (solid, optional region), origin_distance (a, b), and cylinder_center_distance (a, a_region, b, b_region).
+Run geometry inspect SYSTEM --solid COMPONENT/SOLID for the exact collision cylinder names to use as regions.
 Get the selected document's revision from studio inspect using the same target.
 An open Studio session applies the batch as one Undo action. Use Save to write its XML.
 With Studio closed, the command writes the XML through the package save transaction.
@@ -649,7 +613,7 @@ enum ViewportCommand {
         /// Cut along this principal plane of the saved Component or System.
         #[arg(long, group = "section_datum", value_parser = ["xy", "xz", "yz"])]
         section: Option<String>,
-        /// Cut from an exact CAD face on this Solid or occurrence path.
+        /// Cut from an flat face or a mesh triangle on this Solid or occurrence path.
         #[arg(long, group = "section_datum", requires_all = ["section_origin", "section_direction"])]
         section_face: Option<String>,
         /// Face pick ray origin in Solid-local metres.
@@ -1178,7 +1142,7 @@ fn execute(command: Command) -> Result<bool, String> {
             command.execute()?;
             Ok(true)
         }
-        Command::Cad { command } => {
+        Command::Geometry { command } => {
             use std::sync::{
                 Arc,
                 atomic::{AtomicBool, Ordering},
@@ -1189,14 +1153,22 @@ fn execute(command: Command) -> Result<bool, String> {
                 .map_err(|error| error.to_string())?;
             let report = match command {
                 #[cfg(unix)]
-                CadCommand::Import(import) => serde_json::to_value(import.execute(&cancelled)?)
-                    .map_err(|error| error.to_string())?,
+                GeometryCommand::Shape {
+                    source,
+                    input,
+                    accept,
+                } => geometry_import::shape(&source, &input, accept, &cancelled)?,
                 #[cfg(unix)]
-                CadCommand::Inspect { source, solid } => {
-                    crate::studio_session::inspect_cad(&source, solid)?;
+                GeometryCommand::Import(import) => {
+                    serde_json::to_value(import.execute(&cancelled)?)
+                        .map_err(|error| error.to_string())?
+                }
+                #[cfg(unix)]
+                GeometryCommand::Inspect { source, solid } => {
+                    crate::studio_session::inspect_solid(&source, solid)?;
                     return Ok(true);
                 }
-                CadCommand::Measure { source, input } => {
+                GeometryCommand::Measure { source, input } => {
                     use crate::assets::measurement;
                     let bytes = crate::file_io::read(&input, 40 * 1024)
                         .map_err(|error| format!("{}: {error}", input.display()))?;
@@ -1204,13 +1176,13 @@ fn execute(command: Command) -> Result<bool, String> {
                         serde_json::from_slice::<measurement::DistanceRequest>(&bytes)
                             .map_err(|error| format!("{}: {error}", input.display()))?;
                     request.resolve_reference_paths(&input)?;
-                    cad_measurement(
+                    geometry_measurement(
                         &source,
                         measurement::Request::Distance(Box::new(request)),
                         &cancelled,
                     )?
                 }
-                CadCommand::Plane { source, input } => {
+                GeometryCommand::Plane { source, input } => {
                     use crate::assets::measurement;
                     let bytes = crate::file_io::read(&input, 40 * 1024)
                         .map_err(|error| format!("{}: {error}", input.display()))?;
@@ -1218,119 +1190,24 @@ fn execute(command: Command) -> Result<bool, String> {
                         .map_err(|error| format!("{}: {error}", input.display()))?;
                     request.resolve_reference_path(&input)?;
                     let _progress = progress::Progress::start("Capturing the exact face…")?;
-                    cad_measurement(&source, measurement::Request::Plane(request), &cancelled)?
+                    geometry_measurement(&source, measurement::Request::Plane(request), &cancelled)?
                 }
-                CadCommand::Clearance { source, between } => {
+                GeometryCommand::Clearance { source, between } => {
                     use crate::assets::{clearance, measurement};
                     let solids = between.try_into().map_err(|_| "Choose two Solids.")?;
-                    cad_measurement(
+                    geometry_measurement(
                         &source,
                         measurement::Request::Clearance(clearance::Request { solids }),
                         &cancelled,
                     )?
                 }
-                CadCommand::AttachmentFit { source, attachment } => {
+                GeometryCommand::AttachmentFit { source, attachment } => {
                     let report = crate::assets::attachment_fit::inspect_saved(
                         &source,
                         attachment.as_deref(),
                         &cancelled,
                     )?;
                     serde_json::to_value(report).map_err(|error| error.to_string())?
-                }
-                CadCommand::Export {
-                    source,
-                    output,
-                    solid,
-                } => {
-                    let exported =
-                        crate::assets::export(&source, solid.as_deref(), &output, &cancelled)?;
-                    serde_json::json!({
-                        "output": output,
-                        "solids": exported.solids,
-                        "frame": exported.frame,
-                    })
-                }
-                CadCommand::Pick {
-                    source,
-                    solid,
-                    kind,
-                    origin,
-                    direction,
-                    range,
-                    tolerance,
-                } => {
-                    let ray = crate::assets::step::PickRay {
-                        kind,
-                        origin: origin
-                            .try_into()
-                            .map_err(|_| "Use three origin coordinates")?,
-                        direction: direction
-                            .try_into()
-                            .map_err(|_| "Use three direction coordinates")?,
-                        range,
-                        tolerance,
-                    };
-                    use crate::assets::step::PickKind;
-                    match kind {
-                        PickKind::StockFace => {
-                            let report =
-                                crate::assets::pick_stock_face(&source, &solid, ray, &cancelled)?;
-                            serde_json::json!({"solid": solid, "frame": "solid", "hit": report.hit, "reason": report.reason})
-                        }
-                        PickKind::BaseEdge | PickKind::BaseFace => serde_json::to_value(
-                            crate::assets::pick_cad_base(&source, &solid, ray, &cancelled)?,
-                        )
-                        .map_err(|error| error.to_string())?,
-                        _ => {
-                            let hit = crate::assets::pick(&source, &solid, ray, &cancelled)?;
-                            serde_json::json!({"solid": solid, "frame": "solid", "hit": hit})
-                        }
-                    }
-                }
-                CadCommand::ResolveStockFace {
-                    source,
-                    solid,
-                    base,
-                    side,
-                    anchor,
-                } => {
-                    let base = phoxal::model::identity::ObjectId::new(base)
-                        .map_err(|error| error.to_string())?;
-                    let axis = crate::model::Axis::parse(&side)
-                        .ok_or("Choose a signed Box axis from +X, -X, +Y, -Y, +Z or -Z")?;
-                    let tangent_m: [f64; 2] = anchor
-                        .try_into()
-                        .map_err(|_| "Use two tangential anchor coordinates")?;
-                    let anchor = crate::assets::step::StockAnchor {
-                        side: axis,
-                        tangent_m,
-                    };
-                    let outcome = crate::assets::resolve_stock_face(
-                        &source, &solid, &base, anchor, &cancelled,
-                    )?;
-                    let (point, reason) = match outcome {
-                        Ok(point) => (Some(point), None),
-                        Err(reason) => (None, Some(reason)),
-                    };
-                    serde_json::json!({
-                        "solid": solid, "frame": "solid", "base_feature": base.as_str(),
-                        "side": side, "anchor_m": tangent_m, "point_m": point, "reason": reason,
-                    })
-                }
-                CadCommand::Replace {
-                    source,
-                    solid,
-                    step,
-                    accept,
-                } => {
-                    let replacement = crate::assets::replacement::replace_saved(
-                        &source,
-                        &solid,
-                        &step,
-                        accept.as_deref(),
-                        &cancelled,
-                    )?;
-                    serde_json::to_value(replacement).map_err(|error| error.to_string())?
                 }
             };
             let mut stdout = std::io::stdout().lock();
@@ -1407,7 +1284,7 @@ fn execute(command: Command) -> Result<bool, String> {
             } else {
                 section
                     .map(|name| {
-                        crate::source::CadPlane::parse(&name)
+                        crate::prototype::Plane::parse(&name)
                             .map(SavedPlane::Principal)
                             .ok_or("Choose xy, xz, or yz for the section plane.")
                     })
@@ -1687,13 +1564,13 @@ fn execute(command: Command) -> Result<bool, String> {
     }
 }
 
-fn cad_measurement(
+fn geometry_measurement(
     source: &std::path::Path,
     request: crate::assets::measurement::Request,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<serde_json::Value, String> {
     #[cfg(unix)]
-    let report = crate::studio_session::measure_cad(source, request, cancel)?;
+    let report = crate::studio_session::measure_geometry(source, request, cancel)?;
     #[cfg(not(unix))]
     let report = request.evaluate(&crate::resolution::resolve(source)?, cancel)?;
     serde_json::to_value(report).map_err(|error| error.to_string())

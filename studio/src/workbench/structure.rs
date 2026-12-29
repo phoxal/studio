@@ -77,16 +77,14 @@ pub(super) fn browser(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bo
     if super::activity::design_active(editor) {
         super::component_properties::button(ui, editor);
     }
-    if crate::construction::sketch::active(editor) {
+    if crate::construction::shaping_active(editor) {
         ui.disable();
     }
     if crate::scenario_ui::visual_active(editor) && editor.displayed_capture().is_some() {
         crate::scenario_ui::capture_progress(ui, editor);
     } else if !workspace(editor) {
         ui.weak("No resolved definition");
-    } else if crate::construction::sketch::drawing_active(editor)
-        || !show(ui, editor, reveal_current)
-    {
+    } else if !show(ui, editor, reveal_current) {
         if scene::active(editor) {
             scene::structure(ui, editor);
         } else {
@@ -120,16 +118,15 @@ pub(super) fn browser_header(
     let mut state = ui.data_mut(|d| d.get_temp_mut_or_default::<State>(key).clone());
     let mut focus = false;
     widgets::panel_header::section(ui, "Browser", |ui| {
-        if !crate::construction::sketch::drawing_active(editor)
-            && widgets::button::toolbar_icon(
-                ui,
-                Icon::PanelLeft,
-                "Hide Browser",
-                "Hide the Browser",
-                None,
-                true,
-            )
-            .clicked()
+        if widgets::button::toolbar_icon(
+            ui,
+            Icon::PanelLeft,
+            "Hide Browser",
+            "Hide the Browser",
+            None,
+            true,
+        )
+        .clicked()
         {
             hide(editor);
             ui.ctx().request_repaint();
@@ -209,7 +206,6 @@ pub(super) fn collection(
     contents: impl FnOnce(&mut egui::Ui, &mut Editor),
 ) {
     let count = match (title, doc.definition()) {
-        ("Sketches", Definition::Assembly(c)) => Some(c.sketches.len()),
         ("Solids", Definition::Assembly(c)) => Some(c.solids.len()),
         ("Materials", _) => Some(doc.materials().len()),
         ("Joints", Definition::Assembly(c)) => Some(c.joints.len()),
@@ -230,26 +226,14 @@ pub(super) fn collection(
         ("Frames", Definition::Scene(scene)) => Some(scene.frames.len()),
         _ => None,
     };
-    let sketch_editing = crate::construction::sketch::drawing_active(editor);
     let component = doc.kind() == Kind::Component && !doc.is_composite_component();
-    let id = ui.make_persistent_id(("structure-group", &editor.active, title, sketch_editing));
-    let default_open = match (title, component, sketch_editing, doc.definition()) {
-        ("Connections", _, _, _) => false,
-        ("Sketches", true, false, Definition::Assembly(component))
-            if !component.solids.is_empty()
-                && component
-                    .sketches
-                    .iter()
-                    .all(|sketch| sketch.unavailable_section().is_none()) =>
-        {
-            false
-        }
-        _ => count != Some(0) || (doc.kind() == Kind::Behavior && !scene::active(editor)),
-    };
+    let id = ui.make_persistent_id(("structure-group", &editor.active, title));
+    let default_open = title != "Connections"
+        && (count != Some(0) || (doc.kind() == Kind::Behavior && !scene::active(editor)));
     let empty_heading = count == Some(0)
         && ((title == "Components"
             && (doc.kind() == Kind::System || doc.is_composite_component()))
-            || (component && matches!(title, "Sketches" | "Solids") && !sketch_editing));
+            || (component && title == "Solids"));
     let mut state = (!empty_heading).then(|| {
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
@@ -265,7 +249,6 @@ pub(super) fn collection(
         state
     });
     let icon = match title {
-        "Sketches" => Icon::Sketch,
         "Capabilities" => Icon::Hardware,
         "Solids" => Icon::Solid,
         "Joints" => Icon::Joint,
@@ -359,7 +342,6 @@ pub(super) fn rows(
                 (format!("{kind} · {description}"), icon)
             } else {
                 let (kind, icon) = match element.name() {
-                    "sketch" if element.parent() == Some(0) => ("Sketch", Icon::Sketch),
                     "solid" => ("Solid", Icon::Solid),
                     "physical_material" => ("Physical material", Icon::Settings),
                     "joint" => ("Joint", Icon::Joint),
@@ -618,10 +600,6 @@ pub(super) fn group_contains(
     selected: &ObjectId,
 ) -> bool {
     match (title, doc.definition()) {
-        ("Sketches", Definition::Assembly(component)) => component
-            .sketches
-            .iter()
-            .any(|sketch| &sketch.id == selected),
         ("Capabilities", Definition::Assembly(component)) => {
             component
                 .computing
@@ -749,7 +727,7 @@ mod qualification {
         .unwrap();
         let recipe = SourceDocument::parse(
             r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae">
-  <sketch id="face" label="Mounting face" plane="xy"/>
+<solid id="pin" geometry="cylinder" radius="0.001" length="0.02"/>
   <solid id="adapter-plate" geometry="box" size="0.006 0.018 0.014"/>
 </component>"#,
         )
@@ -760,11 +738,11 @@ mod qualification {
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(entry).unwrap());
         let ctx = context();
         let blank = frame(&ctx, &mut editor, vec![]);
-        assert!(blank.contains_key("Add to Sketches"));
+        assert!(blank.contains_key("Add Solid"));
         assert!(blank.contains_key("Add to Solids"));
         editor
             .apply(&[
-                Edit::UpsertSketch(recipe.sketches[0].clone()),
+                Edit::AddSolid(recipe.solids[1].clone()),
                 Edit::AddSolid(recipe.solids[0].clone()),
             ])
             .unwrap();
@@ -772,34 +750,9 @@ mod qualification {
         let applied = frame(&ctx, &mut editor, vec![]);
         assert!(editor.selected().is_none());
         assert!(browser_rect(&ctx).contains(applied["adapter-plate"]));
-        assert!(!applied.contains_key("Mounting face"));
+        assert!(applied.contains_key("pin"));
         click(&ctx, &mut editor, "Collapse Solids");
         assert!(!frame(&ctx, &mut editor, vec![]).contains_key("adapter-plate"));
-    }
-
-    #[test]
-    fn component_browser_reveals_a_sketch_with_an_unavailable_link() {
-        let folder = tempfile::tempdir().unwrap();
-        let entry = folder.path().join("component.xml");
-        std::fs::write(
-            &entry,
-            r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Fixture">
-  <sketch id="projection" label="Mounting outline" plane="xy" offset="30 mm">
-    <profile id="outline" section_solid="retired-pin" section_face="+Z">
-      <circle x="0 m" y="0 m" diameter="24 mm"/>
-    </profile>
-  </sketch>
-  <solid id="pin" geometry="cylinder" radius="0.012" length="0.02"/>
-  <primary body="pin"/>
-</component>"#,
-        )
-        .unwrap();
-        let mut editor = Editor::testing(crate::documents::DocumentSession::open(entry).unwrap());
-        let ctx = context();
-        let size = egui::vec2(1280., 720.);
-        let rows = frame_size(&ctx, &mut editor, vec![], size);
-        assert!(browser_rect(&ctx).contains(rows["Mounting outline"]));
-        assert!(editor.selected().is_none());
     }
 
     #[test]
@@ -818,7 +771,7 @@ mod qualification {
             use std::fmt::Write as _;
             write!(
                 source,
-                r#"<sketch id="section-{number}" label="Section {number}" plane="xy"/>"#
+r#"<solid id="section-{number}" label="Section {number}" geometry="box" size="0.001 0.001 0.001"/>"#
             )
             .unwrap();
         }
@@ -832,9 +785,7 @@ mod qualification {
 
         let solid = frame(&ctx, &mut editor, vec![]);
         assert!(browser_rect(&ctx).contains(solid["Output shaft"]));
-        assert!(!solid.contains_key("Section 1"));
-        click(&ctx, &mut editor, "Expand Sketches");
-        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
+        assert!(solid.contains_key("Section 1"));
 
         let tools = frame(&ctx, &mut editor, vec![]);
         assert!(tools["Joint"].y < tools["Assemble"].y);
@@ -842,79 +793,26 @@ mod qualification {
         let shapes = frame(&ctx, &mut editor, vec![]);
         assert!(shapes.contains_key("Box"));
         assert!(shapes.contains_key("Sphere"));
-        assert_eq!(
-            shapes.get("Import Geometry…"),
-            tools.get("Import Geometry…")
-        );
+        assert_eq!(shapes.get("Import GLB…"), tools.get("Import GLB…"));
         click(&ctx, &mut editor, "Solid");
         assert!(frame(&ctx, &mut editor, vec![]).contains_key("Section 1"));
         editor.select(ObjectId::new("section-27").unwrap());
         for _ in 0..5 {
             frame(&ctx, &mut editor, vec![]);
         }
-        let revealed = frame(&ctx, &mut editor, vec![]);
-        assert!(browser_rect(&ctx).contains(revealed["Section 27"]));
+        let positions = crate::ui_qualification::frame_positions(
+            &ctx,
+            &mut editor,
+            vec![],
+            egui::vec2(1440., 900.),
+        );
+        assert!(
+            positions
+                .iter()
+                .any(|(label, p)| label == "Section 27" && browser_rect(&ctx).contains(*p))
+        );
         assert_eq!(editor.selected().unwrap().as_str(), "section-27");
         assert_eq!(editor.document().unwrap().source(), source);
-    }
-
-    #[test]
-    fn structure_selects_and_edits_a_saved_sketch_without_creating_a_solid() {
-        use crate::documents::DocumentSession;
-        use phoxal::model::identity::DefinitionUid;
-
-        let folder = tempfile::tempdir().unwrap();
-        let uid = DefinitionUid::from_bytes([218; 16]).unwrap();
-        let mut session =
-            DocumentSession::create(folder.path(), Kind::Component, uid, "Mount").unwrap();
-        session.save().unwrap();
-        let entry = session.entry.clone();
-        let mut editor = Editor::testing(session);
-        let ctx = context();
-        let start = frame(&ctx, &mut editor, vec![]);
-        assert!(start["Origin"].y < start["Sketches"].y);
-        assert!(start["Sketches"].y < start["Solids"].y);
-        let prior = editor.view.axes_visible(None);
-        click(&ctx, &mut editor, "Origin");
-        assert_ne!(editor.view.axes_visible(None), prior);
-
-        click(&ctx, &mut editor, "Sketch");
-        assert!(crate::construction::sketch::active(&editor));
-        click(&ctx, &mut editor, "XZ");
-        click(&ctx, &mut editor, "Finish Sketch");
-        assert!(!crate::construction::sketch::active(&editor));
-        let contents = frame(&ctx, &mut editor, vec![]);
-        assert!(contents.contains_key("Sketch 1"));
-        assert!(!contents.contains_key("Create your first Sketch"));
-        assert!(!contents.contains_key("CAD Timeline"));
-        editor.save().unwrap();
-        drop(editor);
-
-        let mut editor = Editor::testing(DocumentSession::open(entry).unwrap());
-        let ctx = context();
-        click(&ctx, &mut editor, "Sketch 1");
-        assert!(!crate::construction::sketch::active(&editor));
-        let sketch = editor.selected().unwrap().clone();
-        let doc = editor.document().unwrap();
-        let Definition::Assembly(component) = doc.definition() else {
-            panic!("expected a Component");
-        };
-        assert!(component.solids.is_empty());
-        assert_eq!(component.sketches[0].id, sketch);
-        assert!(component.sketches[0].profiles.is_empty());
-        let key = |pressed| egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: Some(egui::Key::Enter),
-            pressed,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(&ctx, &mut editor, vec![key(true), key(false)]);
-        assert!(crate::construction::sketch::active(&editor));
-        click(&ctx, &mut editor, "Cancel Sketch");
-        click(&ctx, &mut editor, "Sketch");
-        assert!(crate::construction::sketch::active(&editor));
-        assert!(editor.document().unwrap().digest() == doc.digest());
     }
 
     #[test]

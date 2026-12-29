@@ -3,7 +3,7 @@ use super::{activity::Activity, *};
 use crate::{
     assembly::Address,
     camera::View,
-    source::{Endpoint, Geometry, Solid},
+    source::{Endpoint, Solid},
 };
 use phoxal::model::identity::{InstanceId, SourceDigest};
 use std::path::PathBuf;
@@ -13,7 +13,6 @@ pub(super) enum Filter {
     Solid,
     Cylinder,
     CollisionCylinder,
-    Parameter,
 }
 
 impl Filter {
@@ -22,9 +21,6 @@ impl Filter {
             Self::Solid => true,
             Self::Cylinder => solid.geometry.solid_cylinder().is_some(),
             Self::CollisionCylinder => solid.collision_cylinders().next().is_some(),
-            Self::Parameter => {
-                matches!(&solid.geometry, Geometry::Cad(cad) if !cad.parameters.is_empty())
-            }
         }
     }
 }

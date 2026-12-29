@@ -231,7 +231,7 @@ pub(super) const ACTIONS: &[Action] = &[
     ),
     phase_action!(
         Design,
-        Sketch,
+        Design,
         "Go to Design",
         "Edit the current definition."
     ),

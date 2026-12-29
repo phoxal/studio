@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    assets::replacement::publish_immutable,
+    assets::publish_immutable,
     file_io::FileStamp,
     source::{Definition, SourceDocument},
 };
@@ -185,14 +185,14 @@ mod tests {
         let directory = owner.parent().unwrap().join("assets");
         let abandoned = directory.join("abandoned.glb");
         let modified = directory.join("modified.glb");
-        let replaced = directory.join("replaced.step");
-        let unrelated = directory.join("other.step");
+        let replaced = directory.join("replaced.glb");
+        let unrelated = directory.join("other.glb");
         let mut staged = Staged::default();
         for path in [&abandoned, &modified, &replaced] {
             staged.publish(&owner, &package, path, b"staged").unwrap();
         }
         fs::write(&modified, b"modified externally").unwrap();
-        fs::rename(&replaced, directory.join("retained externally.step")).unwrap();
+        fs::rename(&replaced, directory.join("retained externally.glb")).unwrap();
         fs::write(&replaced, b"staged").unwrap();
         fs::write(&unrelated, b"already present").unwrap();
         staged
@@ -229,7 +229,7 @@ mod tests {
         let owner = package.join("components/part/component.xml");
         let directory = owner.parent().unwrap().join("assets");
         let keep = directory.join("housing.glb");
-        let obsolete = directory.join("old.step");
+        let obsolete = directory.join("old.glb");
         let document = SourceDocument::parse(
             r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Part">
               <solid id="housing" geometry="glb" asset="assets/housing.glb" scale="1" collider="convex"/>

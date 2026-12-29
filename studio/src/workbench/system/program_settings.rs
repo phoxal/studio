@@ -1,7 +1,7 @@
 //! System-owned values passed to a Behavior or Controller constructor.
 use super::*;
 use crate::powered::build::composition::{CheckedSetting, SettingShape};
-use crate::source::{DesignSetting, Endpoint, Geometry, Program, ProgramSetting, Solid};
+use crate::source::{DesignSetting, Endpoint, Program, ProgramSetting, Solid};
 use crate::workbench::design_setting_geometry::{self, Filter};
 use phoxal::model::identity::SourceDigest;
 use phoxal_tooling::project::LengthDisplayUnit;
@@ -12,7 +12,6 @@ mod value;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ValueSource {
     Literal,
-    Parameter,
     Radius,
     RegionRadius,
     Distance,
@@ -23,7 +22,6 @@ impl ValueSource {
     fn label(self) -> &'static str {
         match self {
             Self::Literal => "Manual value",
-            Self::Parameter => "Named CAD parameter",
             Self::Radius => "Cylinder radius",
             Self::RegionRadius => "Cylinder region radius",
             Self::Distance => "Solid origin distance",
@@ -33,7 +31,6 @@ impl ValueSource {
 
     fn filter(self) -> Filter {
         match self {
-            Self::Parameter => Filter::Parameter,
             Self::Radius => Filter::Cylinder,
             Self::RegionRadius | Self::RegionDistance => Filter::CollisionCylinder,
             Self::Literal | Self::Distance => Filter::Solid,
@@ -54,7 +51,6 @@ struct Draft {
     detailed: bool,
     solid: Option<Endpoint>,
     other: Option<Endpoint>,
-    parameter: String,
     regions: [String; 2],
     focus: bool,
     touched: bool,
@@ -79,7 +75,6 @@ impl Draft {
             detailed: false,
             solid: None,
             other: None,
-            parameter: String::new(),
             regions: Default::default(),
             focus: true,
             touched: current.is_some(),
@@ -87,11 +82,6 @@ impl Draft {
         };
         match current.map(|(_, setting)| setting) {
             Some(ProgramSetting::Literal(value)) => draft.literal.clone_from(value),
-            Some(ProgramSetting::Design(DesignSetting::CadParameter { solid, name })) => {
-                draft.source = ValueSource::Parameter;
-                draft.solid = Some(solid.clone());
-                draft.parameter.clone_from(name);
-            }
             Some(ProgramSetting::Design(DesignSetting::CylinderRadius { solid, region })) => {
                 draft.source = if let Some(region) = region {
                     draft.regions[0].clone_from(region);
@@ -179,11 +169,6 @@ impl Draft {
     fn design_setting(&self) -> Option<DesignSetting> {
         Some(match self.source {
             ValueSource::Literal => return None,
-            ValueSource::Parameter if !self.parameter.is_empty() => DesignSetting::CadParameter {
-                solid: self.solid.clone()?,
-                name: self.parameter.clone(),
-            },
-            ValueSource::Parameter => return None,
             ValueSource::Radius => DesignSetting::CylinderRadius {
                 solid: self.solid.clone()?,
                 region: None,
@@ -525,8 +510,7 @@ fn setting_row(
             Some(ProgramSetting::Design(design)) => {
                 let (source, address) = design_reference(editor, design);
                 let endpoints = match design {
-                    DesignSetting::CadParameter { solid, .. }
-                    | DesignSetting::CylinderRadius { solid, .. } => [Some(solid), None],
+                    DesignSetting::CylinderRadius { solid, .. } => [Some(solid), None],
                     DesignSetting::OriginDistance { a, b }
                     | DesignSetting::CylinderCenterDistance { a, b, .. } => [Some(a), Some(b)],
                 };
@@ -734,7 +718,6 @@ fn value_fields(
         widgets::form::stacked_choice(ui, "value-source", "Value source", source.label(), |ui| {
             for option in [
                 ValueSource::Literal,
-                ValueSource::Parameter,
                 ValueSource::Radius,
                 ValueSource::RegionRadius,
                 ValueSource::Distance,
@@ -762,7 +745,6 @@ fn value_fields(
         draft.touched = false;
         draft.solid = None;
         draft.other = None;
-        draft.parameter.clear();
         draft.regions = Default::default();
     }
     if draft.source == ValueSource::Literal {
@@ -829,7 +811,6 @@ fn value_fields(
         reply.with(false),
     );
     if changed {
-        draft.parameter.clear();
         draft.regions[0].clear();
         draft.error = None;
         draft.touched = true;
@@ -875,39 +856,6 @@ fn value_fields(
             &mut draft.regions[1],
         );
     }
-    if draft.source == ValueSource::Parameter
-        && let Some((_, solid)) = solids
-            .iter()
-            .find(|(solid, _)| Some(solid) == draft.solid.as_ref())
-        && let Geometry::Cad(cad) = &solid.geometry
-    {
-        let label = ui.label("CAD parameter");
-        let width = ui.available_width().min(400.);
-        egui::ComboBox::from_id_salt("cad-parameter")
-            .width(width)
-            .truncate()
-            .selected_text(if draft.parameter.is_empty() {
-                "Choose a parameter"
-            } else {
-                &draft.parameter
-            })
-            .show_ui(ui, |ui| {
-                for parameter in &cad.parameters {
-                    if choose_option(
-                        ui,
-                        width,
-                        draft.parameter == parameter.name,
-                        &parameter.name,
-                    ) {
-                        draft.parameter.clone_from(&parameter.name);
-                        draft.error = None;
-                        draft.touched = true;
-                    }
-                }
-            })
-            .response
-            .labelled_by(label.id);
-    }
     if pick_first || pick_second {
         let guidance = match (draft.source, pick_second) {
             (ValueSource::Radius, _) => "Click a cylindrical Solid.",
@@ -918,7 +866,6 @@ fn value_fields(
             (ValueSource::RegionDistance, true) => {
                 "Click the second Solid with collision cylinders."
             }
-            (ValueSource::Parameter, _) => "Click a Solid with named CAD parameters.",
             (_, true) => "Click the second Solid for the origin distance.",
             _ => "Click the first Solid for the origin distance.",
         };
@@ -1137,10 +1084,6 @@ fn solid_label(editor: &Editor, endpoint: &Endpoint) -> String {
 
 fn design_reference(editor: &Editor, design: &DesignSetting) -> (String, String) {
     match design {
-        DesignSetting::CadParameter { solid, name } => (
-            format!("{} · {name}", solid_label(editor, solid)),
-            format!("{solid} · {name}"),
-        ),
         DesignSetting::CylinderRadius {
             solid,
             region: None,

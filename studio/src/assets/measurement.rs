@@ -9,7 +9,7 @@ use phoxal_geometry::{
     assembly::{Address, Body, Graph},
     mechanics,
 };
-use phoxal_tooling::{model::GeometryFormat, resolution::ResolvedRoot, source::Pose};
+use phoxal_tooling::{resolution::ResolvedRoot, source::Pose};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -120,7 +120,7 @@ impl Request {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SurfaceRay {
-    /// Full occurrence path and Solid ID, as reported by CAD inspection.
+    /// Full occurrence path and Solid ID, as reported by inspection.
     solid: String,
     /// Ray origin in Solid-local metres.
     origin_m: [f64; 3],
@@ -158,7 +158,7 @@ pub(crate) struct PlaneReport {
     root: Revision,
     solid: String,
     owner: Revision,
-    plane: SketchPlane,
+    plane: ReferencePlane,
     normal: [f64; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
     reference: Option<Box<ReferenceFrame>>,
@@ -168,7 +168,7 @@ pub(crate) struct PlaneReport {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum SketchPlane {
+enum ReferencePlane {
     Custom {
         position_m: [f64; 3],
         rotation_xyzw: [f64; 4],
@@ -294,7 +294,7 @@ impl<'a> Captured<'a> {
 
 fn capture_graph(root: &ResolvedRoot, cancel: &AtomicBool) -> Result<Graph, String> {
     if !root.root().kind().is_assembly() {
-        return Err("CAD surface queries require a Component or System definition.".into());
+        return Err("Surface queries require a Component or System definition.".into());
     }
     root.require_valid()?;
     crate::preparation::check_cancelled(cancel)?;
@@ -353,7 +353,7 @@ fn plane(
     let prepared = if let Some(key) = &key {
         let available = requests(target.root);
         prepare_selected(
-            BTreeMap::from([(key.clone(), admitted(&available, key)?.clone())]),
+            BTreeMap::from([(key.clone(), *admitted(&available, key)?)]),
             cancel,
         )?
     } else {
@@ -370,7 +370,7 @@ fn plane(
         root: Revision::capture(root, &root.entry),
         solid: target.body.address.to_string(),
         owner: Revision::capture(target.root, &target.body.source),
-        plane: SketchPlane::Custom {
+        plane: ReferencePlane::Custom {
             position_m: plane.position,
             rotation_xyzw: plane.rotation,
         },
@@ -405,28 +405,26 @@ fn prepare_surfaces(
     ] {
         if let Some(key) = key {
             let request = admitted(available, key)?;
-            selected
-                .entry(key.clone())
-                .or_insert_with(|| request.clone());
+            selected.entry(key.clone()).or_insert(*request);
         }
     }
     Ok((prepare_selected(selected, cancel)?, keys))
 }
 
 fn admitted<'a>(
-    available: &'a BTreeMap<Key, super::Request>,
+    available: &'a BTreeMap<Key, crate::model::GltfSettings>,
     key: &Key,
-) -> Result<&'a super::Request, String> {
+) -> Result<&'a crate::model::GltfSettings, String> {
     available.get(key).ok_or_else(|| {
         format!(
             "{}: Geometry is outside its admitted source package",
-            key.diagnostic_path().display()
+            key.path.display()
         )
     })
 }
 
 fn prepare_selected(
-    selected: BTreeMap<Key, super::Request>,
+    selected: BTreeMap<Key, crate::model::GltfSettings>,
     cancel: &AtomicBool,
 ) -> Result<Prepared, String> {
     let (assets, errors) = prepare(selected, cancel)?;
@@ -514,9 +512,7 @@ impl SurfaceRay {
 }
 
 fn input_digest(key: Option<&Key>, asset: Option<&Asset>) -> Option<String> {
-    key.and_then(Key::input_path)
-        .zip(asset)
-        .map(|(_, asset)| hex(&asset.input_digest()))
+    key.zip(asset).map(|(_, asset)| hex(&asset.source_digest))
 }
 
 pub(crate) fn asset_key(body: &Body) -> Result<Option<Key>, String> {
@@ -526,12 +522,6 @@ pub(crate) fn asset_key(body: &Body) -> Result<Option<Key>, String> {
     }
     let key = key(&body.source, geometry)
         .ok_or_else(|| format!("{}: The authored geometry is unavailable", body.address))?;
-    if matches!(key, Key::File(_, _, _, _, GeometryFormat::Glb)) {
-        return Err(format!(
-            "{}: Select an exact CAD Solid or a STEP source. GLB geometry is a display mesh.",
-            body.address
-        ));
-    }
     Ok(Some(key))
 }
 

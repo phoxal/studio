@@ -73,32 +73,10 @@ pub(super) fn authoring(editor: &Editor) -> bool {
         && (!scene::active(editor) || scene::authoring_setup(editor))
 }
 
-pub(super) fn create_sketch_button(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    style: widgets::Action,
-    compact: bool,
-) {
-    const LABEL: &str = "Create Sketch";
-    const HELP: &str = "Choose an origin plane or a planar face, then draw a profile.";
-    let enabled = crate::construction::can_begin_sketch(editor);
-    let button = if compact {
-        widgets::button::toolbar_icon(ui, Icon::Sketch, LABEL, HELP, None, enabled)
-    } else {
-        widgets::button::icon_action(ui, Icon::Sketch, LABEL, style, enabled).on_hover_text(HELP)
-    };
-    if button
-        .on_disabled_hover_text("Finish or cancel your current edit before creating a sketch.")
-        .clicked()
-    {
-        crate::construction::begin_sketch(editor);
-    }
-}
-
 pub(super) fn task_active(editor: &Editor) -> bool {
     crate::viewport::section::active(editor)
         || crate::viewport::measurement::active(editor)
-        || crate::construction::feature_task_active(editor)
+        || crate::construction::viewport_task_active(editor)
         || crate::construction::pending_import_label(editor).is_some()
         || editor.construction.placing.is_some()
         || spatial::placing(editor)
@@ -106,57 +84,40 @@ pub(super) fn task_active(editor: &Editor) -> bool {
         || crate::assembly_ui::surface_pick_guidance(editor).is_some()
 }
 
-pub(super) fn feature_tools(ui: &mut egui::Ui, editor: &mut Editor, compact: bool) {
-    use crate::construction::{self, sketch};
-
-    if sketch::operation_active(editor) {
-        let ready = sketch::solid_preview(editor).is_some();
-        let picking = sketch::picking_operation_profile(editor);
-        let picking_axis = sketch::picking_operation_axis(editor);
-        let crossing = sketch::operation_axis_crosses_profile(editor);
-        let (label, help) = if picking {
-            ("Frame Profiles", "Fit the available profiles in view (F).")
-        } else if picking_axis {
-            (
-                "Frame Axes",
-                "Fit the straight Sketch lines and profile in view (F).",
-            )
-        } else if crossing {
-            (
-                "Frame Profile",
-                "Show the profile and revolution axis face-on (F).",
-            )
-        } else {
-            ("Frame Preview", "Fit the current preview in view (F).")
-        };
-        let enabled = picking || picking_axis || crossing || ready;
-        let button = if compact {
-            widgets::button::toolbar_icon(ui, Icon::Focus, label, help, None, enabled)
-        } else {
-            widgets::button::icon_action(ui, Icon::Focus, label, widgets::Action::Ordinary, enabled)
-                .on_hover_text(help)
-        };
-        if button.clicked() {
-            sketch::frame_operation(editor);
-        }
-        if ready && !compact {
-            ui.separator();
-            ui.colored_label(theme::ACCENT.color(), "3D Preview");
-        }
-    } else if !compact && let Some(label) = construction::cad_selection_label(editor) {
-        let response = ui.colored_label(theme::ACCENT.color(), label);
-        if construction::adjusting_cad_edges(editor) {
-            response.on_hover_text(
-                "Drag the handle or press Tab for an exact size. Return applies the draft.",
-            );
-        }
+pub(super) fn preview_controls(ui: &mut egui::Ui, editor: &mut Editor, compact: bool) {
+    if !crate::construction::shaping_active(editor) {
+        return;
+    }
+    let preview = crate::construction::shape_preview(editor).is_some();
+    let (label, help) = if preview {
+        (
+            "Frame preview",
+            "Fit the shape preview beside the controls (F).",
+        )
+    } else {
+        (
+            "Frame inputs",
+            "Show the original parts beside the controls (F).",
+        )
+    };
+    if widgets::button::toolbar_icon(
+        ui,
+        Icon::Focus,
+        label,
+        help,
+        None,
+        crate::construction::shape_targets(editor).is_some(),
+    )
+    .clicked()
+    {
+        crate::viewport::fit(editor);
+    }
+    if !compact && preview {
+        ui.colored_label(theme::ACCENT.color(), "Preview");
     }
 }
 
 pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
-    if crate::construction::sketch::drawing_active(editor) {
-        return;
-    }
     let stack_references =
         crate::viewport::measurement::stack_clearance_references(editor, ui.available_width());
     let section_active = crate::viewport::section::active(editor);
@@ -191,8 +152,8 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                 crate::viewport::section::toolbar(ui, editor, width);
                 return;
             }
-            if crate::construction::feature_task_active(editor) {
-                feature_tools(ui, editor, false);
+            if crate::construction::viewport_task_active(editor) {
+                preview_controls(ui, editor, false);
                 return;
             }
             if spatial::placing(editor) {
@@ -200,12 +161,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                 return;
             }
             if let Some(name) = crate::construction::pending_import_label(editor) {
-                let assembly = crate::construction::placing_step_assembly(editor);
-                let title = if assembly {
-                    format!("Place {name} · Rigid STEP assembly")
-                } else {
-                    format!("Place {name}")
-                };
+                let title = format!("Place {name}");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if widgets::action(ui, "Place", widgets::Action::Primary, true)
                         .on_hover_text(
@@ -227,11 +183,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                             .halign(egui::Align::Min)
                             .truncate(),
                     )
-                    .on_hover_text(if assembly {
-                        "Place all supplier bodies together as one rigid Solid. Connect the resulting body directly."
-                    } else {
-                        &title
-                    });
+                    .on_hover_text(title);
                 });
                 return;
             }
@@ -298,9 +250,6 @@ pub(super) fn world_tools(ui: &mut egui::Ui, editor: &mut Editor) {
             crate::construction::placement_prompt(editor).unwrap_or(match solid.geometry {
                 crate::source::Geometry::Imported { .. } => {
                     "Place imported Solid · Click or Enter · Esc to cancel"
-                }
-                crate::source::Geometry::Cad(_) => {
-                    "Place CAD Solid · Click or Enter · Esc to cancel"
                 }
                 _ if scene::active(editor) => "Place Box · Click or Enter · Esc to cancel",
                 _ => "Place Solid · Click or Enter · Esc to cancel",
@@ -456,9 +405,7 @@ pub(super) fn floating_navigation(ui: &egui::Ui, editor: &mut Editor) -> bool {
                     ui.horizontal(|ui| {
                         if super::activity::design_active(editor) && authoring(editor) {
                             let enabled = editor.viewport_command_active()
-                                || !task_active(editor)
-                                    && !crate::construction::sketch::active(editor)
-                                    && !editor.has_active_editor_draft();
+                                || !task_active(editor) && !editor.has_active_editor_draft();
                             ui.add_enabled_ui(enabled, |ui| {
                                 if bounds.width() < FULL_VIEWPORT_NAVIGATION_WIDTH {
                                     transform_control(ui, editor, egui::RectAlign::TOP_START);
@@ -541,6 +488,9 @@ fn camera_menus(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 fn frame_selection(ui: &mut egui::Ui, editor: &mut Editor) {
+    if crate::construction::shaping_active(editor) {
+        return;
+    }
     let (label, help) = if crate::construction::connecting(editor) {
         (
             "Frame both Solids",
@@ -678,21 +628,21 @@ fn camera_settings(ui: &mut egui::Ui, editor: &mut Editor) {
 fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     use widgets::submenu as menu;
     if super::activity::design_active(editor) {
-        use crate::camera::CadDisplay;
+        use crate::camera::SurfaceStyle;
         let modes = [
             (
-                CadDisplay::ShadedWithEdges,
+                SurfaceStyle::ShadedWithEdges,
                 "Shaded with Edges",
-                "Show CAD boundaries and shaded faces.",
+                "Show sharp edges on shaded surfaces.",
             ),
-            (CadDisplay::Shaded, "Shaded", "Show shaded surfaces."),
+            (SurfaceStyle::Shaded, "Shaded", "Show shaded surfaces."),
             (
-                CadDisplay::ColorByComponent,
+                SurfaceStyle::ColorByComponent,
                 "Color by Component",
                 "Distinguish Component occurrences without changing their Solid appearance.",
             ),
             (
-                CadDisplay::ColorBySolid,
+                SurfaceStyle::ColorBySolid,
                 "Color by Solid",
                 "Distinguish individual Solids without editing their appearance.",
             ),
@@ -703,16 +653,16 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
                 ui,
                 Icon::Solid,
                 label,
-                editor.view.cad_display == mode,
+                editor.view.surface_style == mode,
                 help,
             ) {
-                editor.view.cad_display = mode;
+                editor.view.surface_style = mode;
             }
         }
         if crate::viewport::section::available(editor)
             && menu::command(
                 ui,
-                Icon::Clearance,
+                Icon::Section,
                 "Section Analysis",
                 "",
                 true,

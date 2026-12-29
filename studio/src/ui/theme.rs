@@ -162,7 +162,7 @@ pub const ACCENT: ThemeColor = ThemeColor {
     accent_role: Some(AccentRole::Foreground),
     ..ThemeColor::rgb(0x006899, 0x64caff)
 };
-pub(crate) const SKETCH_LINK: ThemeColor = ThemeColor::rgb(0x693c92, 0xc6a0fa);
+pub(crate) const SIMULATION_LINK: ThemeColor = ThemeColor::rgb(0x693c92, 0xc6a0fa);
 pub const DIVIDER: ThemeColor = ThemeColor::rgb(0xd5dae2, 0x373f4b);
 pub const BORDER: ThemeColor = ThemeColor::rgb(0x8993a2, 0x7c8999);
 pub const DISABLED: ThemeColor = ThemeColor::rgb(0x727a86, 0xa2a8b1);

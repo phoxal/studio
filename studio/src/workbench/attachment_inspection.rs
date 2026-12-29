@@ -2,7 +2,7 @@
 use crate::{
     app::Editor,
     assembly::Address,
-    assets::attachment_fit::{Inspection, Method, Metric, Pair, measure},
+    assets::attachment_fit::{Inspection, Metric, Pair, measure},
     preparation::Job,
     source::Kind,
     ui::{annotations, quantity, theme, widgets},
@@ -226,10 +226,7 @@ fn fit_details(
                         )
                     }))
                     .chain(inspection.contacts.iter().map(|contact| {
-                        let method = match contact.method {
-                            Method::Cad => "CAD contact",
-                            Method::Collider => "Collider contact",
-                        };
+                        let method = "Collider contact";
                         (&contact.pair, method.to_owned(), theme::SUCCESS, false)
                     }));
                 for (pair, outcome, color, actionable) in
@@ -405,8 +402,6 @@ fn paint_marks(
 
 fn metric_label(metric: &Metric) -> String {
     let (kind, value, unit) = match *metric {
-        Metric::CadGap(metres) => ("CAD gap", metres * 1000., "mm"),
-        Metric::CadOverlap(volume) => ("CAD overlap", volume, "mm³"),
         Metric::ColliderGap(metres) => ("Collider gap", metres * 1000., "mm"),
         Metric::ColliderInterference(metres) => ("Collider interference", metres * 1000., "mm"),
     };
@@ -448,8 +443,7 @@ fn badge(
 mod tests {
     use super::*;
     use crate::{
-        assembly::Graph,
-        assets::{self, Prepared},
+        assets::Prepared,
         documents::DocumentSession,
         source::{Definition, Edit, Geometry},
     };
@@ -467,84 +461,6 @@ mod tests {
         );
         let editor = Editor::testing(DocumentSession::open(directory.path()).unwrap());
         (directory, editor)
-    }
-
-    #[test]
-    #[ignore = "requires the Open Cascade STEP importer and fixture generator"]
-    fn step_fit_uses_cad_witnesses_and_distinguishes_gap_touch_and_overlap() {
-        use phoxal::model::identity::DefinitionUid;
-        use std::process::{Command, Stdio};
-
-        let dir = tempfile::tempdir().unwrap();
-        let generator = std::env::var_os("PHOXAL_STEP_FIXTURES").unwrap();
-        assert!(
-            Command::new(generator)
-                .arg(dir.path())
-                .stdout(Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-        );
-        let path = dir.path().join("system.xml");
-        let cancel = AtomicBool::new(false);
-        for (camera, bracket, height) in [
-            ("camera-with-screws", "gap", 0.),
-            ("camera", "bracket", 0.),
-            ("camera", "bracket", 0.00025),
-        ] {
-            for (component, model, id) in [("bracket", bracket, 201), ("camera", camera, 202)] {
-                let uid = DefinitionUid::from_bytes([id; 16]).unwrap();
-                std::fs::write(
-                    dir.path().join(format!("{component}.xml")),
-                    format!(
-                        r#"<component schema="1" uid="{uid}" name="{component}">
-<solid id="body" geometry="step" asset="{model}.step" collider="convex"/><primary body="body"/>
-</component>"#
-                    ),
-                )
-                .unwrap();
-            }
-            std::fs::write(
-                &path,
-                format!(
-                    r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="STEP fit">
-<include id="bracket" ownership="owned" path="bracket.xml" position="0 0 {height}"/>
-<include id="camera" ownership="owned" path="camera.xml"/>
-<primary child="bracket"/>
-<attachment id="mount" a="bracket.solid:body" b="camera.solid:body" frame_a="0 0 {}"/>
-</system>"#,
-                    -height
-                ),
-            )
-            .unwrap();
-            let source = std::fs::read(&path).unwrap();
-            let root = crate::resolution::resolve(&path).unwrap();
-            let (assets, errors) = assets::prepare(assets::requests(&root), &cancel).unwrap();
-            assert!(errors.is_empty(), "{errors:?}");
-            let fit = measure(&Graph::build(&root), &[], &assets, |_| true, &cancel).unwrap();
-            assert!(fit.unavailable.is_empty(), "{:?}", fit.unavailable);
-            assert_eq!(fit.checked, 1);
-            match fit.marks.as_slice() {
-                [mark] if bracket == "gap" => {
-                    assert_eq!((fit.gaps, fit.interference), (1, 0));
-                    assert!(matches!(mark.metric, Metric::CadGap(m) if (m - 0.00002).abs() < 1e-9));
-                    let [a, b] = mark.points.map(DVec3::from_array);
-                    assert!((a.distance(b) - 0.00002).abs() < 1e-9);
-                }
-                [] if height == 0. => assert_eq!((fit.gaps, fit.interference), (0, 0)),
-                [mark] if height > 0. => {
-                    assert_eq!((fit.gaps, fit.interference), (0, 1));
-                    let expected =
-                        (40. * 24. - 2. * std::f64::consts::PI * 1.65_f64.powi(2)) * 0.25;
-                    assert!(
-                        matches!(mark.metric, Metric::CadOverlap(v) if (v - expected).abs() < 1e-5)
-                    );
-                    assert!((mark.points[0][2] - height * 0.5).abs() < 1e-9);
-                }
-                marks => panic!("Unexpected STEP result with {} marks", marks.len()),
-            }
-            assert_eq!(std::fs::read(&path).unwrap(), source);
-        }
     }
 
     #[test]

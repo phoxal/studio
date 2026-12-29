@@ -2,7 +2,7 @@
 
 use crate::assembly::{Body, Graph};
 use phoxal::model::identity::InstanceId;
-use phoxal_tooling::source::{CollisionCylinder, DesignSetting, Endpoint, Geometry};
+use phoxal_tooling::source::{CollisionCylinder, DesignSetting, Endpoint};
 
 /// Resolve a design-linked length in metres for the given System occurrence.
 pub fn resolve(
@@ -11,32 +11,6 @@ pub fn resolve(
     setting: &DesignSetting,
 ) -> Result<f64, String> {
     match setting {
-        DesignSetting::CadParameter { solid, name } => {
-            let body = included_solid(graph, scope, solid)?;
-            let Geometry::Cad(cad) = &body.solid.geometry else {
-                return Err(format!("Solid {} has no CAD geometry.", body.address));
-            };
-            let parameter = cad
-                .parameters
-                .iter()
-                .find(|parameter| parameter.name == *name)
-                .or_else(|| {
-                    graph
-                        .assembly(&body.address.scope)?
-                        .cad_parameters
-                        .iter()
-                        .find(|parameter| parameter.name == *name)
-                })
-                .ok_or_else(|| format!("Solid {} has no CAD parameter {name}.", body.address))?;
-            let metres = parameter.value.metres();
-            if !metres.is_finite() {
-                return Err(format!(
-                    "CAD parameter {name} on Solid {} must be finite.",
-                    body.address
-                ));
-            }
-            Ok(metres)
-        }
         DesignSetting::CylinderRadius { solid, region } => {
             let body = included_solid(graph, scope, solid)?;
             let radius = if let Some(name) = region {

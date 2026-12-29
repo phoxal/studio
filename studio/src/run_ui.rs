@@ -309,13 +309,13 @@ pub(crate) fn changed_dependencies(
     );
     // An inactive asset can be compared when its prepared geometry is available again.
     changes.extend(capture.assets.iter().filter_map(|(key, previous)| {
-        let path = key.input_path()?;
+        let path = &key.path;
         let changed = editor
             .assets
             .ready
             .get(key)
             .map_or(same_root && !editor.assets.is_loading(), |current| {
-                current.input_digest() != previous.input_digest()
+                current.source_digest != previous.source_digest
             });
         changed.then(|| path.to_path_buf())
     }));

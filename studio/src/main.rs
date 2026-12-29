@@ -35,6 +35,7 @@ mod powered;
 mod preparation;
 mod project_seed;
 mod project_settings;
+mod prototype;
 mod release;
 mod reuse_ui;
 mod run;

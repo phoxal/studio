@@ -32,7 +32,7 @@ The amber dot marks applied changes that still need to be saved.
 On macOS, the native **File** menu also offers document commands.
 Click a unit in the status bar to open the settings that control it.
 Open **Settings** from Home or press **Command-,** on macOS to change Studio preferences across documents.
-Use the sidebar for appearance, navigation, Sketch and transform snapping, external editors, build output, simulation overlays, diagnostics, and new work locations.
+Use the sidebar for appearance, navigation, snapping, external tools, build output, simulation overlays, diagnostics, and new work locations.
 **Apply** saves changes and keeps Settings open, **OK** saves and closes, and **Cancel** discards changes made since the last Apply.
 **Restore Defaults** can reset the selected page or the full Settings draft.
 
@@ -168,7 +168,6 @@ If an earlier session left Rust drafts, the recovery dialog lets you copy their 
 Choose **Recover**, then **Save** before editing those files externally.
 A conflicting disk change blocks a write and keeps the draft available.
 
-
 ## Assembly and design in the viewport
 
 In a System, choose **Assemble** to place and connect Components.
@@ -194,27 +193,63 @@ Undo switches the instance back and keeps the copied files.
 Drag a floating panel by its header or resize it in both directions from the diagonal grip.
 Right-click its header to reset its position and size.
 
-In Component Design, select a Sketch profile in the viewport and choose **Extrude** or **Revolve** from the Create group above the viewport.
-Drag the handle or enter an exact distance or angle beside the geometry.
-Use the tool options to choose direction, symmetry, Boolean operation, and target Solid where applicable.
-Use the tool’s confirmation to apply the validated result.
-Press Escape to cancel the task.
+### Prototype a part
 
-Pick a face for a Hole, edges for a Fillet or Chamfer, and an opening for Shell.
-Adjust the feature's primary dimension in the viewport and use its options for the remaining references and settings.
-Select a feature in the CAD Timeline to create a Pattern, then set the direction, spacing, and quantity in the viewport.
-To revise a feature, use its edit action in the Timeline, such as **Edit Sweep…**, to open the existing values in the same viewport controls.
-Use **Edit Sketch** to change the source profile.
-Studio names unnamed new bodies **Solid 1**, **Solid 2**, and so on within each Component.
-The Timeline shows operation names separately, and later features preserve the Solid's name.
+Start in **Design** on a Component with its own Solids.
+Use **Solid** to place a box, cylinder, sphere or capsule.
+Drag a handle or type a dimension, then confirm the placement.
+Use **Move** to position or rotate it and **Snapping** in Settings to adjust the increments.
+Shift-select several parts to move them together.
+To keep selected Solids together in simulation, choose **Group with fixed joints** from the **+** beside Joints.
+This keeps each shape separate and preserves moving joints inside connected mechanisms.
+
+- For a chassis, make a box 240 × 160 × 25 mm.
+  **Round edges** rounds every edge of a box.
+  Keep the radius below half the smallest dimension.
+- For a ramp, choose **Extrude** and the **Ramp** profile.
+  Set the run, rise and total depth, then choose **Create solid**.
+  Symmetric extrusion places half the depth on each side of the profile.
+  You can also extrude a rectangle, circle or polygon in either direction.
+- For a wheel rim, choose **Revolve**, select a rectangle, and move it away from the axis with **Offset from axis**.
+  A full turn produces a ring.
+- For a hollow container, place a 100 × 80 × 80 mm box inside a 120 × 100 × 80 mm box and raise the inner box 10 mm.
+  Choose **Combine**, keep the larger box as the target, and **Cut** with the smaller one.
+  Check the opening in the preview and choose **Apply cut**.
+  Use a cylinder as the cutter for a round hole.
+
+**Combine** can also merge two intersecting Solids or keep just their intersection.
+Applying consumes the second Solid and keeps the target’s name, position and material.
+A primary body or a part still in use cannot be consumed.
+A failed preview leaves both originals intact.
+Correct the inputs or press Escape to cancel.
+Undo restores the previous parts in one step.
+
+### Work with meshes
+
+Use **Import GLB…** for a chassis or other part created outside Studio.
+Check the units, orientation, physical material, mass, inertia and collision geometry before simulation.
+Keep detailed construction work and the original design in your external tool.
+Export a GLB before bringing a STEP design into Studio.
+Use Duplicate to repeat parts and **Align** to set their positions.
+
+Extruding, revolving, rounding or combining produces a mesh with a closed collision surface.
+Studio saves that mesh as a GLB beside the Component's other assets.
+There is no editable feature history.
+Curves use triangles, so derived mass and contact are approximate.
+For Boolean operations, keep each input and the result to one closed solid with at most 16,384 triangles.
+This limit does not apply to ordinary mesh import.
+Check any manual mass and inertia again after a shape change.
+
+Older definitions with named mounting points, embedded CAD features or STEP geometry need updating before use.
+Studio reports the unsupported source and leaves the saved file untouched.
+Work on a copy, use direct body connections and replace the old geometry with primitives or GLB meshes.
 
 | Area | Responsibility |
 | --- | --- |
-| Browser | Select Solids, Sketches, occurrences, and relationships in their owning definition |
+| Browser | Select Solids, occurrences and relationships in their owning definition |
 | Toolbar | Start authoring tools and choose viewport modes |
 | Viewport | Pick geometry and physical references, edit modeling dimensions, and review the candidate |
 | Inspector | Read entity properties and references and edit authored settings |
-| CAD Timeline | Navigate feature history, edit a feature, or open its source Sketch |
 | Context menu | Act on a selected object, including rename, remove, and source actions |
 
 For assembly work, **Align** moves parts while preserving their existing connections.
@@ -238,6 +273,35 @@ Use `phoxal-studio run component.xml --steps 40` or `phoxal-studio run system.xm
 Build, Run, and Test resolve the environment from the authored Host.
 Simulation evidence applies to the modeled world.
 Verify actual hardware separately through authorized physical development tests.
+
+To create a shape from the CLI, start with a saved, closed Component and put this operation in `plate.json`.
+
+~~~json
+{
+  "solid": "plate",
+  "action": {
+    "op": "extrude",
+    "profile": { "kind": "rectangle", "width_m": 0.24, "height_m": 0.16 },
+    "direction": "symmetric",
+    "distance_m": 0.025
+  }
+}
+~~~
+
+~~~sh
+phoxal-studio geometry shape component.xml --input plate.json
+phoxal-studio geometry shape component.xml --input plate.json --accept "$review_token"
+phoxal-studio geometry inspect component.xml --solid plate
+~~~
+
+Read the first result and set `review_token` to its `review_token` value before running the second command.
+The preview leaves the document untouched.
+If the inputs change, repeat the review.
+Use `phoxal-studio geometry shape --help` for operations and units, or `phoxal-studio geometry import --help` to bring in a GLB.
+In `geometry inspect`, `solid.physics` holds the editable settings and `solid.simulation` shows the resolved mass, local center of mass, inertia and primary contact material.
+The inertia components are xx, yy, zz, xy, xz and yz in kg·m² about the center of mass.
+Check `solid.collider` and any findings before using a result.
+Use `geometry measure`, `geometry plane`, `geometry clearance` and `geometry attachment-fit` to check placement.
 
 ## Source and execution
 
@@ -276,20 +340,18 @@ The application lives in [studio/](studio/) and builds one binary, `phoxal-studi
 [crates/project](crates/project/) owns source sessions and recovery, [crates/geometry](crates/geometry/) mechanical geometry, [crates/tooling](crates/tooling/) source resolution and binding preparation, and [crates/runtime](crates/runtime/) managed execution and supervision.
 [crates/host](crates/host/) contains Development Host tooling.
 
-### Viewport modeling implementation
+### Prototyping implementation
 
-[CAD canvas controls](studio/src/construction/cad_canvas.rs) share anchored numeric entry, viewport handles, and candidate feedback.
-[Sweep controls](studio/src/construction/sketch/sweep_canvas.rs) expose Extrude and Revolve through their common create and Timeline edit workflow.
-[Feature editing](studio/src/construction/cad_edit.rs) preserves the operation and its references when opening an existing feature.
-Typing and dragging update the same draft dimension.
-The exact CAD worker rebuilds the latest candidate asynchronously and the task admits only a result that still matches the draft.
-Failed rebuilds identify a feature or reference when the worker reports one and leave the last applied geometry available.
-Successful application writes the operation and its dependent geometry in one Undo step.
+[Viewport handles](studio/src/construction/handles.rs) support direct placement and dimension changes.
+[Shape previews](studio/src/construction/shaping.rs) prepare one draft off the UI thread.
+The [desktop and CLI operation](studio/src/prototype.rs) checks the source, external inputs, physical properties and edits before applying a result.
+The [geometry crate](crates/geometry/src/prototype.rs) builds profiles, combines solids using [boolmesh](https://docs.rs/boolmesh/0.2.3/boolmesh/) and checks the mesh after GLB encoding.
+The same surface supplies contact geometry and derived mass properties.
 [Spatial controls](studio/src/workbench/spatial.rs) share handle drawing and hit detection across part placement and assembly frame editing.
 
 ### Build the macOS package
 
-Use Apple silicon macOS with the Xcode command-line tools, CMake, Ninja, jq, and the `aarch64-unknown-linux-musl` Rust target.
+Use Apple silicon macOS with the Xcode command-line tools, jq and the `aarch64-unknown-linux-musl` Rust target.
 Set `STUDIO_TAG` to the tag matching the Studio package version.
 Use the snapshot selected in [the Library release pin](.github/library-release.env).
 
@@ -299,10 +361,9 @@ sh scripts/bundle.sh "$LIBRARY_TAG" "$LIBRARY_COMMIT"
 sh scripts/check-macos-bundle.sh target/release/Phoxal.app "$STUDIO_TAG" "$LIBRARY_TAG" "$LIBRARY_COMMIT"
 ~~~
 
-The bundle includes the pinned Library and SDK, CAD worker and Open Cascade libraries, and managed Linux preparation tools.
-For native CAD work from a Cargo build, set `PHOXAL_STEP_IMPORTER` to the bundled `Phoxal.app/Contents/MacOS/phoxal-step-import` and keep its companion Frameworks directory in place.
+The bundle includes the pinned Library and SDK, managed Linux preparation tools and the boolmesh source and license.
 [The release workflow](.github/workflows/release.yml) validates the archive and prepares a draft GitHub Release.
-Qualify first launch, native CAD, and a managed Scenario on the extracted candidate before publishing.
+Qualify first launch, native prototyping and a managed Scenario on the extracted candidate before publishing.
 Studio and its CLI ship together through GitHub Releases.
 The first-party Cargo packages have registry publication disabled.
 
@@ -322,8 +383,7 @@ Identify [temporary test builds](AGENTS.md#distinguish-testing-from-completion) 
 
 For a batch of interface changes, `cargo test --locked --workspace --no-run --timings` builds the test targets and the desktop executable used by the CLI tests.
 With Cargo's default target directory, you can use `target/debug/phoxal-studio` in a disposable native review bundle.
-Run the workspace tests and any applicable exact CAD checks against the build under review.
-Build the native CAD worker when its source changes and keep its matching Frameworks directory beside it.
+Run the workspace tests and check the packaged CLI against the build under review.
 Close the review instance after verifying the workflow.
 Record simulation, native interface, and physical evidence against the environment where each ran.
 

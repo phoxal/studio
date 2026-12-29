@@ -110,7 +110,6 @@ impl State {
                     [&bodies[0], &bodies[1]],
                     prepared.each_ref().map(Option::as_deref),
                     frame,
-                    clearance::QUERY_TIMEOUT,
                     &cancel,
                 )
             }));
@@ -147,7 +146,10 @@ impl State {
             (result.clone(), *color)
         } else if self.job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
-            ("Checking exact geometry…".into(), theme::SECONDARY.color())
+            (
+                "Checking collision shapes…".into(),
+                theme::SECONDARY.color(),
+            )
         } else {
             let instruction = if self.picks.is_empty() {
                 "Pick the first Solid"
@@ -280,8 +282,11 @@ fn label(ctx: &egui::Context, result: &Outcome) -> (String, egui::Color32) {
             theme::ACCENT.color(),
         ),
         Outcome::Contact { .. } => ("In contact".into(), theme::SUCCESS.color()),
-        Outcome::Interference { overlap_mm3, .. } => (
-            format!("Interference · {} mm³", quantity::compact(*overlap_mm3, 3)),
+        Outcome::Interference { depth_m, .. } => (
+            format!(
+                "Penetration · {} mm",
+                quantity::compact(*depth_m * 1000., 3)
+            ),
             theme::ERROR.color(),
         ),
     }

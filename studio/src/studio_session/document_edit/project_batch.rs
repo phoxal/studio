@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Change, DocumentSession, Editor, assembly, behavior, cad, cad_proof, hex, host, physics,
+    Change, DocumentSession, Editor, assembly, behavior, geometry_check, hex, host, physics,
     scenario,
 };
 use crate::studio_session::project_save;
@@ -61,30 +61,9 @@ struct DefinitionEdits {
 #[serde(untagged)]
 enum GroupChange {
     Basic(Change),
-    Cad(CadChange),
     Physics(physics::Change),
     Assembly(AssemblyChange),
     Software(SoftwareChange),
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum CadChange {
-    SetCadParameter(cad::Parameter),
-    SetComponentCadParameter(cad::ComponentParameter),
-    UpsertCadSketch(cad::sketch::Sketch),
-    CreateCadProfileFromPaths(cad::paths::Create),
-    AddCadSweep(cad::sweep::NewSolid),
-    AddCadBooleanSweep(cad::sweep::Boolean),
-    SetCadSweepOperation(cad::sweep::SetOperation),
-    AddCadHole(cad::Hole),
-    AddCadExtrusion(cad::extrusion::Extrusion),
-    AddCadRepetition(cad::repetition::Repetition),
-    AddCadEdgeTreatment(cad::finishing::EdgeTreatment),
-    AddCadShell(cad::finishing::Shell),
-    SetCadFeatureSuppressed(cad::history::Suppression),
-    RemoveCadFeature(cad::history::Feature),
-    SetCadFeatureLengths(cad::history::Lengths),
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -159,31 +138,6 @@ impl GroupChange {
         let edits = match self {
             Self::Basic(change) => vec![change.into_edit(document)?],
             Self::Physics(change) => vec![change.into_edit(document)?],
-            Self::Cad(CadChange::SetCadParameter(parameter)) => {
-                vec![parameter.into_edit(document)?]
-            }
-            Self::Cad(CadChange::SetComponentCadParameter(parameter)) => {
-                vec![parameter.into_edit(document)?]
-            }
-            Self::Cad(CadChange::UpsertCadSketch(sketch)) => vec![sketch.into_edit(document)?],
-            Self::Cad(CadChange::CreateCadProfileFromPaths(paths)) => {
-                vec![paths.into_edit(document)?]
-            }
-            Self::Cad(CadChange::AddCadSweep(sweep)) => sweep.into_edits(document)?,
-            Self::Cad(CadChange::AddCadBooleanSweep(sweep)) => vec![sweep.into_edit(document)?],
-            Self::Cad(CadChange::SetCadSweepOperation(sweep)) => vec![sweep.into_edit(document)?],
-            Self::Cad(CadChange::AddCadHole(hole)) => vec![hole.into_edit(document)?],
-            Self::Cad(CadChange::AddCadExtrusion(extrusion)) => extrusion.into_edits(document)?,
-            Self::Cad(CadChange::AddCadRepetition(repetition)) => {
-                vec![repetition.into_edit(document)?]
-            }
-            Self::Cad(CadChange::AddCadEdgeTreatment(treatment)) => {
-                vec![treatment.into_edit(document)?]
-            }
-            Self::Cad(CadChange::AddCadShell(shell)) => vec![shell.into_edit(document)?],
-            Self::Cad(CadChange::SetCadFeatureSuppressed(change)) => vec![change.into_edit()?],
-            Self::Cad(CadChange::RemoveCadFeature(feature)) => vec![feature.remove()?],
-            Self::Cad(CadChange::SetCadFeatureLengths(lengths)) => vec![lengths.into_edit()?],
             Self::Assembly(AssemblyChange::PlaceComponent(placement)) => {
                 placement.into_edits(entry, document, target)?
             }
@@ -300,7 +254,7 @@ pub(crate) struct ComponentReplacementRequest {
 
 pub(crate) struct ReviewedComponentReplacement {
     intent: Intent,
-    proof: PreparedCad,
+    proof: CheckedGeometry,
     pub(crate) measurements: Vec<component_replacement::DesignMeasurement>,
     pub(crate) software_checked: bool,
 }
@@ -395,16 +349,16 @@ struct Intent {
 
 pub(in crate::studio_session) enum Live {
     Applied(Report),
-    Preparing(PendingCad),
+    Preparing(PendingGeometry),
 }
 
-pub(in crate::studio_session) struct PendingCad {
+pub(in crate::studio_session) struct PendingGeometry {
     owner: Weak<WriteLease>,
-    job: Job<(Intent, PreparedCad)>,
+    job: Job<(Intent, CheckedGeometry)>,
 }
 
-struct PreparedCad {
-    geometry: cad_proof::Proof,
+struct CheckedGeometry {
+    geometry: geometry_check::Proof,
     planes: Option<plane::Prepared>,
 }
 
@@ -518,7 +472,6 @@ impl Group {
                 matches!(
                     edit,
                     GroupChange::Physics(_)
-                        | GroupChange::Cad(_)
                         | GroupChange::Assembly(_)
                         | GroupChange::Basic(Change::BindBehaviorSetting { .. })
                 )
@@ -701,12 +654,12 @@ impl Intent {
     fn prepare_proof(
         &self,
         session: &DocumentSession,
-        plan: cad_proof::Plan,
+        plan: geometry_check::Plan,
         planes: Option<plane::Prepared>,
         cancel: &AtomicBool,
-    ) -> Result<PreparedCad, String> {
+    ) -> Result<CheckedGeometry, String> {
         let checks_software = plan.checks_software();
-        let mut proof = PreparedCad {
+        let mut proof = CheckedGeometry {
             geometry: plan.prepare(cancel)?,
             planes,
         };
@@ -721,28 +674,28 @@ impl Intent {
     fn preview(
         &self,
         session: &DocumentSession,
-        proof: Option<&cad_proof::Proof>,
+        proof: Option<&geometry_check::Proof>,
         planes: Option<&plane::Prepared>,
-    ) -> Result<(ProjectEditPreview, cad_proof::Plan), String> {
+    ) -> Result<(ProjectEditPreview, geometry_check::Plan), String> {
         self.preview_with_replacement_settings(session, proof, planes, None)
     }
 
     fn preview_prepared(
         &self,
         session: &DocumentSession,
-        proof: &PreparedCad,
-    ) -> Result<(ProjectEditPreview, cad_proof::Plan), String> {
+        proof: &CheckedGeometry,
+    ) -> Result<(ProjectEditPreview, geometry_check::Plan), String> {
         self.preview(session, Some(&proof.geometry), proof.planes.as_ref())
     }
 
     fn preview_with_replacement_settings(
         &self,
         session: &DocumentSession,
-        proof: Option<&cad_proof::Proof>,
+        proof: Option<&geometry_check::Proof>,
         planes: Option<&plane::Prepared>,
         mut measurements: Option<&mut Vec<component_replacement::DesignMeasurement>>,
-    ) -> Result<(ProjectEditPreview, cad_proof::Plan), String> {
-        let mut plan = cad_proof::Plan::default();
+    ) -> Result<(ProjectEditPreview, geometry_check::Plan), String> {
+        let mut plan = geometry_check::Plan::default();
         let originals = self
             .replacements
             .keys()
@@ -793,7 +746,7 @@ impl Intent {
             }
             Ok(())
         })?;
-        plan.include_edits(session, &preview.session, &self.edits)?;
+        plan.include_edits(&preview.session, &self.edits)?;
         Ok((preview, plan))
     }
 
@@ -802,8 +755,8 @@ impl Intent {
         editor: &mut Editor,
         project: &Project,
         mut preview: ProjectEditPreview,
-        current: cad_proof::Plan,
-        proof: Option<PreparedCad>,
+        current: geometry_check::Plan,
+        proof: Option<CheckedGeometry>,
         live: impl Fn() -> bool,
     ) -> Result<Report, String> {
         let report = Report::new(project, Source::Live, self.dry_run, &preview);
@@ -838,7 +791,7 @@ impl Intent {
     }
 }
 
-impl PendingCad {
+impl PendingGeometry {
     pub(in crate::studio_session) fn poll(
         &mut self,
         editor: &mut Editor,
@@ -846,7 +799,7 @@ impl PendingCad {
     ) -> Option<Result<Report, String>> {
         let Some(original_owner) = self.owner.upgrade() else {
             return Some(Err(
-                "Studio closed the Project during CAD preparation.".into()
+                "Studio closed the Project during geometry preparation.".into(),
             ));
         };
         self.job.poll().map(|prepared| {
@@ -854,7 +807,9 @@ impl PendingCad {
             let session = live_session(editor)?;
             let owner = editor.authoring_lease(session.journal_owner())?;
             if !Arc::ptr_eq(&original_owner, &owner) {
-                return Err("Studio closed or replaced the Project during CAD preparation.".into());
+                return Err(
+                    "Studio closed or replaced the Project during geometry preparation.".into(),
+                );
             }
             let project = intent.target.current_project()?;
             let (preview, current) = intent.preview_prepared(session, &proof)?;
@@ -972,7 +927,7 @@ fn revision_conflict(definition: &Path, revision: SourceDigest) -> String {
 fn validate(
     edits: &[ProjectEdits],
     overlay: &Overlay,
-    plan: &mut cad_proof::Plan,
+    plan: &mut geometry_check::Plan,
 ) -> Result<(), String> {
     for edit in edits {
         let document = overlay
@@ -1185,7 +1140,7 @@ pub(in crate::studio_session) fn start_live(
             let proof = intent.prepare_proof(&snapshot, plan, planes, &cancel)?;
             Ok((intent, proof))
         });
-        return Ok(Live::Preparing(PendingCad { owner, job }));
+        return Ok(Live::Preparing(PendingGeometry { owner, job }));
     }
     let (preview, plan) = intent.preview(session, None, None)?;
     if plan.is_empty() {
@@ -1199,7 +1154,7 @@ pub(in crate::studio_session) fn start_live(
         let proof = intent.prepare_proof(&snapshot, plan, None, &cancel)?;
         Ok((intent, proof))
     });
-    Ok(Live::Preparing(PendingCad { owner, job }))
+    Ok(Live::Preparing(PendingGeometry { owner, job }))
 }
 
 #[cfg(test)]

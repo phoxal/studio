@@ -74,7 +74,6 @@ pub(crate) fn blocks_owner(editor: &Editor) -> bool {
 pub(crate) fn task_owns_input(editor: &Editor) -> bool {
     editor.native_modal.is_some()
         || crate::assembly_ui::design::confirming_discard(editor)
-        || crate::construction::exporting_solid(editor)
         || editor.settings
         || editor.project_settings.is_some()
         || editor.cache.open
@@ -395,7 +394,6 @@ fn minimum(id: &str) -> Vec2 {
         crate::library_ui::SCENE_PICKER_ROUTE => Vec2::new(560., 420.),
         "driver-delete" => Vec2::new(440., 260.),
         crate::assembly_ui::design::DISCARD_ROUTE => Vec2::new(440., 240.),
-        crate::construction::SOLID_EXPORT_ROUTE => Vec2::new(460., 320.),
         "new-root" | "work-discoveries" => Vec2::new(460., 300.),
         "source-editor" => Vec2::new(460., 240.),
         "placement-editor" => Vec2::new(460., 420.),

@@ -8,6 +8,9 @@ use rapier3d::parry::{
     query::{Ray, details::local_ray_intersection_with_triangle},
 };
 pub struct VisibleHit {
+    /// Source triangle for face alignment on an imported mesh.
+    pub primitive_index: usize,
+    pub triangle_index: u32,
     pub distance: f64,
     pub normal: Vector,
     pub albedo: [f64; 3],
@@ -43,7 +46,7 @@ impl Asset {
         };
         let mut closest = None;
         let mut limit = limit;
-        for primitive in &self.primitives {
+        for (primitive_index, primitive) in self.primitives.iter().enumerate() {
             let material = &self.materials[primitive.material];
             let hit = primitive.surface.bvh().find_best(
                 limit,
@@ -63,6 +66,8 @@ impl Asset {
                         return None;
                     }
                     let mut result = VisibleHit {
+                        primitive_index,
+                        triangle_index: id,
                         distance,
                         normal: if back { -normal } else { normal }.normalize(),
                         albedo: albedo.unwrap_or_else(|| {

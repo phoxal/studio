@@ -123,18 +123,18 @@ fn test_context(ui: &mut egui::Ui, editor: &Editor) {
 }
 
 pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
-    use crate::construction::{self, sketch};
+    use crate::construction;
 
-    let picking_plane = sketch::picking_plane(editor);
-    let drawing = sketch::drawing_active(editor);
-    let sketch_active = picking_plane || drawing;
-    let feature_active = !sketch_active && construction::feature_task_active(editor);
+    let tool_active = construction::viewport_task_active(editor);
     widgets::surface::Surface::Canvas
         .frame()
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), super::cad_commands::TOOLBAR_HEIGHT),
+                egui::vec2(
+                    ui.available_width(),
+                    super::viewport_commands::TOOLBAR_HEIGHT,
+                ),
                 egui::Sense::hover(),
             );
             let mut actions = ui.new_child(
@@ -145,24 +145,20 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
             );
             actions.spacing_mut().item_spacing.x = 4.;
             super::header::workspace_actions(&mut actions, editor);
-            if let Some(title) = sketch::editing_label(editor) {
-                actions.add(egui::Label::new(egui::RichText::new(title).weak()).truncate());
-            }
-            if feature_active {
-                super::viewport_tools::feature_tools(&mut actions, editor, rect.width() < 740.);
+            if tool_active {
+                super::viewport_tools::preview_controls(&mut actions, editor, rect.width() < 740.);
             } else {
-                actions.add_enabled_ui(!sketch_active, |ui| {
-                    if editor.design_draft.is_none() {
-                        super::header::use_scene(ui, editor);
-                        super::source_conflict(ui, editor);
-                        crate::run_ui::source_lifecycle(ui, editor);
-                    }
-                    super::design_overlay::inspector_control(ui, editor);
-                    if super::scene::active(editor) {
-                        super::scene::assembly_command(ui, editor);
-                        super::free_simulation::placement_action(ui, editor);
-                    }
-                });
+                let ui = &mut actions;
+                if editor.design_draft.is_none() {
+                    super::header::use_scene(ui, editor);
+                    super::source_conflict(ui, editor);
+                    crate::run_ui::source_lifecycle(ui, editor);
+                }
+                super::design_overlay::inspector_control(ui, editor);
+                if super::scene::active(editor) {
+                    super::scene::assembly_command(ui, editor);
+                    super::free_simulation::placement_action(ui, editor);
+                }
             }
             let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(rect.left());
             ui.scope_builder(
@@ -171,53 +167,11 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     .max_rect(rect.with_max_x(right))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
-                    if !sketch_active && !feature_active {
+                    if !tool_active {
                         return_actions(ui, editor);
                     }
                     super::header::viewport_left_actions(ui, editor);
-                    super::cad_commands::toolbar(ui, editor, sketch_active, feature_active);
-                },
-            );
-        });
-}
-
-pub(super) fn sketch_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
-    use crate::construction::sketch;
-
-    widgets::surface::Surface::Canvas
-        .frame()
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.), egui::Sense::hover());
-            let mut controls = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("sketch-controls")
-                    .max_rect(rect)
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            );
-            controls.spacing_mut().item_spacing.x = 4.;
-            sketch::editing_controls(&mut controls, editor, rect.width() < 850.);
-            let right = (controls.min_rect().left() - 8.).max(rect.left());
-            let tools = rect.with_max_x(right);
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .id_salt("sketch-tools")
-                    .max_rect(tools)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.set_clip_rect(ui.clip_rect().intersect(tools));
-                    egui::ScrollArea::horizontal()
-                        .max_height(tools.height())
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                        )
-                        .show(ui, |ui| {
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| sketch::canvas_tools(ui, editor),
-                            );
-                        });
+                    super::viewport_commands::toolbar(ui, editor, tool_active);
                 },
             );
         });
@@ -241,7 +195,7 @@ fn return_actions(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.return_to_scenario_test();
     }
     let trying = crate::try_system::active(editor);
-    if crate::construction::feature_task_active(editor)
+    if crate::construction::viewport_task_active(editor)
         || crate::construction::import_active(editor)
         || crate::construction::pending_import_label(editor).is_some()
         || crate::assembly_ui::tentative_active(editor)
@@ -423,10 +377,6 @@ pub fn open_selected(editor: &mut Editor) {
         return;
     }
     if let Definition::Assembly(c) = doc.definition() {
-        if c.sketches.iter().any(|sketch| sketch.id == id) {
-            crate::construction::open_sketch(editor, &id);
-            return;
-        }
         if let Some(solid) = c.solids.iter().find(|s| s.id == id) {
             restore_work_area_for_panel(editor, "solid-editor");
             crate::construction::open_solid(editor, solid.clone());
@@ -655,13 +605,15 @@ fn object_row_preview(
 pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &ObjectId) {
     use widgets::submenu as menu;
     let Some(doc) = editor.document() else { return };
-    let sketch = matches!(doc.definition(), Definition::Assembly(c) if c.sketches.iter().any(|s| &s.id == id));
     let local_solid = match doc.definition() {
         Definition::Assembly(component) => component.solids.iter().find(|solid| &solid.id == id),
         _ => None,
     };
     let solid = local_solid.is_some();
-    if !sketch && spatial::transform_available(editor) {
+    if solid {
+        crate::construction::group::command(ui, editor);
+    }
+    if spatial::transform_available(editor) {
         menu::branch(
             ui,
             Icon::Transform,
@@ -695,20 +647,16 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         ui,
         if opens_system {
             Icon::Folder
-        } else if sketch {
-            Icon::Sketch
         } else {
             Icon::Settings
         },
         if opens_system {
             crate::assembly_ui::open_occurrence_label(editor, id)
-        } else if sketch {
-            "Edit Sketch"
         } else {
             "Edit properties…"
         },
         "Enter",
-        !sketch || editor.editable(),
+        true,
         "Open the source definition or edit this object's properties.",
     ) {
         editor.select(id.clone());
@@ -729,16 +677,14 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         }
         solid_visibility_menu(ui, editor, id);
     }
-    if !sketch
-        && menu::command(
-            ui,
-            Icon::Focus,
-            "Frame",
-            "F",
-            true,
-            "Fit this object and its relevant physical geometry in the viewport.",
-        )
-    {
+    if menu::command(
+        ui,
+        Icon::Focus,
+        "Frame",
+        "F",
+        true,
+        "Fit this object and its relevant physical geometry in the viewport.",
+    ) {
         editor.select(id.clone());
         if solid && super::solid_visibility::hidden(editor, id) {
             super::solid_visibility::set_hidden(editor, id, false);
@@ -1029,43 +975,13 @@ fn duplicate(editor: &mut Editor, id: &ObjectId) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone)]
-struct CanvasContextTarget {
-    pointer: egui::Pos2,
-    local: Option<crate::viewport::SurfaceHit>,
-    reference: Option<crate::viewport::modeling_context::Target>,
-    local_plane: Option<Result<crate::viewport::PlanarFacePick, String>>,
-    reference_plane: Option<Result<crate::viewport::PlanarFacePick, String>>,
-}
-
 pub fn canvas_context(response: &egui::Response, editor: &mut Editor) {
     let key = response.id.with("authoring-context-target");
     if response.secondary_clicked() {
-        let target = response.interact_pointer_pos().map(|pointer| {
-            use crate::viewport::{
-                PlanarTarget, capture_planar_face, modeling_reference_at, surface,
-            };
-
-            let local = surface(editor, pointer);
-            let reference = modeling_reference_at(editor, pointer);
-            let local_plane = local
-                .as_ref()
-                .filter(|surface| surface.body.scope == editor.occurrence)
-                .map(|surface| {
-                    capture_planar_face(editor, PlanarTarget::Solid(surface.body.clone()), pointer)
-                });
-            let reference_plane = reference.as_ref().map(|reference| {
-                capture_planar_face(editor, PlanarTarget::Reference(reference.clone()), pointer)
-            });
-            CanvasContextTarget {
-                pointer,
-                local,
-                reference,
-                local_plane,
-                reference_plane,
-            }
-        });
-        if let Some(surface) = target.as_ref().and_then(|target| target.local.as_ref())
+        let target = response
+            .interact_pointer_pos()
+            .and_then(|pos| crate::viewport::surface(editor, pos));
+        if let Some(surface) = target.as_ref()
             && !crate::construction::selected(editor, &surface.id)
         {
             crate::construction::select(editor, surface.id.clone(), false);
@@ -1076,9 +992,9 @@ pub fn canvas_context(response: &egui::Response, editor: &mut Editor) {
         widgets::submenu::content(ui, |ui| {
             let target = ui
                 .ctx()
-                .data(|data| data.get_temp::<Option<CanvasContextTarget>>(key))
+                .data(|data| data.get_temp::<Option<crate::viewport::SurfaceHit>>(key))
                 .flatten();
-            if let Some(surface) = target.as_ref().and_then(|target| target.local.as_ref()) {
+            if let Some(surface) = target {
                 object_actions(ui, editor, &surface.id);
             } else {
                 if editor.editable()
@@ -1100,53 +1016,6 @@ pub fn canvas_context(response: &egui::Response, editor: &mut Editor) {
                     crate::viewport::fit_all(editor);
                     ui.close();
                 }
-            }
-            let Some(target) = target.filter(|_| {
-                editor.editable()
-                    && editor.document().is_some_and(|doc| {
-                        doc.kind() == Kind::Component && !doc.is_composite_component()
-                    })
-            }) else {
-                return;
-            };
-            let enabled = crate::construction::can_begin_sketch(editor);
-            if let Some(surface) = target.local.as_ref()
-                && surface.body.scope == editor.occurrence
-            {
-                if let Some(pick) = target.local_plane
-                    && widgets::submenu::command(
-                        ui,
-                        Icon::Sketch,
-                        "Create Sketch on Face",
-                        "",
-                        enabled,
-                        "Use the selected planar face as the fixed sketch plane for a new Solid.",
-                    )
-                {
-                    crate::construction::begin_sketch_on_face(editor, pick);
-                    ui.close();
-                }
-                crate::construction::stock_edge_treatment_actions(
-                    ui,
-                    editor,
-                    &surface.body,
-                    target.pointer,
-                );
-            }
-            if let Some(reference) = target.reference
-                && crate::viewport::modeling_context::has_target(editor, &reference)
-                && let Some(pick) = target.reference_plane
-                && widgets::submenu::command(
-                    ui,
-                    Icon::Sketch,
-                    "Create Sketch on Reference Face",
-                    "",
-                    enabled,
-                    "Capture a read-only reference face as the sketch plane for a new Solid.",
-                )
-            {
-                crate::construction::begin_sketch_on_face(editor, pick);
-                ui.close();
             }
         })
     });
@@ -1221,6 +1090,7 @@ fn joint_prerequisite(solids: usize) -> Option<&'static str> {
 }
 
 fn joint_add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
+    crate::construction::group::command(ui, editor);
     let prerequisite = editor
         .document()
         .and_then(|doc| match doc.definition() {
@@ -1466,8 +1336,7 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
             );
         }
         if component && !composite {
-            let axes_visible = crate::construction::sketch::drawing_active(editor)
-                || editor.view.axes_visible(None);
+            let axes_visible = editor.view.axes_visible(None);
             if (widgets::tree::TreeRow {
                 label: "Origin",
                 icon: Icon::Transform,
@@ -1482,73 +1351,6 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                 editor.view.set_axes_visible(None, !axes_visible);
             }
             ui.add_space(4.);
-            super::structure::collection(
-                ui,
-                editor,
-                &doc,
-                "Sketches",
-                Some(crate::construction::sketch_add_menu),
-                |ui, editor| {
-                    for sketch in &c.sketches {
-                        let [profiles, paths, lines, points] =
-                            crate::construction::sketch::draft_counts(editor, &sketch.id)
-                                .unwrap_or([
-                                    sketch.profiles.len(),
-                                    sketch
-                                        .open_paths
-                                        .iter()
-                                        .filter(|path| !sketch.path_drives_profile(&path.id))
-                                        .count(),
-                                    sketch.construction_lines.len(),
-                                    sketch.points.len(),
-                                ]);
-                        let contents = [
-                            (profiles, "profile"),
-                            (paths, "open path"),
-                            (lines, "construction line"),
-                            (points, "point"),
-                        ]
-                        .into_iter()
-                        .filter(|(count, _)| *count != 0)
-                        .map(|(count, noun)| {
-                            let plural = if count == 1 { "" } else { "s" };
-                            format!("{count} {noun}{plural}")
-                        })
-                        .collect::<Vec<_>>();
-                        let summary = contents.first().map_or("Empty", String::as_str);
-                        if let Some(problem) = sketch.unavailable_section() {
-                            let name = ui::object_summary::label(&doc, &sketch.id);
-                            let row = object_row_preview(
-                                ui,
-                                editor,
-                                &sketch.id,
-                                Icon::Warning,
-                                RowText::WrappedDetail(
-                                    "Link unavailable",
-                                    Some(theme::WARNING.color()),
-                                ),
-                                &name,
-                                None,
-                            );
-                            let detail = format!("Link unavailable. {problem}");
-                            ui.ctx().accesskit_node_builder(row.id, |node| {
-                                node.set_description(detail.as_str())
-                            });
-                            row.on_hover_text(detail);
-                            continue;
-                        }
-                        let row =
-                            object_row_with_detail(ui, editor, &sketch.id, Icon::Sketch, summary);
-                        if contents.len() > 1 {
-                            let detail = contents.join(" · ");
-                            ui.ctx().accesskit_node_builder(row.id, |node| {
-                                node.set_description(detail.as_str())
-                            });
-                            row.on_hover_text(detail);
-                        }
-                    }
-                },
-            );
             super::structure::collection(
                 ui,
                 editor,
@@ -1967,9 +1769,7 @@ pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
         || crate::assembly_ui::placing_reference(editor)
         || !editor.editable()
         || !editor.document().is_some_and(|d| match d.definition() {
-            Definition::Assembly(c) => {
-                c.solids.is_empty() && c.sketches.is_empty() && c.integration.children.is_empty()
-            }
+            Definition::Assembly(c) => c.solids.is_empty() && c.integration.children.is_empty(),
             _ => false,
         })
     {
@@ -1990,7 +1790,7 @@ pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     if extent.x < 250. || extent.y < 103. {
         return false;
     }
-    let prompt_width = if component { 248. } else { 428. };
+    let prompt_width = if component { 338. } else { 428. };
     let size = egui::vec2(extent.x.min(prompt_width), 100.);
     let rect = egui::Rect::from_center_size(editor.canvas.center(), size);
     let centered_row = egui::Layout::left_to_right(egui::Align::Center)
@@ -2004,7 +1804,7 @@ pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             ui.allocate_ui_with_layout(egui::vec2(size.x, 30.), centered_row, |ui| {
                 ui.label(
                     egui::RichText::new(if component {
-                        "Create your first Sketch"
+                        "Start with a shape or mesh"
                     } else {
                         "Add a Component to begin"
                     })
@@ -2026,12 +1826,27 @@ pub(super) fn empty_definition(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             ui.add_space(4.);
             ui.allocate_ui_with_layout(egui::vec2(size.x, 28.), centered_row, |ui| {
                 if component {
-                    super::viewport_tools::create_sketch_button(
+                    let source = widgets::button::dropdown_action(
                         ui,
-                        editor,
+                        Icon::Solid,
+                        "Add Solid",
                         widgets::Action::Primary,
-                        false,
+                        true,
                     );
+                    widgets::submenu::popup(&source, |ui| {
+                        crate::construction::primitive_menu(ui, editor)
+                    });
+                    if widgets::button::icon_action(
+                        ui,
+                        Icon::Folder,
+                        "Import GLB…",
+                        widgets::Action::Ordinary,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        crate::construction::begin_import(editor);
+                    }
                 } else {
                     let create = widgets::button::icon_action(
                         ui,

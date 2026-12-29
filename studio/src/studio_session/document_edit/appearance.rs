@@ -9,12 +9,12 @@ use serde::{Deserialize, Serialize};
 pub(in crate::studio_session) enum Appearance {
     /// Use the assigned physical material's default appearance for modeled geometry.
     PhysicalMaterial,
-    /// Color and opacity for a modeled primitive or authored CAD Solid.
+    /// Color and opacity for a primitive.
     SurfaceColor {
         /// Red, green, blue and opacity. Each channel is between 0 and 1.
         rgba_srgb: [f64; 4],
     },
-    /// Use the colors and opacity from a directly imported STEP or GLB file.
+    /// Use the colors and opacity from a GLB file.
     ImportedColors,
     /// Replace the imported RGB color and keep the file's opacity.
     ImportedColorOverride {

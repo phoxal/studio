@@ -14,11 +14,11 @@ use serde::{Deserialize, Serialize};
 use super::{Motion, Plan};
 use crate::{
     assembly::{Address, Body, Graph},
-    assets::{Key, Request, measurement::SurfaceRay},
+    assets::{Key, measurement::SurfaceRay},
     imported::Asset,
     mechanics,
     source::{Edit, Pose, SourceDocument},
-    studio_session::document_edit::{MAX_EDITS, cad_proof, project_batch},
+    studio_session::document_edit::{MAX_EDITS, geometry_check, project_batch},
     workbench::spatial::{SurfaceWitness, align_surface_points},
 };
 
@@ -39,10 +39,10 @@ pub(in crate::studio_session::document_edit) struct AlignPlane {
 #[serde(deny_unknown_fields)]
 struct Reference {
     ray: SurfaceRay,
-    /// Optional owning definition revision from CAD inspection or measurement.
+    /// Optional owning definition revision from geometry inspection or measurement.
     #[schemars(length(min = 64, max = 64))]
     owner_if_revision: Option<String>,
-    /// Optional SHA-256 of the referenced STEP input from CAD measurement.
+    /// Optional SHA-256 of the referenced GLB input from geometry measurement.
     #[schemars(length(min = 64, max = 64))]
     asset_input_sha256: Option<String>,
 }
@@ -72,7 +72,7 @@ pub(in crate::studio_session::document_edit) struct Inputs<'a> {
 }
 
 pub(in crate::studio_session::document_edit) struct Prepared {
-    proof: cad_proof::Proof,
+    proof: geometry_check::Proof,
     alignments: Alignments<Alignment>,
 }
 
@@ -193,7 +193,7 @@ impl AlignPlane {
         root: &ResolvedRoot,
         graph: &Graph,
         plan: &mut Plan,
-        available: &mut Option<BTreeMap<Key, Request>>,
+        available: &mut Option<BTreeMap<Key, crate::model::GltfSettings>>,
     ) -> Result<Query<'a>, String> {
         if !(1..=MAX_EDITS).contains(&self.moving.len()) {
             return Err(format!("Choose 1 to {MAX_EDITS} moving parts."));
@@ -224,7 +224,7 @@ impl Reference {
         root: &ResolvedRoot,
         graph: &Graph,
         plan: &mut Plan,
-        available: &mut Option<BTreeMap<Key, Request>>,
+        available: &mut Option<BTreeMap<Key, crate::model::GltfSettings>>,
     ) -> Result<Selected<'a>, String> {
         let body = self.ray.body(graph)?;
         let owner = &root.definitions[&body.source].document;
@@ -250,7 +250,7 @@ impl Reference {
 }
 
 impl Query<'_> {
-    fn pick(self, proof: &cad_proof::Proof, cancel: &AtomicBool) -> Result<Alignment, String> {
+    fn pick(self, proof: &geometry_check::Proof, cancel: &AtomicBool) -> Result<Alignment, String> {
         let fixed = self.fixed.pick(proof, cancel, SurfaceRay::plane)?;
         let moving = self
             .moving
@@ -264,7 +264,7 @@ impl Query<'_> {
 impl Selected<'_> {
     fn pick<T>(
         self,
-        proof: &cad_proof::Proof,
+        proof: &geometry_check::Proof,
         cancel: &AtomicBool,
         pick: impl FnOnce(&SurfaceRay, &Body, Option<&Asset>, &AtomicBool) -> Result<T, String>,
     ) -> Result<SurfaceWitness<T>, String> {
@@ -274,17 +274,12 @@ impl Selected<'_> {
             .and_then(|key| proof.prepared().get(key))
             .map(AsRef::as_ref);
         if let Some(expected) = &self.reference.asset_input_sha256 {
-            let matches = self
-                .key
-                .as_ref()
-                .and_then(Key::input_path)
-                .zip(asset)
-                .is_some_and(|(_, asset)| {
-                    super::super::super::hex(&asset.input_digest()).eq_ignore_ascii_case(expected)
-                });
+            let matches = self.key.as_ref().zip(asset).is_some_and(|(_, asset)| {
+                super::super::super::hex(&asset.source_digest).eq_ignore_ascii_case(expected)
+            });
             if !matches {
                 return Err(format!(
-                    "revision_conflict: The STEP input for {} changed or is unavailable. Measure the Solid again.",
+                    "revision_conflict: The GLB input for {} changed or is unavailable. Measure the Solid again.",
                     self.body.address
                 ));
             }

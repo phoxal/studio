@@ -1,6 +1,6 @@
-//! Minimum distance and shared volume of two exact placed Solids.
+//! Measure clearance between the same collision shapes used in simulation.
 
-use super::{export::exact_part, measurement, step};
+use super::measurement;
 use crate::{
     assembly::{Address, Body, Graph},
     imported::Asset,
@@ -8,12 +8,11 @@ use crate::{
     resolution::ResolvedRoot,
     source::Pose,
 };
+use phoxal_geometry::contact::CollisionShape;
 use serde::{Deserialize, Serialize};
-use std::{sync::atomic::AtomicBool, time::Duration};
+use std::sync::atomic::AtomicBool;
 
 pub(super) const CONTACT_TOLERANCE_M: f64 = 1e-6;
-pub(super) const VOLUME_TOLERANCE_MM3: f64 = 0.001;
-pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +26,7 @@ pub(crate) struct Report {
     root: measurement::Revision,
     solids: [Solid; 2],
     contact_tolerance_m: f64,
-    overlap_tolerance_mm3: f64,
+
     #[serde(flatten)]
     outcome: Outcome,
 }
@@ -49,7 +48,7 @@ pub(crate) enum Outcome {
         witnesses_m: [[f64; 3]; 2],
     },
     Interference {
-        overlap_mm3: f64,
+        depth_m: f64,
         centre_m: [f64; 3],
     },
 }
@@ -76,7 +75,7 @@ pub(crate) fn report(
             .and_then(|key| prepared.get(key))
             .map(AsRef::as_ref)
     });
-    let outcome = measure(bodies, assets, Pose::default(), QUERY_TIMEOUT, cancel)?;
+    let outcome = measure(bodies, assets, Pose::default(), cancel)?;
     Ok(Report {
         frame: measurement::Frame::Root,
         root: measurement::Revision::capture(root, &root.entry),
@@ -85,7 +84,7 @@ pub(crate) fn report(
             owner: measurement::Revision::capture(root, &body.source),
         }),
         contact_tolerance_m: CONTACT_TOLERANCE_M,
-        overlap_tolerance_mm3: VOLUME_TOLERANCE_MM3,
+
         outcome,
     })
 }
@@ -101,35 +100,29 @@ pub(crate) fn measure(
     [a, b]: [&Body; 2],
     [asset_a, asset_b]: [Option<&Asset>; 2],
     frame: Pose,
-    timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Outcome, String> {
-    if timeout.is_zero() {
-        return Err("The inspection reached its CAD measurement time limit.".into());
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Measurement cancelled.".into());
     }
-    let part = |body: &Body, asset| {
-        exact_part(
-            body.address.to_string(),
-            &body.solid.geometry,
-            asset,
-            mechanics::relative(frame, body.pose),
-        )
-        .map_err(|error| format!("{}: {error}", body.address))
+    let shape = |body: &Body, asset| {
+        CollisionShape::new(body, asset).map_err(|error| format!("{}: {error}", body.address))
     };
-    let fit = step::separation(&[part(a, asset_a)?, part(b, asset_b)?], timeout, cancel)?;
-    Ok(if fit.overlap_mm3 > VOLUME_TOLERANCE_MM3 {
-        Outcome::Interference {
-            overlap_mm3: fit.overlap_mm3,
-            centre_m: fit.overlap_centre_m,
-        }
-    } else if fit.gap_m > CONTACT_TOLERANCE_M {
-        Outcome::Separated {
-            minimum_m: fit.gap_m,
-            witnesses_m: fit.witnesses_m,
-        }
+    let fit = shape(a, asset_a)?.separation(&shape(b, asset_b)?)?;
+    let inverse = mechanics::source(mechanics::rigid(frame).inverse());
+    let witnesses_m = fit.points.map(|p| mechanics::point(inverse, p));
+    if fit.metres < -CONTACT_TOLERANCE_M {
+        let [a, b] = witnesses_m;
+        Ok(Outcome::Interference {
+            depth_m: -fit.metres,
+            centre_m: std::array::from_fn(|i| (a[i] + b[i]) * 0.5),
+        })
+    } else if fit.metres > CONTACT_TOLERANCE_M {
+        Ok(Outcome::Separated {
+            minimum_m: fit.metres,
+            witnesses_m,
+        })
     } else {
-        Outcome::Contact {
-            witnesses_m: fit.witnesses_m,
-        }
-    })
+        Ok(Outcome::Contact { witnesses_m })
+    }
 }

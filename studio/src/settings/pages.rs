@@ -75,9 +75,9 @@ impl Page {
                 "Adjust the camera for your mouse or trackpad.",
             ),
             Self::Modeling => (
-                "CAD & Modeling",
-                Icon::Sketch,
-                "Choose Sketch guides and snapping increments.",
+                "Snapping",
+                Icon::Design,
+                "Set the distance and angle for snapping.",
             ),
             Self::Units => (
                 "Units & Precision",
@@ -295,16 +295,7 @@ pub(super) fn content(
             ui.checkbox(&mut values.invert_y, "Invert vertical orbit");
         }
         Page::Modeling => {
-            heading(ui, "Sketch display");
-            let sketch = &mut values.sketch;
-            ui.checkbox(&mut sketch.dimensions, "Show dimensions");
-            ui.checkbox(&mut sketch.constraints, "Show constraints");
-            ui.checkbox(&mut sketch.profiles, "Show profiles");
-            ui.checkbox(&mut sketch.points, "Show points");
-            ui.checkbox(&mut sketch.grid, "Show Sketch grid");
-            ui.add_space(8.);
             heading(ui, "Snapping");
-            ui.checkbox(&mut sketch.snap, "Snap while drawing");
             let factor = if values.unit == "mm" { 0.001 } else { 1. };
             row(ui, "Translation snap", |ui, id| {
                 let mut distance = values.translation_snap / factor;

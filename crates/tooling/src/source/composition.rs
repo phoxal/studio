@@ -1,5 +1,5 @@
 //! Inert authoring checks for System-local programs and links.
-use super::{Issue, Reader, Result, cad_parameter_name, collect};
+use super::{Issue, Reader, Result, collect};
 use crate::{
     model::identity::{InstanceId, MAX_INSTANCE_DEPTH},
     source::{
@@ -104,28 +104,22 @@ fn setting_value(r: &Reader<'_>, element: usize) -> Result<ProgramSetting> {
     };
     let fields = PROGRAM_SETTING_VALUE_FIELDS.map(|field| r.attr(element, field));
     let design = match fields {
-        [Some(value), None, None, None, None, None, None, None, None] => {
+        [Some(value), None, None, None, None, None, None, None] => {
             serde_json::from_str::<serde_json::Value>(value).map_err(|error| {
                 r.error(element, Some("value"), &format!("expected a JSON value: {error}"))
             })?;
             return Ok(ProgramSetting::Literal(value.into()));
         }
-        [None, Some(_), Some(name), None, None, None, None, None, None] => {
-            if !cad_parameter_name(name) {
-                return Err(r.error(element, Some("parameter"), "name a local CAD parameter"));
-            }
-            DesignSetting::CadParameter { solid: descendant("solid")?, name: name.into() }
-        }
-        [None, Some(_), None, Some("cylinder_radius"), None, None, region, None, None] => {
+        [None, Some(_), Some("cylinder_radius"), None, None, region, None, None] => {
             DesignSetting::CylinderRadius {
                 solid: descendant("solid")?,
                 region: region.map(|name| region_name("region", name)).transpose()?,
             }
         }
-        [None, None, None, Some("origin_distance"), Some(_), Some(_), None, None, None] => {
+        [None, None, Some("origin_distance"), Some(_), Some(_), None, None, None] => {
             DesignSetting::OriginDistance { a: descendant("a")?, b: descendant("b")? }
         }
-        [None, None, None, Some("cylinder_center_distance"), Some(_), Some(_), None, Some(a), Some(b)] => {
+        [None, None, Some("cylinder_center_distance"), Some(_), Some(_), None, Some(a), Some(b)] => {
             DesignSetting::CylinderCenterDistance {
                 a: descendant("a")?,
                 a_region: region_name("a_region", a)?,
@@ -133,7 +127,7 @@ fn setting_value(r: &Reader<'_>, element: usize) -> Result<ProgramSetting> {
                 b_region: region_name("b_region", b)?,
             }
         }
-        _ => return Err(r.error(element, None, "choose one setting source: JSON value, CAD parameter, cylinder radius, Solid origin distance, or collision cylinder center distance")),
+        _ => return Err(r.error(element, None, "choose one setting source: JSON value, cylinder radius, Solid origin distance, or collision cylinder center distance")),
     };
     Ok(ProgramSetting::Design(design))
 }

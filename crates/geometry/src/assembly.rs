@@ -97,7 +97,7 @@ impl Graph {
         Self::build_placed(root, occurrences, true)
     }
 
-    /// CAD exchange can represent parts before the assembly has physical connections.
+    /// Editing and positioning allow loose parts until they are connected.
     pub fn build_for_exchange(root: &ResolvedRoot) -> Self {
         Self::build_placed(root, &root.occurrences, false)
     }

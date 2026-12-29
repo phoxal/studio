@@ -435,8 +435,7 @@ fn require_design_settings(
                 continue;
             };
             let uses_child = match design {
-                DesignSetting::CadParameter { solid, .. }
-                | DesignSetting::CylinderRadius { solid, .. } => solid.child() == Some(child),
+                DesignSetting::CylinderRadius { solid, .. } => solid.child() == Some(child),
                 DesignSetting::OriginDistance { a, b }
                 | DesignSetting::CylinderCenterDistance { a, b, .. } => {
                     a.child() == Some(child) || b.child() == Some(child)

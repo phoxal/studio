@@ -47,6 +47,9 @@ impl<'a> Spec<'a> {
         if let Some(range) = &self.hard_range
             && !range.contains(&value)
         {
+            if value <= 0. && *range.start() == f64::MIN_POSITIVE {
+                return Err("Use a positive value".into());
+            }
             return Err(self.range_help().unwrap());
         }
         Ok(value)
@@ -73,7 +76,15 @@ impl<'a> Spec<'a> {
             if *range.start() == f64::from_bits(1) && *range.end() == f64::MAX {
                 "Use a positive value".into()
             } else if *range.start() == f64::MIN_POSITIVE {
-                format!("Use a positive value up to {upper}{suffix}")
+                match self.unit {
+                    "rad" if *range.end() == std::f64::consts::TAU => {
+                        "Use an angle above zero and up to 2π radians".into()
+                    }
+                    "deg" if *range.end() == 360. => {
+                        "Use an angle above zero and up to 360°".into()
+                    }
+                    _ => format!("Use a positive value up to {upper}{suffix}"),
+                }
             } else {
                 format!(
                     "Range {} to {}{suffix}",
@@ -246,8 +257,12 @@ pub fn show(
         response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::TextEdit,ui.is_enabled(),label));
         let mut help = Vec::new();
         if !spec.unit.is_empty() {help.push(crate::ui::quantity::symbol(spec.unit).to_owned());}
-        if let Some(range) = spec.range_help() {help.push(range);}
-        help.push(format!("Enter commits; Escape cancels. Up and Down adjust by {}. Shift scrubs finely.",spec.step));
+        if spec.hard_range.as_ref().is_some_and(|range| *range.start()==f64::MIN_POSITIVE && *range.end()==1e12) {
+            help.push("Use a positive value".into());
+        } else if let Some(range)=spec.range_help() {
+            help.push(range);
+        }
+        help.push(format!("Enter applies the value. Escape cancels. Up and Down adjust by {}. Hold Shift for finer changes.",spec.step));
         ui.ctx().accesskit_node_builder(response.id,|node|node.set_description(help.join(". ")));
         if response.changed() {*text=shown;edit.changed=true;}else{*text=original;}
         if response.has_focus() || response.lost_focus() {
