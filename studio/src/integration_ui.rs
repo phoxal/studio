@@ -55,7 +55,7 @@ struct Form {
     // Integer widget text belongs to this form lifetime, including invalid unapplied input.
     integer_scope: egui::Id,
     driver_limits_valid: bool,
-    focus_cargo: bool,
+    focus_driver_limits: bool,
     driver_view: driver_task::View,
     timing_review: Option<timing::Review>,
 }
@@ -84,7 +84,7 @@ fn begin(editor: &mut Editor, task: Task) {
         document: document.clone(),
         fields: Fields::default(),
         error: None,
-        focus_cargo: false,
+        focus_driver_limits: false,
         driver_view: driver_task::View::default(),
         timing_review: None,
         original_driver: driver.clone(),
@@ -153,7 +153,12 @@ pub(crate) fn open_current(editor: &mut Editor, joint: Option<&ObjectId>, driver
             Task::Overview
         },
     ) {
-        editor.integration.form.as_mut().unwrap().focus_cargo = driver_limits;
+        editor
+            .integration
+            .form
+            .as_mut()
+            .unwrap()
+            .focus_driver_limits = driver_limits;
     }
 }
 /// The Component's Driver task keeps technical limits out of the ordinary code journey.
@@ -254,7 +259,7 @@ fn review(
             path,
             joint,
             issue,
-            cargo: false,
+            driver_limits: false,
             timing_context,
         });
     }

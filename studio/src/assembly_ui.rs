@@ -1327,48 +1327,67 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         let before = (attach.flip, attach.twist);
         attach.fields.valid = true;
         let keeps_positions = attach.preview.is_empty();
-        widgets::dialog::object_editor(ctx, "Review attachment").route("assembly-editor")
-            .id(egui::Id::new(("attachment-review", &attach.source, format!("{:?}", attach.a), format!("{:?}", attach.b))))
+        widgets::dialog::object_editor(ctx, "Review attachment")
+            .route("assembly-editor")
+            .id(egui::Id::new((
+                "attachment-review",
+                &attach.source,
+                format!("{:?}", attach.a),
+                format!("{:?}", attach.b),
+            )))
             .open(&mut open)
             .show(ctx, |ui| {
                 widgets::dialog::body_with_footer(ui, "attachment-review-body", 48., |ui| {
-                        crate::workbench::relationships::endpoints(ui, editor, ("Parent", &attach.a), ("Attached", &attach.b));
+                    crate::workbench::relationships::endpoints(
+                        ui, editor, ("Parent", &attach.a), ("Attached", &attach.b),
+                    );
                     if keeps_positions {
                         ui.weak("The attachment keeps both parts in their current positions.");
-} else {
+                    } else {
                         ui.weak("The second body and its connected parts move into alignment with the first.");
                     }
                     ui.horizontal_wrapped(|ui| {
-                        frame = widgets::action(ui,"Frame both parts",widgets::Action::Ordinary,
-                            parts.is_some() && editor.canvas.width() > 1.).clicked();
-if !keeps_positions {
-                            repick = widgets::action(ui,"Pick new surfaces…",widgets::Action::Ordinary,
-                                parts.is_some() && editor.editable())
-                                .on_hover_text("Pick new contact surfaces on the same two parts. Escape returns to this alignment.")
-                                .clicked();
+                        frame = widgets::action(
+                            ui, "Frame both parts", widgets::Action::Ordinary,
+                            parts.is_some() && editor.canvas.width() > 1.,
+                        ).clicked();
+                        if !keeps_positions {
+                            repick = widgets::action(
+                                ui, "Pick new surfaces…", widgets::Action::Ordinary,
+                                parts.is_some() && editor.editable(),
+                            )
+                            .on_hover_text("Pick new contact surfaces on the same two parts. Escape returns to this alignment.")
+                            .clicked();
                         }
                     });
                     attachment_review_details(ui, attach.review.as_ref(), None);
                     if !keeps_positions {
                         ui.add_space(6.);
                         ui.separator();
-ui.strong("Alignment");
-                        widgets::choice_card::toggle(ui, &mut attach.flip,"Flip facing direction");
-                        attach.twist=attach.fields.number(ui,"attachment-twist","Twist around the attachment axis",attach.twist,("rad",1.),false);
+                        ui.strong("Alignment");
+                        widgets::choice_card::toggle(ui, &mut attach.flip, "Flip facing direction");
+                        attach.twist = attach.fields.number(
+                            ui, "attachment-twist", "Twist around the attachment axis",
+                            attach.twist, ("rad", 1.), false,
+                        );
                     }
                     ui.add_space(6.);
                     ui.separator();
                     ui.strong("Contact");
-                    widgets::choice_card::toggle(ui, &mut attach.collide, "Keep contact between attached bodies");
+                    widgets::choice_card::toggle(
+                        ui, &mut attach.collide, "Keep contact between attached bodies",
+                    );
                     if let Some(e) = &attach.error {
                         ui.colored_label(theme::ERROR.color(), e);
                     }
                 });
                 let actions = widgets::dialog::Footer {
-accept: "Apply attachment", enabled: attach.ready_to_apply() && editor.editable(),
-
-                    dismiss: "Cancel", remove: None,
-                }.show(ui);
+                    accept: "Apply attachment",
+                    enabled: attach.ready_to_apply() && editor.editable(),
+                    dismiss: "Cancel",
+                    remove: None,
+                }
+                .show(ui);
                 commit = actions.accept;
                 cancel = actions.dismiss;
             });
@@ -2383,11 +2402,34 @@ mod qualification {
                         },
                     ])
                     .unwrap();
+                let body = |name| Endpoint::Body {
+                    path: vec![InstanceId::new(name).unwrap()],
+                    solid: ObjectId::new("body").unwrap(),
+                };
+                let warnings = (0..30)
+                    .map(|i| {
+                        format!("Body pair {i}: overlap needs review before attaching this System.")
+                    })
+                    .collect();
                 editor.assembly.attach = Some(Attach {
-                    source: editor.active.clone().unwrap(), revision: editor.authoring_digest().unwrap(),
-                    a: Endpoint::Body { path: vec![InstanceId::new("left").unwrap()], solid: ObjectId::new("body").unwrap() }, b: Endpoint::Body { path: vec![InstanceId::new("right").unwrap()], solid: ObjectId::new("body").unwrap() },
-                    frame_a: Pose::default(), frame_b: Pose::default(), base_frame_a:Pose::default(), adjustment_axis:[0.,0.,1.], flip:false, twist:0., fields:Default::default(), preview: vec![], collide: false, error: None,
-                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect() }), repick: None, scope: editor.occurrence.clone(),
+                    source: editor.active.clone().unwrap(),
+                    revision: editor.authoring_digest().unwrap(),
+                    a: body("left"),
+                    b: body("right"),
+                    frame_a: Pose::default(),
+                    frame_b: Pose::default(),
+                    base_frame_a: Pose::default(),
+                    adjustment_axis: [0., 0., 1.],
+                    flip: false,
+                    twist: 0.,
+                    fields: Default::default(),
+                    preview: vec![],
+                    collide: false,
+                    error: None,
+                    overlap: None,
+                    review: Some(AttachmentReview { warnings }),
+                    repick: None,
+                    scope: editor.occurrence.clone(),
                 });
             } else {
                 named_connection(&mut editor);

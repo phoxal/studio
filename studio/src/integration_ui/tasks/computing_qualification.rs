@@ -91,7 +91,14 @@ fn driver_limit_review_opens_the_actual_shared_definition_with_limits_revealed()
         Task::Driver
     ));
     assert_eq!(editor.occurrence, vec![InstanceId::new("left").unwrap()]);
-    assert!(editor.integration.form.as_ref().unwrap().focus_cargo);
+    assert!(
+        editor
+            .integration
+            .form
+            .as_ref()
+            .unwrap()
+            .focus_driver_limits
+    );
     let mut labels = vec![];
     for _ in 0..6 {
         labels = frame(&ctx, &mut editor, vec![]);

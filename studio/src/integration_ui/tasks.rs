@@ -469,8 +469,10 @@ pub(super) fn open_driver_configuration(editor: &mut Editor, scope: &[InstanceId
     cancel(editor);
     if let Err(error) = review(editor, scope, None, None, false, None) {
         editor.fail(error);
-    } else if let Some(crate::app::Intent::OpenResourceEditor { cargo, .. }) = &mut editor.pending {
-        *cargo = true;
+    } else if let Some(crate::app::Intent::OpenResourceEditor { driver_limits, .. }) =
+        &mut editor.pending
+    {
+        *driver_limits = true;
     } else {
         open_current(editor, None, true);
     }
@@ -1722,7 +1724,10 @@ mod qualification {
         let (directory, initial) = fixture(1);
         drop(initial);
         let path = directory.path().join("chassis.xml");
-        let text=std::fs::read_to_string(&path).unwrap().replace("</component>",r#"<driver manifest="driver/Cargo.toml" tick_ns="10000000" memory_bytes="65536" fuel_per_callback="2000000"/></component>"#);
+        let text = std::fs::read_to_string(&path).unwrap().replace(
+            "</component>",
+            r#"<driver manifest="driver/Cargo.toml" tick_ns="10000000" memory_bytes="65536" fuel_per_callback="2000000"/></component>"#,
+        );
         std::fs::write(path, text).unwrap();
         let mut editor = Editor::testing(
             crate::documents::DocumentSession::open(directory.path().join("system.xml")).unwrap(),

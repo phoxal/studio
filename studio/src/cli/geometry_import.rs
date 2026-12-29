@@ -360,15 +360,15 @@ pub(super) fn shape(
         session.save_with_new_files_checked(files, check)?;
     }
     Ok(serde_json::json!({
-        "solid":product.solid.id.to_string(),
-        "removed_solid":product.tool.as_ref().map(ToString::to_string),
-        "asset":path,
-        "applied":lease.is_some(),
-        "mass_kg":product.mass_kg,
+        "solid": product.solid.id.to_string(),
+        "removed_solid": product.tool.as_ref().map(ToString::to_string),
+        "asset": path,
+        "applied": lease.is_some(),
+        "mass_kg": product.mass_kg,
         "review_manual_mass": product.solid.manual_mass_review,
-        "bounds":product.asset.as_ref().map(|(_,a)|Bounds::new(a.bounds)),
-        "position_m":product.solid.pose.position,
+        "bounds": product.asset.as_ref().map(|(_, asset)| Bounds::new(asset.bounds)),
+        "position_m": product.solid.pose.position,
         "rotation_xyzw": product.solid.pose.rotation,
-        "review_token":review,
+        "review_token": review,
     }))
 }

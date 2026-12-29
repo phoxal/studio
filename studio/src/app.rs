@@ -60,7 +60,7 @@ pub enum Intent {
         path: PathBuf,
         joint: Option<ObjectId>,
         issue: Option<crate::resources::Issue>,
-        cargo: bool,
+        driver_limits: bool,
         timing_context: Option<crate::integration_ui::timing::Context>,
     },
     OpenResourceExposure(Box<crate::integration_ui::LinkedExposureOpen>),
@@ -1153,14 +1153,14 @@ impl Editor {
                 path,
                 joint,
                 issue,
-                cargo,
+                driver_limits,
                 timing_context,
             } => {
                 self.execute(Intent::OpenSource(path))?;
                 if let Some(issue) = issue {
                     crate::integration_ui::open_issue_with_context(self, &issue, timing_context);
                 } else {
-                    crate::integration_ui::open_current(self, joint.as_ref(), cargo);
+                    crate::integration_ui::open_current(self, joint.as_ref(), driver_limits);
                 }
             }
             Intent::OpenResourceExposure(open) => {

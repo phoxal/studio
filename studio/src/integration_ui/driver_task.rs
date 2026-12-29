@@ -109,7 +109,7 @@ fn limits(ui: &mut egui::Ui, form: &mut Form, editable: bool) {
         "Execution limits",
         "Callback period controls how often tick runs. Memory budget reserves Host capacity. Callback fuel bounds work per callback. Saved changes apply to the next Scene capture, never an existing Run.",
     );
-    if form.focus_cargo {
+    if form.focus_driver_limits {
         title.scroll_to_me_animation(Some(egui::Align::Min), egui::style::ScrollAnimation::none());
     }
     ui.add_enabled_ui(editable, |ui| {
@@ -334,55 +334,85 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
     let mut open_source = false;
     let editable = editor.editable();
     let title = format!("{} · Driver", form.document.header().name);
-    widgets::dialog::task_window(ctx,title).route("driver-editor").open(&mut open).show(ctx,|ui|{
-        ui.style_mut().text_styles.insert(egui::TextStyle::Body,egui::FontId::proportional(15.));
-        ui.style_mut().text_styles.insert(egui::TextStyle::Button,crate::ui::typography::semibold(15.));
-        ui.spacing_mut().item_spacing.y = 8.;
-        ui.spacing_mut().interact_size.y = 36.;
-        ui.add_enabled_ui(!form.driver_view.confirm_delete,|ui|{
-            close |= heading(ui,editor,&mut form);
-                widgets::tabs::select(ui, form.integer_scope.with("driver-section"), &mut form.driver_view.section, &["Execution", "Check summary", "Compiler output"]);
-let body=["driver-execution","driver-check-summary","driver-compiler-output"][form.driver_view.section];
-            widgets::dialog::body_with_footer(ui,body,48.,|ui|{
-                if !editable {
-                    ui.weak("Linked definition · read only");
-                    open_source = widgets::button::icon_action(ui,Icon::FileCode,"Open owning definition…",widgets::Action::Ordinary,true).clicked();
-                }
-                if let Some(error) = &form.error {ui.add(egui::Label::new(egui::RichText::new(error).color(theme::ERROR.color())).wrap());}
-                if form.driver_view.section == 0 {
-                    ui.add_space(8.);
-                    limits(ui,&mut form,editable);
-                    let parameters = editor.software_metadata.get(&form.source).is_some_and(|m|m.configuration.is_some()) || form.driver.configuration.is_some();
-                    if parameters {
-                        ui.add_space(12.);
-                        ui.add_enabled_ui(editable,|ui|{
-                            configuration_fields(ui, editor, &mut form);
-                        });
+    widgets::dialog::task_window(ctx, title)
+        .route("driver-editor")
+        .open(&mut open)
+        .show(ctx, |ui| {
+            let styles = &mut ui.style_mut().text_styles;
+            styles.insert(egui::TextStyle::Body, egui::FontId::proportional(15.));
+            styles.insert(egui::TextStyle::Button, crate::ui::typography::semibold(15.));
+            ui.spacing_mut().item_spacing.y = 8.;
+            ui.spacing_mut().interact_size.y = 36.;
+            ui.add_enabled_ui(!form.driver_view.confirm_delete, |ui| {
+                close |= heading(ui, editor, &mut form);
+                widgets::tabs::select(
+                    ui,
+                    form.integer_scope.with("driver-section"),
+                    &mut form.driver_view.section,
+                    &["Execution", "Check summary", "Compiler output"],
+                );
+                let body = ["driver-execution", "driver-check-summary", "driver-compiler-output"]
+                    [form.driver_view.section];
+                widgets::dialog::body_with_footer(ui, body, 48., |ui| {
+                    if !editable {
+                        ui.weak("Linked definition · read only");
+                        open_source = widgets::button::icon_action(
+                            ui,
+                            Icon::FileCode,
+                            "Open owning definition…",
+                            widgets::Action::Ordinary,
+                            true,
+                        )
+                        .clicked();
                     }
-                } else {
-                    checks(ui,editor,&mut form);
+                    if let Some(error) = &form.error {
+                        let message = egui::RichText::new(error).color(theme::ERROR.color());
+                        ui.add(egui::Label::new(message).wrap());
+                    }
+                    if form.driver_view.section == 0 {
+                        ui.add_space(8.);
+                        limits(ui, &mut form, editable);
+                        let parameters = editor.software_metadata.get(&form.source)
+                            .is_some_and(|metadata| metadata.configuration.is_some())
+                            || form.driver.configuration.is_some();
+                        if parameters {
+                            ui.add_space(12.);
+                            ui.add_enabled_ui(editable, |ui| {
+                                configuration_fields(ui, editor, &mut form);
+                            });
+                        }
+                    } else {
+                        checks(ui, editor, &mut form);
+                    }
+                });
+                if !ui.is_sizing_pass() && !ctx.will_discard() {
+                    form.focus_driver_limits = false;
+                }
+                let footer = widgets::dialog::Footer {
+                    accept: "Save",
+                    enabled: editable && form.driver_limits_valid && form.fields.all_valid(),
+                    dismiss: "Cancel",
+                    remove: Some(widgets::dialog::Removal {
+                        label: "Delete Driver…",
+                        enabled: editable,
+                        help: "Review removal in a separate confirmation window. Cargo files are kept.",
+                    }),
+                };
+                let actions = ui.push_id("driver-save-actions", |ui| footer.show(ui)).inner;
+                save = actions.accept;
+                close |= actions.dismiss;
+                if actions.remove {
+                    form.driver_view.confirm_delete = true;
                 }
             });
-            if !ui.is_sizing_pass() && !ctx.will_discard() {
-                form.focus_cargo = false;
-            }
-let actions=ui.push_id("driver-save-actions", |ui|widgets::dialog::Footer {
-accept: "Save",
-enabled:editable && form.driver_limits_valid && form.fields.all_valid(),
-                dismiss: "Cancel",
-                remove: Some(widgets::dialog::Removal {label: "Delete Driver…", enabled: editable, help: "Review removal in a separate confirmation window. Cargo files are kept."}),
-            }.show(ui)).inner;
-save=actions.accept;close|=actions.dismiss;
-            if actions.remove {form.driver_view.confirm_delete = true;}
         });
-    });
     let delete = form.driver_view.confirm_delete && deletion(ctx, editor, &mut form);
     if open_source {
         editor.request(crate::app::Intent::OpenResourceEditor {
             path: form.source,
             joint: None,
             issue: None,
-            cargo: true,
+            driver_limits: true,
             timing_context: None,
         });
         return;

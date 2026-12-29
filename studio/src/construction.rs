@@ -2219,12 +2219,21 @@ fn solid_geometry(
                         forward: *forward,
                     },
                 );
-                match selected.as_ref().map(|key|key.path.as_path()) {
-                            Some(path) if editor.resolved.as_ref().is_some_and(|r|r.assets.contains(path))=>{
-                                if let Err(error)=crate::code_editor::open_solid(editor,&form.source,path) {form.error=Some(error);}
-                            }
-                            _=>form.error=Some("The authored geometry file is missing or outside this resolved package. Restore or replace its source reference before opening an editor.".into()),
-                        }
+                let path = selected.as_ref().map(|key| key.path.as_path());
+                if let Some(path) = path
+                    && editor
+                        .resolved
+                        .as_ref()
+                        .is_some_and(|r| r.assets.contains(path))
+                {
+                    if let Err(error) = crate::code_editor::open_solid(editor, &form.source, path) {
+                        form.error = Some(error);
+                    }
+                } else {
+                    form.error = Some(
+                        "The authored geometry file is missing or outside this resolved package. Restore or replace its source reference before opening an editor.".into(),
+                    );
+                }
             }
             if editable {
                 ui.weak("Edits to this file update every Solid that uses it. Restart an existing Run to load them.");
