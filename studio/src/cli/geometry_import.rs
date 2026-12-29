@@ -19,7 +19,7 @@ use crate::{
 
 #[derive(Args)]
 #[command(
-    after_help = "Run without --accept to inspect dimensions, placement, mass and the review token. Repeat with the token to save the Component and its package-owned asset together. GLB defaults to metres, +Y up and +Z forward. Use Import in Studio while the Project is open."
+    after_help = "Run without --accept to inspect dimensions, placement, mass and the review token. Repeat with the token to save the Component and its package-owned asset together. GLB defaults to metres, +Y up and +Z forward. If the Project is open in Studio, choose Import GLB… there."
 )]
 pub(super) struct Import {
     /// Integrated Component XML or its package directory.

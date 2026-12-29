@@ -72,7 +72,7 @@ enum Command {
         #[command(subcommand)]
         command: BehaviorCommand,
     },
-    /// Import GLB meshes and inspect geometry and collision shapes.
+    /// Prototype parts, import GLB meshes and inspect physical properties.
     Geometry {
         #[command(subcommand)]
         command: GeometryCommand,
@@ -284,9 +284,9 @@ The face ray uses Solid-local metres and axes. The result includes the position 
         #[arg(long)]
         input: PathBuf,
     },
-    /// Check exact minimum clearance, contact, or interference between two Solids.
+    /// Check the gap, contact or overlap between two collision shapes.
     #[command(
-        after_help = "Use complete Solid addresses, for example geometry clearance system.xml --between chassis/deck motor/housing. Reports collision-shape witnesses or penetration depth. An open Project supplies applied source drafts."
+        after_help = "Studio measures the collision shapes used in simulation. These can differ from the visible surfaces. The result gives the nearest points or the depth of overlap in metres. An open Project supplies applied source drafts.\n\nUse full Solid addresses, for example geometry clearance system.xml --between frame/chassis left/housing."
     )]
     Clearance {
         /// Component or System definition.
@@ -613,7 +613,7 @@ enum ViewportCommand {
         /// Cut along this principal plane of the saved Component or System.
         #[arg(long, group = "section_datum", value_parser = ["xy", "xz", "yz"])]
         section: Option<String>,
-        /// Cut from an flat face or a mesh triangle on this Solid or occurrence path.
+        /// Set the section plane from a flat face or a mesh triangle on this Solid or occurrence path.
         #[arg(long, group = "section_datum", requires_all = ["section_origin", "section_direction"])]
         section_face: Option<String>,
         /// Face pick ray origin in Solid-local metres.
