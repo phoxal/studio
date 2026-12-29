@@ -80,8 +80,9 @@ With three or more views it starts hidden so you can see your plots.
 
 In the simulation, **3D view** is optional.
 You can keep it small beside multiple plots or hide it.
-Choose a signal from **Views** or use **Add to Plot…** in the object inspector.
-Choose **Show Charts** in **Simulation only** to see a plot below the live views.
+Choose a signal from **Views** to keep a chart in your saved layout.
+In **Simulation only**, choose **Show Charts** to inspect the selected object below the live views.
+Use **Add to Plot…** to pin a signal there while you inspect other objects in this capture.
 Collapse the bottom panel to make room for the robot again.
 Drag within a chart to pan, use the arrows to step through samples, and use **+** and **−** to change the time span.
 **Follow** tracks the current time and **All** fits the available history.

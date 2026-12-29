@@ -1191,3 +1191,52 @@ fn unused_standalone_computing_inspection_does_not_invent_a_host_or_driver() {
         );
     }
 }
+
+#[test]
+fn inspecting_a_body_keeps_temporary_charts_out_of_the_saved_layout() {
+    let (_folder, mut editor, mut id) = paused_slider();
+    let ctx = context();
+    id.object = phoxal::model::identity::ObjectId::new("housing").unwrap();
+    editor.run.inspector.selection = Some(Selection::Solid(id.clone()));
+    frame(&ctx, &mut editor, vec![]);
+    let owner = crate::workbench::dashboard::layout_owner(&editor, false);
+    let views = |editor: &crate::app::Editor| {
+        let mut ids = Vec::new();
+        editor.preferences.blueprints[&owner].ids(&mut ids);
+        ids
+    };
+    assert_eq!(views(&editor), ["world"]);
+    click(&ctx, &mut editor, "Show Charts");
+    let charts = frame(&ctx, &mut editor, vec![]);
+    assert!(charts.contains_key("Full run"));
+    assert_eq!(views(&editor), ["world"]);
+    click(&ctx, &mut editor, "Collapse bottom panel");
+    click(&ctx, &mut editor, "Add to Plot…");
+    click(&ctx, &mut editor, "Angular speed (rad/s)");
+    let pinned = frame(&ctx, &mut editor, vec![]);
+    let remove = format!("Remove Plot · Angular speed (rad/s) · {id}");
+    assert!(pinned.contains_key(&remove), "{pinned:?}");
+    assert_eq!(views(&editor), ["world"]);
+    click(&ctx, &mut editor, &remove);
+    click(&ctx, &mut editor, "Collapse bottom panel");
+    let restored = frame(&ctx, &mut editor, vec![]);
+    assert!(!restored.contains_key("Full run"));
+    assert_eq!(views(&editor), ["world"]);
+    click(&ctx, &mut editor, "Close analysis");
+    click(&ctx, &mut editor, "Views");
+    let menu = frame(&ctx, &mut editor, vec![]);
+    let signal = menu
+        .keys()
+        .find(|label| label.starts_with("Angular speed (rad/s) · housing"))
+        .unwrap_or_else(|| panic!("{menu:?}"))
+        .clone();
+    click(&ctx, &mut editor, &signal);
+    let saved = views(&editor);
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().any(|id| id.starts_with("signal/")));
+    let next = context();
+    frame(&next, &mut editor, vec![]);
+    assert_eq!(views(&editor), saved);
+    assert_eq!(editor.run.state.observation.as_ref().unwrap().tick, 1);
+    assert!(!editor.dirty());
+}

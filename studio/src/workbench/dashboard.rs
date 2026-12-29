@@ -3,7 +3,7 @@
 mod layout;
 use crate::{
     analysis_ui::{
-        PlotLane, SignalKey,
+        SignalKey,
         charts::{TimelineWindow, Track},
     },
     app::Editor,
@@ -35,7 +35,6 @@ pub(super) struct State {
     bounds: std::ops::RangeInclusive<u64>,
     cursor: u64,
     hardware: bool,
-    manual: bool,
 }
 
 impl Default for State {
@@ -52,7 +51,6 @@ impl Default for State {
             bounds: 0..=0,
             cursor: 0,
             hardware: false,
-            manual: false,
         }
     }
 }
@@ -61,7 +59,7 @@ enum Source {
     World,
     Controller,
     Camera(crate::assembly::Address),
-    Signal(SignalKey),
+    Signal,
     Field,
 }
 struct Tile {
@@ -83,7 +81,7 @@ impl Tile {
             Source::World | Source::Controller => "Workspace",
             Source::Camera(_) => "Cameras",
             Source::Field => "Controller output",
-            Source::Signal(_) => "Simulation signals",
+            Source::Signal => "Simulation signals",
         }
     }
     fn icon(&self) -> Icon {
@@ -123,11 +121,13 @@ impl State {
         if data {
             ids.push(ROBOT.into());
         }
-        if !self.manual && (ids.is_empty() || self.hardware) {
+        // Plots in the inspector belong to the capture. Only an explicit
+        // choice in Views should add a simulation signal to the saved layout.
+        if self.hardware {
             ids.extend(
                 self.tiles
                     .iter()
-                    .filter(|(_, t)| matches!(t.source, Source::Field | Source::Signal(_)))
+                    .filter(|(_, t)| matches!(t.source, Source::Field))
                     .take(2)
                     .map(|(k, _)| k.clone()),
             );
@@ -193,7 +193,7 @@ impl State {
             let title = crate::run_ui::charts::title(prepared, &key.entity);
             self.tiles.insert(
                 id,
-                Tile::new(&format!("{} · {title}", key.label), Source::Signal(key)),
+                Tile::new(&format!("{} · {title}", key.label), Source::Signal),
             );
         }
         if chosen.is_empty() {
@@ -268,7 +268,6 @@ pub(super) fn show(
         state = State {
             owner,
             hardware,
-            manual: !hardware && crate::try_system::devices_only(editor),
             reveal: state.reveal,
             ..Default::default()
         };
@@ -291,16 +290,6 @@ pub(super) fn show(
         state.signals(editor, &ids);
     }
     let mut tree = saved.unwrap_or_else(|| state.default_layout());
-    if !hardware && let Some(obs) = editor.run.state.observation.as_ref() {
-        let pins = editor.analysis.plot_pins(PlotLane::Free, &obs.identity);
-        for pin in pins.items() {
-            let id = signal_id(&pin.key);
-            if !tree.has(&id) {
-                tree.add(id);
-                state.focus = None;
-            }
-        }
-    }
     if std::mem::take(&mut state.reveal) && robot {
         tree.add(ROBOT.into());
         state.focus = None;
@@ -399,17 +388,6 @@ pub(super) fn show(
         tree.remove(&id);
         state.focus = None;
         panels::update(ui.ctx(), &state.route(&id), |l| l.detached = false);
-        if let Some(Tile {
-            source: Source::Signal(key),
-            ..
-        }) = state.tiles.get(&id)
-            && let Some(obs) = editor.run.state.observation.as_ref()
-        {
-            editor
-                .analysis
-                .plot_pins(PlotLane::Free, &obs.identity)
-                .remove(key);
-        }
     }
     editor
         .preferences
@@ -606,12 +584,6 @@ fn toolbar(
             for id in ids {
                 panels::update(ui.ctx(), &state.route(id), |l| l.detached = false);
             }
-            if !hardware && let Some(obs) = editor.run.state.observation.as_ref() {
-                let pins = editor.analysis.plot_pins(PlotLane::Free, &obs.identity);
-                for pin in pins.items().to_vec() {
-                    pins.remove(&pin.key);
-                }
-            }
             *tree = state.default_layout();
             state.focus = None;
             state.time = TimelineWindow::default();
@@ -678,6 +650,7 @@ fn title_bar(
     );
     let mut label = child(&mut row, "name", grip.with_min_x(grip.left() + 24.), true);
     if let Some(track) = &tile.plot {
+        label.spacing_mut().item_spacing.x = 6.;
         label.colored_label(
             theme::ACCENT.color(),
             state
