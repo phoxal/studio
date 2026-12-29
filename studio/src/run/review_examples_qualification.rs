@@ -18,6 +18,28 @@ fn capture_scene(path: &Path) -> Result<Arc<Prepared>, String> {
     Ok(capture)
 }
 
+// A Project resolves a pinned Library dependency from its installed snapshot.
+// Compare its source with the fixture without assuming the two share a path.
+fn pinned_component<'a>(
+    capture: &'a Prepared,
+    component: &str,
+) -> &'a phoxal_tooling::resolution::DefinitionSource {
+    let path = crate::test_data::path("library/components")
+        .join(component)
+        .join("component.xml");
+    let expected = crate::resolution::read_source(&path).unwrap();
+    let uid = expected.header().uid.as_ref().unwrap();
+    let found = capture
+        .root
+        .definitions
+        .values()
+        .find(|file| file.document.header().uid.as_ref() == Some(uid))
+        .unwrap_or_else(|| panic!("Missing Library component {component}"));
+    assert_eq!(found.document.digest(), expected.digest());
+    assert!(!found.editable);
+    found
+}
+
 struct ScenarioCommand {
     definition: String,
     occurrence: String,
@@ -1156,25 +1178,14 @@ fn review_arm_demo_moves_all_segments_under_gravity() {
     let mut sim = Simulation::new(prepared, RunGeneration::INITIAL).unwrap();
     let initial = sim.coordinates();
     assert_eq!(initial.len(), 6);
-    let arm = repo
-        .join("library/components/robots/ur5e/component.xml")
-        .canonicalize()
-        .unwrap();
-    let Definition::Assembly(system) = sim.prepared.root.definitions[&arm].document.definition()
-    else {
+    let arm = pinned_component(&sim.prepared, "robots/ur5e");
+    let Definition::Assembly(system) = arm.document.definition() else {
         panic!("The Library UR5e must resolve as a Component");
     };
     assert_eq!(system.solids.len(), 7);
     assert_eq!(system.joints.len(), 6);
     assert!(system.integration.children.is_empty());
     assert!(system.integration.attachments.is_empty());
-    assert!(
-        system
-            .integration
-            .children
-            .iter()
-            .all(|child| child.id.as_str() != "pedestal")
-    );
     for step in 1..=7500 {
         sim.step().unwrap();
         assert!(sim.powered.observation.host_faults.is_empty());
@@ -1353,71 +1364,55 @@ fn the_same_catalog_gearmotor_runs_from_two_independent_parent_hosts_and_supplie
     use crate::resources::Consumer;
     use phoxal::model::identity::DefinitionUid;
 
-    let repo = crate::test_data::path("");
+    let fixture = crate::test_data::path("examples/hardware-benches/tt-flywheel-bench");
     let folder = tempfile::tempdir().unwrap();
-    let motor = "library/components/motion-and-mechanics/tt-gearmotor";
-    crate::run::testing::copy(
-        &repo.join(motor),
-        &folder.path().join(motor),
-        &crate::bindings::sdk_directory().unwrap(),
-    );
-    for (bench, id) in [("tt-flywheel-bench", 221), ("alternate", 222)] {
-        let relative = format!("examples/hardware-benches/{bench}");
-        let target = folder.path().join(relative);
-        crate::run::testing::copy(
-            &repo.join("examples/hardware-benches/tt-flywheel-bench"),
-            &target,
-            &crate::bindings::sdk_directory().unwrap(),
-        );
-        let system_file = target.join("system.xml");
+    let sdk = crate::bindings::sdk_directory().unwrap();
+    let alternate = folder.path().join("alternate");
+    crate::run::testing::copy(&fixture, &folder.path().join("bench"), &sdk);
+    crate::run::testing::copy(&fixture, &alternate, &sdk);
+
+    // Independent Projects own their Systems, local Components and programs.
+    // They share the same pinned gearmotor, with different power and execution providers.
+    let project = phoxal_tooling::project::Project::open(&alternate).unwrap();
+    let manifest = std::fs::read_to_string(&project.manifest).unwrap();
+    let uid = DefinitionUid::from_bytes([221; 16]).unwrap();
+    std::fs::write(
+        &project.manifest,
+        manifest.replace(project.uid.as_str(), uid.as_str()),
+    )
+    .unwrap();
+    for (path, id) in [
+        ("system.xml", 222),
+        ("component.xml", 223),
+        ("flywheel.component.xml", 225),
+        ("behaviors/spin/behavior.xml", 226),
+    ] {
+        let path = alternate.join(path);
+        let source = crate::resolution::read_source(&path).unwrap();
+        let original = source.header().uid.as_ref().unwrap();
         let uid = DefinitionUid::from_bytes([id; 16]).unwrap();
-        let mut system = std::fs::read_to_string(&system_file)
-            .unwrap()
-            .replace("uid://nfcfwz4hop5w376ka2io4m6z4i", uid.as_str());
-        if bench == "alternate" {
-            system = system
-                .replace("bench_controller", "alternative_controller")
-                .replace(
-                    "behaviors/spin/behavior.xml",
-                    "../tt-flywheel-bench/behaviors/spin/behavior.xml",
-                );
-            let component = target.join("component.xml");
-            let text = std::fs::read_to_string(&component)
-                .unwrap()
-                .replace("bench_supply", "alternative_supply")
-                .replace("bench_controller", "alternative_controller")
-                .replace(
-                    "capacity_j=\"10000\" initial_j=\"10000\"",
-                    "capacity_j=\"20000\" initial_j=\"20000\"",
-                );
-            let source = crate::source::SourceDocument::parse(&text).unwrap();
-            let original = source.header().uid.as_ref().unwrap().as_str();
-            let uid = DefinitionUid::from_bytes([223; 16]).unwrap();
-            std::fs::write(component, text.replace(original, uid.as_str())).unwrap();
-            let flywheel = target.join("flywheel.component.xml");
-            let source = crate::resolution::read_source(&flywheel).unwrap();
-            let original = source.header().uid.as_ref().unwrap().as_str();
-            let uid = DefinitionUid::from_bytes([225; 16]).unwrap();
-            std::fs::write(flywheel, source.source().replace(original, uid.as_str())).unwrap();
-        }
-        std::fs::write(&system_file, system).unwrap();
+        let updated = source
+            .source()
+            .replace(original.as_str(), uid.as_str())
+            .replace("bench_controller", "alternative_controller")
+            .replace("bench_supply", "alternative_supply")
+            .replace(
+                "capacity_j=\"10000\" initial_j=\"10000\"",
+                "capacity_j=\"20000\" initial_j=\"20000\"",
+            );
+        std::fs::write(path, updated).unwrap();
     }
     let scene = folder.path().join("scene.xml");
     let uid = DefinitionUid::from_bytes([224; 16]).unwrap();
     std::fs::write(&scene, format!(r#"<scene schema="1" uid="{uid}">
-  <include id="bench" ownership="owned" path="examples/hardware-benches/tt-flywheel-bench/system.xml" placement="fixed"><anchor endpoint="primary"/></include>
-  <include id="alternate" ownership="owned" path="examples/hardware-benches/alternate/system.xml" position="0.3 0 0" placement="fixed"><anchor endpoint="primary"/></include>
+  <include id="bench" ownership="external" path="bench/project.xml" placement="fixed"><anchor endpoint="primary"/></include>
+  <include id="alternate" ownership="external" path="alternate/project.xml" position="0.3 0 0" placement="fixed"><anchor endpoint="primary"/></include>
 </scene>"#)).unwrap();
     let prepared = capture_scene(&scene).unwrap();
     let plan = &prepared.powered.plan;
     assert_eq!(plan.batteries.len(), 2);
     assert_eq!(prepared.powered.hosts.len(), 2);
-    let motor_source = folder
-        .path()
-        .join(motor)
-        .join("component.xml")
-        .canonicalize()
-        .unwrap();
+    let motor = pinned_component(&prepared, "motion-and-mechanics/tt-gearmotor");
     for (name, supply, host) in [
         ("bench", "bench_supply", "bench_controller"),
         ("alternate", "alternative_supply", "alternative_controller"),
@@ -1431,7 +1426,7 @@ fn the_same_catalog_gearmotor_runs_from_two_independent_parent_hosts_and_supplie
             .iter()
             .find(|occurrence| occurrence.path.instances == child)
             .unwrap();
-        assert_eq!(occurrence.source, motor_source);
+        assert_eq!(occurrence.source, motor.path);
         let power = &plan.power[&Consumer::Physical(child.clone())];
         let execution = &plan.execution[&child];
         let hardware = [
