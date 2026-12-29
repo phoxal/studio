@@ -220,6 +220,7 @@ This keeps each shape separate and preserves moving joints inside connected mech
 **Combine** can also merge two intersecting Solids or keep just their intersection.
 Applying consumes the second Solid and keeps the target’s name, position and material.
 A primary body or a part still in use cannot be consumed.
+If only one of the selected solids can be removed, Studio puts the other one under **Keep**.
 A failed preview leaves both originals intact.
 Correct the inputs or press Escape to cancel.
 Undo restores the previous parts in one step.

@@ -333,10 +333,17 @@ impl Spec {
                 if other.id == solid.id {
                     return Err("Choose two different solids.".into());
                 }
-                if !document.removal_dependencies(&other.id).is_empty() {
+                let uses = document.removal_dependencies(&other.id);
+                if let Some(first) = uses.first() {
+                    let name = document.object_name(&other.id);
+                    if uses.contains(&crate::source::RemovalDependency::Primary) {
+                        return Err(format!(
+                            "{name} is the primary body. Keep it and choose a different solid to remove."
+                        ));
+                    }
                     return Err(format!(
-                        "{} is a primary body or still in use. Keep it as the target or detach it first.",
-                        document.object_name(&other.id)
+                        "{} uses {name}. Keep {name} or remove that connection first.",
+                        first.description()
                     ));
                 }
                 tool_id = Some(other.id.clone());

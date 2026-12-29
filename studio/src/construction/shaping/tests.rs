@@ -303,3 +303,41 @@ fn rounding_shows_a_useful_limit_and_a_clean_default_without_losing_source_preci
     ui::click(&ctx, &mut editor, "Cancel");
     assert_eq!(editor.document().unwrap().digest(), doc.digest());
 }
+
+#[test]
+fn the_selected_extrusion_cuts_the_blank_without_removing_the_primary_body() {
+    let (_folder, mut editor, ctx) = fixture(
+        r#"<solid id="blank" label="Blank" geometry="box" size="0.14 0.08 0.02" position="0 0 0.005"/><primary body="blank"/>"#,
+    );
+    ui::click(&ctx, &mut editor, "Extrude");
+    settle(&ctx, &mut editor, REGULAR);
+    ui::click(&ctx, &mut editor, "Create solid");
+    let cutter = editor.selected().unwrap().clone();
+    assert_ne!(cutter.as_str(), "blank");
+    let before = editor.document().unwrap().digest();
+    ui::click(&ctx, &mut editor, "Combine");
+    settle(&ctx, &mut editor, REGULAR);
+    let task = editor.construction.shaping.as_ref().unwrap();
+    assert_eq!(task.form.solid.as_str(), "blank");
+    assert_eq!(task.form.tool.as_ref(), Some(&cutter));
+    assert!(task.preview.is_some(), "{:?}", task.error);
+
+    ui::click(&ctx, &mut editor, "Swap solids");
+    settle(&ctx, &mut editor, REGULAR);
+    let task = editor.construction.shaping.as_ref().unwrap();
+    assert!(task.error.as_ref().unwrap().contains("primary body"));
+    assert!(task.preview.is_none());
+    assert_eq!(editor.document().unwrap().digest(), before);
+
+    ui::click(&ctx, &mut editor, "Swap solids");
+    editor.construction.shaping.as_mut().unwrap().form.mode = Combine::Cut;
+    settle(&ctx, &mut editor, REGULAR);
+    assert!((shape_preview(&editor).unwrap().mass_kg - 0.116).abs() < 1e-7);
+    ui::click(&ctx, &mut editor, "Apply cut");
+    let document = editor.document().unwrap();
+    let result = prototype::component(&document).unwrap();
+    assert_eq!(result.solids.len(), 1);
+    assert_eq!(result.solids[0].id.as_str(), "blank");
+    ui::click(&ctx, &mut editor, "Undo");
+    assert_eq!(editor.document().unwrap().digest(), before);
+}

@@ -96,10 +96,19 @@ pub(crate) fn begin_shape(editor: &mut Editor, shape: Shape) {
     candidates.sort_by_key(|s| {
         (
             !super::selected(editor, &s.id),
-            !matches!(&component.primary,Some(crate::source::Primary::Body(id)) if id==&s.id),
+            !matches!(&component.primary, Some(crate::source::Primary::Body(id)) if id == &s.id),
             editor.selected() != Some(&s.id),
         )
     });
+    // A freshly created cutter is selected. Keep the chosen pair, but never
+    // suggest consuming its primary or connected body if swapping would work.
+    if shape == Shape::Combine
+        && let [target, tool, ..] = candidates.as_slice()
+        && !document.removal_dependencies(&tool.id).is_empty()
+        && document.removal_dependencies(&target.id).is_empty()
+    {
+        candidates.swap(0, 1);
+    }
     let mut form = Form::new(shape);
     if let Some(solid) = candidates.first() {
         form.solid = solid.id.clone();
