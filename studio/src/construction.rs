@@ -3257,8 +3257,6 @@ pub(crate) fn feature_task_active(editor: &Editor) -> bool {
         || crate::assembly_ui::placement_contact::task_active(editor)
         || crate::assembly_ui::current_attachment::active(editor)
         || crate::assembly_ui::surface_attachment::active(editor)
-        || crate::assembly_ui::mount_connection::active(editor)
-        || crate::assembly_ui::mount::active(editor)
         || local_joint_picker(editor)
         || connecting(editor)
         || picking_cad_target(editor)
@@ -3291,15 +3289,11 @@ pub(crate) fn active_feature_title(editor: &Editor) -> Option<&'static str> {
         || crate::assembly_ui::placement_contact::task_active(editor)
         || crate::assembly_ui::current_attachment::active(editor)
         || crate::assembly_ui::surface_attachment::active(editor)
-        || crate::assembly_ui::mount_connection::active(editor)
     {
         return Some("Attach");
     }
     if local_joint_picker(editor) || connecting(editor) {
         return Some("Joint");
-    }
-    if crate::assembly_ui::mount::active(editor) {
-        return Some("Mount");
     }
     if component_parameters_active(editor) {
         return Some(cad_parameters::TITLE);
@@ -3353,14 +3347,6 @@ fn show_feature_task(root: &mut egui::Ui, editor: &mut Editor) {
     }
     if crate::assembly_ui::surface_attachment::active(editor) {
         crate::assembly_ui::surface_attachment::task(root, editor);
-        return;
-    }
-    if crate::assembly_ui::mount_connection::active(editor) {
-        crate::assembly_ui::mount_connection::task(root, editor);
-        return;
-    }
-    if crate::assembly_ui::mount::active(editor) {
-        crate::assembly_ui::mount::task(root, editor);
         return;
     }
     if local_joint_picker(editor) {
@@ -4595,7 +4581,7 @@ fn joint_window(root: &mut egui::Ui, editor: &mut Editor) {
                 } else {
                     "Both Solids keep their current positions."
                 });
-                joint_reference::controls(ui, editor, &mut form);
+                joint_reference::controls(ui, &mut form);
                 let axis = std::array::from_fn(|i| {
                     form.fields
                         .values

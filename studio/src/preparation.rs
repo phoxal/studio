@@ -17,6 +17,13 @@ pub(crate) fn wake() {
     }
 }
 
+pub(crate) fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Preparation cancelled.".into());
+    }
+    Ok(())
+}
+
 pub struct Job<T, E = String> {
     pub cancelled: Arc<AtomicBool>,
     receiver: Mutex<mpsc::Receiver<Result<T, E>>>,

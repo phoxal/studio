@@ -2,7 +2,6 @@
 pub(super) mod contact;
 pub(super) mod joint;
 pub(super) mod motion;
-pub(super) mod mount;
 pub(super) mod rigid;
 
 use std::{
@@ -15,29 +14,18 @@ use phoxal_tooling::resolution::ResolvedRoot;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::cad_proof::stock;
 use crate::source::{
     Edit, Include, Kind, Placement as SourcePlacement, Pose, Reference, SourceDocument,
 };
 use crate::{assembly::Graph, component_replacement};
 
-pub(super) fn authoring_graph(
-    root: &ResolvedRoot,
-    mounts: &stock::Prepared,
-) -> Result<Graph, String> {
-    let graph = graph_with_frames(root, mounts)?;
+pub(super) fn authoring_graph(root: &ResolvedRoot) -> Result<Graph, String> {
+    root.require_valid()?;
+    let graph = Graph::build_for_exchange(root);
     if let Some(issue) = graph.issues.first() {
         return Err(format!("{}: {issue}", root.entry.display()));
     }
     Ok(graph)
-}
-
-fn graph_with_frames(root: &ResolvedRoot, mounts: &stock::Prepared) -> Result<Graph, String> {
-    root.require_valid()?;
-    Ok(match mounts.frames(root)? {
-        Some(frames) => Graph::build_for_exchange_with_mount_frames(root, frames),
-        None => Graph::build_for_exchange(root),
-    })
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

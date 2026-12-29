@@ -150,7 +150,7 @@ pub(crate) fn inspect_saved(
             "Attachment fit requires the System definition that owns the attachments.".into(),
         );
     }
-    let graph = super::mount_frames::graph(&root, cancel)?;
+    let graph = crate::assembly::Graph::build(&root);
     graph.require_valid()?;
     let selected_attachment = |constraint: &Constraint| {
         target.is_none_or(|target| constraint.address.to_string() == target)

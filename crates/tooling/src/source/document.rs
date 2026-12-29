@@ -212,12 +212,6 @@ impl SourceDocument {
                 }
                 .into();
             }
-            if c.mounts.iter().any(|mount| &mount.id == id) {
-                return "Mount".into();
-            }
-            if c.mount_exports.iter().any(|export| &export.id == id) {
-                return "Mount export".into();
-            }
             if c.sketches.iter().any(|sketch| &sketch.id == id) {
                 return "Sketch".into();
             }

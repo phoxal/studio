@@ -213,7 +213,6 @@ pub(super) fn collection(
         ("Solids", Definition::Assembly(c)) => Some(c.solids.len()),
         ("Materials", _) => Some(doc.materials().len()),
         ("Joints", Definition::Assembly(c)) => Some(c.joints.len()),
-        ("Mounts", Definition::Assembly(c)) => Some(c.mounts.len() + c.mount_exports.len()),
         ("Capabilities", Definition::Assembly(c)) => Some(
             c.computing
                 .iter()
@@ -274,7 +273,7 @@ pub(super) fn collection(
         "Systems" => Icon::definition(Kind::System),
         "Connections" => Icon::Connect,
         "Tests" => Icon::FileCode,
-        "Frames" | "Scene Frames" | "Mounts" => Icon::Transform,
+        "Frames" | "Scene Frames" => Icon::Transform,
         "Resources" | "Materials" => Icon::Settings,
         _ => Icon::System,
     };
@@ -365,8 +364,6 @@ pub(super) fn rows(
                     "physical_material" => ("Physical material", Icon::Settings),
                     "joint" => ("Joint", Icon::Joint),
                     "frame" => ("Frame", Icon::Transform),
-                    "mount" => ("Mount", Icon::Transform),
-                    "mount_export" => ("Mount export", Icon::Transform),
                     "attachment" => ("Attachment", Icon::Connect),
                     "battery" => ("Battery", Icon::Battery),
                     "computing" => ("Computing", Icon::Host),
@@ -414,12 +411,6 @@ pub(super) fn rows(
                         context.push_str(&format!(" · {feature}"));
                     }
                 }
-            }
-            if element.name() == "mount_export"
-                && let (Some(child), Some(mount)) =
-                    (element.attribute("child"), element.attribute("mount"))
-            {
-                context.push_str(&format!(" · {} / {}", child.value(), mount.value()));
             }
             if let Some(attachment) = doc
                 .definition()
@@ -649,13 +640,6 @@ pub(super) fn group_contains(
             .joints
             .iter()
             .any(|joint| owns(doc, &joint.id, selected)),
-        ("Mounts", Definition::Assembly(component)) => {
-            component.mounts.iter().any(|mount| &mount.id == selected)
-                || component
-                    .mount_exports
-                    .iter()
-                    .any(|mount| &mount.id == selected)
-        }
         ("Components" | "Systems" | "Participants", definition) => definition
             .children()
             .iter()
@@ -828,7 +812,7 @@ mod qualification {
             <solid id="shaft" label="Output shaft" geometry="box" size="0.002 0.002 0.02"/>
             <primary body="can"/>
             <joint id="spin" label="Shaft joint" kind="rotational" a="can" b="shaft"/>
-            <mount id="nose" label="Nose mount" body="can"/>"#,
+"#,
         );
         for number in 1..=28 {
             use std::fmt::Write as _;

@@ -34,7 +34,12 @@ fn scalar_controls_are_unsupported_source_elements() {
         let unsupported = document
             .issues()
             .iter()
-            .filter(|issue| issue.diagnostic.message == "unsupported source element")
+            .filter(|issue| {
+                issue
+                    .diagnostic
+                    .message
+                    .starts_with("unsupported source element <")
+            })
             .map(|issue| document.syntax().elements()[issue.element].name())
             .collect::<Vec<_>>();
         assert_eq!(unsupported.as_slice(), expected);

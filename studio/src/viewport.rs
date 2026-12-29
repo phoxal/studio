@@ -24,13 +24,11 @@ pub(crate) mod independent;
 pub(crate) mod lighting;
 pub(crate) mod measurement;
 pub(crate) mod modeling_context;
-pub(crate) mod mount_marker;
 mod palette;
+pub(crate) mod png;
 pub(crate) mod section;
 pub(crate) mod selection;
 pub(crate) mod system_camera;
-pub(crate) use mount_marker::OverlayPlugin as MountMarkerOverlayPlugin;
-pub(crate) mod png;
 
 pub(crate) const CAD_ADDED: [f64; 4] = [0.11, 0.63, 0.67, 1.];
 pub(crate) const CAD_REMOVED: [f64; 4] = [0.94, 0.44, 0.22, 0.42];
@@ -1610,7 +1608,6 @@ pub struct CameraSettings {
 #[derive(Default)]
 pub struct CameraState {
     settings: Option<CameraSettings>,
-    mount: mount_marker::Cache,
 }
 
 pub(crate) fn canvas_viewport(
@@ -1658,13 +1655,12 @@ pub fn update_camera(
     >,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     zoom: Query<&bevy_egui::EguiZoomFactor, With<bevy_egui::PrimaryEguiContext>>,
-    overlays: (Gizmos, Gizmos<mount_marker::ConnectionGizmos>),
+    mut gizmos: Gizmos,
     mut state: Local<CameraState>,
 ) {
     let Ok(window) = windows.single() else {
         return;
     };
-    let (mut gizmos, mut connection_mounts) = overlays;
     let rect = editor.canvas;
     let scale = window.scale_factor() * zoom.single().map_or(1., |z| z.zoom_factor);
     let settings = CameraSettings {
@@ -1770,13 +1766,6 @@ pub fn update_camera(
     } else {
         bodies(&editor)
     };
-    mount_marker::draw(
-        &mut gizmos,
-        &mut connection_mounts,
-        &editor,
-        &displayed,
-        &mut state.mount,
-    );
     for body in displayed {
         if editor.view.collisions
             && let Some(edges) = cache.collision_edges.get(&body.address)

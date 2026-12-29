@@ -63,7 +63,7 @@ pub(crate) fn report(
         return Err("Clearance requires a Component or System definition.".into());
     }
     root.require_valid()?;
-    let graph = super::mount_frames::exchange_graph(root, cancel)?;
+    let graph = crate::assembly::Graph::build_for_exchange(root);
     graph.require_valid()?;
     let [a, b] = request.solids;
     let bodies = [body(&graph, &a.parse()?)?, body(&graph, &b.parse()?)?];

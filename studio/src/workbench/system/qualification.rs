@@ -310,8 +310,8 @@ fn attachment_inspection_keeps_the_view_and_frames_both_endpoints_on_request() {
 fn connection_rows_keep_occurrence_names_visible_and_full_solid_endpoints_accessible() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("chassis.xml"), r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Chassis"><solid id="deck" label="Chassis deck" geometry="box" size="0.1 0.1 0.1"/><primary body="deck"/></component>"#).unwrap();
-    std::fs::write(dir.path().join("bracket.xml"), r#"<component schema="1" uid="uid://illss5f5qreythvcyp2wq3pobq" name="Bracket"><solid id="plate" label="Machined bracket backplate" geometry="box" size="0.1 0.1 0.1"/><primary body="plate"/><mount id="seat" label="Bracket seat" body="plate"/></component>"#).unwrap();
-    std::fs::write(dir.path().join("motor.xml"), r#"<component schema="1" uid="uid://d3wh66yddbhdjazu6kujndgio4" name="Motor"><solid id="housing" label="Gearbox housing" geometry="box" size="0.1 0.1 0.1"/><primary body="housing"/><mount id="flange" label="Motor flange" body="housing"/></component>"#).unwrap();
+    std::fs::write(dir.path().join("bracket.xml"), r#"<component schema="1" uid="uid://illss5f5qreythvcyp2wq3pobq" name="Bracket"><solid id="plate" label="Machined bracket backplate" geometry="box" size="0.1 0.1 0.1"/><primary body="plate"/></component>"#).unwrap();
+    std::fs::write(dir.path().join("motor.xml"), r#"<component schema="1" uid="uid://d3wh66yddbhdjazu6kujndgio4" name="Motor"><solid id="housing" label="Gearbox housing" geometry="box" size="0.1 0.1 0.1"/><primary body="housing"/></component>"#).unwrap();
     let root = dir.path().join("system.xml");
     std::fs::write(&root, r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Robot">
         <include id="chassis" label="Chassis" ownership="owned" path="chassis.xml"/>
@@ -323,7 +323,7 @@ fn connection_rows_keep_occurrence_names_visible_and_full_solid_endpoints_access
         <attachment id="attachment_00000000000000000000000000000001" a="chassis.solid:deck" b="left_bracket.solid:plate"/>
         <attachment id="attachment_00000000000000000000000000000002" a="left_bracket.solid:plate" b="left_motor.solid:housing"/>
         <attachment id="attachment_00000000000000000000000000000003" a="chassis.solid:deck" b="right_bracket.solid:plate"/>
-        <attachment id="right_link" label="Right motor flange" a="right_bracket.mount:seat" b="right_motor.mount:flange"/>
+        <attachment id="right_link" label="Right motor flange" a="right_bracket.solid:plate" b="right_motor.solid:housing"/>
     </system>"#).unwrap();
     let mut editor = Editor::testing(crate::documents::DocumentSession::open(root).unwrap());
     editor.graph.as_ref().unwrap().require_valid().unwrap();
@@ -367,7 +367,7 @@ fn connection_rows_keep_occurrence_names_visible_and_full_solid_endpoints_access
         ),
         (
             "Right motor flange",
-            "Right motor bracket / Bracket seat (Right motor bracket / Machined bracket backplate) ↔ Right drive motor / Motor flange (Right drive motor / Gearbox housing)",
+            "Right motor bracket / Machined bracket backplate ↔ Right drive motor / Gearbox housing",
         ),
     ] {
         assert!(

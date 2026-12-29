@@ -237,6 +237,128 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     #[test]
+    fn attaching_a_wheel_preserves_its_pose_and_independent_motion_after_reopen() {
+        use crate::source::{Attachment, AttachmentMethod, Edit, Endpoint};
+        let directory = tempfile::tempdir().unwrap();
+        let package = directory.path();
+        let system = package.join("system.xml");
+        for (file, source) in [
+            (
+                "deck.xml",
+                r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae">
+                <solid id="deck" geometry="box" size="0.2 0.1 0.01"/><primary body="deck"/>
+            </component>"#,
+            ),
+            (
+                "motor.xml",
+                r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um">
+                <solid id="housing" geometry="box" size="0.04 0.04 0.04"/>
+                <solid id="shaft" geometry="cylinder" radius="0.006" length="0.02" position="0 0 0.03"/>
+                <joint id="axle" kind="rotational" a="housing" b="shaft" frame_a="0 0 0.03" axis="0 0 1" collide="false">
+                    <actuation max_torque="0.3" max_speed="12" idle_w="0.1" max_w="4">
+                        <servo velocity_gain="0.4" position_gain="4"/>
+                    </actuation>
+                    <encoder period_ns="8000000" freshness_ns="18000000" resolution="0.001" power_w="0.03"/>
+                </joint>
+                <primary body="housing"/>
+            </component>"#,
+            ),
+            (
+                "wheel.xml",
+                r#"<component schema="1" uid="uid://jbeeqscijbeeqscijbeeqscija">
+                <solid id="tyre" geometry="cylinder" radius="0.05" length="0.02"/><primary body="tyre"/>
+            </component>"#,
+            ),
+            (
+                "system.xml",
+                r#"<system schema="1" uid="uid://5xznrh2synb5jnc4vguhojdpha">
+                <include id="deck" path="deck.xml" ownership="owned"/>
+                <include id="motor" path="motor.xml" ownership="owned" position="0 0 0.025"/>
+                <include id="wheel" path="wheel.xml" ownership="owned" position="0 0 0.075"/>
+                <primary child="deck"/>
+            </system>"#,
+            ),
+            (
+                "scene.xml",
+                r#"<scene schema="1" uid="uid://bicoafdg6vb6bop6tzat3clw5y">
+                <environment ground="false" step_ns="2000000"/>
+                <include id="bench" path="system.xml" ownership="owned" placement="fixed">
+                    <anchor endpoint="primary"/>
+                </include>
+            </scene>"#,
+            ),
+        ] {
+            std::fs::write(package.join(file), source).unwrap();
+        }
+        let mut editor =
+            crate::app::Editor::testing(crate::documents::DocumentSession::open(&system).unwrap());
+        for (id, parent, attached) in [
+            ("frame", "deck.solid:deck", "motor.solid:housing"),
+            ("drive", "motor.solid:shaft", "wheel.solid:tyre"),
+        ] {
+            let a = Endpoint::parse(parent).unwrap();
+            let b = Endpoint::parse(attached).unwrap();
+            let (frame_a, frame_b) = crate::assembly_ui::rigid_frames_at_current_pose(
+                editor.graph.as_ref().unwrap(),
+                &[],
+                &a,
+                &b,
+            )
+            .unwrap();
+            editor
+                .apply(&[Edit::AddAttachment(Attachment {
+                    id: ObjectId::new(id).unwrap(),
+                    a,
+                    b,
+                    frame_a,
+                    frame_b,
+                    collide: false,
+                    method: AttachmentMethod::Explicit,
+                    geometry_a: None,
+                    geometry_b: None,
+                })])
+                .unwrap();
+        }
+        let session = editor.session.as_mut().unwrap();
+        let connected = session.root().digest();
+        assert!(session.undo().unwrap());
+        assert_eq!(session.root().definition().attachments().len(), 1);
+        assert!(session.redo().unwrap());
+        assert_eq!(session.root().digest(), connected);
+        editor.save().unwrap();
+        drop(editor);
+        let reopened = crate::documents::DocumentSession::open(&system).unwrap();
+        assert_eq!(reopened.root().digest(), connected);
+        let prepared =
+            Prepared::capture(&package.join("scene.xml"), &AtomicBool::new(false)).unwrap();
+        assert!(prepared.powered.hosts.is_empty());
+        let shaft: Address = "bench/motor/axle".parse().unwrap();
+        let housing: Address = "bench/motor/housing".parse().unwrap();
+        let wheel: Address = "bench/wheel/tyre".parse().unwrap();
+        assert!(prepared.fixed_solids.contains(&housing));
+        assert!(!prepared.fixed_solids.contains(&wheel));
+        let mut sim = Simulation::new(prepared, RunGeneration::INITIAL).unwrap();
+        let start = sim.observation();
+        assert_eq!(start.poses[&wheel].position, [0., 0., 0.075]);
+        for _ in 0..100 {
+            sim.lease(Some((
+                shaft.clone(),
+                Direct::Velocity(2.),
+                Instant::now() + Duration::from_millis(150),
+            )))
+            .unwrap();
+            sim.step().unwrap();
+        }
+        let moving = sim.observation();
+        assert!(moving.coordinates[&shaft] > 0.1);
+        assert_eq!(start.poses[&housing], moving.poses[&housing]);
+        assert_ne!(start.poses[&wheel].rotation, moving.poses[&wheel].rotation);
+        sim.lease(None).unwrap();
+        sim.step().unwrap();
+        assert_eq!(sim.observation().actuation[&shaft].target, None);
+    }
+
+    #[test]
     fn direct_led_bypasses_the_driver_and_tuning_survives_worker_reset() {
         let source = crate::test_data::path("library/components/lighting-and-indicators/blue-led");
         let fixture = tempfile::tempdir().unwrap();

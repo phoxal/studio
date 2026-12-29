@@ -1848,23 +1848,12 @@ pub enum Endpoint {
         path: Vec<InstanceId>,
         solid: ObjectId,
     },
-    /// A visible Mount on a direct child, as authored by a rigid Attachment.
-    Mount {
-        child: InstanceId,
-        mount: ObjectId,
-    },
 }
 impl Endpoint {
-    /// Parse an authored Solid reference or a direct child's visible Mount.
+    /// Parse a local Solid or a Solid in an included Component.
     pub fn parse(text: &str) -> Option<Self> {
         if let Some(id) = text.strip_prefix("solid:") {
             return Some(Self::Solid(ObjectId::new(id).ok()?));
-        }
-        if let Some((child, mount)) = text.rsplit_once(".mount:") {
-            return Some(Self::Mount {
-                child: InstanceId::new(child).ok()?,
-                mount: ObjectId::new(mount).ok()?,
-            });
         }
         let (path, solid) = text.rsplit_once(".solid:")?;
         Some(Self::Body {
@@ -1882,7 +1871,6 @@ impl Endpoint {
         match self {
             Self::Solid(_) => None,
             Self::Body { path, .. } => path.first(),
-            Self::Mount { child, .. } => Some(child),
         }
     }
 }
@@ -1896,7 +1884,6 @@ impl core::fmt::Display for Endpoint {
                 }
                 write!(f, "solid:{solid}")
             }
-            Self::Mount { child, mount } => write!(f, "{child}.mount:{mount}"),
         }
     }
 }
@@ -1904,40 +1891,6 @@ impl core::fmt::Display for Endpoint {
 pub enum Primary {
     Body(ObjectId),
     Child(InstanceId),
-}
-/// A named mechanical frame in the coordinate system of a local Solid.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Mount {
-    pub id: ObjectId,
-    pub body: ObjectId,
-    pub placement: MountPlacement,
-}
-
-/// Authored placement relative to the Mount's local Solid.
-#[derive(Clone, Debug, PartialEq)]
-pub enum MountPlacement {
-    Local(Pose),
-    StockFace {
-        base: ObjectId,
-        side: crate::model::Axis,
-        /// Metres along the two unselected Solid axes in ascending X/Y/Z order.
-        anchor_m: [f64; 2],
-        /// Signed metres along the selected side's outward normal.
-        offset_m: f64,
-        /// Mount orientation in Solid-local XYZW coordinates.
-        rotation: [f64; 4],
-    },
-}
-
-impl MountPlacement {
-    pub const MAX_STOCK_ANCHOR_M: f64 = 1000.;
-}
-/// A named mounting interface exposed from a direct child of a composite Component.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MountExport {
-    pub id: ObjectId,
-    pub child: InstanceId,
-    pub mount: ObjectId,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attachment {
@@ -1951,19 +1904,6 @@ pub struct Attachment {
     /// Acknowledged imported endpoint geometry, independent of path and occurrence identity.
     pub geometry_a: Option<[u8; 32]>,
     pub geometry_b: Option<[u8; 32]>,
-}
-impl Attachment {
-    pub(super) fn mount_children(&self) -> Result<Option<[&InstanceId; 2]>, &'static str> {
-        match (&self.a, &self.b) {
-            (Endpoint::Mount { child: a, .. }, Endpoint::Mount { child: b, .. }) => {
-                Ok(Some([a, b]))
-            }
-            (Endpoint::Mount { .. }, _) | (_, Endpoint::Mount { .. }) => {
-                Err("A rigid Attachment must use Mounts at both ends")
-            }
-            _ => Ok(None),
-        }
-    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AttachmentMethod {
@@ -2660,8 +2600,6 @@ pub struct Assembly {
     pub sketches: Vec<ComponentSketch>,
     pub cad_parameters: Vec<CadParameter>,
     pub joints: Vec<Joint>,
-    pub mounts: Vec<Mount>,
-    pub mount_exports: Vec<MountExport>,
     pub primary: Option<Primary>,
     pub batteries: Vec<Battery>,
     pub power: Power,

@@ -2,6 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "cli/body_alignment.rs"]
+mod body_alignment;
 #[path = "cli/bracket_fit.rs"]
 mod bracket_fit;
 #[path = "cli/cad_clearance.rs"]
@@ -28,8 +30,6 @@ mod driver_settings;
 mod local_joints;
 #[path = "cli/managed_authoring.rs"]
 mod managed_authoring;
-#[path = "cli/mount_alignment.rs"]
-mod mount_alignment;
 mod physical_topology;
 #[path = "cli/project_batch.rs"]
 mod project_batch;

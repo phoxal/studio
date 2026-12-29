@@ -682,7 +682,6 @@ pub fn highlighted(editor: &Editor, address: &Address) -> bool {
         || crate::assembly_ui::picking_surfaces(editor)
         || crate::assembly_ui::reviewing_attachment(editor)
         || crate::assembly_ui::surface_attachment::active(editor)
-        || crate::assembly_ui::mount_connection::active(editor)
     {
         return false;
     }

@@ -1,7 +1,7 @@
 //! Prepare a tentative occurrence without editing the active document.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -10,24 +10,17 @@ use phoxal::model::identity::InstanceId;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    assembly::{Graph, MountFrames, child_scope},
+    assembly::{Graph, child_scope},
     assets::{self, Prepared},
-    mechanics,
     resolution::ResolvedRoot,
-    source::{Definition, Endpoint, Kind, Pose},
+    source::{Kind, Pose},
 };
-
-use super::super::mount::published_ids;
 
 #[derive(Clone)]
 pub(super) struct Candidate {
     pub(super) graph: Graph,
     pub(super) assets: Prepared,
-    pub(super) fixed: Vec<(String, Endpoint)>,
-    pub(super) moving: Vec<(String, Endpoint)>,
-    scope: Vec<InstanceId>,
     child: Vec<InstanceId>,
-    frames: MountFrames,
 }
 
 impl Candidate {
@@ -50,8 +43,7 @@ impl Candidate {
             })
             .ok_or("The placement has no resolved destination.")?;
         let scene = root.definitions[&owner.source].document.kind().is_world();
-        let frames = assets::mount_frames::prepare(root, cancel)?;
-        let graph = Graph::build_for_exchange_with_mount_frames(root, &frames);
+        let graph = Graph::build_for_exchange(root);
         graph.require_attachment_frames()?;
         let child_scope = child_scope(scope, child);
         if graph.constraints.iter().any(|constraint| {
@@ -60,60 +52,18 @@ impl Candidate {
         }) {
             return Err("The staged occurrence already has an external connection.".into());
         }
-        let mut fixed = Vec::new();
-        let mut moving = Vec::new();
-        let mut has_child = false;
-        for occurrence in &root.occurrences {
-            let Some((name, parent)) = occurrence.path.instances.split_last() else {
-                continue;
-            };
-            if parent != scope
-                || !occurrence
+        let has_child = root.occurrences.iter().any(|occurrence| {
+            occurrence.path.instances == child_scope
+                && occurrence
                     .declaration
                     .as_ref()
-                    .is_some_and(|(source, id)| source == &owner.source && id == name)
-            {
-                continue;
-            }
-            let document = &root.definitions[&occurrence.source].document;
-            let Definition::Assembly(component) = document.definition() else {
-                continue;
-            };
-            if scene {
-                has_child |= name == child;
-                continue;
-            }
-            if document.kind() != Kind::Component {
-                continue;
-            }
-            let options = if name == child {
-                has_child = true;
-                &mut moving
-            } else {
-                &mut fixed
-            };
-            let label = occurrence
-                .label
-                .as_deref()
-                .filter(|label| !label.is_empty())
-                .unwrap_or(name.as_str());
-            for id in published_ids(component) {
-                if graph.mount(&occurrence.path.instances, id).is_ok() {
-                    options.push((
-                        format!("{label} · {}", document.object_name(id)),
-                        Endpoint::Mount {
-                            child: name.clone(),
-                            mount: id.clone(),
-                        },
-                    ));
-                }
-            }
-        }
+                    .is_some_and(|(source, id)| source == &owner.source && id == child)
+                && (scene
+                    || root.definitions[&occurrence.source].document.kind() == Kind::Component)
+        });
         if !has_child {
             return Err("The staged occurrence is missing from its destination.".into());
         }
-        distinguish_duplicates(&mut fixed);
-        distinguish_duplicates(&mut moving);
 
         let mut requests = assets::requests(root);
         for body in graph.bodies.values() {
@@ -143,28 +93,8 @@ impl Candidate {
         Ok(Self {
             graph,
             assets: ready,
-            fixed,
-            moving,
-            scope: scope.to_vec(),
             child: child_scope,
-            frames,
         })
-    }
-
-    /// Express the aligned Include in its owning assembly's coordinates.
-    pub(super) fn aligned_pose(&self, fixed: &Endpoint, moving: &Endpoint) -> Result<Pose, String> {
-        if !self.fixed.iter().any(|(_, endpoint)| endpoint == fixed)
-            || !self.moving.iter().any(|(_, endpoint)| endpoint == moving)
-        {
-            return Err("Choose a fixed Mount and a Mount on the staged Component.".into());
-        }
-        let fixed = self.graph.endpoint(&self.scope, fixed)?;
-        let moving = self.graph.endpoint(&self.scope, moving)?;
-        let owner = self.graph.placements[&self.scope];
-        let child = self.graph.placements[&self.child];
-        let fixed_in_owner = mechanics::relative(owner, self.graph.world(&fixed)?);
-        let child_in_moving_mount = mechanics::relative(self.graph.world(&moving)?, child);
-        check_pose(mechanics::compose(fixed_in_owner, child_in_moving_mount))
     }
 
     /// Rebuild the candidate at a temporary pose for visual review.
@@ -186,10 +116,9 @@ impl Candidate {
         self.preview_graph(&root)
     }
 
-    /// Lower an authored candidate using the exact Mount frames captured during preparation.
     pub(super) fn preview_graph(&self, root: &ResolvedRoot) -> Result<Graph, String> {
         root.require_valid()?;
-        let graph = Graph::build_for_exchange_with_mount_frames(root, &self.frames);
+        let graph = Graph::build_for_exchange(root);
         if !graph.placements.contains_key(&self.child) {
             return Err("The staged occurrence is no longer in the destination.".into());
         }
@@ -219,21 +148,6 @@ fn check_pose(pose: Pose) -> Result<Pose, String> {
         Ok(pose)
     } else {
         Err("Choose a finite placement and a unit orientation.".into())
-    }
-}
-
-fn distinguish_duplicates(options: &mut [(String, Endpoint)]) {
-    let mut seen = BTreeSet::new();
-    let mut duplicates = BTreeSet::new();
-    for (label, _) in options.iter() {
-        if !seen.insert(label) {
-            duplicates.insert(label.clone());
-        }
-    }
-    for (label, endpoint) in options {
-        if duplicates.contains(label) {
-            *label = format!("{label} · {endpoint}");
-        }
     }
 }
 
@@ -288,7 +202,7 @@ mod tests {
     use phoxal::model::identity::DefinitionUid;
 
     #[test]
-    fn aligns_the_new_include_in_a_rotated_shared_owner() {
+    fn a_local_pose_previews_in_every_occurrence_of_a_rotated_shared_owner() {
         let directory = tempfile::tempdir().unwrap();
         let put = |path: &str, kind: &str, identity, contents: &str| {
             let path = directory.path().join(path);
@@ -305,8 +219,7 @@ mod tests {
             "carrier/plate/component.xml",
             "component",
             191,
-            r#"<solid id="plate" geometry="box" size="0.2 0.1 0.03" position="0.02 0.01 0.04"/>
-               <mount id="pin" body="plate" position="0.01 0.02 0.03"/>"#,
+            r#"<solid id="plate" geometry="box" size="0.2 0.1 0.03" position="0.02 0.01 0.04"/>"#,
         );
         put(
             "carrier/component.xml",
@@ -333,14 +246,10 @@ mod tests {
         let candidate =
             Candidate::prepare(&root, &scope, &draft, Prepared::new(), &cancel).unwrap();
         candidate.verify_inputs(&root, &cancel).unwrap();
-        let [(_, fixed)] = candidate.fixed.as_slice() else {
-            panic!("Expected one fixed Mount");
-        };
-        let [(_, moving)] = candidate.moving.as_slice() else {
-            panic!("Expected one moving Mount");
-        };
-        assert!(candidate.aligned_pose(moving, fixed).is_err());
-        let pose = candidate.aligned_pose(fixed, moving).unwrap();
+        let fixed = &crate::source::Endpoint::parse("fixed.solid:plate").unwrap();
+        let moving = &crate::source::Endpoint::parse("draft.solid:plate").unwrap();
+        let pose =
+            candidate.graph.placements[&child_scope(&[instance("other")], &instance("fixed"))];
         let graph = candidate.preview_at(&root, pose).unwrap();
         assert!(graph.constraints.is_empty());
         for name in ["owner", "other"] {

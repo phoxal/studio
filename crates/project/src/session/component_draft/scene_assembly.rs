@@ -175,9 +175,6 @@ fn transferred_anchor(child: &Include) -> Result<Placement, String> {
             path.insert(0, child.id.clone());
             AnchorTarget::Body(Endpoint::Body { path, solid })
         }
-        AnchorTarget::Body(Endpoint::Mount { .. }) => {
-            return Err("A Scene anchor requires a Solid endpoint.".into());
-        }
     };
     Ok(Placement::Fixed(anchor))
 }

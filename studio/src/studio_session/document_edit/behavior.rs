@@ -10,7 +10,7 @@ use phoxal::model::identity::{MAX_INSTANCE_DEPTH, ObjectId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::PathBuf, sync::atomic::AtomicBool};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -205,22 +205,13 @@ pub(in crate::studio_session) fn inspect(
                     .map_err(|error| format!("Behavior {occurrence} setting {name}: {error}"))?,
             },
             ProgramSetting::Design(design) => {
-                let graph = match cached {
-                    Some(graph) => Ok(graph),
-                    None => graph
-                        .get_or_insert_with(|| {
-                            crate::assets::mount_frames::exchange_graph(
-                                root,
-                                &AtomicBool::new(false),
-                            )
-                        })
-                        .as_ref()
-                        .map_err(Clone::clone),
-                };
-                let measurement = match graph.and_then(|graph| {
-                    graph.require_valid()?;
-                    phoxal_geometry::design_settings::resolve(graph, &[], design)
-                }) {
+                let graph = cached.unwrap_or_else(|| {
+                    graph.get_or_insert_with(|| Graph::build_for_exchange(root))
+                });
+                let measurement = match graph
+                    .require_valid()
+                    .and_then(|()| phoxal_geometry::design_settings::resolve(graph, &[], design))
+                {
                     Ok(metres) => Measurement::Resolved { metres },
                     Err(message) => Measurement::Unavailable { message },
                 };

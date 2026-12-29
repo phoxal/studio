@@ -301,8 +301,7 @@ impl Prepared {
         if !Environment::STEP_NS_RANGE.contains(&environment.step_ns) {
             return Err("Physics step must be 0.1 to 100 ms".into());
         }
-        let mount_frames = assets::mount_frames::prepare(&root, cancel)?;
-        let mut graph = Graph::build_with_mount_frames(&root, &mount_frames);
+        let mut graph = Graph::build(&root);
         graph.require_valid()?;
         graph.constraints.sort_by(|a, b| a.address.cmp(&b.address));
         if graph.bodies.len() > 4096 || graph.constraints.len() > 16384 {
@@ -361,7 +360,7 @@ impl Prepared {
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
-        let spawn_templates = occurrence::capture_templates(&root, &assets, &mount_frames)?;
+        let spawn_templates = occurrence::capture_templates(&root, &assets)?;
         let mut collider_parts = usize::from(environment.ground);
         let mut terrain_triangles = 0;
         for body in graph.bodies.values() {

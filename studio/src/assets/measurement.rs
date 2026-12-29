@@ -297,7 +297,8 @@ fn capture_graph(root: &ResolvedRoot, cancel: &AtomicBool) -> Result<Graph, Stri
         return Err("CAD surface queries require a Component or System definition.".into());
     }
     root.require_valid()?;
-    let graph = super::mount_frames::exchange_graph(root, cancel)?;
+    crate::preparation::check_cancelled(cancel)?;
+    let graph = crate::assembly::Graph::build_for_exchange(root);
     graph.require_valid()?;
     Ok(graph)
 }

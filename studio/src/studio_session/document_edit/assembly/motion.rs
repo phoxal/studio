@@ -14,7 +14,7 @@ use crate::{
     source::{Edit, Kind, Pose, SourceDocument},
 };
 
-use super::super::cad_proof::{Plan, stock};
+use super::super::cad_proof::Plan;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -124,7 +124,6 @@ pub(in crate::studio_session::document_edit) fn stage(
     entry: &Path,
     operations: &[Motion],
     plan: &mut Plan,
-    mounts: &stock::Prepared,
     planes: Option<&plane::Prepared>,
 ) -> Result<(), String> {
     for (index, operation) in operations.iter().enumerate() {
@@ -132,7 +131,7 @@ pub(in crate::studio_session::document_edit) fn stage(
         if !operation.uses_plane() && root.root().kind() != Kind::System {
             return Err("Move and align Component occurrences in the Project's System.".into());
         }
-        let graph = super::authoring_graph(&root, mounts)?;
+        let graph = super::authoring_graph(&root)?;
         let edits = operation.edits(root.root(), &graph, entry, index, planes)?;
         if edits.is_empty() {
             continue;
@@ -144,6 +143,6 @@ pub(in crate::studio_session::document_edit) fn stage(
         overlay.insert(entry.to_path_buf(), Arc::new(candidate));
     }
     let final_root = resolution::resolve_with(entry, overlay)?;
-    super::authoring_graph(&final_root, mounts)?;
+    super::authoring_graph(&final_root)?;
     plan.include_motion(&final_root)
 }

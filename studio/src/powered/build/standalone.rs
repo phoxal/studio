@@ -181,7 +181,8 @@ impl Build {
             return Err("Choose a saved System or a Project with a declared System.".into());
         }
         root.require_valid()?;
-        let graph = crate::assets::mount_frames::exchange_graph(&root, cancel)?;
+        crate::preparation::check_cancelled(cancel)?;
+        let graph = crate::assembly::Graph::build_for_exchange(&root);
         graph.require_valid()?;
         let plan = Plan::resolve(&root, step_ns);
         plan.require_valid()?;

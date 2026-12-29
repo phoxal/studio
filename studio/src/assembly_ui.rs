@@ -1,8 +1,6 @@
 //! Parent-owned connection and reuse actions. Private bodies never become source edit targets.
 pub(crate) mod current_attachment;
 pub(crate) mod design;
-pub(crate) mod mount;
-pub(crate) mod mount_connection;
 mod placement;
 pub(crate) mod placement_contact;
 mod project_picker;
@@ -38,7 +36,6 @@ pub struct State {
     surface_attachment: Option<surface_attachment::Task>,
     named: Option<Named>,
     occurrence: Option<OccurrenceForm>,
-    mount: Option<mount::Draft>,
 }
 struct ReferencePicker {
     source: PathBuf,
@@ -285,23 +282,11 @@ struct Named {
     a: usize,
     b: usize,
     placement: Option<placement_contact::Draft>,
-    mounts: Option<MountSelection>,
     error: Option<String>,
-}
-struct MountSelection {
-    source: PathBuf,
-    scope: Vec<InstanceId>,
-    revision: phoxal::model::identity::SourceDigest,
-    choices: Vec<(String, Endpoint)>,
-    picking: Option<mount_connection::Reference>,
-    overlap_details_open: bool,
-}
-struct MountAlignment {
-    scope: Vec<InstanceId>,
-    adjustment_failed: bool,
 }
 struct Attach {
     source: PathBuf,
+    scope: Vec<InstanceId>,
     revision: phoxal::model::identity::SourceDigest,
     a: Endpoint,
     b: Endpoint,
@@ -318,7 +303,6 @@ struct Attach {
     overlap: Option<Job<AttachmentReview>>,
     review: Option<AttachmentReview>,
     repick: Option<SurfaceRepick>,
-    mount_alignment: Option<MountAlignment>,
 }
 #[derive(Default)]
 struct AttachmentReview {
@@ -378,9 +362,6 @@ impl Attach {
         if self.error.is_some() {
             (self.flip, self.twist) = previous;
         }
-        if let Some(alignment) = &mut self.mount_alignment {
-            alignment.adjustment_failed = self.error.is_some();
-        }
         editor.revision = editor.revision.wrapping_add(1);
         true
     }
@@ -430,14 +411,7 @@ impl Attach {
             &mut attachment,
         )?;
         edits.push(Edit::AddAttachment(attachment));
-        if self.mount_alignment.is_some() {
-            if let Some(warning) = editor.apply_to_checked(&self.source, &edits, |_| Ok(()))? {
-                editor.fail(warning);
-            }
-            Ok(())
-        } else {
-            editor.apply(&edits)
-        }
+        editor.apply(&edits)
     }
 }
 
@@ -638,7 +612,6 @@ pub(crate) fn include_at(editor: &mut Editor, path: PathBuf, pose: Pose) -> Resu
 }
 pub(crate) fn remove(editor: &mut Editor, selected: ObjectId) -> Result<(), String> {
     let document = editor.document().ok_or("no source owner")?;
-    mount::check_removal(editor, &document, &selected)?;
     let definition = document.definition();
     let Some(child) = definition
         .children()
@@ -874,7 +847,7 @@ fn connection(
         overlap: None,
         review: None,
         repick: None,
-        mount_alignment: None,
+        scope: editor.occurrence.clone(),
     })
 }
 fn attachment_endpoint_name(editor: &Editor, endpoint: &Endpoint) -> String {
@@ -978,10 +951,7 @@ pub(crate) fn align_attachment_frames(
 }
 fn attachment_source_current(editor: &Editor, attach: &Attach) -> Result<bool, String> {
     Ok(editor.active.as_ref() == Some(&attach.source)
-        && attach
-            .mount_alignment
-            .as_ref()
-            .is_none_or(|alignment| alignment.scope == editor.occurrence)
+        && attach.scope == editor.occurrence
         && editor.authoring_digest()? == attach.revision)
 }
 fn overlap_job(editor: &Editor, attach: &Attach) -> Result<Job<AttachmentReview>, String> {
@@ -1257,10 +1227,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     if tentative_active(editor) || editor.assembly.replacement.is_some() {
         return;
     }
-    if !placement_contact::task_active(editor) && !mount_connection::active(editor) {
+    if !placement_contact::task_active(editor) {
         named_window(ctx, editor);
     }
-    mount::show(ctx, editor);
     refresh_occurrence(editor);
     if let Some(mut form) = editor.assembly.occurrence.take() {
         let mut open = true;
@@ -1367,7 +1336,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     }
     if !picking_surfaces(editor)
         && !surface_attachment::active(editor)
-        && !mount_connection::active(editor)
         && let Some(mut attach) = editor.assembly.attach.take()
     {
         attach.poll_review(editor);
@@ -1376,31 +1344,25 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         let mut open = true;
         let mut frame = false;
         let mut repick = false;
-        let mount_alignment = attach.mount_alignment.is_some();
         let parts = attachment_pair(editor, &attach);
         let before = (attach.flip, attach.twist);
         attach.fields.valid = true;
-        let keeps_positions = !mount_alignment && attach.preview.is_empty();
-        widgets::dialog::object_editor(ctx, if mount_alignment { "Review Mount Alignment" } else { "Review attachment" }).route("assembly-editor")
+        let keeps_positions = attach.preview.is_empty();
+        widgets::dialog::object_editor(ctx, "Review attachment").route("assembly-editor")
             .id(egui::Id::new(("attachment-review", &attach.source, format!("{:?}", attach.a), format!("{:?}", attach.b))))
             .open(&mut open)
             .show(ctx, |ui| {
                 widgets::dialog::body_with_footer(ui, "attachment-review-body", 48., |ui| {
-                    if mount_alignment {
-                        crate::workbench::relationships::endpoints(ui, editor, ("Fixed Mount", &attach.a), ("Moving Mount", &attach.b));
-                        ui.weak("Match the authored frames. The fixed Mount stays in place.");
-                    } else {
                         crate::workbench::relationships::endpoints(ui, editor, ("Parent", &attach.a), ("Attached", &attach.b));
-                    }
                     if keeps_positions {
                         ui.weak("The attachment keeps both parts in their current positions.");
-                    } else if !mount_alignment {
+} else {
                         ui.weak("The second body and its connected parts move into alignment with the first.");
                     }
                     ui.horizontal_wrapped(|ui| {
                         frame = widgets::action(ui,"Frame both parts",widgets::Action::Ordinary,
                             parts.is_some() && editor.canvas.width() > 1.).clicked();
-                        if !mount_alignment && !keeps_positions {
+if !keeps_positions {
                             repick = widgets::action(ui,"Pick new surfaces…",widgets::Action::Ordinary,
                                 parts.is_some() && editor.editable())
                                 .on_hover_text("Pick new contact surfaces on the same two parts. Escape returns to this alignment.")
@@ -1411,7 +1373,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                     if !keeps_positions {
                         ui.add_space(6.);
                         ui.separator();
-                        ui.strong(if mount_alignment { "Match Frames" } else { "Alignment" });
+ui.strong("Alignment");
                         widgets::choice_card::toggle(ui, &mut attach.flip,"Flip facing direction");
                         attach.twist=attach.fields.number(ui,"attachment-twist","Twist around the attachment axis",attach.twist,("rad",1.),false);
                     }
@@ -1424,8 +1386,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                     }
                 });
                 let actions = widgets::dialog::Footer {
-                    accept: "Apply attachment", enabled: attach.review.is_some() && attach.fields.all_valid() && attach.fields.valid
-                        && attach.mount_alignment.as_ref().is_none_or(|alignment| editor.editable() && !alignment.adjustment_failed),
+accept: "Apply attachment", enabled: attach.ready_to_apply() && editor.editable(),
+
                     dismiss: "Cancel", remove: None,
                 }.show(ui);
                 commit = actions.accept;
@@ -1436,16 +1398,10 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         {
             match adjust_attachment(editor, &mut attach) {
                 Ok(()) => {
-                    if let Some(alignment) = &mut attach.mount_alignment {
-                        alignment.adjustment_failed = false;
-                        attach.error = None;
-                        editor.revision = editor.revision.wrapping_add(1);
-                    }
+                    attach.error = None;
+                    editor.revision = editor.revision.wrapping_add(1);
                 }
                 Err(error) => {
-                    if let Some(alignment) = &mut attach.mount_alignment {
-                        alignment.adjustment_failed = true;
-                    }
                     attach.error = Some(error);
                 }
             }
@@ -1568,8 +1524,7 @@ pub fn cancel(editor: &mut Editor) -> bool {
         | editor.assembly.current_attachment.take().is_some()
         | editor.assembly.surface_attachment.take().is_some()
         | editor.assembly.named.take().is_some()
-        | editor.assembly.occurrence.take().is_some()
-        | editor.assembly.mount.take().is_some();
+        | editor.assembly.occurrence.take().is_some();
     if changed {
         editor.revision = editor.revision.wrapping_add(1);
     }
@@ -1614,22 +1569,15 @@ pub(crate) fn has_task_outside_occurrence_inspection(editor: &Editor) -> bool {
         || editor.assembly.replacement.is_some()
         || editor.assembly.picker.is_some()
         || editor.assembly.named.is_some()
-        || editor.assembly.mount.is_some()
 }
 
 pub(crate) fn editing(editor: &Editor) -> Option<&ObjectId> {
-    editor
-        .assembly
-        .occurrence
-        .as_ref()
-        .map(|form| &form.id)
-        .or_else(|| editor.assembly.mount.as_ref().map(|draft| &draft.id))
+    editor.assembly.occurrence.as_ref().map(|form| &form.id)
 }
 pub(crate) fn reviewing_attachment(editor: &Editor) -> bool {
     editor.assembly.attach.is_some()
         && !picking_surfaces(editor)
         && !surface_attachment::active(editor)
-        && !mount_connection::active(editor)
 }
 
 pub(crate) fn reviewing_replacement(editor: &Editor) -> bool {
@@ -1646,12 +1594,6 @@ pub(crate) fn attachment_review_highlight(
     if surface_attachment::active(editor) {
         return surface_attachment::highlight(editor, address);
     }
-    if mount_connection::active(editor) {
-        return mount_connection::highlight(editor, address);
-    }
-    if mount::active(editor) {
-        return Some(mount::displayed_reference(editor).is_some_and(|(body, _)| &body == address));
-    }
     let attach = editor.assembly.attach.as_ref()?;
     if attach.repick.is_some() {
         return None;
@@ -1662,65 +1604,6 @@ pub(crate) fn attachment_review_highlight(
     )
 }
 
-pub(crate) enum MountMarkers<'a> {
-    Unavailable,
-    Picking {
-        revision: phoxal::model::identity::SourceDigest,
-        choices: &'a [(String, Endpoint)],
-        fixed: usize,
-        moving: usize,
-    },
-    Reviewing {
-        revision: phoxal::model::identity::SourceDigest,
-        fixed: (&'a Endpoint, Pose),
-        moving: (&'a Endpoint, Pose),
-    },
-}
-
-/// The connection task owns the overlay until it closes, including when stale.
-pub(crate) fn connection_mount_markers(editor: &Editor) -> Option<MountMarkers<'_>> {
-    if editor.assembly.tentative.is_some() {
-        return Some(placement::tentative::markers(editor).unwrap_or(MountMarkers::Unavailable));
-    }
-    if let Some(markers) = mount_connection::picking_markers(editor) {
-        return Some(markers);
-    }
-    let current = |source: &Path, scope: &[InstanceId]| {
-        editor.active.as_deref() == Some(source)
-            && editor.occurrence == scope
-            && editor.pending.is_none()
-            && editor.error.is_none()
-            && editor.recovery.is_none()
-    };
-    if let Some(attach) = &editor.assembly.attach
-        && let Some(alignment) = &attach.mount_alignment
-    {
-        return Some(
-            if current(&attach.source, &alignment.scope) && !alignment.adjustment_failed {
-                MountMarkers::Reviewing {
-                    revision: attach.revision,
-                    fixed: (&attach.a, attach.frame_a),
-                    moving: (&attach.b, attach.frame_b),
-                }
-            } else {
-                MountMarkers::Unavailable
-            },
-        );
-    }
-    let named = editor.assembly.named.as_ref()?;
-    let selection = named.mounts.as_ref()?;
-    Some(if current(&selection.source, &selection.scope) {
-        MountMarkers::Picking {
-            revision: selection.revision,
-            choices: &selection.choices,
-            fixed: named.a,
-            moving: named.b,
-        }
-    } else {
-        MountMarkers::Unavailable
-    })
-}
-
 pub(crate) fn has_changes(editor: &Editor) -> bool {
     editor.assembly.tentative.is_some()
         || editor.assembly.replacement.is_some()
@@ -1728,7 +1611,6 @@ pub(crate) fn has_changes(editor: &Editor) -> bool {
         || current_attachment::active(editor)
         || surface_attachment::active(editor)
         || editor.assembly.named.is_some()
-        || mount::has_changes(editor)
         || occurrence_has_changes(editor)
 }
 
@@ -1738,14 +1620,6 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
     }
     if editor.assembly.replacement.is_some() {
         return Some("Component replacement · review");
-    }
-    if let Some(status) = editor
-        .assembly
-        .mount
-        .as_ref()
-        .and_then(mount::Draft::status)
-    {
-        return Some(status);
     }
     if selecting_placement_parent(editor) {
         return Some(if checking_fasteners(editor) {
@@ -1759,9 +1633,6 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
     }
     if surface_attachment::active(editor) && editor.assembly.attach.is_none() {
         return Some("Choosing attachment surfaces");
-    }
-    if mount_connection::active(editor) && editor.assembly.attach.is_none() {
-        return Some("Choosing Mounts");
     }
     let attach = editor.assembly.attach.as_ref()?;
     Some(if attach.repick.is_some() {
@@ -1796,10 +1667,7 @@ pub fn preview_pose(editor: &Editor, address: &assembly::Address, pose: Pose) ->
     } else if let Some(attach) = &editor.assembly.attach {
         if attach.repick.is_some()
             || editor.active.as_ref() != Some(&attach.source)
-            || attach
-                .mount_alignment
-                .as_ref()
-                .is_some_and(|alignment| alignment.scope != editor.occurrence)
+            || attach.scope != editor.occurrence
         {
             return pose;
         }
@@ -1872,17 +1740,11 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
     let Some(mut form) = editor.assembly.named.take() else {
         return;
     };
-    let body_choices;
-    let choices = if let Some(mounts) = &form.mounts {
-        mounts.choices.as_slice()
-    } else {
-        body_choices = attachment_bodies(editor);
-        body_choices.as_slice()
-    };
+    let body_choices = attachment_bodies(editor);
+    let choices = body_choices.as_slice();
     let (parents, children) = form.placement.as_ref().map_or((choices, choices), |draft| {
         (draft.parents.as_slice(), draft.children.as_slice())
     });
-    let mounts = form.mounts.is_some();
     let placing = form.placement.is_some();
     let checking = form
         .placement
@@ -1896,21 +1758,12 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
         ctx,
         if placing {
             "Attach at placement"
-        } else if mounts {
-            "Connect Mounts"
         } else {
             "Connect bodies"
         },
     )
     .route("assembly-editor")
-    .id(egui::Id::new((
-        if mounts {
-            "connect-mounts"
-        } else {
-            "connect-bodies"
-        },
-        &editor.active,
-    )))
+    .id(egui::Id::new(("connect-bodies", &editor.active)))
     .open(&mut open)
     .show(ctx, |ui| {
         widgets::numeric::form_scope(ui, |ui| {
@@ -1924,8 +1777,6 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
                 }
                 if let Some(draft) = &form.placement {
                     ui.weak(draft.reason);
-                } else if mounts {
-                    ui.weak("The viewport aligns the moving Mount to the fixed Mount.");
                 } else if choices.len() < 2 {
                     ui.colored_label(
                         theme::WARNING.color(),
@@ -1934,16 +1785,8 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
                 } else {
                     ui.weak("The attachment keeps both bodies in their current positions.");
                 }
-                let labels = if mounts {
-                    ["Fixed Mount", "Moving Mount"]
-                } else {
-                    ["Parent body", "Attached body"]
-                };
-                let placeholders = if mounts {
-                    ["Choose fixed Mount…", "Choose moving Mount…"]
-                } else {
-                    ["Choose parent body…", "Choose attached body…"]
-                };
+                let labels = ["Parent body", "Attached body"];
+                let placeholders = ["Choose parent body…", "Choose attached body…"];
                 for ((label, placeholder), (index, choices)) in labels
                     .into_iter()
                     .zip(placeholders)
@@ -1970,11 +1813,7 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
             if !placing && pair.is_some() && !different_children {
                 ui.colored_label(
                     theme::WARNING.color(),
-                    if mounts {
-                        "Choose Mounts on different Components."
-                    } else {
-                        "Choose bodies on different Component occurrences."
-                    },
+                    "Choose bodies on different Component occurrences.",
                 );
             }
             let actions = widgets::dialog::Footer {
@@ -1996,24 +1835,12 @@ fn named_window(ctx: &egui::Context, editor: &mut Editor) {
         let result = parents
             .get(form.a)
             .zip(children.get(form.b))
-            .ok_or_else(|| {
-                if mounts {
-                    "Choose both Mounts"
-                } else {
-                    "Choose both attachment bodies"
-                }
-                .to_owned()
-            })
-            .and_then(|(a, b)| match (&form.mounts, &form.placement) {
-                (Some(mounts), _) => {
-                    match_mount_frames(editor, mounts, a.1.clone(), b.1.clone()).map(Some)
-                }
-                (None, Some(draft)) => draft
+            .ok_or_else(|| "Choose both attachment bodies".to_owned())
+            .and_then(|(a, b)| match &form.placement {
+                Some(draft) => draft
                     .commit(editor, a.1.clone(), b.1.clone(), AttachmentMethod::Explicit)
                     .map(|()| None),
-                (None, None) => {
-                    attachment_at_current_pose(editor, a.1.clone(), b.1.clone()).map(Some)
-                }
+                None => attachment_at_current_pose(editor, a.1.clone(), b.1.clone()).map(Some),
             });
         match result {
             Ok(attach) => {
@@ -2068,41 +1895,8 @@ fn attachment_at_current_pose(editor: &Editor, a: Endpoint, b: Endpoint) -> Resu
         overlap: None,
         review: None,
         repick: None,
-        mount_alignment: None,
+        scope: editor.occurrence.clone(),
     })
-}
-
-fn match_mount_frames(
-    editor: &Editor,
-    selection: &MountSelection,
-    fixed: Endpoint,
-    moving: Endpoint,
-) -> Result<Attach, String> {
-    let (Endpoint::Mount { child: a, .. }, Endpoint::Mount { child: b, .. }) = (&fixed, &moving)
-    else {
-        return Err("Choose a fixed and moving Mount.".into());
-    };
-    if a == b {
-        return Err("Choose Mounts on different Components.".into());
-    }
-    if editor.active.as_ref() != Some(&selection.source) || editor.occurrence != selection.scope {
-        return Err("The owning assembly changed. Cancel and choose Mounts again.".into());
-    }
-    let mut attach = attachment_at_current_pose(editor, fixed, moving)?;
-    if attach.revision != selection.revision {
-        return Err("Source or geometry changed. Cancel and choose Mounts again.".into());
-    }
-    attach.mount_alignment = Some(MountAlignment {
-        scope: selection.scope.clone(),
-        adjustment_failed: false,
-    });
-    attach.base_frame_a = Pose::default();
-    adjust_attachment(editor, &mut attach)?;
-    Ok(attach)
-}
-
-pub(crate) fn can_connect_mounts(editor: &Editor) -> bool {
-    mount::can_connect(editor)
 }
 
 pub(crate) fn can_attach_at_current_positions(editor: &Editor) -> bool {
@@ -2167,46 +1961,6 @@ pub(crate) fn connections_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     {
         crate::construction::begin_connect(editor);
     }
-    if can_connect_mounts(editor) {
-        connect_mounts_menu(ui, editor);
-    }
-}
-
-pub(crate) fn connect_mounts_menu(ui: &mut egui::Ui, editor: &mut Editor) {
-    let enabled = editor.editable()
-        && !editor.edit_in_progress_except_occurrence_inspection()
-        && !occurrence_has_changes(editor)
-        && !crate::workbench::object_editor::has_draft(editor)
-        && !crate::workbench::spatial::has_draft(editor)
-        && can_connect_mounts(editor);
-    if widgets::action(ui, "Connect Mounts", widgets::Action::Ordinary, enabled).clicked() {
-        match begin_mount_selection(editor) {
-            Ok(()) => {}
-            Err(error) => editor.fail(error),
-        }
-        ui.close();
-    }
-}
-
-fn begin_mount_selection(editor: &mut Editor) -> Result<(), String> {
-    let mounts = MountSelection {
-        source: editor.active.clone().ok_or("The authoring source closed")?,
-        scope: editor.occurrence.clone(),
-        revision: editor.authoring_digest()?,
-        choices: mount::connection_choices(editor),
-        picking: Some(mount_connection::Reference::Fixed),
-        overlap_details_open: false,
-    };
-    dismiss_clean_occurrence(editor);
-    crate::workbench::restore_work_area_for_panel(editor, "assembly-editor");
-    editor.assembly.named = Some(Named {
-        a: usize::MAX,
-        b: usize::MAX,
-        mounts: Some(mounts),
-        ..Default::default()
-    });
-    editor.revision = editor.revision.wrapping_add(1);
-    Ok(())
 }
 
 /// Narrow authoring entries shared by Structure and the point-to-point Connect tool.
@@ -2377,7 +2131,7 @@ mod qualification {
     use super::*;
     fn task_editor() -> (tempfile::TempDir, Editor) {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("child.xml"), r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Module"><solid id="body" geometry="box" size="0.1 0.1 0.1"/><mount id="socket" body="body" position="0.05 0 0"/><mount id="plug" body="body" position="-0.05 0 0"/><primary body="body"/></component>"#).unwrap();
+        std::fs::write(dir.path().join("child.xml"), r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um" name="Module"><solid id="body" geometry="box" size="0.1 0.1 0.1"/><primary body="body"/></component>"#).unwrap();
         let path = dir.path().join("system.xml");
         std::fs::write(&path,r#"<system schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Nested assembly"><include id="left" ownership="owned" path="child.xml"/><include id="right" ownership="owned" path="child.xml" position="0.2 0 0"/><primary child="left"/></system>"#).unwrap();
         (
@@ -2490,22 +2244,18 @@ mod qualification {
     }
 
     #[test]
-    fn mount_alignment_cannot_reuse_choices_after_the_source_changes() {
+    fn attachment_cannot_reuse_bodies_after_the_source_or_occurrence_changes() {
         let (_dir, mut editor) = task_editor();
-        begin_mount_selection(&mut editor).unwrap();
-        let selection = editor.assembly.named.take().unwrap().mounts.unwrap();
-        let endpoint = |child, mount| Endpoint::Mount {
-            child: InstanceId::new(child).unwrap(),
-            mount: ObjectId::new(mount).unwrap(),
+        let endpoint = |child| Endpoint::Body {
+            path: vec![InstanceId::new(child).unwrap()],
+            solid: ObjectId::new("body").unwrap(),
         };
-        let fixed = endpoint("left", "socket");
-        let moving = endpoint("right", "plug");
-        assert_eq!(selection.choices.len(), 4);
-        assert!(selection.choices.iter().any(|(_, point)| point == &fixed));
-        assert!(selection.choices.iter().any(|(_, point)| point == &moving));
-        let draft = match_mount_frames(&editor, &selection, fixed.clone(), moving.clone()).unwrap();
-        assert!(!draft.preview.is_empty());
-        assert_eq!(editor.authoring_digest().unwrap(), selection.revision);
+        let draft =
+            attachment_at_current_pose(&editor, endpoint("left"), endpoint("right")).unwrap();
+        assert!(attachment_source_current(&editor, &draft).unwrap());
+        editor.occurrence.push(InstanceId::new("left").unwrap());
+        assert!(!attachment_source_current(&editor, &draft).unwrap());
+        editor.occurrence.clear();
 
         editor
             .apply(&[Edit::Rename {
@@ -2515,9 +2265,9 @@ mod qualification {
             .unwrap();
         assert!(!attachment_source_current(&editor, &draft).unwrap());
         assert!(
-            match_mount_frames(&editor, &selection, fixed, moving)
-                .err()
-                .unwrap()
+            draft
+                .commit(&mut editor)
+                .unwrap_err()
                 .contains("Source or geometry changed")
         );
     }
@@ -2711,7 +2461,7 @@ mod qualification {
                     source: editor.active.clone().unwrap(), revision: editor.authoring_digest().unwrap(),
                     a: Endpoint::Body { path: vec![InstanceId::new("left").unwrap()], solid: ObjectId::new("body").unwrap() }, b: Endpoint::Body { path: vec![InstanceId::new("right").unwrap()], solid: ObjectId::new("body").unwrap() },
                     frame_a: Pose::default(), frame_b: Pose::default(), base_frame_a:Pose::default(), adjustment_axis:[0.,0.,1.], flip:false, twist:0., fields:Default::default(), preview: vec![], collide: false, error: None,
-                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect(), ..AttachmentReview::default() }), repick: None, mount_alignment: None,
+                    overlap: None, review: Some(AttachmentReview { warnings: (0..30).map(|i|format!("Body pair {i}: overlap needs review before attaching this System.")).collect(), ..AttachmentReview::default() }), repick: None, scope: editor.occurrence.clone(),
                 });
             } else {
                 named_connection(&mut editor);

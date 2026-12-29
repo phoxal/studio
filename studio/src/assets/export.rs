@@ -628,7 +628,8 @@ fn exchange_graph(
     if !matches!(root.root().kind(), Kind::Component | Kind::System) {
         return Err("CAD operations require a Component or System definition".into());
     }
-    let graph = super::mount_frames::exchange_graph(&root, cancel)?;
+    crate::preparation::check_cancelled(cancel)?;
+    let graph = crate::assembly::Graph::build_for_exchange(&root);
     graph.require_valid()?;
     Ok((root, graph))
 }

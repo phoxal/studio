@@ -563,7 +563,7 @@ impl<'a> Inventory<'a> {
                 }
                 let root = resolution::resolve(path)?;
                 root.require_valid()?;
-                crate::assets::mount_frames::exchange_graph(&root, self.cancel)?.require_valid()?;
+                crate::assembly::Graph::build_for_exchange(&root).require_valid()?;
                 for source in root.definitions.values() {
                     self.capture_definition(source)?;
                 }

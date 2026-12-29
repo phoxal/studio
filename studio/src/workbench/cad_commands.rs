@@ -40,7 +40,6 @@ enum Tool {
     Joint,
     Connections,
     Align,
-    Mount,
     Measure,
     Clearance,
     Section,
@@ -58,13 +57,13 @@ const COMPONENT_CATEGORIES: &[Category] = &[
         "Modify",
         &[Hole, Fillet, Chamfer, Shell, Pattern, Mirror, Move],
     ),
-    ("Assemble", &[Joint, Mount, Align]),
+    ("Assemble", &[Joint, Align]),
     ("Physical", &[Capability, PhysicalMaterial]),
     ("Inspect", &[Measure, Clearance, Section]),
 ];
 
 const ASSEMBLY_CATEGORIES: &[Category] = &[
-    ("Placement", &[Component, Move, Align, Mount, Connections]),
+    ("Placement", &[Component, Move, Align, Connections]),
     ("Inspect", &[Measure, Clearance, Section]),
 ];
 
@@ -158,14 +157,9 @@ impl Tool {
             Connections => (
                 "Connections",
                 Glyph(Icon::Connect),
-                "Connect loose parts using bodies, surfaces or Mounts, or disconnect a selected link.",
+                "Connect bodies at their current positions or align surfaces. Select a connection to detach it.",
             ),
             Align => ("Align", Mark::Align, "Align parts to a reference or plane."),
-            Mount => (
-                "Mount",
-                Glyph(Icon::Focus),
-                "Define a named mounting frame on a Solid.",
-            ),
             Measure => (
                 "Measure",
                 Mark::Ruler,
@@ -219,9 +213,6 @@ impl Tool {
         match self {
             Sketch | Extrude | Revolve | Hole | Solid | Pattern | Mirror | Fillet | Chamfer
             | Shell | Joint | Import | Capability | PhysicalMaterial => integrated,
-            Mount => editor
-                .document()
-                .is_some_and(|doc| doc.kind() == Kind::Component),
             Component => editor
                 .document()
                 .is_some_and(|doc| !doc.kind().is_world() && doc.can_include_components()),
@@ -256,7 +247,6 @@ impl Tool {
             Joint => spatial::connect_targets_available(editor),
             Connections => {
                 selected_attachment(editor).is_some()
-                    || assembly_ui::can_connect_mounts(editor)
                     || assembly_ui::can_attach_at_current_positions(editor)
             }
 
@@ -264,10 +254,6 @@ impl Tool {
                 editor.viewport_command_active()
                     || construction::cad_command_available(editor, CadCommand::AlignPlane)
             }
-            Mount => editor
-                .graph
-                .as_ref()
-                .is_some_and(|graph| !graph.bodies.is_empty()),
             _ => true,
         }
     }
@@ -275,7 +261,7 @@ impl Tool {
     fn is_menu(self) -> bool {
         matches!(
             self,
-            Solid | Component | SceneParticipant | Connections | Align | Mount | Capability
+            Solid | Component | SceneParticipant | Connections | Align | Capability
         )
     }
 
@@ -302,7 +288,6 @@ impl Tool {
                 assembly_ui::connections_menu(ui, editor);
             }
             Align => spatial::alignment_menu(ui, editor),
-            Mount => assembly_ui::mount::add_menu(ui, editor),
             Capability => {
                 let selected = editor.selected().cloned().filter(|id| {
                     editor.document().is_some_and(|doc| {

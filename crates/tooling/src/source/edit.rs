@@ -2,12 +2,12 @@ use super::{
     AnchorTarget, Assignment, Attachment, AttachmentMethod, Battery, CadBase, CadOperation,
     CameraKind, ChargePort, ChargeRole, ChargeStorage, Collider, Computing, Connection,
     ContactSensor, Controller, DRIVER_MANIFEST, Definition, DesignSetting, Driver,
-    DriverConfiguration, Endpoint, Environment, ExposedParameter, Geometry, Imu, Include, Joint,
-    JointKind, Kind, Light, MassProperties, MaterialDefinition, MaterialRef, MeasurementModel,
-    Mount, MountExport, MountPlacement, PerceptionSensor, Placement, PlacementOverride, PortExport,
-    PortPath, Pose, Power, PowerSource, Primary, ProgramSetting, Reference, RelativeOccurrencePath,
-    ResourceBoundary, ResourceTarget, ScenarioConnection, SceneFrame, SelfCollision, Solid,
-    SolverQuality, SourceDocument, SourceLink, SpawnTemplate, SystemHost, TestProgram, Vacuum,
+    DriverConfiguration, Environment, ExposedParameter, Geometry, Imu, Include, Joint, JointKind,
+    Kind, Light, MassProperties, MaterialDefinition, MaterialRef, MeasurementModel,
+    PerceptionSensor, Placement, PlacementOverride, PortExport, PortPath, Pose, Power, PowerSource,
+    Primary, ProgramSetting, Reference, RelativeOccurrencePath, ResourceBoundary, ResourceTarget,
+    ScenarioConnection, SceneFrame, SelfCollision, Solid, SolverQuality, SourceDocument,
+    SourceLink, SpawnTemplate, SystemHost, TestProgram, Vacuum,
 };
 use super::{
     CadBooleanMode, CadContourSegment, CadEdge, CadEdgeTreatment, CadFeature, CadFeatureLength,
@@ -225,8 +225,6 @@ pub enum Edit {
         value: Option<String>,
     },
     AddJoint(Joint),
-    SetMount(Mount),
-    SetMountExport(MountExport),
     AddAttachment(Attachment),
     ReplaceAttachment(Attachment),
     SetPose {
@@ -324,10 +322,6 @@ fn anchor_target(value: &AnchorTarget) -> String {
         AnchorTarget::Primary => "primary".into(),
         AnchorTarget::Body(body) => body.to_string(),
     }
-}
-fn mount_anchor(placement: &Placement) -> bool {
-    matches!(placement, Placement::Fixed(anchor)
-        if matches!(anchor.endpoint, AnchorTarget::Body(Endpoint::Mount { .. })))
 }
 pub fn resource_target(value: &ResourceTarget) -> String {
     match value {
@@ -1510,29 +1504,6 @@ impl SourceDocument {
                     }
                 }
             }
-            let mount_reference = match target {
-                Some("solid") => Some(("mount", "body", "Mount")),
-                Some("include") => Some(("mount_export", "child", "Mount export")),
-                _ => None,
-            };
-            if let Some((kind, field, label)) = mount_reference {
-                for element in elements.iter().filter(|element| {
-                    element.parent() == Some(0)
-                        && element.name() == kind
-                        && element
-                            .attribute(field)
-                            .is_some_and(|value| value.value() == id.as_str())
-                }) {
-                    if let Some(reference) = element
-                        .attribute("id")
-                        .and_then(|value| ObjectId::new(value.value()).ok())
-                    {
-                        let description = format!("{label} {}", self.object_name(&reference));
-                        references.push(RemovalDependency::Object(reference, description));
-                    }
-                }
-            }
-
             for joint in &component.joints {
                 if &joint.a == id || &joint.b == id {
                     references.push(RemovalDependency::Object(
@@ -1851,20 +1822,6 @@ impl SourceDocument {
         };
         let element = |id: &ObjectId| self.object_element(id.as_str()).ok_or_else(missing);
         let syntax = match edit {
-            Edit::SetMount(mount) => {
-                return self.set_mount(mount);
-            }
-            Edit::SetMountExport(export) => {
-                return self.set_mount_record(
-                    &export.id,
-                    "mount_export",
-                    &[
-                        ("child", export.child.as_str()),
-                        ("mount", export.mount.as_str()),
-                    ],
-                    &[],
-                );
-            }
             Edit::SetSelfCollision(policy) => {
                 if !self.kind().is_assembly() {
                     return Err(self
@@ -1941,11 +1898,6 @@ impl SourceDocument {
                     return Err(self
                         .syntax()
                         .diagnostic(0, "placement overrides belong to Scenario"));
-                }
-                if value.placement.as_ref().is_some_and(mount_anchor) {
-                    return Err(self
-                        .syntax()
-                        .diagnostic(0, "A placement anchor requires a Solid"));
                 }
                 let existing = self.syntax().elements().iter().position(|element| {
                     element.name() == "override"
@@ -3113,11 +3065,6 @@ impl SourceDocument {
                 }
             }
             Edit::AddInclude(c) => {
-                if mount_anchor(&c.placement) {
-                    return Err(self
-                        .syntax()
-                        .diagnostic(0, "A placement anchor requires a Solid"));
-                }
                 if !self.can_include_components() {
                     return Err(self
                         .syntax()
@@ -3138,27 +3085,6 @@ impl SourceDocument {
                     return Err(self
                         .syntax()
                         .diagnostic(0, "Attachment endpoints must belong to included Components"));
-                }
-                if let Some(children) = a
-                    .mount_children()
-                    .map_err(|message| self.syntax().diagnostic(0, message))?
-                {
-                    let includes = self.definition().children();
-                    for child in children {
-                        if includes
-                            .iter()
-                            .filter(|include| &include.id == child)
-                            .count()
-                            != 1
-                        {
-                            return Err(self.syntax().diagnostic(
-                                0,
-                                format!(
-                                    "Mount endpoint requires a unique direct child named {child}"
-                                ),
-                            ));
-                        }
-                    }
                 }
                 let record = format!(
                     "<attachment id=\"{}\" a=\"{}\" b=\"{}\"{}{} collide=\"{}\"{}{}{}/>",
@@ -3569,106 +3495,6 @@ impl SourceDocument {
             return Ok(next);
         }
         Self::parse(syntax.edit(&edits)?.source())
-    }
-
-    fn set_mount(&self, mount: &Mount) -> Result<Self, Diagnostic> {
-        match &mount.placement {
-            MountPlacement::Local(pose) => self.set_mount_record(
-                &mount.id,
-                "mount",
-                &[
-                    ("body", mount.body.as_str()),
-                    ("position", &vector(&pose.position)),
-                    ("rotation", &vector(&pose.rotation)),
-                ],
-                &["cad_base", "cad_side", "cad_anchor", "normal_offset"],
-            ),
-            MountPlacement::StockFace {
-                base,
-                side,
-                anchor_m,
-                offset_m,
-                rotation,
-            } => {
-                let anchor = vector(anchor_m);
-                let rotation = vector(rotation);
-                let offset = offset_m.to_string();
-                let mut fields = vec![
-                    ("body", mount.body.as_str()),
-                    ("cad_base", base.as_str()),
-                    ("cad_side", side.name()),
-                    ("cad_anchor", anchor.as_str()),
-                    ("rotation", rotation.as_str()),
-                ];
-                let clear: &[_] = if *offset_m == 0. {
-                    &["position", "normal_offset"]
-                } else {
-                    fields.push(("normal_offset", &offset));
-                    &["position"]
-                };
-                self.set_mount_record(&mount.id, "mount", &fields, clear)
-            }
-        }
-    }
-
-    fn set_mount_record(
-        &self,
-        id: &ObjectId,
-        kind: &str,
-        fields: &[(&str, &str)],
-        clear: &[&str],
-    ) -> Result<Self, Diagnostic> {
-        let original = self.syntax();
-        let syntax = if let Some(index) = self.object_element(id.as_str()) {
-            let record = &original.elements()[index];
-            if record.parent() != Some(0) || record.name() != kind {
-                return Err(original.diagnostic(index, "source record type changed"));
-            }
-            let mut edits = clear
-                .iter()
-                .filter_map(|field| record.attribute(field))
-                .map(|attribute| (attribute.span(), String::new()))
-                .collect::<Vec<_>>();
-            let mut append = String::new();
-            for &(field, value) in fields {
-                match record.attribute(field) {
-                    Some(attribute) if attribute.value() != value => {
-                        edits.push((attribute.value_span(), escape(value)));
-                    }
-                    Some(_) => {}
-                    None => write!(append, " {field}=\"{}\"", escape(value))
-                        .expect("Writing to a String cannot fail"),
-                }
-            }
-            if !append.is_empty() {
-                let opening = record.opening_span();
-                let suffix = if self.source()[opening.clone()].ends_with("/>") {
-                    2
-                } else {
-                    1
-                };
-                let at = opening.end - suffix;
-                edits.push((at..at, append));
-            }
-            original.edit(&edits)?
-        } else {
-            let mut record = format!("<{kind} id=\"{id}\"");
-            for &(name, value) in fields {
-                write!(&mut record, " {name}=\"{}\"", escape(value))
-                    .expect("Writing to a String cannot fail");
-            }
-            record.push_str("/>");
-            original.append_child(0, &record)?
-        };
-        let next = Self::parse(syntax.source())?;
-        if let Some(issue) = next
-            .issues()
-            .iter()
-            .find(|issue| issue.object.as_deref() == Some(id.as_str()))
-        {
-            return Err(issue.diagnostic.clone());
-        }
-        Ok(next)
     }
 
     fn add_controller_export(&self, export: &PortExport) -> Result<Self, Diagnostic> {

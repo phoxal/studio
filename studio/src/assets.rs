@@ -3,7 +3,6 @@ pub(crate) mod attachment_fit;
 pub(crate) mod clearance;
 mod export;
 pub(crate) mod measurement;
-pub(crate) mod mount_frames;
 pub(crate) mod replacement;
 pub(crate) mod step;
 use crate::imported;
@@ -16,7 +15,6 @@ pub(crate) use step::PlanarCurve;
 
 use crate::preparation::Job;
 use crate::{
-    assembly::MountFrames,
     model::{GeometryFormat, GltfSettings},
     resolution::ResolvedRoot,
     source::{
@@ -26,11 +24,11 @@ use crate::{
 };
 
 use bevy::math::{DQuat, DVec3};
-use phoxal::model::identity::{ObjectId, SourceDigest};
+use phoxal::model::identity::ObjectId;
 use sha2::{Digest, Sha256};
 use std::time::SystemTime;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt::Write,
     path::{Path, PathBuf},
     sync::{
@@ -147,12 +145,9 @@ impl std::fmt::Display for LoadFailure {
 #[derive(Default)]
 pub struct Preview {
     pub ready: Prepared,
-    pub(crate) mount_frames: MountFrames,
     pub(crate) errors: Vec<LoadFailure>,
     stamp: Vec<Stamp>,
     job: Option<Job<(Prepared, Vec<LoadFailure>)>>,
-    mount_sources: BTreeSet<SourceDigest>,
-    mount_job: Option<Job<MountFrames>>,
 }
 pub fn key(source: &Path, g: &Geometry) -> Option<Key> {
     if let Geometry::Cad(cad) = g {
@@ -1017,10 +1012,7 @@ fn prepare_stock_pick<T: Send + 'static>(
 
 impl Preview {
     pub fn is_loading(&self) -> bool {
-        self.job.is_some() || self.mounts_loading()
-    }
-    pub(crate) fn mounts_loading(&self) -> bool {
-        self.mount_job.is_some()
+        self.job.is_some()
     }
     /// Loading and import failures are not requests to re-author valid attachments.
     /// Runtime capture still uses the strict, fully prepared geometry check below.
@@ -1035,16 +1027,6 @@ impl Preview {
         }
     }
     pub fn refresh(&mut self, root: &ResolvedRoot) -> bool {
-        let mount_sources = mount_frames::sources(root);
-        let mounts_changed = mount_sources != self.mount_sources;
-        if mounts_changed {
-            self.mount_sources = mount_sources;
-            self.mount_frames = MountFrames::default();
-            self.mount_job = (!self.mount_sources.is_empty()).then(|| {
-                let requests = mount_frames::Requests::capture(root);
-                Job::spawn(move |cancel| requests.prepare(&cancel))
-            });
-        }
         let requests = requests(root);
         let stamp = requests
             .keys()
@@ -1058,7 +1040,7 @@ impl Preview {
             })
             .collect::<Vec<_>>();
         if self.stamp == stamp {
-            return mounts_changed;
+            return false;
         }
         self.ready.retain(|key, _| {
             let previous = self
@@ -1082,17 +1064,6 @@ impl Preview {
             let ready = self.ready.clone();
             Job::spawn(move |cancel| prepare_missing(requests, ready, &cancel))
         });
-        true
-    }
-    pub(crate) fn poll_mounts(&mut self) -> bool {
-        let Some(result) = self.mount_job.as_mut().and_then(Job::poll) else {
-            return false;
-        };
-        self.mount_job = None;
-        match result {
-            Ok(frames) => self.mount_frames = frames,
-            Err(error) => self.errors.push(error.into()),
-        }
         true
     }
     pub fn poll(&mut self) -> bool {

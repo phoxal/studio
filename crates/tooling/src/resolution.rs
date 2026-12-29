@@ -17,9 +17,6 @@ use std::{
     sync::Arc,
 };
 
-mod mounts;
-pub use mounts::{Mounts, ResolvedMount};
-
 pub const MAX_DEFINITIONS: usize = 512;
 pub const MAX_OCCURRENCES: usize = 4096;
 pub const MAX_DEPTH: usize = 128;
@@ -598,8 +595,6 @@ fn resolve_entry(
     );
     resolver.check_world();
     resolver.check_system_selections();
-    let mount_issues = mounts::diagnostics(&resolver.result);
-    resolver.result.diagnostics.extend(mount_issues);
     if resolver.result.is_valid() {
         let issues = crate::resources::physical::topology_issues(&resolver.result);
         resolver.result.diagnostics.extend(issues);

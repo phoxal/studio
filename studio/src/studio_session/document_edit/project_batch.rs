@@ -34,7 +34,6 @@ use assembly::{
     motion::{Motion, plane},
     rigid,
 };
-use cad_proof::stock;
 
 const MAX_GROUP_FILE_BYTES: usize = 1024 * 1024;
 pub(in crate::studio_session) const MAX_GROUP_BYTES: usize = 256 * 1024;
@@ -64,7 +63,6 @@ enum GroupChange {
     Basic(Change),
     Cad(CadChange),
     Physics(physics::Change),
-    Mount(assembly::mount::SetMount),
     Assembly(AssemblyChange),
     Software(SoftwareChange),
 }
@@ -100,7 +98,6 @@ enum AssemblyChange {
     AlignOrigins(assembly::motion::Align),
     AlignToPlane(plane::AlignPlane),
     SetScenarioSubjectPlacement(scenario::SubjectPlacement),
-    ExposeMount(assembly::mount::ExposeMount),
     /// Connect two local Solids with their current authored poses at zero travel.
     AddJointAtCurrentPose(assembly::joint::LocalJoint),
     SetJointTravel(travel::SetTravel),
@@ -108,7 +105,6 @@ enum AssemblyChange {
     SetJointMechanics(assembly::joint::SetMechanics),
     SetContactSensor(assembly::contact::Sensor),
     AttachRigidAtCurrentPose(rigid::RigidAttachment),
-    AlignAndAttachMounts(rigid::AlignMounts),
     /// Disconnect a rigid attachment while keeping its occurrences at their authored poses.
     DetachAttachment {
         /// Existing attachment ID local to the definition being edited.
@@ -163,7 +159,6 @@ impl GroupChange {
         let edits = match self {
             Self::Basic(change) => vec![change.into_edit(document)?],
             Self::Physics(change) => vec![change.into_edit(document)?],
-            Self::Mount(mount) => vec![mount.into_edit()?],
             Self::Cad(CadChange::SetCadParameter(parameter)) => {
                 vec![parameter.into_edit(document)?]
             }
@@ -215,7 +210,6 @@ impl GroupChange {
             Self::Assembly(AssemblyChange::SetScenarioSubjectPlacement(placement)) => {
                 vec![placement.into_edit(document)?]
             }
-            Self::Assembly(AssemblyChange::ExposeMount(export)) => vec![export.into_edit()?],
             Self::Assembly(AssemblyChange::AddJointAtCurrentPose(joint)) => {
                 vec![joint.into_edit(document)?]
             }
@@ -232,11 +226,6 @@ impl GroupChange {
             Self::Assembly(AssemblyChange::AttachRigidAtCurrentPose(attachment)) => {
                 return Ok(ConvertedEdits::Attachment(rigid::Change::Upsert(
                     rigid::Upsert::Attach(attachment),
-                )));
-            }
-            Self::Assembly(AssemblyChange::AlignAndAttachMounts(attachment)) => {
-                return Ok(ConvertedEdits::Attachment(rigid::Change::Upsert(
-                    rigid::Upsert::AlignMounts(attachment),
                 )));
             }
             Self::Assembly(AssemblyChange::DetachAttachment { id }) => {
@@ -368,16 +357,10 @@ pub(crate) fn review_component_replacement(
     if intent.replacements[&selection.owner][&selection.id].path != selection.target {
         return Err("The replacement no longer resolves to the selected Component.".into());
     }
-    let mounts = intent.mount_inputs(&session)?.prepare(cancel)?;
     let mut measurements = Vec::new();
-    let (_, plan) = intent.preview_with_replacement_settings(
-        &session,
-        &mounts,
-        None,
-        None,
-        Some(&mut measurements),
-    )?;
-    let proof = intent.prepare_proof(&session, plan, mounts, None, cancel)?;
+    let (_, plan) =
+        intent.preview_with_replacement_settings(&session, None, None, Some(&mut measurements))?;
+    let proof = intent.prepare_proof(&session, plan, None, cancel)?;
     Ok(ReviewedComponentReplacement {
         software_checked: proof.geometry.checked_software(),
         proof,
@@ -536,7 +519,6 @@ impl Group {
                     edit,
                     GroupChange::Physics(_)
                         | GroupChange::Cad(_)
-                        | GroupChange::Mount(_)
                         | GroupChange::Assembly(_)
                         | GroupChange::Basic(Change::BindBehaviorSetting { .. })
                 )
@@ -702,7 +684,6 @@ impl Intent {
     fn prepare_planes(
         &self,
         session: &DocumentSession,
-        mounts: &stock::Prepared,
         cancel: &AtomicBool,
     ) -> Result<Option<plane::Prepared>, String> {
         if !self.uses_planes() {
@@ -710,7 +691,7 @@ impl Intent {
         }
         let mut prepared = None;
         session.preview_project_edits(&self.edits, &self.references, |overlay| {
-            let inputs = plane::Inputs::capture(overlay, &self.motions, mounts)?;
+            let inputs = plane::Inputs::capture(overlay, &self.motions)?;
             prepared = Some(inputs.prepare(cancel)?);
             Ok(())
         })?;
@@ -721,13 +702,12 @@ impl Intent {
         &self,
         session: &DocumentSession,
         plan: cad_proof::Plan,
-        mounts: stock::Prepared,
         planes: Option<plane::Prepared>,
         cancel: &AtomicBool,
     ) -> Result<PreparedCad, String> {
         let checks_software = plan.checks_software();
         let mut proof = PreparedCad {
-            geometry: plan.prepare(mounts, cancel)?,
+            geometry: plan.prepare(cancel)?,
             planes,
         };
         if checks_software {
@@ -738,36 +718,13 @@ impl Intent {
         Ok(proof)
     }
 
-    fn mount_inputs(&self, session: &DocumentSession) -> Result<stock::Inputs, String> {
-        let affected = self.edits.iter().filter(|edit| {
-            stock::interested(&edit.edits)
-                || self.motions.contains_key(&edit.entry)
-                || self.attachments.contains_key(&edit.entry)
-        });
-        let mut affected = affected.peekable();
-        let mut inputs = stock::Inputs::default();
-        if affected.peek().is_some() || !self.joint_travel.is_empty() {
-            session.preview_project_edits(&self.edits, &self.references, |overlay| {
-                for edit in affected {
-                    inputs.capture(resolution::resolve_with(&edit.entry, overlay)?);
-                }
-                for root in travel::affected_roots(session, overlay, &self.joint_travel)? {
-                    inputs.capture(root);
-                }
-                Ok(())
-            })?;
-        }
-        Ok(inputs)
-    }
-
     fn preview(
         &self,
         session: &DocumentSession,
-        mounts: &stock::Prepared,
         proof: Option<&cad_proof::Proof>,
         planes: Option<&plane::Prepared>,
     ) -> Result<(ProjectEditPreview, cad_proof::Plan), String> {
-        self.preview_with_replacement_settings(session, mounts, proof, planes, None)
+        self.preview_with_replacement_settings(session, proof, planes, None)
     }
 
     fn preview_prepared(
@@ -775,18 +732,12 @@ impl Intent {
         session: &DocumentSession,
         proof: &PreparedCad,
     ) -> Result<(ProjectEditPreview, cad_proof::Plan), String> {
-        self.preview(
-            session,
-            &proof.geometry.stock,
-            Some(&proof.geometry),
-            proof.planes.as_ref(),
-        )
+        self.preview(session, Some(&proof.geometry), proof.planes.as_ref())
     }
 
     fn preview_with_replacement_settings(
         &self,
         session: &DocumentSession,
-        mounts: &stock::Prepared,
         proof: Option<&cad_proof::Proof>,
         planes: Option<&plane::Prepared>,
         mut measurements: Option<&mut Vec<component_replacement::DesignMeasurement>>,
@@ -803,24 +754,21 @@ impl Intent {
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let preview = session.preview_project_edits(&self.edits, &self.references, |overlay| {
             if let Some(planes) = planes {
-                let current = plane::Inputs::capture(overlay, &self.motions, mounts)?;
+                let current = plane::Inputs::capture(overlay, &self.motions)?;
                 planes.verify(&current)?;
             }
             for (entry, operations) in &self.motions {
-                assembly::motion::stage(overlay, entry, operations, &mut plan, mounts, planes)?;
+                assembly::motion::stage(overlay, entry, operations, &mut plan, planes)?;
             }
-            rigid::stage(overlay, &self.attachments, &mut plan, mounts, proof)?;
+            rigid::stage(overlay, &self.attachments, &mut plan, proof)?;
             for root in travel::affected_roots(session, overlay, &self.joint_travel)? {
-                travel::validate(&root, &self.joint_travel, mounts, &mut plan)?;
+                travel::validate(&root, &self.joint_travel, &mut plan)?;
             }
-            validate(&self.edits, session, overlay, mounts, &mut plan)?;
+            validate(&self.edits, overlay, &mut plan)?;
             for (entry, replacements) in &self.replacements {
                 let original = &originals[entry];
                 let current = resolution::resolve_with(entry, overlay)?;
-                let graph = match mounts.frames(&current)? {
-                    Some(frames) => Graph::build_for_exchange_with_mount_frames(&current, frames),
-                    None => Graph::build_for_exchange(&current),
-                };
+                let graph = Graph::build_for_exchange(&current);
                 let mut check_software = false;
                 for (id, target) in replacements {
                     check_software |= component_replacement::validate(
@@ -1023,9 +971,7 @@ fn revision_conflict(definition: &Path, revision: SourceDigest) -> String {
 
 fn validate(
     edits: &[ProjectEdits],
-    session: &DocumentSession,
     overlay: &Overlay,
-    mounts: &stock::Prepared,
     plan: &mut cad_proof::Plan,
 ) -> Result<(), String> {
     for edit in edits {
@@ -1051,8 +997,6 @@ fn validate(
             matches!(
                 edit,
                 Edit::AddInclude(_)
-                    | Edit::SetMount(_)
-                    | Edit::SetMountExport(_)
                     | Edit::AddBehavior { .. }
                     | Edit::SetConnection(_)
                     | Edit::SetButtonContactMapping { .. }
@@ -1064,7 +1008,6 @@ fn validate(
                     | Edit::SetTemplate(_)
             )
         });
-        let linked = stock::interested(&edit.edits);
         let local_joint = edit
             .edits
             .iter()
@@ -1077,32 +1020,16 @@ fn validate(
             }),
             _ => None,
         };
-        if semantic || linked || subject.is_some() {
+        if semantic || local_joint || subject.is_some() {
             let root = resolution::resolve_with(&edit.entry, overlay)?;
-            if semantic || subject.is_some() {
-                root.require_valid()?;
-            }
-            if linked {
-                let previous = stock::needs_shared_cad_baseline(&edit.edits)
-                    .then(|| session.project_document(&edit.entry))
-                    .transpose()?;
-                if mounts.validate(&root, &edit.edits, previous.as_deref())? {
-                    plan.include_stock_mounts(&root)?;
-                }
-            }
+            root.require_valid()?;
             if local_joint {
-                assembly::authoring_graph(&root, mounts)?;
+                assembly::authoring_graph(&root)?;
             }
             if let Some(subject) = subject
                 && let crate::source::Placement::Fixed(anchor) = &subject.placement
             {
-                let system = scenario::fixed_subject(
-                    &root,
-                    subject,
-                    anchor,
-                    overlay,
-                    mounts.frames(&root)?,
-                )?;
+                let system = scenario::fixed_subject(&root, subject, anchor, overlay)?;
                 plan.include_motion(&system)?;
             }
         }
@@ -1163,16 +1090,13 @@ pub(in crate::studio_session) fn apply_saved(
     }
     check_saved_state(&session)?;
     let intent = request.intent(&project, &session)?;
-    let inputs = intent.mount_inputs(&session)?;
-    let needs_mounts = !inputs.is_empty();
-    let mounts = inputs.prepare(cancel)?;
-    let planes = intent.prepare_planes(&session, &mounts, cancel)?;
-    let (preview, plan) = intent.preview(&session, &mounts, None, planes.as_ref())?;
-    let (mut preview, current, proof) = if !needs_mounts && planes.is_none() && plan.is_empty() {
+    let planes = intent.prepare_planes(&session, cancel)?;
+    let (preview, plan) = intent.preview(&session, None, planes.as_ref())?;
+    let (mut preview, current, proof) = if planes.is_none() && plan.is_empty() {
         (preview, plan, None)
     } else {
         drop(preview);
-        let proof = intent.prepare_proof(&session, plan, mounts, planes, cancel)?;
+        let proof = intent.prepare_proof(&session, plan, planes, cancel)?;
         let (preview, current) = intent.preview_prepared(&session, &proof)?;
         (preview, current, Some(proof))
     };
@@ -1252,21 +1176,18 @@ pub(in crate::studio_session) fn start_live(
     let session = live_session(editor)?;
     let project = request.target.current_project()?;
     let intent = request.intent(&project, session)?;
-    let inputs = intent.mount_inputs(session)?;
-    if !inputs.is_empty() || intent.uses_planes() {
+    if intent.uses_planes() {
         let owner = Arc::downgrade(&editor.authoring_lease(session.journal_owner())?);
         let snapshot = session.clone();
         let job = Job::spawn(move |cancel| {
-            let mounts = inputs.prepare(&cancel)?;
-            let planes = intent.prepare_planes(&snapshot, &mounts, &cancel)?;
-            let (_, plan) = intent.preview(&snapshot, &mounts, None, planes.as_ref())?;
-            let proof = intent.prepare_proof(&snapshot, plan, mounts, planes, &cancel)?;
+            let planes = intent.prepare_planes(&snapshot, &cancel)?;
+            let (_, plan) = intent.preview(&snapshot, None, planes.as_ref())?;
+            let proof = intent.prepare_proof(&snapshot, plan, planes, &cancel)?;
             Ok((intent, proof))
         });
         return Ok(Live::Preparing(PendingCad { owner, job }));
     }
-    let mounts = stock::Prepared::default();
-    let (preview, plan) = intent.preview(session, &mounts, None, None)?;
+    let (preview, plan) = intent.preview(session, None, None)?;
     if plan.is_empty() {
         return intent
             .admit_live(editor, &project, preview, plan, None, live)
@@ -1275,7 +1196,7 @@ pub(in crate::studio_session) fn start_live(
     let owner = Arc::downgrade(&editor.authoring_lease(session.journal_owner())?);
     let snapshot = session.clone();
     let job = Job::spawn(move |cancel| {
-        let proof = intent.prepare_proof(&snapshot, plan, mounts, None, &cancel)?;
+        let proof = intent.prepare_proof(&snapshot, plan, None, &cancel)?;
         Ok((intent, proof))
     });
     Ok(Live::Preparing(PendingCad { owner, job }))

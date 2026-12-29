@@ -34,7 +34,6 @@ pub struct View {
     pub(crate) capture_grid: Option<bool>,
     pub(crate) capture_world_axes: bool,
     pub joint_markers: bool,
-    pub mount_markers: bool,
     pub capability_frames: bool,
     /// Design has its own workplane visibility, independent of simulation overlays.
     pub design_grid: bool,
@@ -78,7 +77,6 @@ impl Default for View {
             capture_grid: None,
             capture_world_axes: false,
             joint_markers: false,
-            mount_markers: false,
             capability_frames: false,
             design_grid: true,
             cad_display: CadDisplay::ShadedWithEdges,

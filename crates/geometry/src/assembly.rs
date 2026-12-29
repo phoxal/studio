@@ -1,11 +1,10 @@
 //! Mechanical lowering from the single resolved source closure. UI and Runs share these addresses.
 use crate::mechanics::{compose, relative};
-use phoxal::model::identity::{InstanceId, MAX_INSTANCE_DEPTH, ObjectId, SourceDigest};
+use phoxal::model::identity::{InstanceId, MAX_INSTANCE_DEPTH, ObjectId};
 use phoxal_tooling::{
-    resolution::{Occurrence, ResolvedMount, ResolvedRoot},
+    resolution::{Occurrence, ResolvedRoot},
     source::{
-        AnchorTarget, Definition, Endpoint, Geometry, Joint, JointKind, MountPlacement, Pose,
-        Primary, Solid,
+        AnchorTarget, Definition, Endpoint, Geometry, Joint, JointKind, Pose, Primary, Solid,
     },
 };
 use std::{
@@ -77,34 +76,6 @@ pub struct Interface {
     pub frame: Pose,
 }
 
-/// Exact linked Mount frames admitted for their leaf Component source revisions.
-#[derive(Clone, Default)]
-pub struct MountFrames {
-    frames: BTreeMap<(SourceDigest, ObjectId), Result<Pose, String>>,
-}
-
-impl MountFrames {
-    pub fn record(&mut self, revision: SourceDigest, id: ObjectId, pose: Result<Pose, String>) {
-        self.frames.insert((revision, id), pose);
-    }
-
-    pub fn pose(&self, mount: &ResolvedMount) -> Result<Pose, String> {
-        let rotation = match &mount.placement {
-            MountPlacement::Local(pose) => return Ok(*pose),
-            MountPlacement::StockFace { rotation, .. } => rotation,
-        };
-        let pose = self
-            .frames
-            .get(&(mount.revision, mount.id.clone()))
-            .cloned()
-            .ok_or("Exact CAD face evidence is unavailable for this Mount revision.")??;
-        if !pose.position.into_iter().all(f64::is_finite) || &pose.rotation != rotation {
-            return Err("The captured CAD Mount pose does not match its authored frame.".into());
-        }
-        Ok(pose)
-    }
-}
-
 #[derive(Clone)]
 pub struct Graph {
     pub bodies: BTreeMap<Address, Body>,
@@ -116,7 +87,6 @@ pub struct Graph {
     pub names: BTreeMap<Address, String>,
     scope_names: BTreeMap<Vec<InstanceId>, String>,
     sources: BTreeMap<Vec<InstanceId>, Definition>,
-    mounts: BTreeMap<Address, Result<Interface, String>>,
 }
 impl Graph {
     pub fn build(root: &ResolvedRoot) -> Self {
@@ -124,35 +94,18 @@ impl Graph {
     }
 
     pub fn build_occurrences(root: &ResolvedRoot, occurrences: &[Occurrence]) -> Self {
-        Self::build_occurrences_with_mount_frames(root, occurrences, &MountFrames::default())
-    }
-
-    pub fn build_with_mount_frames(root: &ResolvedRoot, frames: &MountFrames) -> Self {
-        Self::build_occurrences_with_mount_frames(root, &root.occurrences, frames)
-    }
-
-    pub fn build_occurrences_with_mount_frames(
-        root: &ResolvedRoot,
-        occurrences: &[Occurrence],
-        frames: &MountFrames,
-    ) -> Self {
-        Self::build_placed(root, occurrences, true, frames)
+        Self::build_placed(root, occurrences, true)
     }
 
     /// CAD exchange can represent parts before the assembly has physical connections.
     pub fn build_for_exchange(root: &ResolvedRoot) -> Self {
-        Self::build_for_exchange_with_mount_frames(root, &MountFrames::default())
-    }
-
-    pub fn build_for_exchange_with_mount_frames(root: &ResolvedRoot, frames: &MountFrames) -> Self {
-        Self::build_placed(root, &root.occurrences, false, frames)
+        Self::build_placed(root, &root.occurrences, false)
     }
 
     fn build_placed(
         root: &ResolvedRoot,
         occurrences: &[Occurrence],
         require_connected: bool,
-        frames: &MountFrames,
     ) -> Self {
         let mut graph = Self {
             bodies: BTreeMap::new(),
@@ -164,9 +117,7 @@ impl Graph {
             names: BTreeMap::new(),
             scope_names: BTreeMap::new(),
             sources: BTreeMap::new(),
-            mounts: BTreeMap::new(),
         };
-        let mut mounts = None;
         for occurrence in occurrences {
             let scope = &occurrence.path.instances;
             let doc = &root.definitions[&occurrence.source].document;
@@ -200,32 +151,6 @@ impl Graph {
                 }
             }
             if let Definition::Assembly(c) = &def {
-                // Retain the published interfaces even before an Attachment uses them.
-                for id in c
-                    .mounts
-                    .iter()
-                    .map(|mount| &mount.id)
-                    .chain(c.mount_exports.iter().map(|export| &export.id))
-                {
-                    let lookup = mounts.get_or_insert_with(|| root.mounts(occurrences));
-                    let address = Address {
-                        scope: scope.clone(),
-                        object: id.clone(),
-                    };
-                    let interface = lookup.resolve(scope, id).and_then(|mount| {
-                        let frame = frames
-                            .pose(&mount)
-                            .map_err(|issue| format!("Mount {address}: {issue}"))?;
-                        Ok(Interface {
-                            body: Address {
-                                scope: mount.scope,
-                                object: mount.body,
-                            },
-                            frame,
-                        })
-                    });
-                    graph.mounts.insert(address, interface);
-                }
                 for s in &c.solids {
                     let address = Address {
                         scope: scope.clone(),
@@ -381,21 +306,18 @@ impl Graph {
         }
     }
 
-    /// Group motion needs every authored Mount connection's exact endpoints.
-    /// An unconnected part or an unused Mount can still be moved.
+    /// Moving a group requires every attachment to resolve to its exact two bodies.
     pub fn require_attachment_frames(&self) -> Result<(), String> {
         for (scope, definition) in &self.sources {
             for attachment in definition.attachments() {
                 for (field, endpoint) in [("a", &attachment.a), ("b", &attachment.b)] {
-                    if matches!(endpoint, Endpoint::Mount { .. }) {
-                        self.endpoint(scope, endpoint).map_err(|error| {
-                            let address = Address {
-                                scope: scope.clone(),
-                                object: attachment.id.clone(),
-                            };
-                            format!("Attachment {address} endpoint {field}: {error}")
-                        })?;
-                    }
+                    self.endpoint(scope, endpoint).map_err(|error| {
+                        let address = Address {
+                            scope: scope.clone(),
+                            object: attachment.id.clone(),
+                        };
+                        format!("Attachment {address} endpoint {field}: {error}")
+                    })?;
                 }
             }
         }
@@ -450,23 +372,6 @@ impl Graph {
             Primary::Child(child) => self.primary(&child_scope(scope, child)),
         }
     }
-    /// Resolve the visible Mount on an exact occurrence using admitted local geometry.
-    pub fn mount(&self, scope: &[InstanceId], id: &ObjectId) -> Result<Interface, String> {
-        let address = Address {
-            scope: scope.to_vec(),
-            object: id.clone(),
-        };
-        let interface = self
-            .mounts
-            .get(&address)
-            .cloned()
-            .ok_or_else(|| format!("No Mount or Mount export named {address}."))??;
-        if !self.bodies.contains_key(&interface.body) {
-            return Err(format!("Solid {} is missing", interface.body));
-        }
-        Ok(interface)
-    }
-
     pub fn endpoint(&self, scope: &[InstanceId], endpoint: &Endpoint) -> Result<Interface, String> {
         let interface = match endpoint {
             Endpoint::Solid(solid) => Interface {
@@ -489,9 +394,6 @@ impl Graph {
                     },
                     frame: Pose::default(),
                 }
-            }
-            Endpoint::Mount { child, mount } => {
-                return self.mount(&child_scope(scope, child), mount);
             }
         };
         if !self.bodies.contains_key(&interface.body) {
@@ -863,7 +765,7 @@ mod qualification {
         );
     }
     #[test]
-    fn mount_attachments_use_published_frames_on_exact_occurrences() {
+    fn repeated_nested_bodies_keep_independent_local_frames_and_reject_obsolete_endpoints() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         put(
@@ -871,17 +773,14 @@ mod qualification {
             "carrier/leaf/component.xml",
             141,
             "component",
-            r#"<solid id="case" geometry="box" size="0.1 0.1 0.1"/>
-                <mount id="pin" body="case" position="0 0 0.03"
-                    rotation="0 0 0.7071067811865475 0.7071067811865476"/>"#,
+            r#"<solid id="case" geometry="box" size="0.1 0.1 0.1"/>"#,
         );
         put(
             root,
             "carrier/component.xml",
             142,
             "component",
-            r#"<include id="leaf" path="leaf/component.xml" ownership="owned"/>
-                <mount_export id="tool" child="leaf" mount="pin"/>"#,
+            r#"<include id="leaf" path="leaf/component.xml" ownership="owned"/>"#,
         );
         let includes = r#"<include id="left" path="carrier/component.xml" ownership="owned"/>
             <include id="right" path="carrier/component.xml" ownership="owned"
@@ -890,22 +789,22 @@ mod qualification {
         let resolved = phoxal_tooling::resolution::resolve(&system).unwrap();
         resolved.require_valid().unwrap();
         let graph = Graph::build(&resolved);
-        let a = Endpoint::parse("left.mount:tool").unwrap();
-        let b = Endpoint::parse("right.mount:tool").unwrap();
+        let a = Endpoint::parse("left.leaf.solid:case").unwrap();
+        let b = Endpoint::parse("right.leaf.solid:case").unwrap();
         let left = graph.endpoint(&[], &a).unwrap();
         let right = graph.endpoint(&[], &b).unwrap();
         assert_eq!(left.body.to_string(), "left/leaf/case");
         assert_eq!(right.body.to_string(), "right/leaf/case");
-        assert_eq!(left.frame.position, [0., 0., 0.03]);
-        assert_eq!(graph.world(&right).unwrap().position, [2., 0., 0.03]);
+        assert_eq!(left.frame, Pose::default());
+        assert_eq!(graph.world(&right).unwrap().position, [2., 0., 0.]);
         assert!(
             graph
-                .endpoint(&[], &Endpoint::parse("right.mount:pin").unwrap())
+                .endpoint(&[], &Endpoint::parse("right.solid:case").unwrap())
                 .is_err()
         );
 
-        let attachment = r#"<attachment id="link" a="left.mount:tool" b="right.mount:tool"
-            frame_a="0 -1 0" frame_b="0 -1 0" rotation_b="0 0 1 0"/>"#;
+        let attachment = r#"<attachment id="link" a="left.leaf.solid:case" b="right.leaf.solid:case"
+frame_a="1 0 0.03" frame_b="1 0 0.03" rotation_b="0 0 1 0"/>"#;
         put(
             root,
             "system.xml",
@@ -933,7 +832,7 @@ mod qualification {
             ));
         }
 
-        let broken = attachment.replace("right.mount:tool", "right.mount:pin");
+        let broken = attachment.replace("right.leaf.solid:case", "right.mount:pin");
         put(
             root,
             "system.xml",
@@ -949,125 +848,7 @@ mod qualification {
         assert_eq!(issue.path, system.canonicalize().unwrap());
         assert_eq!(issue.issue.object.as_deref(), Some("link"));
         assert_eq!(issue.issue.field.as_deref(), Some("b"));
-        assert!(
-            issue
-                .to_string()
-                .contains("No Mount or Mount export named right/pin")
-        );
-    }
-    #[test]
-    fn linked_mount_attachment_requires_exact_leaf_revision_and_geometry() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let leaf = |thickness| {
-            put(
-                root,
-                "carrier/leaf/component.xml",
-                144,
-                "component",
-                &format!(
-                    r#"<solid id="case" geometry="cad"><cad>
-                    <box id="stock" size="0.06 0.03 {thickness}"/>
-                </cad></solid>
-                <mount id="pin" body="case" cad_base="stock" cad_side="+Z" cad_anchor="0 0"/>"#
-                ),
-            )
-            .canonicalize()
-            .unwrap()
-        };
-        let owner = leaf(0.012);
-        put(
-            root,
-            "carrier/component.xml",
-            145,
-            "component",
-            r#"<include id="leaf" path="leaf/component.xml" ownership="owned"/>
-                <mount_export id="tool" child="leaf" mount="pin"/>"#,
-        );
-        let system = put(
-            root,
-            "system.xml",
-            146,
-            "system",
-            r#"<include id="left" path="carrier/component.xml" ownership="owned"/>
-                <include id="right" path="carrier/component.xml" ownership="owned" position="0.03 0 0"/>
-                <attachment id="link" a="left.mount:tool" b="right.mount:tool" frame_a="0.03 0 0"/>"#,
-        );
-        let root = || {
-            let resolved = phoxal_tooling::resolution::resolve(&system).unwrap();
-            resolved.require_valid().unwrap();
-            resolved
-        };
-        let id = |value| ObjectId::new(value).unwrap();
-        let right = [InstanceId::new("right").unwrap()];
-        let resolved = root();
-        let first = resolved.definitions[&owner].document.digest();
-        let mut frames = MountFrames::default();
-        let at = |z| Pose {
-            position: [0., 0., z],
-            ..Pose::default()
-        };
-
-        let independent = phoxal_tooling::resolution::resolve(&owner).unwrap();
-        let unattached = Graph::build(&independent);
-        assert!(unattached.mount(&[], &id("pin")).is_err());
-        unattached.require_attachment_frames().unwrap();
-
-        let graph = Graph::build(&resolved);
-        assert!(graph.constraints.is_empty());
-        assert!(
-            graph
-                .require_valid()
-                .unwrap_err()
-                .contains("Exact CAD face evidence")
-        );
-        let motion_issue = graph.require_attachment_frames().unwrap_err();
-        assert!(motion_issue.contains("Attachment link endpoint a"));
-        assert!(motion_issue.contains("Exact CAD face evidence"));
-        frames.record(first, id("tool"), Ok(at(0.006)));
-        assert!(
-            Graph::build_with_mount_frames(&resolved, &frames)
-                .mount(&right, &id("tool"))
-                .is_err()
-        );
-        frames.record(first, id("pin"), Ok(at(0.006)));
-        let graph = Graph::build_with_mount_frames(&resolved, &frames);
-        graph.require_valid().unwrap();
-        graph.require_attachment_frames().unwrap();
-        let mount = graph.mount(&right, &id("tool")).unwrap();
-        assert_eq!(mount.body.to_string(), "right/leaf/case");
-        assert_eq!(graph.world(&mount).unwrap().position, [0.03, 0., 0.006]);
-
-        leaf(0.02);
-        let changed = root();
-        let second = changed.definitions[&owner].document.digest();
-        assert_ne!(first, second);
-        let stale = Graph::build_with_mount_frames(&changed, &frames);
-        assert!(
-            stale
-                .require_valid()
-                .unwrap_err()
-                .contains("Exact CAD face evidence")
-        );
-        frames.record(second, id("pin"), Err("Saved stock face was split.".into()));
-        let split = Graph::build_with_mount_frames(&changed, &frames);
-        assert!(
-            split
-                .require_attachment_frames()
-                .unwrap_err()
-                .contains("Saved stock face was split")
-        );
-        assert!(
-            split
-                .require_valid()
-                .unwrap_err()
-                .contains("Saved stock face was split")
-        );
-        frames.record(second, id("pin"), Ok(at(0.01)));
-        let graph = Graph::build_for_exchange_with_mount_frames(&changed, &frames);
-        graph.require_valid().unwrap();
-        let mount = graph.mount(&right, &id("tool")).unwrap();
-        assert_eq!(graph.world(&mount).unwrap().position, [0.03, 0., 0.01]);
+        assert!(issue.to_string().contains("right.mount:pin"));
     }
     #[test]
     fn fixed_scene_occurrences_resolve_local_and_nested_solid_anchors() {

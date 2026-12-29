@@ -381,7 +381,6 @@ fn return_actions(ui: &mut egui::Ui, editor: &mut Editor) {
 
 pub fn open_selected(editor: &mut Editor) {
     if crate::construction::has_draft(editor)
-        || crate::assembly_ui::mount::has_changes(editor)
         || crate::mechanism_edit::has_draft(editor)
         || crate::integration_ui::has_draft(editor)
     {
@@ -424,9 +423,6 @@ pub fn open_selected(editor: &mut Editor) {
     if let Definition::Assembly(c) = doc.definition() {
         if c.sketches.iter().any(|sketch| sketch.id == id) {
             crate::construction::open_sketch(editor, &id);
-            return;
-        }
-        if crate::assembly_ui::mount::open(editor, &id) {
             return;
         }
         if let Some(solid) = c.solids.iter().find(|s| s.id == id) {
@@ -564,7 +560,6 @@ fn object_row_preview(
         },
         selected: crate::assembly_ui::current_attachment::occurrence_selected(editor, id)
             .or_else(|| crate::assembly_ui::surface_attachment::occurrence_selected(editor, id))
-            .or_else(|| crate::assembly_ui::mount_connection::occurrence_selected(editor, id))
             .unwrap_or_else(|| {
                 editor.selected() == Some(id) || editor.construction.additional.contains(id)
             }),
@@ -626,7 +621,6 @@ fn object_row_preview(
         || crate::assembly_ui::placement_contact::task_active(editor)
         || crate::assembly_ui::current_attachment::active(editor)
         || crate::assembly_ui::surface_attachment::active(editor)
-        || crate::assembly_ui::mount_connection::active(editor)
     {
         super::structure::row(ui, editor, id, &response);
         return response;
@@ -1438,21 +1432,12 @@ fn endpoint_name(
     document: &SourceDocument,
     endpoint: &crate::source::Endpoint,
 ) -> String {
-    let name = super::relationships::label(
+    super::relationships::label(
         document,
         editor.resolved.as_ref(),
         &editor.occurrence,
         endpoint,
-    );
-    if matches!(endpoint, crate::source::Endpoint::Mount { .. })
-        && let Some(solid) = editor.graph.as_ref().and_then(|graph| {
-            let interface = graph.endpoint(&editor.occurrence, endpoint).ok()?;
-            graph.names.get(&interface.body)
-        })
-    {
-        return format!("{name} ({solid})");
-    }
-    name
+    )
 }
 
 pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -1658,33 +1643,6 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                 },
             );
         }
-        if component {
-            super::structure::collection(
-                ui,
-                editor,
-                &doc,
-                "Mounts",
-                (!c.solids.is_empty() || !c.integration.children.is_empty())
-                    .then_some(crate::assembly_ui::mount::add_menu),
-                |ui, editor| {
-                    for mount in &c.mounts {
-                        object_row_with_detail(
-                            ui,
-                            editor,
-                            &mount.id,
-                            Icon::Transform,
-                            &doc.object_name(&mount.body),
-                        );
-                    }
-                    for export in &c.mount_exports {
-                        let child = ObjectId::new(export.child.as_str())
-                            .map_or_else(|_| export.child.to_string(), |id| doc.object_name(&id));
-                        let summary = format!("{child} · {}", export.mount);
-                        object_row_with_detail(ui, editor, &export.id, Icon::Transform, &summary);
-                    }
-                },
-            );
-        }
         if component && !composite {
             super::structure::collection(
                 ui,
@@ -1703,8 +1661,7 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
             );
         }
         components(ui, editor, &doc, &c.integration);
-        let can_add_connection = crate::assembly_ui::can_connect_mounts(editor)
-            || crate::assembly_ui::can_attach_at_current_positions(editor);
+        let can_add_connection = crate::assembly_ui::can_attach_at_current_positions(editor);
         if can_add_connection || !c.integration.attachments.is_empty() {
             super::structure::collection(
                 ui,
@@ -2138,7 +2095,6 @@ pub fn viewport_feedback(ui: &mut egui::Ui, editor: &Editor) {
     }
     if crate::assembly_ui::placing_reference(editor)
         || crate::assembly_ui::current_attachment::active(editor)
-        || crate::assembly_ui::mount_connection::active(editor)
     {
         return;
     }
@@ -2358,7 +2314,7 @@ mod tests {
                     .outer_rect;
             assert!((sidebar.width() - width).abs() <= 0.5, "{sidebar:?}");
             assert_eq!(editor.preferences.structure_width, width);
-            for heading in ["Solids", "Joints", "Mounts"] {
+            for heading in ["Solids", "Joints"] {
                 assert!(
                     output.shapes.iter().any(|shape| {
                         let egui::Shape::Text(text) = &shape.shape else {
@@ -2379,7 +2335,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .nodes;
-            for name in ["Add to Solids", "Add to Joints", "Add to Mounts"] {
+            for name in ["Add to Solids", "Add to Joints"] {
                 let node = nodes
                     .iter()
                     .find_map(|(_, node)| (node.label() == Some(name)).then_some(node))

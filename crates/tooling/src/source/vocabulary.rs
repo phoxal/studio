@@ -1,6 +1,6 @@
 //! Vocabulary of the sole source reader. No independent parsing entry point.
 pub(super) fn component_composition_record(name: &str) -> bool {
-    matches!(name, "include" | "attachment" | "primary" | "mount_export")
+    matches!(name, "include" | "attachment" | "primary")
 }
 
 pub(super) fn id_is_owner_scoped(name: &str, parent: &str) -> bool {
@@ -373,21 +373,6 @@ pub(super) fn rule(
             &["name", "si", "unit"],
         ),
         "expose" => (&["component"], &["name", "joint"]),
-        "mount" => (
-            &["component"],
-            &[
-                "id",
-                "label",
-                "body",
-                "position",
-                "rotation",
-                "cad_base",
-                "cad_side",
-                "cad_anchor",
-                "normal_offset",
-            ],
-        ),
-        "mount_export" => (&["component"], &["id", "label", "child", "mount"]),
         "primary" => (ASSEMBLY, &["body", "child"]),
         "attachment" => (
             ASSEMBLY,

@@ -231,17 +231,15 @@ impl AuthoringQuery {
     fn inspect(
         self,
         root: &crate::resolution::ResolvedRoot,
-        cached: Option<(&crate::assembly::Graph, &crate::assembly::MountFrames)>,
+        cached: Option<&crate::assembly::Graph>,
     ) -> Result<AuthoringReport, String> {
         match self {
             Self::BehaviorSettings { occurrence } => {
-                document_edit::behavior::inspect(root, &occurrence, cached.map(|(graph, _)| graph))
+                document_edit::behavior::inspect(root, &occurrence, cached)
                     .map(AuthoringReport::BehaviorSettings)
             }
-            Self::CadSolid { address } => {
-                cad_inspection::inspect(root, &address, cached.map(|(_, frames)| frames))
-                    .map(|report| AuthoringReport::CadSolid(Box::new(report)))
-            }
+            Self::CadSolid { address } => cad_inspection::inspect(root, &address)
+                .map(|report| AuthoringReport::CadSolid(Box::new(report))),
             Self::CadSketches => {
                 cad_inspection::sketch_catalog(root).map(AuthoringReport::CadSketches)
             }
@@ -251,10 +249,7 @@ impl AuthoringQuery {
     fn live(self, editor: &Editor, id: Uuid, entry: &Path) -> Result<AuthoringReport, String> {
         let root = authoring_root(editor, id, entry)?;
         let cached = if matches!(&root, Cow::Borrowed(_)) {
-            editor
-                .graph
-                .as_ref()
-                .map(|graph| (graph, &editor.assets.mount_frames))
+            editor.graph.as_ref()
         } else {
             None
         };

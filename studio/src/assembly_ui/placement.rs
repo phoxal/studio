@@ -207,7 +207,7 @@ mod tests {
           <solid id="body" geometry="box" size="0.1 0.1 0.1"/>
           <solid id="moving" geometry="box" size="0.04 0.04 0.04" position="0 0 0.2"/>
           <joint id="hinge" kind="rotational" a="body" b="moving" frame_a="0 0 0.2" axis="0 0 1"/>
-          <mount id="plug" body="body" position="-0.05 0 0"/><primary body="body"/>
+          <primary body="body"/>
         </component>"#,
         )
         .unwrap();
@@ -217,7 +217,7 @@ mod tests {
             format!(
                 r#"<component schema="1" uid="{uid}" name="Base">
           <solid id="base" geometry="box" size="0.1 0.1 0.1"/>
-          <mount id="socket" body="base" position="0.05 0 0"/><primary body="base"/>
+          <primary body="base"/>
         </component>"#
             ),
         )
@@ -490,49 +490,6 @@ mod tests {
         editor.refresh().unwrap();
         assert_eq!(editor.document().unwrap().digest(), document.digest());
         assert!(!editor.session.as_ref().unwrap().files()[&child].editable);
-        assert_eq!(std::fs::read(child).unwrap(), child_bytes);
-        assert!(editor.session.as_mut().unwrap().undo().unwrap());
-        editor.refresh().unwrap();
-        assert_eq!(editor.document().unwrap().digest(), before);
-        assert!(!editor.session.as_ref().unwrap().has_undo());
-    }
-
-    #[test]
-    fn linked_mount_alignment_is_inert_and_shares_one_undo_with_placement() {
-        let (_dir, mut editor, child) = editor();
-        let before = editor.document().unwrap().digest();
-        let child_bytes = std::fs::read(&child).unwrap();
-        let ctx = egui::Context::default();
-        crate::ui::install(&ctx);
-        begin_review(&mut editor, child.clone()).unwrap();
-        ready(&ctx, &mut editor);
-        let part = tentative::child(&editor).unwrap().clone();
-        action(&ctx, &mut editor, "Connect using Mounts");
-        assert!(tentative::tool(&editor).is_none());
-        assert!(tentative::set_pose(&mut editor, Pose::default()).is_err());
-        action_at(&ctx, &mut editor, "Choose a Mount", Some(0));
-        action(&ctx, &mut editor, "base · socket");
-        action(&ctx, &mut editor, "Choose a Mount");
-        let before_review = editor.view.clone();
-        action(&ctx, &mut editor, "Linked mechanism · plug");
-        assert!(editor.view == before_review);
-        assert_eq!(editor.document().unwrap().digest(), before);
-        assert!(editor.assembly.attach.is_none());
-        action(&ctx, &mut editor, "Place and attach");
-        published(&ctx, &mut editor);
-        let document = editor.document().unwrap();
-        let assembly = document.definition().integration().unwrap();
-        let [attachment] = assembly.attachments.as_slice() else {
-            panic!("expected one attachment")
-        };
-        assert_eq!(attachment.a.to_string(), "base.mount:socket");
-        assert_eq!(attachment.b.to_string(), format!("{part}.mount:plug"));
-        let graph = editor.graph.as_ref().unwrap();
-        assert!(graph.issues.is_empty(), "{:?}", graph.issues);
-        assert!(graph.constraints.iter().any(|constraint| {
-            constraint.joint.is_some() && constraint.address.scope == [part.clone()]
-        }));
-        assert_eq!(graph.placements[&vec![part]].position, [0.1, 0., 0.]);
         assert_eq!(std::fs::read(child).unwrap(), child_bytes);
         assert!(editor.session.as_mut().unwrap().undo().unwrap());
         editor.refresh().unwrap();

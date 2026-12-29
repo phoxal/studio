@@ -52,7 +52,8 @@ pub(crate) fn validated_graph_with_cancel(
     root: &ResolvedRoot,
     cancel: &AtomicBool,
 ) -> Result<Graph, String> {
-    let graph = crate::assets::mount_frames::graph(root, cancel)?;
+    crate::preparation::check_cancelled(cancel)?;
+    let graph = crate::assembly::Graph::build(root);
     graph.require_valid()?;
     for (owner, program) in design_programs(root) {
         resolve(&graph, owner, program)?;

@@ -32,12 +32,12 @@ pub(crate) struct DesignMeasurement {
 pub(crate) enum Candidates {
     Any,
     EditableCopy(DefinitionOrigin),
-    RequiresNamedMounts,
+    DetachFirst,
 }
 
 pub(crate) fn candidates(root: &ResolvedRoot, child: &InstanceId) -> Candidates {
     let Definition::Assembly(system) = root.root().definition() else {
-        return Candidates::RequiresNamedMounts;
+        return Candidates::DetachFirst;
     };
     if !system
         .integration
@@ -63,7 +63,7 @@ pub(crate) fn candidates(root: &ResolvedRoot, child: &InstanceId) -> Candidates 
             version: header.version.clone(),
         });
     }
-    Candidates::RequiresNamedMounts
+    Candidates::DetachFirst
 }
 
 pub(crate) fn edit(
@@ -141,7 +141,7 @@ pub(crate) fn validate(
     Ok(requires_virtual_software)
 }
 
-/// Direct Solid endpoints identify a particular design, unlike published Mounts.
+/// Direct Solid endpoints identify a particular design.
 /// A Library derivative may retain those endpoints when their geometry and poses are verified.
 pub(crate) fn retained_solid_endpoints(
     current: &ResolvedRoot,
@@ -177,7 +177,7 @@ pub(crate) fn retained_solid_endpoints(
         for (endpoint, path, solid) in solid_endpoints(attachment, child) {
             if !derivative {
                 return Err(format!(
-                    "Attachment {} connects directly to {endpoint}. Choose an editable copy of the installed Library Component or connect through named Mounts.",
+                    "Attachment {} connects directly to {endpoint}. Choose an editable copy of the installed Library Component or detach it first.",
                     attachment.id
                 ));
             }

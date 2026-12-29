@@ -228,7 +228,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                             .truncate(),
                     )
                     .on_hover_text(if assembly {
-                        "Place all supplier bodies together as one rigid Solid. You can add Mounts to the imported geometry."
+                        "Place all supplier bodies together as one rigid Solid. Connect the resulting body directly."
                     } else {
                         &title
                     });
@@ -805,15 +805,6 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         &mut editor.view.joint_markers,
         "Show Joint and attachment icons. Select or hover a Joint for its motion, axis and reference anchors.",
     );
-    if super::activity::design_active(editor) && super::system::active(editor) {
-        menu::toggle(
-            ui,
-            Icon::Connect,
-            "Mount markers",
-            &mut editor.view.mount_markers,
-            "Show Mount frames accessible from this assembly or Component.",
-        );
-    }
     menu::toggle(
         ui,
         Icon::Focus,
@@ -1123,9 +1114,6 @@ mod tests {
         );
         click(&ctx, &mut editor, "World axes");
         assert!(!editor.view.grid && !editor.view.world_axes);
-        assert!(!editor.view.mount_markers);
-        click(&ctx, &mut editor, "Mount markers");
-        assert!(editor.view.mount_markers);
         click(&ctx, &mut editor, "Collision shapes");
         assert!(editor.view.collisions);
         assert!(view_menu_open(&ctx));

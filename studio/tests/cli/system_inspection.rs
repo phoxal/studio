@@ -85,7 +85,6 @@ fn inspection_reports_attachment_endpoints_before_assembly_validation() {
             r#"<component schema="1" uid="{uid}" version="0.1.0" name="Block">
   <solid id="block" geometry="box" size="0.1 0.1 0.1"/>
   <primary body="block"/>
-  <mount id="socket" body="block" position="0.025 0 0"/>
 </component>"#,
         ),
     )
@@ -132,10 +131,10 @@ fn inspection_reports_attachment_endpoints_before_assembly_validation() {
     assert_eq!(report["components"][1]["path"], "child");
     assert_eq!(report["solids"][1]["address"], "child/block");
     assert_eq!(report["solids"][1]["endpoint"], "child.solid:block");
-    assert_eq!(report["mounts"][1]["endpoint"], "child.mount:socket");
+    assert!(report.get("mounts").is_none());
     assert_eq!(
-        report["mounts"][1]["system_pose"]["position_m"],
-        json!([0.125, 0.0, 0.0]),
+        report["solids"][1]["system_pose"]["position_m"],
+        json!([0.1, 0.0, 0.0]),
     );
     assert_eq!(fs::read(project.join("system.xml")).unwrap(), before);
 
@@ -143,13 +142,63 @@ fn inspection_reports_attachment_endpoints_before_assembly_validation() {
         &report["document_revision"],
         json!([{
             "op": "attach_rigid_at_current_pose", "id": "mount-block",
-            "parent": report["mounts"][0]["endpoint"],
-            "attached": report["mounts"][1]["endpoint"],
+            "parent": report["solids"][0]["endpoint"],
+            "attached": report["solids"][1]["endpoint"],
         }]),
     );
     assert_eq!(success(run(&["system", "validate"]))["valid"], true);
     assert_eq!(
         success(run(&["system", "inspect"]))["assembly_issues"],
         json!([]),
+    );
+}
+
+#[test]
+fn obsolete_references_report_the_file_and_reference_without_rewriting_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let component = scratch.path().join("component.xml");
+    let plain = r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Body">
+      <solid id="case" geometry="box" size="0.1 0.1 0.1"/><primary body="case"/>
+    </component>"#;
+    let validate = |file: &std::path::Path, source: &str, reference: &str| {
+        fs::write(file, source).unwrap();
+        let result = super::cli()
+            .env("PHOXAL_STATE_DIR", scratch.path().join("state"))
+            .arg("validate")
+            .arg(file)
+            .output()
+            .unwrap();
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{result:?}");
+        assert!(
+            diagnostic.contains(file.file_name().unwrap().to_str().unwrap())
+                && diagnostic.contains(reference),
+            "{diagnostic}"
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), source);
+    };
+    for (record, name) in [
+        (r#"<mount id="pin" body="case"/>"#, "pin"),
+        (
+            r#"<mount_export id="socket" child="arm" mount="pin"/>"#,
+            "socket",
+        ),
+    ] {
+        validate(
+            &component,
+            &plain.replace("</component>", &format!("{record}</component>")),
+            name,
+        );
+    }
+    fs::write(&component, plain).unwrap();
+    validate(
+        &scratch.path().join("system.xml"),
+        r#"
+    <system schema="1" uid="uid://5xznrh2synb5jnc4vguhojdpha" name="Robot">
+      <include id="left" path="component.xml" ownership="owned"/>
+      <include id="right" path="component.xml" ownership="owned"/>
+      <attachment id="link" a="left.solid:case" b="right.mount:socket"/>
+    </system>"#,
+        "right.mount:socket",
     );
 }

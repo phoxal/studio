@@ -781,9 +781,7 @@ fn show_workspace(
                     let picking_parent = crate::assembly_ui::placement_contact::task_active(editor);
                     let attaching_bodies = crate::assembly_ui::current_attachment::active(editor);
                     let attaching_surfaces = crate::assembly_ui::surface_attachment::active(editor);
-                    let connecting_mounts = crate::assembly_ui::mount_connection::active(editor);
-                    let editing_mount = crate::assembly_ui::mount::active(editor);
-                    let capturing = measuring || sectioning || aligning || selecting_cad_geometry || picking_parent || attaching_bodies || attaching_surfaces || connecting_mounts || editing_mount;
+                    let capturing = measuring || sectioning || aligning || selecting_cad_geometry || picking_parent || attaching_bodies || attaching_surfaces;
                     let controls_blocked =
                         (workspace(editor) && viewport_tools::canvas_controls(ui, editor)) || over_panel;
                     let section_handle = sectioning && crate::viewport::section::handle(
@@ -859,12 +857,6 @@ fn show_workspace(
                     }
                     if attaching_surfaces {
                         crate::assembly_ui::surface_attachment::viewport_input(editor, &response, input_allowed);
-                    }
-                    if connecting_mounts {
-                        crate::assembly_ui::mount_connection::viewport_input(ui, editor, &response, input_allowed);
-                    }
-                    if editing_mount && input_allowed {
-                        crate::assembly_ui::mount::viewport_input(ui, editor, &response);
                     }
                     let joint_editing = crate::construction::joint_reference::canvas(ui, editor, &response, input_allowed)
                         || crate::construction::joint_motion::canvas(ui, editor, input_allowed);

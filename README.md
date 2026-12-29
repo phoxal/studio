@@ -195,7 +195,8 @@ Later Components with a primary body move with that base by default.
 A rigid offset can span empty space without adding a collider, and joints inside the Component retain their motion.
 Move the placed part to adjust its offset or move the base to carry the assembly.
 Clear **Move with** before placing to leave a part independent for a different connection.
-Use **Connections** for precise surface, body or Mount connections.
+Use **Connections** to join two bodies at their current positions or align two surfaces.
+Connect a motor housing to the chassis and its rotating shaft to the wheel so the joint stays free.
 Scene participants remain independent.
 
 Several instances can share one Component definition.
@@ -232,7 +233,7 @@ The Timeline shows operation names separately, and later features preserve the S
 
 For assembly work, **Align** moves parts while preserving their existing connections.
 **Attach** creates a rigid relationship with the reviewed placement.
-Joint and Mount tasks keep changes to anchors and orientation in the draft until you apply the task.
+A joint keeps changes to its anchor and orientation in the draft until you apply them.
 
 ## Use the CLI
 

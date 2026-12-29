@@ -190,7 +190,6 @@ pub(crate) fn available(editor: &Editor) -> bool {
     !editor.has_preview_return()
         && editor.run.state.mode == crate::run::Mode::Stopped
         && !editor.run.preparing
-        && !editor.assets.mounts_loading()
         && editor
             .document()
             .is_some_and(|document| document.kind().is_assembly())
@@ -271,7 +270,7 @@ pub(crate) fn begin_in(
         template,
         free_simulation,
     )?;
-    require_usable_world(&root, &editor.assets.mount_frames, document.kind())?;
+    require_usable_world(&root, document.kind())?;
     let entry = root.entry;
     let previous = editor.try_system.replace(Temporary {
         directory,
@@ -295,12 +294,8 @@ pub(crate) fn begin_in(
     Ok(())
 }
 
-fn require_usable_world(
-    root: &crate::resolution::ResolvedRoot,
-    mount_frames: &crate::assembly::MountFrames,
-    kind: Kind,
-) -> Result<(), String> {
-    let graph = crate::assembly::Graph::build_with_mount_frames(root, mount_frames);
+fn require_usable_world(root: &crate::resolution::ResolvedRoot, kind: Kind) -> Result<(), String> {
+    let graph = crate::assembly::Graph::build(root);
     if !graph.issues.is_empty() {
         return Err(format!(
             "Correct the physical relationships before opening the simulation.\n{}",

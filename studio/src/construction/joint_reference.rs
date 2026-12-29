@@ -3,12 +3,10 @@ use super::{Fields, JointForm, JointKind};
 use crate::{
     app::Editor,
     assets::step::{PickHit, PickKind},
-    mechanics,
     preparation::Job,
-    source::Definition,
     viewport,
 };
-use bevy::math::{DQuat, DVec3};
+use bevy::math::DVec3;
 use bevy_egui::egui;
 
 #[derive(Clone, Copy)]
@@ -162,7 +160,7 @@ impl State {
     }
 }
 
-pub(super) fn controls(ui: &mut egui::Ui, editor: &Editor, form: &mut JointForm) {
+pub(super) fn controls(ui: &mut egui::Ui, form: &mut JointForm) {
     let mut reference = None;
     let mut pick = None;
     let default_anchor = if form.align {
@@ -192,7 +190,6 @@ pub(super) fn controls(ui: &mut egui::Ui, editor: &Editor, form: &mut JointForm)
                 if ui.button("Component origin").clicked() {
                     reference = Some(Reference::point([0.; 3], "Component origin"));
                 }
-                mounts(ui, editor, form, &mut reference);
             });
     });
     if let Some(pick) = pick {
@@ -218,43 +215,6 @@ pub(super) fn controls(ui: &mut egui::Ui, editor: &Editor, form: &mut JointForm)
     }
     if let Some(error) = &form.reference.error {
         ui.colored_label(crate::ui::theme::ERROR.color(), error);
-    }
-}
-
-fn mounts(ui: &mut egui::Ui, editor: &Editor, form: &JointForm, reference: &mut Option<Reference>) {
-    let Some(document) = editor.document() else {
-        return;
-    };
-    let Definition::Assembly(component) = document.definition() else {
-        return;
-    };
-    let Some(graph) = &editor.graph else { return };
-    for mount in component
-        .mounts
-        .iter()
-        .filter(|mount| mount.body == form.a.id || mount.body == form.b.id)
-    {
-        let name = document.object_name(&mount.id);
-        let label = format!("Mount · {name}");
-        let interface = graph.mount(&editor.occurrence, &mount.id);
-        if ui
-            .add_enabled(interface.is_ok(), egui::Button::new(&label))
-            .clicked()
-            && let Ok(interface) = interface
-        {
-            let solid_pose = if mount.body == form.a.id {
-                form.a.pose
-            } else {
-                form.aligned.filter(|_| form.align).unwrap_or(form.b.pose)
-            };
-            let mount_pose = mechanics::compose(solid_pose, interface.frame);
-            let axis = DQuat::from_array(mount_pose.rotation) * DVec3::Z;
-            *reference = Some(Reference::direction(
-                mount_pose.position,
-                axis.to_array(),
-                label,
-            ));
-        }
     }
 }
 

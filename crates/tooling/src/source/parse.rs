@@ -9,14 +9,13 @@ use super::{
     DriverConfiguration, Encoder, Endpoint, Environment, ExposedParameter, Geometry,
     HardwareRequirement, Header, HostTarget, Imu, Include, Integration, InterfaceKind,
     InterfaceRef, Issue, Joint, JointKind, JointMechanics, Kind, Light, LightBeam, MassProperties,
-    MaterialDefinition, MaterialRef, MeasurementModel, MotorResponse, MotorServo, Mount,
-    MountExport, MountPlacement, PerceptionSensor, PhysicalMaterial, PhysicalRegion, Placement,
-    PlacementOverride, PortPath, Pose, Power, PowerSource, Primary, Procurement, RangeMeasurement,
-    Reference, RelativeOccurrencePath, ResourceBoundary, ResourceKind, ResourceTarget,
-    SCHEMA_VERSION, Scenario, Scene, SceneFrame, SelfCollision, SimulationMapping,
-    SimulationProvider, Solid, SolverQuality, SourceDocument, SourceLink, SpawnTemplate,
-    StereoDepth, SystemHost, TestProgram, Vacuum, VisualMaterial, WorldLighting,
-    is_battery_parameter,
+    MaterialDefinition, MaterialRef, MeasurementModel, MotorResponse, MotorServo, PerceptionSensor,
+    PhysicalMaterial, PhysicalRegion, Placement, PlacementOverride, PortPath, Pose, Power,
+    PowerSource, Primary, Procurement, RangeMeasurement, Reference, RelativeOccurrencePath,
+    ResourceBoundary, ResourceKind, ResourceTarget, SCHEMA_VERSION, Scenario, Scene, SceneFrame,
+    SelfCollision, SimulationMapping, SimulationProvider, Solid, SolverQuality, SourceDocument,
+    SourceLink, SpawnTemplate, StereoDepth, SystemHost, TestProgram, Vacuum, VisualMaterial,
+    WorldLighting, is_battery_parameter,
 };
 use super::{
     CadAngle, CadAxis, CadBooleanMode, CadContour, CadContourAxis, CadContourError,
@@ -339,49 +338,6 @@ impl<'a> Reader<'a> {
         }
         Ok(q)
     }
-    fn mount_placement(&self, i: usize) -> Result<MountPlacement> {
-        if !["cad_base", "cad_side", "cad_anchor", "normal_offset"]
-            .iter()
-            .any(|field| self.attr(i, field).is_some())
-        {
-            return self
-                .pose(i, "position", "rotation")
-                .map(MountPlacement::Local);
-        }
-        if self.attr(i, "position").is_some() {
-            return Err(self.error(
-                i,
-                Some("position"),
-                "A CAD-linked Mount derives its position from the stock face and anchor",
-            ));
-        }
-        let base = self.id(i, "cad_base")?;
-        let side = crate::model::Axis::parse(self.req(i, "cad_side")?).ok_or_else(|| {
-            self.error(
-                i,
-                Some("cad_side"),
-                "Choose a signed CAD Box side such as +Z",
-            )
-        })?;
-        let anchor_m = self.array::<2>(i, "cad_anchor", None)?;
-        if anchor_m
-            .iter()
-            .any(|coordinate| coordinate.abs() > MountPlacement::MAX_STOCK_ANCHOR_M)
-        {
-            return Err(self.error(
-                i,
-                Some("cad_anchor"),
-                "Stock anchor coordinates must be within ±1000 m",
-            ));
-        }
-        Ok(MountPlacement::StockFace {
-            base,
-            side,
-            anchor_m,
-            offset_m: self.number(i, "normal_offset", Some(0.))?,
-            rotation: self.rotation(i, "rotation")?,
-        })
-    }
     fn children(&self, i: usize) -> Vec<usize> {
         self.0
             .elements()
@@ -398,12 +354,11 @@ impl<'a> Reader<'a> {
     fn solid_endpoint(&self, i: usize, f: &str) -> Result<Endpoint> {
         let s = self.req(i, f)?;
         Endpoint::parse(s)
-            .filter(|endpoint| !matches!(endpoint, Endpoint::Mount { .. }))
             .ok_or_else(|| {
                 self.error(
                     i,
                     Some(f),
-                    "endpoint must name a Solid, such as solid:base or motor.solid:shaft",
+&alloc::format!("Unsupported endpoint {s:?}. Choose a Solid such as solid:base or motor.solid:shaft."),
                 )
             })
     }
@@ -2686,7 +2641,7 @@ impl<'a> Reader<'a> {
                 self.error(
                     i,
                     Some(attribute),
-                    "Choose an included Solid such as motor.solid:shaft or a direct child Mount such as motor.mount:flange",
+&alloc::format!("Unsupported attachment endpoint {text:?}. Choose an included Solid such as motor.solid:shaft."),
                 )
             })?;
             if endpoint.child().is_none() {
@@ -2698,7 +2653,7 @@ impl<'a> Reader<'a> {
             }
             Ok(endpoint)
         };
-        let attachment = Attachment {
+        Ok(Attachment {
             id: self.id(i, "id")?,
             a: endpoint("a")?,
             b: endpoint("b")?,
@@ -2721,11 +2676,7 @@ impl<'a> Reader<'a> {
             },
             geometry_a: self.digest(i, "geometry_a")?,
             geometry_b: self.digest(i, "geometry_b")?,
-        };
-        attachment
-            .mount_children()
-            .map_err(|message| self.error(i, None, message))?;
-        Ok(attachment)
+        })
     }
     fn boundary(&self, i: usize) -> Result<ResourceBoundary> {
         Ok(ResourceBoundary {
@@ -3007,7 +2958,16 @@ pub(super) fn document(syntax: Syntax) -> core::result::Result<SourceDocument, D
             continue;
         }
         match super::vocabulary::rule(e.name(), i == 0) {
-            None => issues.push(r.error(i, None, "unsupported source element")),
+            None => {
+                let name = e.name();
+                let message = match r.attr(i, "id") {
+                    Some(id) => {
+                        alloc::format!("unsupported source element <{name}> with id {id:?}")
+                    }
+                    None => alloc::format!("unsupported source element <{name}>"),
+                };
+                issues.push(r.error(i, None, &message));
+            }
             Some((parents, fields)) => {
                 let parent = e
                     .parent()
@@ -4146,57 +4106,16 @@ pub(super) fn document(syntax: Syntax) -> core::result::Result<SourceDocument, D
     }
     let children: BTreeSet<_> = integration.children.iter().map(|c| &c.id).collect();
     if kind == Kind::Component {
-        let has_includes = component_has_includes;
         for index in r.children(0) {
             match syntax.elements()[index].name() {
-                "mount" if !has_includes => collect(
-                    (|| {
-                        let body = r.id(index, "body")?;
-                        if !bodies.contains(&body) {
-                            return Err(r.error(index, Some("body"), "Mount must name a local Solid"));
-                        }
-                        Ok(Mount {
-                            id: r.id(index, "id")?,
-                            body,
-                            placement: r.mount_placement(index)?,
-                        })
-                    })(),
-                    &mut system.mounts,
-                    &mut issues,
-                ),
-                "mount" => issues.push(r.error(
-                    index,
-                    None,
-                    "Mount frames belong to integrated Components. Expose a child Mount on a composite Component.",
-                )),
-                "mount_export" if has_includes => collect(
-                    (|| {
-                        let child = r.instance(index, "child")?;
-                        if !children.contains(&child) {
-                            return Err(r.error(index, Some("child"), "Mount export must name a direct child"));
-                        }
-                        Ok(MountExport {
-                            id: r.id(index, "id")?,
-                            child,
-                            mount: r.id(index, "mount")?,
-                        })
-                    })(),
-                    &mut system.mount_exports,
-                    &mut issues,
-                ),
-                "mount_export" => issues.push(r.error(
-                    index,
-                    None,
-                    "Mount exports belong to composite Components.",
-                )),
-                "sketch" | "cad_parameter" => {},
+                "sketch" | "cad_parameter" => {}
                 name if !children.is_empty()
                     && !super::vocabulary::component_composition_record(name) =>
                 {
                     issues.push(r.error(
                         index,
                         None,
-                        "A composite Component contains only Component occurrences, rigid attachments, Mount exports and a child primary",
+                        "A composite Component contains only Component occurrences, rigid attachments and a child primary",
                     ));
                 }
                 _ => {}
@@ -4230,18 +4149,13 @@ pub(super) fn document(syntax: Syntax) -> core::result::Result<SourceDocument, D
                 .child()
                 .is_some_and(|child| children.contains(child))
             {
-                issues.push(match endpoint {
-                    Endpoint::Mount { child, .. } => r.error(
-                        index,
-                        Some(field),
-                        &format!("Mount endpoint requires a direct child named {child}"),
+                issues.push(r.error(
+                    index,
+                    Some(field),
+                    &alloc::format!(
+                        "Attachment endpoints must belong to included Components. Check {endpoint}."
                     ),
-                    _ => r.error(
-                        0,
-                        None,
-                        "Attachment endpoints must belong to included Components",
-                    ),
-                });
+                ));
             }
         }
     }

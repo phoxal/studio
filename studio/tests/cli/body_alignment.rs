@@ -11,7 +11,7 @@ fn success(output: Output) -> Value {
 }
 
 #[test]
-fn matching_mounts_moves_the_attached_group_and_preserves_the_shaft_joint() {
+fn moving_a_rigid_group_preserves_the_shaft_joint_and_checks_revisions() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path();
     let motor = r#"<component schema="1" uid="uid://pu77rhstifbcjlqe34qmp6x7ki" name="Motor">
@@ -19,7 +19,6 @@ fn matching_mounts_moves_the_attached_group_and_preserves_the_shaft_joint() {
 <solid id="shaft" geometry="cylinder" radius="0.005" length="0.04" position="0 0 0.025"/>
 <joint id="spin" kind="rotational" a="housing" b="shaft" frame_a="0 0 0.025" axis="0 0 1" collide="false"/>
 <primary body="housing"/>
-<mount id="seat" body="shaft" position="0 0 0.01"/>
 </component>"#;
     let system = r#"<system schema="1" uid="uid://5xznrh2synb5jnc4vguhojdpha" name="Drive bench">
 <include id="motor" path="motor.xml" ownership="owned" position="0.1 0.2 0.3"/>
@@ -36,7 +35,6 @@ fn matching_mounts_moves_the_attached_group_and_preserves_the_shaft_joint() {
             r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Hub">
 <solid id="body" geometry="box" size="0.012 0.01 0.01"/>
 <primary body="body"/>
-<mount id="center" body="body"/>
 </component>"#,
         ),
         (
@@ -60,8 +58,8 @@ fn matching_mounts_moves_the_attached_group_and_preserves_the_shaft_joint() {
             project.join("edit.json"),
             json!({"documents":[{
                 "definition":"system.xml", "if_revision":revision,
-                "edits":[{"op":"align_and_attach_mounts", "id":id, "parent":parent,
-                  "attached":attached, "flip":true, "twist_deg":90.}]
+            "edits":[{"op":"attach_rigid_at_current_pose", "id":id, "parent":parent,
+            "attached":attached}]
             }]})
             .to_string(),
         )
@@ -71,8 +69,8 @@ fn matching_mounts_moves_the_attached_group_and_preserves_the_shaft_joint() {
     input(
         &before["document_revision"],
         "shaft_to_hub",
-        "motor.mount:seat",
-        "hub.mount:center",
+        "motor.solid:shaft",
+        "hub.solid:body",
     );
     let preview = success(run(&[
         "project",
@@ -87,22 +85,41 @@ fn matching_mounts_moves_the_attached_group_and_preserves_the_shaft_joint() {
     );
     let applied = success(run(&["project", "apply", "--input", "edit.json"]));
     assert_eq!(applied["documents"], preview["documents"]);
+    let placed = inspect();
+    assert_eq!(placed["solids"], before["solids"]);
+    let offsets = json!({
+        "op": "set_attachment_offsets", "id": "shaft_to_hub",
+        "parent_offset": {
+            "position_m": [0., 0., 0.01],
+            "rotation_xyzw": [0.5_f64.sqrt(), 0.5_f64.sqrt(), 0., 0.]
+        },
+        "attached_offset": {
+            "position_m": [0., 0., 0.],
+            "rotation_xyzw": [0., 0., 0., 1.]
+        }
+    });
+    let changes = json!({"documents": [{
+        "definition": "system.xml", "if_revision": placed["document_revision"],
+        "edits": [offsets]
+    }]});
+    fs::write(project.join("edit.json"), changes.to_string()).unwrap();
+    success(run(&["project", "apply", "--input", "edit.json"]));
     let after = inspect();
     let pose = |report: &Value, name| {
-        report["mounts"]
+        report["solids"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|mount| mount["endpoint"] == name)
+            .find(|body| body["endpoint"] == name)
             .unwrap()["system_pose"]
             .clone()
     };
     assert_eq!(
-        pose(&after, "motor.mount:seat"),
-        pose(&before, "motor.mount:seat")
+        pose(&after, "motor.solid:shaft"),
+        pose(&before, "motor.solid:shaft")
     );
-    let aligned = pose(&after, "hub.mount:center");
-    let collar = pose(&after, "collar.mount:center");
+    let aligned = pose(&after, "hub.solid:body");
+    let collar = pose(&after, "collar.solid:body");
     let near = |observed: &Value, expected: &[f64]| {
         for (observed, expected) in observed.as_array().unwrap().iter().zip(expected) {
             assert!(
@@ -124,12 +141,12 @@ fn matching_mounts_moves_the_attached_group_and_preserves_the_shaft_joint() {
     );
 
     let saved = fs::read_to_string(project.join("system.xml")).unwrap();
-    assert!(saved.contains(r#"a="motor.mount:seat" b="hub.mount:center""#));
+    assert!(saved.contains(r#"a="motor.solid:shaft" b="hub.solid:body""#));
     input(
         &after["document_revision"],
         "retry",
-        "motor.mount:seat",
-        "hub.mount:center",
+        "motor.solid:shaft",
+        "hub.solid:body",
     );
     let rejected = run(&["project", "apply", "--input", "edit.json"]);
     assert!(!rejected.status.success());
@@ -177,11 +194,7 @@ fn matching_mounts_moves_the_attached_group_and_preserves_the_shaft_joint() {
     assert!(!detached_source.contains("shaft_to_hub"));
     assert!(detached_source.contains(r#"<attachment id="retainer""#));
     let after_detach = inspect();
-    for endpoint in [
-        "motor.mount:seat",
-        "hub.mount:center",
-        "collar.mount:center",
-    ] {
+    for endpoint in ["motor.solid:shaft", "hub.solid:body", "collar.solid:body"] {
         assert_eq!(pose(&after_detach, endpoint), pose(&after, endpoint));
     }
     let stale = run(&["project", "apply", "--input", "edit.json"]);

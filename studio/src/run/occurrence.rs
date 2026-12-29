@@ -6,7 +6,7 @@ use phoxal::scenario::{RuntimeMutation, RuntimeObservation, RuntimeOccurrence, R
 use rapier3d::prelude::{Pose as RigidPose, RigidBodyHandle, Vector};
 
 use crate::{
-    assembly::{Address, Body, Constraint, Graph, MountFrames},
+    assembly::{Address, Body, Constraint, Graph},
     assets, mechanics,
     resolution::ResolvedRoot,
     source::{Collider, Definition, Pose},
@@ -29,7 +29,6 @@ pub(super) struct Template {
 pub(super) fn capture_templates(
     root: &ResolvedRoot,
     assets: &assets::Prepared,
-    mount_frames: &MountFrames,
 ) -> Result<BTreeMap<InstanceId, Template>, String> {
     root.spawn_templates
         .iter()
@@ -45,8 +44,7 @@ pub(super) fn capture_templates(
                     self_collision_groups.push(occurrence.path.instances.clone());
                 }
             }
-            let mut graph =
-                Graph::build_occurrences_with_mount_frames(root, occurrences, mount_frames);
+            let mut graph = Graph::build_occurrences(root, occurrences);
             graph
                 .require_valid()
                 .map_err(|error| format!("Spawn template {id}: {error}"))?;

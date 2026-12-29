@@ -1736,9 +1736,6 @@ impl DocumentSession {
                         path.insert(0, member_id.clone());
                         Endpoint::Body { path, solid }
                     }
-                    Endpoint::Mount { .. } => {
-                        return Err("A placement anchor requires a Solid.".into());
-                    }
                 };
             }
             let mut document = crate::scenario::seed(Kind::System, &uid, &component.header().name)

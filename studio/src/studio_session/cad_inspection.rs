@@ -443,11 +443,7 @@ enum Finding {
     InitialPoseUnavailable { message: String },
 }
 
-pub(super) fn inspect(
-    root: &ResolvedRoot,
-    address: &str,
-    frames: Option<&crate::assembly::MountFrames>,
-) -> Result<Report, String> {
+pub(super) fn inspect(root: &ResolvedRoot, address: &str) -> Result<Report, String> {
     let address = address.parse::<Address>()?;
     let mut matches = root
         .occurrences
@@ -495,13 +491,7 @@ pub(super) fn inspect(
             message: diagnostic.issue.diagnostic.to_string(),
         });
     }
-    let graph = match frames {
-        Some(frames) => Graph::build_for_exchange_with_mount_frames(root, frames),
-        None => crate::assets::mount_frames::exchange_graph(
-            root,
-            &std::sync::atomic::AtomicBool::new(false),
-        )?,
-    };
+    let graph = Graph::build_for_exchange(root);
     let initial_root_pose = match (graph.issues.first(), graph.bodies.get(&address)) {
         (None, Some(body)) => Some(body.pose.into()),
         (issue, _) => {

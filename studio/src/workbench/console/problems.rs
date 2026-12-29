@@ -381,7 +381,7 @@ mod tests {
                 let problem = Problem::plain(
                     "Source",
                     Level::WARN,
-                    "Mount must name a local Solid",
+                    "Joint must name a local Solid",
                     "component.xml:4:34",
                 );
                 let top = ui.cursor().min.y;

@@ -620,8 +620,7 @@ impl Editor {
                 "Viewport rendering requires a Component, System, Scene, or Scenario.".into(),
             );
         }
-        let frames = crate::assets::mount_frames::prepare(&root, cancel)?;
-        let graph = crate::assembly::Graph::build_with_mount_frames(&root, &frames);
+        let graph = crate::assembly::Graph::build(&root);
         graph.require_valid()?;
         let (ready, errors) = crate::assets::prepare(crate::assets::requests(&root), cancel)?;
         if !errors.is_empty() {
@@ -634,7 +633,6 @@ impl Editor {
         editor.graph = Some(graph);
         editor.resolved = Some(root);
         editor.assets.ready = ready;
-        editor.assets.mount_frames = frames;
         Ok(editor)
     }
     pub fn fail(&mut self, error: String) {
@@ -689,7 +687,7 @@ impl Editor {
             .or(self.session.as_ref())
     }
     fn has_non_construction_draft(&self) -> bool {
-        crate::assembly_ui::mount::has_changes(self) || self.has_document_form_draft()
+        self.has_document_form_draft()
     }
     fn has_document_form_draft(&self) -> bool {
         crate::mechanism_edit::has_draft(self)
@@ -971,7 +969,6 @@ impl Editor {
         }
 
         if crate::construction::has_draft(self)
-            || crate::assembly_ui::mount::has_changes(self)
             || crate::mechanism_edit::has_draft(self)
             || crate::integration_ui::has_draft(self)
             || crate::scene_ui::has_draft(self)
@@ -1820,8 +1817,7 @@ impl Editor {
 
     pub(crate) fn adopt_resolution(&mut self, current: ResolvedRoot) {
         self.assets.refresh(&current);
-        let graph =
-            crate::assembly::Graph::build_with_mount_frames(&current, &self.assets.mount_frames);
+        let graph = crate::assembly::Graph::build(&current);
         let frame_first_geometry = crate::workbench::activity::design_active(self)
             && self.occurrence.is_empty()
             && self.active.as_ref() == Some(&current.entry)
@@ -1909,7 +1905,6 @@ impl Editor {
         self.verify_write_owner()?;
 
         if crate::construction::has_draft(self)
-            || crate::assembly_ui::mount::has_changes(self)
             || crate::mechanism_edit::has_draft(self)
             || crate::integration_ui::has_draft(self)
             || crate::scene_ui::has_draft(self)
@@ -2866,14 +2861,7 @@ impl Editor {
             }
         }
         let meshes_changed = self.assets.poll();
-        let mounts_changed = self.assets.poll_mounts();
-        if mounts_changed && let Some(root) = &self.resolved {
-            self.graph = Some(crate::assembly::Graph::build_with_mount_frames(
-                root,
-                &self.assets.mount_frames,
-            ));
-        }
-        if run_changed || meshes_changed || mounts_changed {
+        if run_changed || meshes_changed {
             let previous_revision = self.revision;
             self.revision = self.revision.wrapping_add(1);
             crate::viewport::resume_pending_frame(self, previous_revision);
@@ -3093,7 +3081,6 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
         .add_plugins((
             crate::ui::modal::Plugin,
             crate::ui::frosted::Plugin,
-            crate::viewport::MountMarkerOverlayPlugin,
             crate::viewport::CadSelectionOverlayPlugin,
         ))
         .init_resource::<crate::viewport::ProjectionCache>()

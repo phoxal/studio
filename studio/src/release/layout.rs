@@ -45,7 +45,7 @@ impl Layout {
             }
             let root = resolution::resolve(&entry)?;
             root.require_valid()?;
-            crate::assets::mount_frames::exchange_graph(&root, cancel)?.require_valid()?;
+            crate::assembly::Graph::build_for_exchange(&root).require_valid()?;
             for (path, revision) in &root.project_manifests {
                 let directory = path.parent().ok_or("A linked Project has no directory.")?;
                 layout.discover_owner(directory, &mut pending)?;

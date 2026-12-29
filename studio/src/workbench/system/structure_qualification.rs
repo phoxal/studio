@@ -356,9 +356,7 @@ fn selected_joint_exposes_endpoints_and_independent_features_in_the_viewport() {
                 .unwrap_or_else(|| panic!("missing owned row {name}"));
             assert_horizontal_containment(sidebar, name, node);
         }
-        assert!(nodes.contains_key("Mounts"));
-        assert!(!nodes["Add to Mounts"].is_disabled());
-        assert_horizontal_containment(sidebar, "Add to Mounts", &nodes["Add to Mounts"]);
+        assert!(!nodes.contains_key("Mounts") && !nodes.contains_key("Add to Mounts"));
         assert!(!nodes.contains_key("Connections") && !nodes.contains_key("Attachments"));
         assert!(!crate::mechanism_edit::has_draft(&editor));
         assert!(!crate::integration_ui::has_draft(&editor));

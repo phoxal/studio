@@ -50,7 +50,7 @@ pub(super) fn capture(path: &Path, cancel: &AtomicBool) -> Result<Captured, Stri
     }
     let label = document.header().name.clone();
     // Design can reference saved parts at their authored poses before they are connected for Run.
-    let graph = assets::mount_frames::exchange_graph(&root, cancel)?;
+    let graph = crate::assembly::Graph::build_for_exchange(&root);
     graph.require_valid()?;
     if graph.bodies.is_empty() {
         return Err("The selected definition has no Solids to display.".into());

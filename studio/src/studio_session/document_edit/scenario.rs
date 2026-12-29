@@ -10,7 +10,7 @@ use phoxal_tooling::resolution::{self, Overlay, ResolvedRoot};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::assembly::{Graph, MountFrames};
+use crate::assembly::Graph;
 use crate::source::{
     Anchor, AnchorTarget, Definition, Edit, Include, Kind, Placement, PortPath, PortReference,
     Pose, Reference, ScenarioConnection, SceneReference, SourceDocument, SourceLink, TestProgram,
@@ -73,7 +73,6 @@ pub(super) fn fixed_subject(
     subject: &Include,
     anchor: &Anchor,
     overlay: &Overlay,
-    frames: Option<&MountFrames>,
 ) -> Result<ResolvedRoot, String> {
     let occurrence = root
         .occurrences
@@ -85,10 +84,7 @@ pub(super) fn fixed_subject(
     // Resolve just the owned mechanism in its package. The subject anchor cannot use Scene bodies.
     let system = resolution::resolve_with(&occurrence.source, overlay)?;
     system.require_valid()?;
-    let graph = match frames {
-        Some(frames) => Graph::build_for_exchange_with_mount_frames(&system, frames),
-        None => Graph::build_for_exchange(&system),
-    };
+    let graph = Graph::build_for_exchange(&system);
     graph.require_valid()?;
     let target = graph
         .anchor(&[], &anchor.endpoint)

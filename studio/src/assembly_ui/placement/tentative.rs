@@ -4,15 +4,14 @@ use super::{candidate::Candidate, verify_reference, verify_target};
 use crate::{
     app::Editor,
     assembly::{self, Graph},
-    assembly_ui::{MountMarkers, ReferenceReview, reference_edits},
+    assembly_ui::{ReferenceReview, reference_edits},
     assets,
-    construction::{self, Fields},
+    construction::Fields,
     documents::DocumentSession,
     preparation::Job,
     resolution::{self, ResolvedRoot},
     source::{
-        Attachment, AttachmentMethod, Definition, Edit, Endpoint, Include, Kind, Pose, Reference,
-        SourceDocument,
+        Attachment, Definition, Edit, Endpoint, Include, Kind, Pose, Reference, SourceDocument,
     },
     ui::{theme, widgets},
 };
@@ -38,13 +37,8 @@ pub(in crate::assembly_ui) struct Draft {
     preparation: Option<Job<Stage>>,
     stage: Option<Stage>,
     tool: PlacementTool,
-    connect: bool,
     independent: bool,
     framing: Option<(crate::camera::View, crate::camera::View)>,
-    fixed: Option<usize>,
-    moving: Option<usize>,
-    attachment: Option<Attachment>,
-    unaligned_pose: Option<Pose>,
     confirmation: Option<Job<Confirmation>>,
     error: Option<String>,
 }
@@ -71,7 +65,6 @@ struct Stage {
     root: ResolvedRoot,
     candidate: Candidate,
     graph: Graph,
-    choices: Vec<(String, Endpoint)>,
     geometry_bindings: BTreeMap<PathBuf, PathBuf>,
 }
 
@@ -217,13 +210,10 @@ pub(in crate::assembly_ui) fn begin(
         verify_stamps(&inputs)?;
         verify_geometry_bindings(&geometry_bindings)?;
         let graph = candidate.graph.clone();
-        let mut choices = candidate.fixed.clone();
-        choices.extend(candidate.moving.iter().cloned());
         Ok(Stage {
             root,
             candidate,
             graph,
-            choices,
             geometry_bindings,
         })
     });
@@ -236,13 +226,8 @@ pub(in crate::assembly_ui) fn begin(
         preparation: Some(preparation),
         stage: None,
         tool: PlacementTool::Move,
-        connect: false,
         independent: false,
         framing: None,
-        fixed: None,
-        moving: None,
-        attachment: None,
-        unaligned_pose: None,
         confirmation: None,
         error: None,
     });
@@ -270,47 +255,6 @@ impl Draft {
             .ok_or("Wait for geometry preparation to finish.")?;
         stage.graph = stage.candidate.preview_at(&stage.root, pose)?;
         self.form.include.pose = pose;
-        self.attachment = None;
-        Ok(())
-    }
-
-    fn review_mounts(&mut self) -> Result<(), String> {
-        let stage = self
-            .stage
-            .as_mut()
-            .ok_or("Wait for geometry preparation to finish.")?;
-        verify_geometry_bindings(&stage.geometry_bindings)?;
-        let fixed = self
-            .fixed
-            .and_then(|i| stage.candidate.fixed.get(i))
-            .ok_or("Choose a fixed Mount.")?;
-        let moving = self
-            .moving
-            .and_then(|i| stage.candidate.moving.get(i))
-            .ok_or("Choose a Mount on the new Component.")?;
-        let pose = stage.candidate.aligned_pose(&fixed.1, &moving.1)?;
-        let graph = stage.candidate.preview_at(&stage.root, pose)?;
-        let mut attachment = Attachment {
-            id: construction::id("attachment"),
-            a: fixed.1.clone(),
-            b: moving.1.clone(),
-            frame_a: Pose::default(),
-            frame_b: Pose::default(),
-            collide: false,
-            method: AttachmentMethod::Explicit,
-            geometry_a: None,
-            geometry_b: None,
-        };
-        assets::acknowledge_attachment(
-            &graph,
-            &stage.candidate.assets,
-            &self.boundary.scope,
-            &mut attachment,
-        )?;
-        stage.graph = graph;
-        self.form.include.pose = pose;
-        self.fields = Fields::default();
-        self.attachment = Some(attachment);
         Ok(())
     }
 
@@ -339,9 +283,7 @@ impl Draft {
         let geometry_bindings = stage.geometry_bindings.clone();
         let mut include = self.form.include.clone();
         include.label = include.label.as_deref().map(str::trim).map(str::to_owned);
-        let attachment = if self.connect {
-            Some(self.attachment.clone().ok_or("Choose both Mounts first.")?)
-        } else if !self.scene && !self.independent {
+        let attachment = if !self.scene && !self.independent {
             crate::assembly_ui::placement_contact::placed_offset(
                 &stage.graph,
                 &candidate.assets,
@@ -686,11 +628,7 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 }
             });
             let actions = widgets::dialog::Footer {
-                accept: if draft.connect {
-                    "Place and attach"
-                } else {
-                    &title
-                },
+                accept: &title,
                 enabled: current
                     && ready
                     && !checking
@@ -700,8 +638,7 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
                         .include
                         .label
                         .as_deref()
-                        .is_some_and(|label| !label.trim().is_empty())
-                    && (!draft.connect || draft.attachment.is_some()),
+                        .is_some_and(|label| !label.trim().is_empty()),
                 dismiss: "Cancel",
                 remove: None,
             }
@@ -746,68 +683,6 @@ fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
         } else {
             widgets::text_field::labeled(ui, "Name in this assembly", label);
         }
-    }
-    let previous = (draft.connect, draft.fixed, draft.moving);
-    if let Some(stage) = &draft.stage
-        && !stage.candidate.fixed.is_empty()
-        && !stage.candidate.moving.is_empty()
-    {
-        widgets::choice_card::toggle(ui, &mut draft.connect, "Connect using Mounts");
-    }
-    if draft.connect
-        && let Some(stage) = &draft.stage
-    {
-        for (label, selected, choices) in [
-            (
-                "Fixed Mount",
-                &mut draft.fixed,
-                stage.candidate.fixed.as_slice(),
-            ),
-            (
-                "Moving Mount",
-                &mut draft.moving,
-                stage.candidate.moving.as_slice(),
-            ),
-        ] {
-            let current = selected
-                .and_then(|index| choices.get(index))
-                .map_or("Choose a Mount", |choice| choice.0.as_str());
-            widgets::form::stacked_choice(ui, label, label, current, |ui| {
-                for (index, (name, _)) in choices.iter().enumerate() {
-                    widgets::form::menu_choice(ui, selected, Some(index), name);
-                }
-            });
-        }
-    }
-    let changed = previous != (draft.connect, draft.fixed, draft.moving);
-    if changed {
-        draft.attachment = None;
-        draft.error = None;
-        if let Some(pose) = draft.unaligned_pose.take() {
-            draft.error = draft.move_to(pose).err();
-        }
-        editor.revision = editor.revision.wrapping_add(1);
-    }
-    if previous.0 != draft.connect {
-        draft.fields = Fields::default();
-    }
-    if draft.connect {
-        let update =
-            changed && draft.fixed.is_some() && draft.moving.is_some() && draft.error.is_none();
-        if update {
-            let before = draft.form.include.pose;
-            draft.error = draft.review_mounts().err();
-            if draft.attachment.is_some() {
-                draft.unaligned_pose = Some(before);
-            }
-        }
-        if draft.attachment.is_some() {
-            ui.colored_label(
-                theme::SUCCESS.color(),
-                "The authored Mount frames match in this preview.",
-            );
-        }
-        return;
     }
     if let Some((parent, _)) = draft.offset_pair() {
         let name = crate::assembly_ui::attachment_endpoint_name(editor, &parent);
@@ -878,12 +753,7 @@ fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
 }
 
 pub(in crate::assembly_ui) fn tool(editor: &Editor) -> Option<PlacementTool> {
-    editor
-        .assembly
-        .tentative
-        .as_ref()
-        .filter(|draft| !draft.connect)
-        .map(|draft| draft.tool)
+    editor.assembly.tentative.as_ref().map(|draft| draft.tool)
 }
 
 pub(in crate::assembly_ui) fn cancel(editor: &mut Editor) -> bool {
@@ -921,11 +791,8 @@ pub(in crate::assembly_ui) fn child(editor: &Editor) -> Option<&InstanceId> {
 
 pub(in crate::assembly_ui) fn pose(editor: &Editor) -> Option<Pose> {
     let draft = editor.assembly.tentative.as_ref()?;
-    (draft.stage.is_some()
-        && draft.confirmation.is_none()
-        && !draft.connect
-        && draft.boundary.current(editor))
-    .then_some(draft.form.include.pose)
+    (draft.stage.is_some() && draft.confirmation.is_none() && draft.boundary.current(editor))
+        .then_some(draft.form.include.pose)
 }
 
 pub(in crate::assembly_ui) fn preview_pose(editor: &Editor, pose: Pose) -> Result<Graph, String> {
@@ -945,8 +812,7 @@ pub(in crate::assembly_ui) fn set_pose(editor: &mut Editor, pose: Pose) -> Resul
         .tentative
         .take()
         .ok_or("There is no active placement.")?;
-    let result = if !draft.boundary.current(editor) || draft.confirmation.is_some() || draft.connect
-    {
+    let result = if !draft.boundary.current(editor) || draft.confirmation.is_some() {
         Err("This placement is no longer editable.".into())
     } else {
         draft.move_to(pose).map(|()| {
@@ -957,34 +823,4 @@ pub(in crate::assembly_ui) fn set_pose(editor: &mut Editor, pose: Pose) -> Resul
     };
     editor.assembly.tentative = Some(draft);
     result
-}
-
-pub(in crate::assembly_ui) fn markers(editor: &Editor) -> Option<MountMarkers<'_>> {
-    let draft = editor.assembly.tentative.as_ref()?;
-    let Some(stage) = draft
-        .stage
-        .as_ref()
-        .filter(|_| draft.boundary.current(editor))
-    else {
-        return Some(MountMarkers::Unavailable);
-    };
-    let revision = draft.form.revision;
-    if let Some(attachment) = &draft.attachment {
-        return Some(MountMarkers::Reviewing {
-            revision,
-            fixed: (&attachment.a, attachment.frame_a),
-            moving: (&attachment.b, attachment.frame_b),
-        });
-    }
-    if stage.candidate.fixed.is_empty() || stage.candidate.moving.is_empty() {
-        return Some(MountMarkers::Unavailable);
-    }
-    Some(MountMarkers::Picking {
-        revision,
-        choices: &stage.choices,
-        fixed: draft.fixed.unwrap_or(usize::MAX),
-        moving: draft
-            .moving
-            .map_or(usize::MAX, |index| stage.candidate.fixed.len() + index),
-    })
 }

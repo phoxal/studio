@@ -51,7 +51,6 @@ pub fn relationship(editor: &mut Editor, id: ObjectId) {
 fn spatial_draft(editor: &Editor) -> bool {
     spatial::has_draft(editor)
         || crate::construction::has_draft(editor)
-        || crate::assembly_ui::mount::has_changes(editor)
         || crate::mechanism_edit::has_draft(editor)
         || crate::integration_ui::has_draft(editor)
         || crate::scene_ui::has_draft(editor)

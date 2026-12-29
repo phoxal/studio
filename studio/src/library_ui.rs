@@ -431,14 +431,12 @@ struct PhysicalFacts {
     components: usize,
     solids: usize,
     joints: usize,
-    mounts: usize,
     mass_kg: Option<f64>,
 }
 
 impl PhysicalFacts {
-    fn read(root: &crate::resolution::ResolvedRoot, assembly: &Assembly) -> Self {
+    fn read(root: &crate::resolution::ResolvedRoot) -> Self {
         let mut facts = Self {
-            mounts: assembly.mounts.len() + assembly.mount_exports.len(),
             mass_kg: Some(0.),
             ..Self::default()
         };
@@ -473,7 +471,6 @@ impl PhysicalFacts {
             ("Solids", self.solids),
             ("Component instances", self.components),
             ("Joints", self.joints),
-            ("Mounts at this level", self.mounts),
         ] {
             if count > 0 || label == "Solids" {
                 widgets::inspector::readout(ui, label, &count.to_string(), "");
@@ -600,7 +597,7 @@ impl Details {
             _ => None,
         };
         let physical = match root.root().definition() {
-            Definition::Assembly(assembly) => Some(PhysicalFacts::read(&root, assembly)),
+            Definition::Assembly(_) => Some(PhysicalFacts::read(&root)),
             _ => None,
         };
         Ok(Self {

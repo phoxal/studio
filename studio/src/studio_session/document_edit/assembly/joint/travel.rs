@@ -7,7 +7,7 @@ use phoxal_tooling::resolution::{self, Overlay, ResolvedRoot};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::super::super::cad_proof::{Plan, stock};
+use super::super::super::cad_proof::Plan;
 use super::{integrated, local_joint};
 use crate::{
     mechanism_edit::{require_independent_joint, validate_joint_travel},
@@ -119,10 +119,10 @@ pub(in crate::studio_session::document_edit) fn affected_roots(
 pub(in crate::studio_session::document_edit) fn validate(
     root: &ResolvedRoot,
     changes: &Changes,
-    mounts: &stock::Prepared,
     plan: &mut Plan,
 ) -> Result<(), String> {
-    let graph = super::super::graph_with_frames(root, mounts)?;
+    root.require_valid()?;
+    let graph = crate::assembly::Graph::build_for_exchange(root);
     for occurrence in &root.occurrences {
         let Some(changed) = changes.get(&occurrence.source) else {
             continue;

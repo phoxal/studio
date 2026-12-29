@@ -1,7 +1,6 @@
 //! Exact geometry evidence for CAD edits and attachment endpoints in a grouped Project candidate.
 
 mod software;
-pub(super) mod stock;
 
 use crate::file_io::FileStamp as Stamp;
 use crate::{
@@ -60,7 +59,6 @@ struct Candidate {
     owners: BTreeMap<PathBuf, Owner>,
     motions: BTreeMap<PathBuf, BTreeMap<PathBuf, SourceDigest>>,
     replacements: BTreeMap<PathBuf, ReplacementRevisions>,
-    stock_mounts: BTreeMap<PathBuf, BTreeMap<PathBuf, SourceDigest>>,
     attachments: BTreeMap<(PathBuf, ObjectId), MechanicalInput>,
     sources: BTreeMap<PathBuf, SourceInput>,
     source_bindings: BTreeMap<PathBuf, PathBuf>,
@@ -191,14 +189,6 @@ impl Plan {
         Ok(Some(geometry))
     }
 
-    pub(super) fn include_stock_mounts(&mut self, root: &ResolvedRoot) -> Result<(), String> {
-        let revisions = self.capture_mechanical_sources(root)?;
-        self.candidate
-            .stock_mounts
-            .insert(root.entry.clone(), revisions);
-        Ok(())
-    }
-
     pub(super) fn include_replacement<'a>(
         &mut self,
         previous: &ResolvedRoot,
@@ -259,7 +249,6 @@ impl Plan {
             return Ok(());
         }
         // Solid endpoint poses depend on authored placements and local Joints.
-        // CAD-linked Mount frames are only needed when resolving Mount endpoints.
         let original = Graph::build_for_exchange(previous);
         let mut previous_assets = None;
         let mut current_assets = None;
@@ -740,11 +729,7 @@ impl Plan {
         !self.software.is_empty()
     }
 
-    pub(super) fn prepare(
-        self,
-        stock: stock::Prepared,
-        cancel: &AtomicBool,
-    ) -> Result<Proof, String> {
+    pub(super) fn prepare(self, cancel: &AtomicBool) -> Result<Proof, String> {
         self.candidate.verify_sources()?;
         let (mut prepared, errors) = assets::prepare(self.requests, cancel)?;
         if !errors.is_empty() {
@@ -805,7 +790,6 @@ impl Plan {
             candidate: self.candidate,
             inputs,
             prepared,
-            stock,
             software: BTreeMap::new(),
         })
     }
@@ -851,7 +835,6 @@ pub(in crate::studio_session) struct Proof {
     candidate: Candidate,
     inputs: BTreeMap<PathBuf, GeometryInput>,
     prepared: assets::Prepared,
-    pub(super) stock: stock::Prepared,
     software: BTreeMap<PathBuf, software::Proof>,
 }
 

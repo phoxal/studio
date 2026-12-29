@@ -162,7 +162,7 @@ fn collect(
     entries: &mut Vec<Entry>,
     unavailable: &mut Vec<String>,
 ) {
-    if matches!(candidates, Candidates::RequiresNamedMounts) {
+    if matches!(candidates, Candidates::DetachFirst) {
         return;
     }
     let document = match read_source(path) {
@@ -427,8 +427,8 @@ fn entries(
                 Candidates::EditableCopy(_) => {
                     "Create an editable copy of this Library Component to keep its direct Solid attachments."
                 }
-                Candidates::RequiresNamedMounts => {
-                    "Connect this Component through named Mounts before replacing it."
+                Candidates::DetachFirst => {
+                    "Detach this Component before replacing it. You can reconnect the new bodies after placement."
                 }
             }
         } else {

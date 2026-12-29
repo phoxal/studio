@@ -515,7 +515,6 @@ pub(crate) fn place(
             usize::MAX
         },
         placement: Some(draft),
-        mounts: None,
         error: None,
     });
     editor.revision = editor.revision.wrapping_add(1);

@@ -546,13 +546,7 @@ pub(crate) fn preview_graph(editor: &Editor, edits: &[Edit]) -> Result<Graph, St
         std::sync::Arc::new(document),
     );
     let candidate = crate::resolution::resolve_with(&session.entry, &overlay)?;
-    let current = editor
-        .resolved
-        .as_ref()
-        .ok_or("The current source has not resolved")?;
-    let frames =
-        crate::assets::mount_frames::for_preview(&editor.assets.mount_frames, current, &candidate);
-    Ok(Graph::build_with_mount_frames(&candidate, &frames))
+    Ok(Graph::build(&candidate))
 }
 pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     crate::ui::measurements(ctx, editor);

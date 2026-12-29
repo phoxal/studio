@@ -343,8 +343,6 @@ fn contains_object(document: &SourceDocument, id: &ObjectId) -> bool {
             any!(
                 solids,
                 joints,
-                mounts,
-                mount_exports,
                 batteries,
                 computing,
                 charge_ports,

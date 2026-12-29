@@ -11,7 +11,7 @@ use phoxal_tooling::resolution::{self, Overlay, ResolvedRoot};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Motion, Plan, stock};
+use super::{Motion, Plan};
 use crate::{
     assembly::{Address, Body, Graph},
     assets::{Key, Request, measurement::SurfaceRay},
@@ -80,7 +80,6 @@ impl<'a> Inputs<'a> {
     pub(in crate::studio_session::document_edit) fn capture(
         overlay: &Overlay,
         motions: &'a BTreeMap<PathBuf, Vec<Motion>>,
-        mounts: &stock::Prepared,
     ) -> Result<Self, String> {
         let mut plan = Plan::default();
         let mut queries = BTreeMap::new();
@@ -89,7 +88,7 @@ impl<'a> Inputs<'a> {
                 continue;
             }
             let root = resolution::resolve_with(entry, overlay)?;
-            let graph = super::super::authoring_graph(&root, mounts)?;
+            let graph = super::super::authoring_graph(&root)?;
             if !root.root().kind().is_assembly() {
                 return Err("Align to Plane requires a System or Component assembly.".into());
             }
@@ -111,7 +110,7 @@ impl<'a> Inputs<'a> {
         self,
         cancel: &AtomicBool,
     ) -> Result<Prepared, String> {
-        let mut proof = self.plan.prepare(stock::Prepared::default(), cancel)?;
+        let mut proof = self.plan.prepare(cancel)?;
         let alignments = self
             .queries
             .into_iter()

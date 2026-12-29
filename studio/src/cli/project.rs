@@ -1,6 +1,6 @@
 //! CLI operations over a saved Project and its declared definitions.
-mod mounts;
 mod ports;
+mod solids;
 
 use clap::{Subcommand, ValueEnum};
 use phoxal::model::identity::DefinitionUid;
@@ -34,7 +34,7 @@ pub(super) enum ProjectCommand {
     /// Validate or apply an atomic edit batch to owned Project definitions.
     #[cfg(unix)]
     #[command(
-        after_help = "Use project edit-schema --grouped for CAD, Solid physics, Component placement, attachments, Host selection, ports, and Scenario edits. Grouped inputs support up to 128 edits across 32 owned definitions, a 1 MiB file, and a 256 KiB parsed batch. Use system inspect to discover saved Solid and Mount endpoints before connecting them. Run project revisions --definition <PATH>, repeating --definition for each target. Use --dry-run to review the candidate revisions before applying."
+        after_help = "Use project edit-schema --grouped for CAD, Solid physics, Component placement, attachments, Host selection, ports, and Scenario edits. Grouped inputs support up to 128 edits across 32 owned definitions, a 1 MiB file, and a 256 KiB parsed batch. Use system inspect to discover saved Solid endpoints before connecting them. Run project revisions --definition <PATH>, repeating --definition for each target. Use --dry-run to review the candidate revisions before applying."
     )]
     Apply {
         /// Project directory, subdirectory, or project.xml.
@@ -211,7 +211,7 @@ pub(super) enum ComponentCommand {
 pub(super) enum SystemCommand {
     /// List saved occurrences, attachment endpoints, and Host choices as JSON.
     #[command(
-        after_help = "Use this during assembly, including while Components are disconnected. Use the mount or solid endpoint strings in attach_rigid_at_current_pose, and host_candidates in set_system_host. Use system validate to check whether the completed System is ready for later operations."
+        after_help = "Use this during assembly, including while Components are disconnected. Use the solid endpoint strings in attach_rigid_at_current_pose, and host_candidates in set_system_host. Use system validate to check whether the completed System is ready for later operations."
     )]
     Inspect {
         /// Project directory, subdirectory, or project.xml.
@@ -779,14 +779,12 @@ impl SystemCommand {
         let graph = if validate {
             crate::powered::build::settings::validated_graph(&system)?
         } else {
-            let cancel = super::terminal_cancellation()?;
-            crate::assets::mount_frames::graph(&system, &cancel)?
+            crate::assembly::Graph::build(&system)
         };
         let mut report = system_summary(&project, &system);
         if let crate::source::Definition::Assembly(definition) = system.root().definition() {
             report["self_collision"] = json!(definition.self_collision.as_str());
         }
-        report["mounts"] = json!(mounts::accessible(&system, &graph, validate)?);
         if validate {
             report["valid"] = json!(true);
         } else {
@@ -794,7 +792,7 @@ impl SystemCommand {
             report["document_revision"] = json!(revision_hex(system.root().digest().as_bytes()));
             report["assembly_issues"] = json!(graph.issues);
             report["components"] = json!(component_occurrences(&system));
-            report["solids"] = json!(mounts::solids(&graph));
+            report["solids"] = json!(solids::inspect(&graph));
         }
         write_json(report)
     }

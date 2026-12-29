@@ -808,7 +808,7 @@ mod tests {
         crate::ui::install(&ctx);
         ctx.enable_accesskit();
         let name = "Fixed attachment";
-        let subtitle = "Upper arm Mount ↔ Chassis Mount";
+        let subtitle = "Upper arm body ↔ Chassis bracket";
         let mut original_name_rect = None;
         for editing in [false, true] {
             let mut rect = egui::Rect::NOTHING;

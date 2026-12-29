@@ -18,7 +18,6 @@ pub fn label(
     let (path, object) = match endpoint {
         Endpoint::Solid(_) => return name,
         Endpoint::Body { path, solid } => (path.as_slice(), solid),
-        Endpoint::Mount { child, mount } => (std::slice::from_ref(child), mount),
     };
     let occurrence = |depth: usize| {
         root?.occurrences.iter().find(|occurrence| {

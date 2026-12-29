@@ -12,7 +12,7 @@ use crate::{
     source::{Attachment, AttachmentMethod, Edit, Endpoint, Kind, Pose, SourceDocument},
 };
 
-use super::super::cad_proof::{Plan, Proof, stock};
+use super::super::cad_proof::{Plan, Proof};
 use super::authoring_graph;
 
 pub(in crate::studio_session::document_edit) enum Change {
@@ -22,7 +22,6 @@ pub(in crate::studio_session::document_edit) enum Change {
 
 pub(in crate::studio_session::document_edit) enum Upsert {
     Attach(RigidAttachment),
-    AlignMounts(AlignMounts),
     SetOffsets(Offsets),
 }
 
@@ -30,7 +29,6 @@ impl Change {
     fn id(&self) -> &str {
         match self {
             Self::Upsert(Upsert::Attach(request)) => &request.id,
-            Self::Upsert(Upsert::AlignMounts(request)) => &request.id,
             Self::Upsert(Upsert::SetOffsets(request)) => &request.id,
             Self::Detach(id) => id,
         }
@@ -42,9 +40,9 @@ impl Change {
 pub(in crate::studio_session::document_edit) struct Offsets {
     /// Existing attachment ID local to the definition being edited.
     id: String,
-    /// New offset from the parent Solid or Mount. Omit to keep its offset.
+    /// New offset from the parent Solid. Omit to keep its offset.
     parent_offset: Option<Offset>,
-    /// New offset from the attached Solid or Mount. Omit to keep its offset.
+    /// New offset from the attached Solid. Omit to keep its offset.
     attached_offset: Option<Offset>,
 }
 
@@ -107,9 +105,9 @@ fn existing_attachment<'a>(owner: &'a SourceDocument, id: &str) -> Result<&'a At
 pub(in crate::studio_session::document_edit) struct RigidAttachment {
     /// Stable attachment ID in the containing assembly.
     id: String,
-    /// Parent included Solid or direct-child Mount, such as chassis.solid:base or chassis.mount:socket.
+    /// Parent included Solid, such as chassis.solid:base.
     parent: String,
-    /// Attached endpoint of the same kind, such as motor.solid:housing or motor.mount:flange.
+    /// Attached Solid, such as motor.solid:housing.
     attached: String,
     /// Keep contact between the attached Solids.
     #[serde(default)]
@@ -124,51 +122,8 @@ impl RigidAttachment {
     ) -> Result<Attachment, String> {
         let mut attachment =
             new_attachment(owner, &self.id, &self.parent, &self.attached, self.collide)?;
-        if matches!(attachment.a, Endpoint::Mount { .. })
-            != matches!(attachment.b, Endpoint::Mount { .. })
-        {
-            return Err("Use two Mount endpoints or two Solid endpoints.".into());
-        }
         (attachment.frame_a, attachment.frame_b) =
             assembly_ui::rigid_frames_at_current_pose(graph, &[], &attachment.a, &attachment.b)?;
-        Ok(attachment)
-    }
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(in crate::studio_session::document_edit) struct AlignMounts {
-    /// Stable attachment ID in the containing assembly.
-    id: String,
-    /// Fixed direct-child Mount, such as motor.mount:shaft-seat.
-    parent: String,
-    /// Moving direct-child Mount, such as hub.mount:bore.
-    attached: String,
-    /// Reverse the facing direction about the parent Mount's X axis.
-    #[serde(default)]
-    flip: bool,
-    /// Twist about the parent Mount's Z axis, in degrees.
-    #[serde(default)]
-    twist_deg: f64,
-    /// Keep contact between the attached Solids.
-    #[serde(default)]
-    collide: bool,
-}
-
-impl AlignMounts {
-    fn resolve(&self, owner: &SourceDocument) -> Result<Attachment, String> {
-        let mut attachment =
-            new_attachment(owner, &self.id, &self.parent, &self.attached, self.collide)?;
-        if !matches!((&attachment.a, &attachment.b), (Endpoint::Mount { child: a, .. }, Endpoint::Mount { child: b, .. }) if a != b)
-        {
-            return Err("Choose Mounts on different direct child Components.".into());
-        }
-        attachment.frame_a = assembly_ui::oriented_attachment_frame(
-            Pose::default(),
-            [0., 0., 1.],
-            self.flip,
-            self.twist_deg.to_radians(),
-        )?;
         Ok(attachment)
     }
 }
@@ -188,9 +143,9 @@ fn new_attachment(
         return Err(format!("ID '{id}' already exists in this definition."));
     }
     let included_endpoint = |value: &str, field: &str| match Endpoint::parse(value) {
-        Some(endpoint @ (Endpoint::Body { .. } | Endpoint::Mount { .. })) => Ok(endpoint),
+        Some(endpoint @ Endpoint::Body { .. }) => Ok(endpoint),
         _ => Err(format!(
-            "Use an included Solid or direct-child Mount for {field}, such as motor.solid:housing or motor.mount:flange."
+            "Unsupported {field} endpoint {value:?}. Use an included Solid such as motor.solid:housing."
         )),
     };
     Ok(Attachment {
@@ -211,7 +166,6 @@ pub(in crate::studio_session::document_edit) fn stage(
     overlay: &mut Overlay,
     attachments: &BTreeMap<PathBuf, Vec<Change>>,
     plan: &mut Plan,
-    mounts: &stock::Prepared,
     proof: Option<&Proof>,
 ) -> Result<(), String> {
     for (entry, requests) in attachments {
@@ -228,10 +182,9 @@ pub(in crate::studio_session::document_edit) fn stage(
                             .map_err(|error| error.to_string());
                     }
                 };
-                let graph = authoring_graph(&root, mounts)?;
+                let graph = authoring_graph(&root)?;
                 let mut attachment = match request {
                     Upsert::Attach(request) => request.resolve(owner, &graph),
-                    Upsert::AlignMounts(request) => request.resolve(owner),
                     Upsert::SetOffsets(request) => request.resolve(owner),
                 }?;
                 plan.include_attachment(&root, &graph, &attachment)?;
@@ -240,17 +193,6 @@ pub(in crate::studio_session::document_edit) fn stage(
                 }
                 let edits = match request {
                     Upsert::Attach(_) => vec![Edit::AddAttachment(attachment)],
-                    Upsert::AlignMounts(_) => {
-                        let mut edits = assembly_ui::align_attachment_frames(
-                            &graph,
-                            root.root().definition(),
-                            &[],
-                            [&attachment.a, &attachment.b],
-                            [attachment.frame_a, attachment.frame_b],
-                        )?;
-                        edits.push(Edit::AddAttachment(attachment));
-                        edits
-                    }
                     Upsert::SetOffsets(_) => crate::mechanism_edit::attachment_edits(
                         &graph,
                         root.root().definition(),
@@ -272,7 +214,7 @@ pub(in crate::studio_session::document_edit) fn stage(
     }
     for entry in attachments.keys() {
         let root = resolution::resolve_with(entry, overlay)?;
-        authoring_graph(&root, mounts)?;
+        authoring_graph(&root)?;
     }
     Ok(())
 }

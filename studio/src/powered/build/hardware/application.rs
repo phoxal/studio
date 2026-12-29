@@ -3,7 +3,6 @@
 use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf, sync::atomic::AtomicBool};
 
 use crate::{
-    assets,
     resources::Scope,
     source::{InterfaceKind, ProgramKind},
 };
@@ -133,7 +132,8 @@ impl FactorySource<'_> {
             .unwrap();
         }
 
-        let graph = assets::mount_frames::graph(self.root, cancel)?;
+        crate::preparation::check_cancelled(cancel)?;
+        let graph = crate::assembly::Graph::build(self.root);
         for program in self.system.integration.programs() {
             let (path, entry) = self.root.program_code(&self.occurrence.source, program)?;
             let (alias, _) = packages
