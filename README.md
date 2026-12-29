@@ -331,7 +331,7 @@ Scenario results show assertions, bounded diagnostics, and candidate identity an
 
 ## Build from source
 
-From the repository root, use the Rust toolchain selected in [CI](.github/workflows/ci.yml).
+Use Rust 1.99.0 and run these commands from the repository root.
 
 ~~~sh
 cargo fetch --locked
@@ -372,13 +372,18 @@ The first-party Cargo packages have registry publication disabled.
 
 ### Verify changes
 
+Run [the local checks](scripts/verify.sh) on Apple silicon macOS with the Xcode command-line tools, rustfmt and Clippy.
+Keep local Git clones of [Library](https://github.com/phoxal/library) and [Examples](https://github.com/phoxal/examples) beside Studio as `library/` and `examples/`, or pass their parent directory to the script.
+
 ~~~sh
-cargo fmt --all -- --check
-cargo test --locked --workspace -- --test-threads=1
-cargo clippy --locked --workspace --all-targets -- -D warnings
+sh scripts/verify.sh
 ~~~
 
-[CI](.github/workflows/ci.yml) installs the pinned Library and Examples and provisions the test inputs needed by the full suite.
+The script extracts pinned revisions into a temporary directory, leaving each checkout and your Studio settings untouched.
+It checks formatting, the managed Linux launcher and builder, workspace tests, package boundaries, Clippy and rustdoc.
+Cargo can reuse the local build cache across runs.
+For a focused test that reads fixtures, set `PHOXAL_TEST_DATA_DIR` to a directory containing `library/` and `examples/`.
+
 Keep unit tests with their implementation and drive black-box integration tests through the public binary.
 For interface changes, follow the [Studio review criteria](AGENTS.md#review-every-part-of-the-experience) and use Computer Use to exercise the affected workflow in the native app.
 For CLI changes, exercise the commands directly, including failure and recovery.

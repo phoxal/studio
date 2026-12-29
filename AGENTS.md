@@ -20,6 +20,7 @@ Give little weight to past investment or the effort of replacing a poor fit.
 The [README](README.md) describes the current build.
 Its navigation, file layout, geometry tools and source integration do not define the next design.
 When intentionally changing behavior, update the affected tests and documentation and verify the replacement through the user's workflow.
+Run verification locally using [the Studio checks](README.md#verify-changes).
 Protect user work and robot histories, and require explicit authorization to operate hardware.
 
 Keep physical prototyping simple enough to try an idea immediately.
