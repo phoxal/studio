@@ -699,6 +699,7 @@ fn solid(s: &Solid) -> String {
         Collider::Compound => "compound",
         Collider::Cylinders => "cylinders",
         Collider::StaticMesh => "static_mesh",
+        Collider::Surface => "surface",
     };
     let regions = s
         .regions

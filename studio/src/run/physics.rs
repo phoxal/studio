@@ -369,6 +369,66 @@ mod tests {
     use crate::run::{Prepared, Simulation};
     use phoxal::model::identity::RunGeneration;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn a_ball_falls_through_the_opening_and_rests_on_the_moving_trays_floor() {
+        use crate::source::{Geometry, Pose};
+        use phoxal_geometry::prototype::{Mesh, Operation};
+        let cancel = AtomicBool::new(false);
+        let blank = Mesh::primitive(&Geometry::Box([0.12, 0.10, 0.08])).unwrap();
+        let cutter = Mesh::primitive(&Geometry::Box([0.10, 0.08, 0.08]))
+            .unwrap()
+            .transformed(Pose {
+                position: [0., 0., 0.01],
+                ..Default::default()
+            })
+            .unwrap();
+        let tray = blank
+            .combine(&cutter, Operation::Cut, &cancel)
+            .unwrap()
+            .asset(&cancel)
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let scene = directory.path().join("scene.xml");
+        std::fs::write(directory.path().join("tray.glb"), &tray.source).unwrap();
+        std::fs::write(directory.path().join("component.xml"),r#"<component schema="1" uid="uid://2bvtoaklbfeoxh2jjscvw5vh5u" version="0.1.0" name="Drop">
+  <solid id="tray" geometry="glb" asset="tray.glb" collider="surface"/>
+  <primary body="tray"/>
+</component>"#).unwrap();
+        std::fs::create_dir(directory.path().join("ball")).unwrap();
+        std::fs::write(directory.path().join("ball/component.xml"),r#"<component schema="1" uid="uid://dz36rb2klrbkvnhjssztsxxdpm" version="0.1.0" name="Ball">
+  <solid id="ball" geometry="sphere" radius="0.012"/>
+  <primary body="ball"/>
+</component>"#).unwrap();
+        std::fs::write(
+            &scene,
+            r#"<scene schema="1" uid="uid://rgqgdf42xbcpnmt7rowexdrlbm" version="0.1.0" name="Tray">
+  <environment ground="true" step_ns="1000000"/>
+  <include id="drop" path="component.xml" ownership="owned" position="0 0 0.05"/>
+  <include id="payload" path="ball/component.xml" ownership="owned" position="0 0 0.15"/>
+</scene>"#,
+        )
+        .unwrap();
+        let capture = Prepared::capture(&scene, &cancel).unwrap();
+        let [tray, ball] = ["tray", "ball"].map(|id| {
+            capture
+                .graph
+                .bodies
+                .keys()
+                .find(|b| b.object.as_str() == id)
+                .unwrap()
+                .clone()
+        });
+        assert!(!capture.fixed_solids.contains(&tray));
+        let mut run = Simulation::new(capture, RunGeneration::INITIAL).unwrap();
+        for _ in 0..1000 {
+            run.step().unwrap();
+        }
+        let state = run.observation();
+        let z = |address| state.poses[address].position[2];
+        assert!((z(&tray) - 0.04).abs() < 0.001, "{}", z(&tray));
+        assert!((z(&ball) - 0.022).abs() < 0.001, "{}", z(&ball));
+        assert!(run.bodies_touch(&ball, &tray));
+    }
 
     #[test]
     fn a_joint_excludes_contacts_only_between_its_authored_solids() {

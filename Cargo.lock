@@ -1612,6 +1612,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "boolmesh"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f785094b038622ef6fd5865a00570e68394731d56ac1c44b6447287f4e21ef8"
+dependencies = [
+ "glam 0.32.1",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4614,6 +4623,7 @@ name = "phoxal-geometry"
 version = "0.1.0"
 dependencies = [
  "bevy_mikktspace",
+ "boolmesh",
  "glam 0.33.12",
  "gltf",
  "image",

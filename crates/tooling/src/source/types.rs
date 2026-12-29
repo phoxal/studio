@@ -1506,6 +1506,8 @@ pub enum Collider {
     Compound,
     Cylinders,
     StaticMesh,
+    /// A closed, uniformly dense GLB with contacts on the actual surface.
+    Surface,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisualMaterial {

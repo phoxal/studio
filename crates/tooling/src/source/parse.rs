@@ -650,6 +650,7 @@ impl<'a> Reader<'a> {
             "compound" => Collider::Compound,
             "cylinders" => Collider::Cylinders,
             "static_mesh" => Collider::StaticMesh,
+            "surface" => Collider::Surface,
             _ => return Err(self.error(i, Some("collider"), "unsupported collider qualification")),
         };
         if matches!(geometry, Geometry::Cad(_)) && collider != Collider::Convex {
@@ -747,6 +748,13 @@ impl<'a> Reader<'a> {
                 i,
                 Some("manual_mass_review"),
                 "Only manual mass properties can require review",
+            ));
+        }
+        if collider == Collider::Surface && !matches!(geometry, Geometry::Imported { .. }) {
+            return Err(self.error(
+                i,
+                Some("collider"),
+                "Surface collision requires a closed GLB.",
             ));
         }
         if collider == Collider::StaticMesh

@@ -172,6 +172,14 @@ fn imported_mass(
             "Calculated from the closed STEP solid and its physical material",
         ));
     }
+    if s.collider == Collider::Surface {
+        return Ok((
+            asset
+                .surface()?
+                .at_density(materials.primary.properties.density)?,
+            "Calculated from the closed mesh and its physical material",
+        ));
+    }
     if s.collider != Collider::Compound {
         return Err(
             "Imported mass unavailable: enter validated manual mass, center and inertia".into(),
@@ -391,6 +399,21 @@ pub fn collision_parts(
             return Err("Collision cylinders require one or more regions".into());
         }
         return Ok((parts, "Authored contact cylinders on one rigid Solid"));
+    }
+    if s.collider == Collider::Surface {
+        let asset = asset.ok_or("Mesh is still unprepared")?;
+        if !s.regions.is_empty() {
+            return Err("A closed mesh needs a single physical material.".into());
+        }
+        return Ok((
+            vec![CollisionPart {
+                shape: asset.surface()?.shape.clone(),
+                pose: rapier3d::prelude::Pose::IDENTITY,
+                region: None,
+                triangle_regions: None,
+            }],
+            "Closed triangle surface",
+        ));
     }
     if s.collider == Collider::StaticMesh {
         let asset = asset.ok_or("Imported geometry is still unprepared")?;

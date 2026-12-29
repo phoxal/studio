@@ -5,6 +5,7 @@ pub mod design_settings;
 pub mod fastener;
 pub mod imported;
 pub mod mechanics;
+pub mod prototype;
 pub mod sketch;
 pub mod step_worker;
 

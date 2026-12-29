@@ -656,10 +656,11 @@ impl SolidForm {
         self.solid.mass.is_valid()
             && (!prepared || self.solid.collider != Collider::Exact)
             && (!prepared
-                || self.solid.collider == Collider::Compound
+                || matches!(self.solid.collider, Collider::Compound | Collider::Surface)
                 || (step && self.solid.collider == Collider::Convex)
                 || self.solid.mass != MassProperties::Derived)
-            && (self.solid.collider != Collider::Convex || self.solid.regions.is_empty())
+            && (!matches!(self.solid.collider, Collider::Convex | Collider::Surface)
+                || self.solid.regions.is_empty())
     }
 }
 
@@ -4083,12 +4084,18 @@ fn solid_physics(ui: &mut egui::Ui, form: &mut SolidForm, editor: &Editor, lengt
         Collider::Compound => "Convex parts",
         Collider::Cylinders => "Contact cylinders",
         Collider::StaticMesh => "Fixed triangle mesh",
+        Collider::Surface => "Closed mesh",
     };
 
     let label = collision(form.solid.collider);
     if imported && form.solid.collider != Collider::Cylinders {
         widgets::form::choice(ui, "collision-policy", "Collision shape", label, |ui| {
-            for policy in [Collider::Convex, Collider::Compound, Collider::StaticMesh] {
+            for policy in [
+                Collider::Convex,
+                Collider::Compound,
+                Collider::Surface,
+                Collider::StaticMesh,
+            ] {
                 ui.selectable_value(&mut form.solid.collider, policy, collision(policy));
             }
         });
@@ -4096,16 +4103,24 @@ fn solid_physics(ui: &mut egui::Ui, form: &mut SolidForm, editor: &Editor, lengt
         widgets::inspector::readout(ui, "Collision shape", label, "");
     }
     match form.solid.collider {
+        Collider::Surface if form.solid.regions.is_empty() => {
+            ui.weak("Keeps openings and recesses. Use a single closed shape.");
+            if let Some(asset) = asset
+                && let Err(error) = asset.surface()
+            {
+                ui.colored_label(theme::WARNING.color(), error);
+            }
+        }
         Collider::StaticMesh => {
             ui.weak("Keeps concave surfaces. Use a fixed placement for this single-Solid System.");
         }
         Collider::Cylinders => {
             ui.weak("The System XML defines these cylinders and their dimensions.");
         }
-        Collider::Convex if !form.solid.regions.is_empty() => {
+        Collider::Convex | Collider::Surface if !form.solid.regions.is_empty() => {
             ui.colored_label(
                 theme::WARNING.color(),
-                "Clear region assignments below before using a convex hull.",
+                "Clear region assignments to use one physical material.",
             );
             if ui.button("Clear region assignments").clicked() {
                 form.solid.regions.clear();

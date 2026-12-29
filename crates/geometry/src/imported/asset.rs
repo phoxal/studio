@@ -22,11 +22,24 @@ pub struct Asset {
     pub bounds: ([f64; 3], [f64; 3]),
     pub display_edges: Arc<[DisplaySegment]>,
     pub volumes: Result<Vec<Volume>>,
+    pub(super) surface: std::sync::OnceLock<Result<crate::prototype::Surface>>,
     pub(crate) step_mass: Option<StepMass>,
     pub(super) derived_mesh: Option<(Arc<[u8]>, [u8; 32])>,
     pub(super) cad_base_digest: Option<[u8; 32]>,
 }
 impl Asset {
+    /// Only prepare triangle contacts when explicitly requested. Most GLBs
+    /// contain decoration and can use simpler independent collision shapes.
+    pub fn surface(&self) -> Result<&crate::prototype::Surface> {
+        self.surface
+            .get_or_init(|| {
+                let mesh = crate::prototype::Mesh::from_asset(self)?;
+                crate::prototype::Surface::from_mesh(&mesh)
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     /// Exact volume reported by the CAD evaluator, in cubic metres.
     pub fn volume(&self) -> Option<f64> {
         self.step_mass.map(StepMass::volume)
@@ -108,6 +121,15 @@ impl Asset {
             }
             Err(error) => error.capacity(),
         });
+        // Budget for the optional triangle tree even if prepared after insertion.
+        let count = self
+            .primitives
+            .iter()
+            .map(|p| p.triangles.len())
+            .sum::<usize>();
+        if count <= crate::prototype::MAX_FACES {
+            bytes = bytes.saturating_add(count * 448);
+        }
         bytes
     }
 }
@@ -131,6 +153,9 @@ pub fn decoder_identity() -> [u8; 32] {
             include_bytes!("picking.rs"),
             include_bytes!("step_mass.rs"),
             include_bytes!("volume.rs"),
+            include_bytes!("../prototype.rs"),
+            include_bytes!("../prototype/mesh.rs"),
+            include_bytes!("../prototype/surface.rs"),
             include_bytes!("../../Cargo.toml"),
             include_bytes!("../../../../Cargo.lock"),
         ] {

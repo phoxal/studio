@@ -9,6 +9,7 @@ description = "Studio mechanical assemblies, mesh decoding and collision geometr
 [dependencies]
 phoxal.workspace = true
 phoxal-tooling = { path = "../tooling" }
+boolmesh = "=0.2.3"
 bevy_mikktspace = { version = "=1.0.0", features = ["corrected-edge-sorting", "corrected-vertex-welding"] }
 glam = "=0.33.12"
 gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }

@@ -166,6 +166,7 @@ pub fn decode(source: Arc<[u8]>, settings: GltfSettings, cancel: &AtomicBool) ->
     }
     Ok(Asset {
         volumes,
+        surface: Default::default(),
         source,
         source_digest,
         cache_key,
