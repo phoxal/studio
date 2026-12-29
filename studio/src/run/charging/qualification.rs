@@ -483,7 +483,7 @@ fn integrated_charging_storage_keeps_aliases_types_and_scene_boundaries_explicit
         "<assign requirement=\"chassis.storage\" provider=\"electronics/battery.storage\"/>",
         "",
     );
-    assert!(bad(&missing).contains("explicit charging-storage assignment"));
+    assert!(bad(&missing).contains("Choose a battery for charging port"));
     let wrong = composed_storage_fixture();
     wrong.replace(
         "battery.xml",
@@ -546,7 +546,10 @@ fn one_canonical_battery_cannot_acquire_multiple_dock_ports_through_aliases() {
     )
     .err()
     .unwrap();
-    assert!(error.contains("Only one qualified dock port may use canonical Battery receiver/electronics/battery/cell"),"{error}");
+    assert!(
+        error.contains("already uses battery receiver/electronics/battery/cell"),
+        "{error}"
+    );
 }
 
 #[test]

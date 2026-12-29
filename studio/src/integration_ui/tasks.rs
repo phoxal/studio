@@ -270,19 +270,12 @@ fn issue_requirement(editor: &Editor, issue: &Issue) -> Option<ResourceTarget> {
         return None;
     };
     let document = editor.document()?;
-    let relative = issue.scope.strip_prefix(editor.occurrence.as_slice())?;
     let mut matching = charging_targets(editor, &document, false)
         .into_iter()
         .filter(|target| {
-            if relative.is_empty() {
-                matches!(target, ResourceTarget::Local { object, .. } if object == port)
-            } else {
-                matches!(target, ResourceTarget::Child { child, .. } if
-                child.direct().map_or_else(
-                    || child.instances().eq(relative),
-                    |direct| Some(direct) == relative.first(),
-                ))
-            }
+            resource_path(editor, &document, target, false)
+                .1
+                .is_some_and(|origin| origin.scope == issue.scope && &origin.capability == port)
         });
     let first = matching.next()?;
     matching.next().is_none().then_some(first)
@@ -804,13 +797,26 @@ fn candidate(
         editor.resolved.as_ref().ok_or("Unresolved source")?,
         step(editor),
     );
-    let selected_origin = resource_path(editor, &form.document, provider, true).1;
-    let consumer = resource_path(editor, &form.document, &task.requirement, false).1;
-    let allocated = consumer
-        .as_ref()
-        .and_then(|port| plan.charging_storage.get(port));
-    if selected_origin.is_none() || selected_origin.as_ref() != allocated {
-        return Err("This connection cannot use that resource. Review its connection settings or choose a compatible alternative.".into());
+    let consumer = resource_path(editor, &form.document, &task.requirement, false)
+        .1
+        .ok_or("This port is no longer available. Reopen Devices and choose a charging port.")?;
+    let battery = resource_path(editor, &form.document, provider, true)
+        .1
+        .ok_or("This battery is no longer available. Choose a different one.")?;
+    if plan.charging_storage.get(&consumer) != Some(&battery) {
+        return Err("Check this port’s connection settings or choose a compatible battery.".into());
+    }
+    // A duplicate may be reported against the other port, depending on traversal order.
+    // Compare the resolved devices so two names for the same battery cannot bypass the check.
+    if let Some((other, _)) = plan
+        .charging_storage
+        .iter()
+        .find(|(port, storage)| *port != &consumer && *storage == &battery)
+    {
+        return Err(format!(
+            "{} already uses this battery. Choose a different one.",
+            resource_origin_name(editor, other)
+        ));
     }
     for issue in &plan.issues {
         let new_assignment = issue.kind == IssueKind::Assignment
@@ -821,10 +827,8 @@ fn candidate(
             .issue
             .as_ref()
             .is_some_and(|original| original.scope == issue.scope && original.kind == issue.kind);
-        let consumer_fault = consumer.as_ref().is_some_and(|origin| {
-            origin.scope == issue.scope
-                && matches!(&issue.kind, IssueKind::ChargingStorage(id) if &origin.capability == id)
-        });
+        let consumer_fault = consumer.scope == issue.scope
+            && matches!(&issue.kind, IssueKind::ChargingStorage(id) if &consumer.capability == id);
         if unresolved || consumer_fault || new_assignment {
             return Err(issue.message.clone());
         }
@@ -1128,6 +1132,53 @@ pub(super) fn overview(ctx: &egui::Context, editor: &mut Editor, form: Form) {
     }
 }
 
+fn battery_rows(
+    ui: &mut egui::Ui,
+    editor: &Editor,
+    document: &SourceDocument,
+    task: &mut AssignmentTask,
+    plan: Option<&Plan>,
+    providers: &[ResourceTarget],
+    qualifications: &[Result<(), String>],
+) {
+    use crate::ui::quantity::compact;
+    let mut seen = BTreeSet::new();
+    for (provider, compatible) in providers.iter().zip(qualifications) {
+        let (label, origin) = resource_path(editor, document, provider, true);
+        let battery = origin.as_ref().and_then(|id| plan?.batteries.get(id));
+        let subtitle = battery.map_or_else(String::new, |cell| {
+            format!(
+                "{} V · {} W output limit",
+                compact(cell.voltage, 2),
+                compact(cell.maximum_w, 2)
+            )
+        });
+        let detail = if compatible.is_err() {
+            "Unavailable"
+        } else if task.recommendation.as_ref() == Some(provider) {
+            "Recommended"
+        } else {
+            ""
+        };
+        widgets::choice_card::SelectionRow {
+            title: &label,
+            subtitle: &subtitle,
+            detail,
+            icon: Some(Icon::Battery),
+            enabled: editor.editable() && compatible.is_ok(),
+        }
+        .select_value(ui, &mut task.selected, Some(provider.clone()))
+        .on_hover_text(&label);
+        if let Err(reason) = compatible {
+            ui.weak(reason);
+        } else if let Some(origin) = origin
+            && !seen.insert(origin)
+        {
+            ui.weak("This is another name for the same battery. It shares the output limit.");
+        }
+    }
+}
+
 pub(super) fn assignment(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
     let Task::Assignment(mut task) = form.task.clone() else {
         return;
@@ -1150,96 +1201,189 @@ pub(super) fn assignment(ctx: &egui::Context, editor: &mut Editor, mut form: For
         .iter()
         .filter(|result| result.is_ok())
         .count();
-    let current = task
+    let current_index = task
         .selected
         .as_ref()
-        .and_then(|target| providers.iter().find(|provider| *provider == target));
-    let checked = task
-        .selected
-        .as_ref()
-        .map(|p| candidate(editor, &form, &task, p));
+        .and_then(|target| providers.iter().position(|provider| provider == target));
+    let current = current_index.map(|index| &providers[index]);
+    let checked = current_index.map(|index| &qualifications[index]);
     let connected = task.original.is_some()
         && task.selected == task.original
-        && checked.as_ref().is_some_and(Result::is_ok);
+        && checked.is_some_and(Result::is_ok);
     let heading = if connected {
         "Charging port Battery"
     } else {
         "Charging port needs a Battery"
     };
-    widgets::dialog::task_window(ctx,heading).route("integration-editor").id(egui::Id::new(("resource-task",&form.source,resource_target(&task.requirement)))).open(&mut open).show(ctx,|ui|{
-        widgets::dialog::header(ui, Icon::Battery,
-            &human_choice(editor, &form.document, &task.requirement, false), &form.document.header().name);
-        let footer_height = if form.error.is_some() { 112. } else if connected || task.selected != task.original { 56. } else { 48. };
-        widgets::dialog::body_with_footer(ui,"compatible-resource-choices",footer_height,|ui|{
-            if let Some(notice)=&task.notice {ui.colored_label(theme::ACCENT.color(),notice);}
-            if let Some(current)=current {
-                let name=human_choice(editor,&form.document,current,true);
-                if connected {
-                    widgets::dialog::notice(ui, widgets::dialog::Tone::Success, &format!("Connected to {name}"), "");
+    let window = widgets::dialog::task_window(ctx, heading)
+        .route("integration-editor")
+        .id(egui::Id::new((
+            "resource-task",
+            &form.source,
+            resource_target(&task.requirement),
+        )))
+        .open(&mut open);
+    window.show(ctx, |ui| {
+        widgets::dialog::header(
+            ui,
+            Icon::Battery,
+            &human_choice(editor, &form.document, &task.requirement, false),
+            &form.document.header().name,
+        );
+        let footer_height = if form.error.is_some() {
+            112.
+        } else if connected || task.selected != task.original {
+            56.
+        } else {
+            48.
+        };
+        widgets::dialog::body_with_footer(
+            ui,
+            "compatible-resource-choices",
+            footer_height,
+            |ui| {
+                if let Some(notice) = &task.notice {
+                    ui.colored_label(theme::ACCENT.color(), notice);
                 }
-                else if task.selected==task.original {ui.colored_label(theme::WARNING.color(),format!("Authored connection to {name} needs repair."));}
-            }
-            if eligible > 0 {
-                widgets::dialog::section(ui, "Provider");
-            }
-            if !connected && eligible==1 {ui.weak("One compatible choice. Select it, then Apply connection.");}
-            else if !connected && eligible>1 {ui.weak("Choose the resource for this connection.");}
-            else if eligible==0 {
-                ui.colored_label(theme::WARNING.color(),"No compatible Battery is available in this assembly.");
-                if providers.is_empty() {
-                    ui.weak("Open the Component that owns the Battery and make it available to its containing assembly.");
-                } else {
-                    ui.weak("Review the affected resource below.");
-                }
-            }
-            let mut seen_batteries=std::collections::BTreeSet::new();
-            for (provider, compatible) in providers.iter().zip(&qualifications) {
-                let label=human_choice(editor,&form.document,provider,true);
-                let recommended = compatible.is_ok() && task.recommendation.as_ref()==Some(provider);
-                let subtitle = if recommended {"Recommended"} else if compatible.is_err() {"Needs setup"} else {"Available resource"};
-                ui.add_enabled_ui(editor.editable()&&compatible.is_ok(),|ui|{
-                    widgets::choice_card::SelectionRow { title: &label, subtitle, detail: "", icon: Some(Icon::Battery), enabled: true }.select_value(ui, &mut task.selected, Some(provider.clone()));
-                });
-                let origin=resource_path(editor,&form.document,provider,true).1;
-                if let Some(origin)=&origin && let Some(actual)=&actual_plan && let Some(battery)=actual.batteries.get(origin) {
-                    if !seen_batteries.insert(origin.clone()) {ui.weak("Same physical Battery; shared output limit.");}
-                    ui.weak(format!("{} V · {} W output limit",crate::ui::quantity::compact(battery.voltage,2),crate::ui::quantity::compact(battery.maximum_w,2)));
-                }
-                if let Err(reason) = compatible {
-                    ui.weak(reason);
-                }
-            }
-            if providers.is_empty() {
-                for (child, name, editable) in exposure::owners(editor) {
-                    if ui.add_enabled(editable,egui::Button::new(format!("Make Battery available from {name}…"))).clicked() {expose=Some(child.clone());}
-                    if !editable {
-                        if ui.button(format!("Open {name} source…")).clicked() {linked=Some(child);}
-                        ui.weak(format!("{name} is linked. Save its source, then return here to finish the connection."));
+                if let Some(current) = current {
+                    let name = human_choice(editor, &form.document, current, true);
+                    if connected {
+                        widgets::dialog::notice(
+                            ui,
+                            widgets::dialog::Tone::Success,
+                            &format!("Connected to {name}"),
+                            "",
+                        );
+                    } else if task.selected == task.original {
+                        ui.colored_label(
+                            theme::WARNING.color(),
+                            format!("The connection to {name} needs repair."),
+                        );
                     }
                 }
-            }
-            if task.selected.is_some()&&current.is_none() {ui.colored_label(theme::WARNING.color(),"The previously chosen resource is unavailable. Choose a compatible replacement.");}
-            widgets::dialog::disclosure(ui,"Advanced connection details",ui.id().with("advanced-connection"),false,|ui|{
-                ui.label(format!("Requirement: {}",resource_target(&task.requirement)));
-                if let Some(selected)=&task.selected {ui.label(format!("Selected resource: {}",resource_target(selected)));}
-                if let Some(issue)=&task.issue {ui.weak(&issue.message);}
-            });
-        });
-        if current.is_none() && let Some(Err(error))=&checked {ui.colored_label(theme::WARNING.color(),error);}
-        if let Some(error)=&form.error {ui.colored_label(theme::ERROR.color(),error);}
-        let source_dirty=editor.session.as_ref().and_then(|s|s.files().get(&form.source)).is_some_and(|s|s.is_dirty());
+                if eligible > 0 {
+                    widgets::dialog::section(ui, "Batteries");
+                }
+                if !connected && eligible == 1 && task.selected.is_none() {
+                    ui.weak("One compatible choice. Select it, then Apply connection.");
+                } else if !connected && eligible > 1 && task.selected.is_none() {
+                    ui.weak("Choose a battery for this port.");
+                } else if eligible == 0 {
+                    ui.colored_label(
+                        theme::WARNING.color(),
+                        "No compatible Battery is available in this assembly.",
+                    );
+                    if providers.is_empty() {
+                        ui.weak("Open the component with the battery and make it available to this assembly.");
+                    } else {
+                        ui.weak("Check the connections below.");
+                    }
+                }
+                battery_rows(
+                    ui,
+                    editor,
+                    &form.document,
+                    &mut task,
+                    actual_plan.as_ref(),
+                    &providers,
+                    &qualifications,
+                );
+                if providers.is_empty() {
+                    for (child, name, editable) in exposure::owners(editor) {
+                        if ui
+                            .add_enabled(
+                                editable,
+                                egui::Button::new(format!("Make Battery available from {name}…")),
+                            )
+                            .clicked()
+                        {
+                            expose = Some(child.clone());
+                        }
+                        if !editable {
+                            if ui.button(format!("Open {name} source…")).clicked() {
+                                linked = Some(child);
+                            }
+                            ui.weak(format!("{name} is linked. Save its source, then return here to finish the connection."));
+                        }
+                    }
+                }
+                if task
+                    .selected
+                    .as_ref()
+                    .is_some_and(|choice| !providers.contains(choice))
+                {
+                    ui.colored_label(
+                        theme::WARNING.color(),
+                        "The selected battery is unavailable. Choose a compatible replacement.",
+                    );
+                }
+                widgets::dialog::disclosure(
+                    ui,
+                    "Advanced connection details",
+                    ui.id().with("advanced-connection"),
+                    false,
+                    |ui| {
+                        ui.label(format!(
+                            "Requirement: {}",
+                            resource_target(&task.requirement)
+                        ));
+                        if let Some(selected) = &task.selected {
+                            ui.label(format!("Selected resource: {}", resource_target(selected)));
+                        }
+                        if let Some(issue) = &task.issue {
+                            ui.weak(&issue.message);
+                        }
+                    },
+                );
+            },
+        );
+        if let Some(error) = &form.error {
+            ui.colored_label(theme::ERROR.color(), error);
+        }
+        let source_dirty = editor
+            .session
+            .as_ref()
+            .and_then(|s| s.files().get(&form.source))
+            .is_some_and(|s| s.is_dirty());
         if task.selected != task.original {
             ui.weak("Draft connection · Apply to keep changes.");
         } else if connected {
-            ui.weak(if source_dirty {"Current connection · Unsaved source"} else {"Current connection · Saved source"});
+            ui.weak(if source_dirty {
+                "Connected · Unsaved changes"
+            } else {
+                "Connected · Saved"
+            });
         }
+        let can_apply = editor.editable()
+            && task.selected.is_some()
+            && task.selected != task.original
+            && checked.is_some_and(Result::is_ok);
         let actions = widgets::dialog::Footer {
-            accept: if eligible > 0 && !connected { "Apply connection" } else { "" }, enabled: editor.editable() && task.selected.is_some() && task.selected != task.original && checked.as_ref().is_some_and(Result::is_ok),
-            dismiss: if task.selected != task.original {"Cancel draft"} else if task.from_resources {"Back to Resources"} else {"Done"},
-            remove: task.original.is_some().then_some(widgets::dialog::Removal {label: "Remove connection", enabled: editor.editable(), help: "Leave this requirement unassigned. Undo restores its connection."}),
-        }.show(ui);
-        commit = actions.accept || actions.remove; close = actions.dismiss;
-        if actions.remove {task.selected = None;}
+            accept: if eligible > 0 && !connected {
+                "Apply connection"
+            } else {
+                ""
+            },
+            enabled: can_apply,
+            dismiss: if task.selected != task.original {
+                "Cancel draft"
+            } else if task.from_resources {
+                "Back to Resources"
+            } else {
+                "Done"
+            },
+            remove: task.original.is_some().then_some(widgets::dialog::Removal {
+                label: "Remove connection",
+                enabled: editor.editable(),
+                help: "Disconnect the battery from this port. Undo restores the connection.",
+            }),
+        }
+        .show(ui);
+        commit = actions.accept || actions.remove;
+        close = actions.dismiss;
+        if actions.remove {
+            task.selected = None;
+        }
     });
     if commit {
         let edit = if let Some(provider) = task.selected.clone() {
@@ -1859,6 +2003,76 @@ mod qualification {
             assert!(!editor.session.as_mut().unwrap().undo().unwrap());
         }
     }
+    #[test]
+    fn choosing_a_battery_never_invalidates_a_different_charging_port() {
+        let (dir, _) = fixture(2);
+        let chassis = dir.path().join("chassis.xml");
+        let system = dir.path().join("system.xml");
+        let content = std::fs::read_to_string(&chassis).unwrap().replace(
+            "</component>",
+            r#"
+          <charge_port id="spare" body="body" storage="integrated" role="receiver" max_w="3" reach="0.03"/>
+          <requirement id="reserve" kind="charging_storage" target="spare.storage"/>
+        </component>"#,
+        );
+        std::fs::write(&chassis, content).unwrap();
+        let content = std::fs::read_to_string(&system).unwrap().replace(
+            "</system>",
+            r#"
+          <assign requirement="chassis.reserve" provider="battery0.storage"/>
+        </system>"#,
+        );
+        std::fs::write(&system, content).unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(&system).unwrap());
+        let before = editor.document().unwrap().digest();
+        let ctx = crate::ui_qualification::context();
+        crate::ui_qualification::click(&ctx, &mut editor, "Devices");
+        crate::ui_qualification::click(&ctx, &mut editor, "Choose charging Battery…");
+        frame(&ctx, &mut editor, vec![]);
+        let labels = frame(&ctx, &mut editor, vec![]);
+        assert!(
+            labels
+                .iter()
+                .any(|(s, _)| s.starts_with("One compatible choice.")),
+            "{:?}",
+            labels.iter().map(|(s, _)| s).collect::<Vec<_>>()
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|(s, _)| s.contains("Spare") && s.contains("already"))
+        );
+        click(&ctx, &mut editor, &labels, "Battery 0 / Cell");
+        assert!(!has_draft(&editor));
+        assert_eq!(editor.document().unwrap().digest(), before);
+        click(&ctx, &mut editor, &labels, "Battery 1 / Cell");
+        let labels = frame(&ctx, &mut editor, vec![]);
+        click(&ctx, &mut editor, &labels, "Apply connection");
+
+        let plan = Plan::devices(editor.resolved.as_ref().unwrap(), step(&editor));
+        assert_eq!(plan.charging_storage.len(), 2);
+        for (port, battery) in plan.charging_storage {
+            assert_eq!(
+                battery.scope[0].as_str(),
+                if port.capability.as_str() == "spare" {
+                    "battery0"
+                } else {
+                    "battery1"
+                }
+            );
+        }
+        assert!(
+            !plan
+                .issues
+                .iter()
+                .any(|issue| matches!(issue.kind, IssueKind::ChargingStorage(_)))
+        );
+        cancel(&mut editor);
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(editor.document().unwrap().digest(), before);
+    }
+
     #[test]
     fn compatible_resource_review_refuses_stale_source_without_a_phantom_allocation() {
         let (_dir, mut editor) = fixture(1);

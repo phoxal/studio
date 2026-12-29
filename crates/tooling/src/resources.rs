@@ -841,11 +841,24 @@ impl Plan {
                     kind: IssueKind::ChargingStorage(port.id.clone()),
                 };
                 match plan.charging_storage.get(&endpoint) {
-                    None=>plan.issues.push(issue(format!("Dock {} needs an explicit charging-storage assignment to an actual Battery; expose its storage requirement and assign it inside the containing System",port.id))),
-                    Some(battery) if !plan.batteries.contains_key(battery)=>plan.issues.push(issue(format!("Dock {} storage does not resolve to an actual Battery",port.id))),
-                    Some(battery)=>{
-                        if let Some(previous)=storage_ports.insert(battery.clone(),endpoint.clone()) {
-                            plan.issues.push(issue(format!("Only one qualified dock port may use canonical Battery {battery}; already used by {previous}")));
+                    None => plan.issues.push(issue(format!(
+                        "Choose a battery for charging port {} in its containing assembly.",
+                        port.id
+                    ))),
+                    Some(battery) if !plan.batteries.contains_key(battery) => {
+                        plan.issues.push(issue(format!(
+                            "Charging port {} cannot find the connected battery. Choose a replacement.",
+                            port.id
+                        )));
+                    }
+                    Some(battery) => {
+                        if let Some(previous) =
+                            storage_ports.insert(battery.clone(), endpoint.clone())
+                        {
+                            plan.issues.push(issue(format!(
+                                "Charging port {previous} already uses battery {battery}. Choose a different battery for {}.",
+                                port.id
+                            )));
                         }
                     }
                 }
