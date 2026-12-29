@@ -19,7 +19,11 @@ use crate::{
 
 #[derive(Args)]
 #[command(
-    after_help = "Run without --accept to inspect dimensions, placement, mass and the review token. Repeat with the token to save the Component and its package-owned asset together. GLB defaults to metres, +Y up and +Z forward. If the Project is open in Studio, choose Import GLB… there."
+    after_help = "Run without --accept to inspect dimensions, placement, mass and the review token.
+Repeat with --accept <TOKEN> to save the Component and its mesh together.
+
+GLB defaults to metres, +Y up and +Z forward.
+If the Project is open in Studio, choose Import GLB… there."
 )]
 pub(super) struct Import {
     /// Integrated Component XML or its package directory.
@@ -42,11 +46,11 @@ pub(super) struct Import {
     /// Display name. Defaults to the file stem.
     #[arg(long)]
     name: Option<String>,
-    /// Component-local X Y Z translation in metres. Defaults to the Component origin.
-    #[arg(long, num_args = 3, allow_negative_numbers = true)]
+    /// Position in metres from the Component origin.
+    #[arg(long, value_names = ["X", "Y", "Z"], num_args = 3, allow_negative_numbers = true)]
     position_m: Option<Vec<f64>>,
-    /// Component-local unit quaternion in X Y Z W order.
-    #[arg(long, num_args = 4, allow_negative_numbers = true)]
+    /// Component-local unit quaternion.
+    #[arg(long, value_names = ["X", "Y", "Z", "W"], num_args = 4, allow_negative_numbers = true)]
     rotation_xyzw: Option<Vec<f64>>,
     /// Manual Solid mass in kilograms. Requires --inertia-kg-m2.
     #[arg(long, requires = "inertia_kg_m2")]
@@ -54,21 +58,23 @@ pub(super) struct Import {
     /// Manual centre of mass in Solid-local metres. Defaults to the Solid origin.
     #[arg(
         long,
+        value_names = ["X", "Y", "Z"],
         num_args = 3,
         allow_negative_numbers = true,
         requires = "mass_kg"
     )]
     center_m: Option<Vec<f64>>,
-    /// Manual inertia tensor about the centre, in order XX YY ZZ XY XZ YZ.
+    /// Inertia tensor about the centre of mass.
     #[arg(
         long,
+        value_names = ["XX", "YY", "ZZ", "XY", "XZ", "YZ"],
         num_args = 6,
         allow_negative_numbers = true,
         requires = "mass_kg"
     )]
     inertia_kg_m2: Option<Vec<f64>>,
     /// Save the geometry and Solid from this exact review.
-    #[arg(long)]
+    #[arg(long, value_name = "TOKEN")]
     accept: Option<String>,
 }
 

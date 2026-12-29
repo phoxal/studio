@@ -235,7 +235,7 @@ To cut a second solid from the plate in the same component
         #[arg(long)]
         input: PathBuf,
         /// Commit this exact preview if the source, inputs and result still match.
-        #[arg(long)]
+        #[arg(long, value_name = "TOKEN")]
         accept: Option<String>,
     },
     /// Review and import a GLB mesh into an editable Component.
