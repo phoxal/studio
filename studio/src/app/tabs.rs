@@ -702,6 +702,10 @@ mod tests {
 
         editor.switch_tab_simulation(SimulationTarget::Resume);
         assert!(editor.quick_simulation(), "{:?}", editor.error);
+        assert_eq!(
+            crate::workbench::dashboard::layout_owner(&editor, false),
+            format!("quick/{}", parent.display())
+        );
         assert!(editor.simulation_uses_saved_design());
         assert!(!editor.can_save_work());
         let tabs = editor.document_tabs();

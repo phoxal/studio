@@ -513,7 +513,7 @@ impl Graph {
         Ok(compose(body.pose, interface.frame))
     }
     pub fn groups(&self, nodes: &BTreeSet<Address>) -> Vec<BTreeSet<Address>> {
-        self.groups_in(nodes, None)
+        self.groups_matching(nodes, |_| true)
     }
     /// Whether this assembly's own connection graph has more than one physical group.
     pub fn assembly_disconnected(&self, scope: &[InstanceId]) -> bool {
@@ -528,12 +528,13 @@ impl Graph {
             .filter(|a| a.scope.starts_with(scope))
             .cloned()
             .collect();
-        self.groups_in(&nodes, Some(scope))
+        self.groups_matching(&nodes, |c| c.address.scope.starts_with(scope))
     }
-    fn groups_in(
+    /// Connected groups with an explicit edge filter for authoring operations.
+    pub fn groups_matching(
         &self,
         nodes: &BTreeSet<Address>,
-        owner: Option<&[InstanceId]>,
+        include: impl Fn(&Constraint) -> bool,
     ) -> Vec<BTreeSet<Address>> {
         let mut remaining = nodes.clone();
         let mut groups = Vec::new();
@@ -542,7 +543,7 @@ impl Graph {
             let mut queue = vec![first];
             while let Some(node) = queue.pop() {
                 for c in &self.constraints {
-                    if owner.is_some_and(|owner| !c.address.scope.starts_with(owner)) {
+                    if !include(c) {
                         continue;
                     }
                     let other = if c.a == node {

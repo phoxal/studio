@@ -4,8 +4,26 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Draft {
     name: String,
+    from_list: bool,
     version: String,
     error: Option<String>,
+}
+
+/// Only registry requirements are owned by this form. Inherited and
+/// alternate-source dependencies must retain their resolution semantics.
+fn requirement<'a>(name: &str, item: &'a toml_edit::Item) -> Result<&'a str, &'static str> {
+    if name == "phoxal" || item.get("package").and_then(toml_edit::Item::as_str) == Some("phoxal") {
+        return Err("Studio manages the SDK version.");
+    }
+    if ["git", "path", "workspace"]
+        .iter()
+        .any(|key| item.get(*key).is_some())
+    {
+        return Err("Edit non-registry dependencies directly in Cargo.toml.");
+    }
+    item.as_str()
+        .or_else(|| item.get("version")?.as_str())
+        .ok_or("Edit this declaration directly in Cargo.toml.")
 }
 
 fn change(text: &str, name: &str, version: Option<&str>) -> Result<String, String> {
@@ -30,19 +48,27 @@ fn change(text: &str, name: &str, version: Option<&str>) -> Result<String, Strin
         .or_insert(Item::Table(Table::new()))
         .as_table_mut()
         .ok_or("Edit the inline dependencies directly in Cargo.toml.")?;
-    if table.get(name).is_some_and(|item| !item.is_str()) {
-        return Err(
-            "Edit detailed dependencies directly in Cargo.toml to preserve their options.".into(),
-        );
+    if let Some(item) = table.get(name) {
+        requirement(name, item)?;
     }
     if let Some(version) = version {
         semver::VersionReq::parse(version)
             .map_err(|_| "Enter a Cargo version requirement, such as 1.0.")?;
         let mut replacement = value(version);
-        if let Some(old) = table.get(name).and_then(Item::as_value) {
-            *replacement.as_value_mut().unwrap().decor_mut() = old.decor().clone();
+        if let Some(item) = table.get_mut(name) {
+            let slot = if item.is_str() {
+                item
+            } else {
+                item.get_mut("version")
+                    .ok_or("Missing version requirement.")?
+            };
+            if let Some(old) = slot.as_value() {
+                *replacement.as_value_mut().unwrap().decor_mut() = old.decor().clone();
+            }
+            *slot = replacement;
+        } else {
+            table.insert(name, replacement);
         }
-        table.insert(name, replacement);
     } else {
         table
             .remove(name)
@@ -71,27 +97,72 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) {
     egui::CollapsingHeader::new("Manage dependencies")
         .id_salt(&path)
         .show(ui, |ui| {
-            ui.label("Package");
-            ui.add(
-                egui::TextEdit::singleline(&mut draft.name)
-                    .hint_text("serde")
-                    .desired_width(ui.available_width()),
-            );
+            let manifest = file.text.parse::<toml_edit::DocumentMut>();
+            let deps = manifest
+                .as_ref()
+                .ok()
+                .and_then(|doc| doc.get("dependencies"))
+                .and_then(toml_edit::Item::as_table);
+            let mut selected = if draft.from_list {
+                draft.name.clone()
+            } else {
+                String::new()
+            };
+            let label = if draft.from_list {
+                draft.name.as_str()
+            } else {
+                "New dependency"
+            };
+            widgets::form::stacked_choice(ui, "registry-package", "Package", label, |ui| {
+                widgets::form::menu_choice(ui, &mut selected, String::new(), "New dependency");
+                if let Some(deps) = deps {
+                    for (name, item) in deps.iter() {
+                        if requirement(name, item).is_ok() {
+                            widgets::form::menu_choice(ui, &mut selected, name.to_owned(), name);
+                        }
+                    }
+                }
+            });
+            if selected != draft.name && (draft.from_list || !selected.is_empty()) {
+                draft.from_list = !selected.is_empty();
+                draft.name = selected;
+                draft.error = None;
+                draft.version = deps
+                    .and_then(|t| t.get(&draft.name))
+                    .and_then(|item| requirement(&draft.name, item).ok())
+                    .unwrap_or_default()
+                    .into();
+            }
+            if !draft.from_list
+                && ui
+                    .add(
+                        egui::TextEdit::singleline(&mut draft.name)
+                            .hint_text("Package name")
+                            .desired_width(ui.available_width()),
+                    )
+                    .changed()
+            {
+                draft.error = None;
+            }
+            let name = draft.name.trim();
+            let existing = deps.and_then(|table| table.get(name));
+            if let Some(item) = existing {
+                match requirement(name, item) {
+                    Ok(req) => {
+                        ui.weak(format!("Current requirement · {req}"));
+                    }
+                    Err(help) => {
+                        ui.weak(help);
+                        return;
+                    }
+                }
+            }
             ui.label("Version requirement");
             ui.add(
                 egui::TextEdit::singleline(&mut draft.version)
                     .hint_text("1.0")
                     .desired_width(ui.available_width()),
             );
-            let name = draft.name.trim();
-            let existing = state
-                .outline
-                .groups
-                .get("Dependencies")
-                .and_then(|deps| deps.iter().find(|dep| dep.name == name));
-            if let Some(current) = existing {
-                ui.weak(format!("Declared as {}", current.detail));
-            }
             ui.horizontal_wrapped(|ui| {
                 let action = if existing.is_some() { "Update" } else { "Add" };
                 if ui
@@ -123,6 +194,32 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registry_tables_preserve_options_and_aliases_and_protect_managed_sources() {
+        let text = r#"[package]
+name = "motor"
+[dependencies]
+sdk = { package = "phoxal", version = "1" }
+shared = { workspace = true }
+remote = { git = "https://example.invalid", version = "1" }
+data = { package = "serde", version = "1", features = ["derive"], default-features = false } # data
+[dependencies.log]
+version = "0.3" # logs
+optional = true
+"#;
+        for name in ["sdk", "shared", "remote"] {
+            assert!(change(text, name, Some("2")).is_err());
+            assert!(change(text, name, None).is_err());
+        }
+        let updated = change(text, "data", Some("1.2")).unwrap();
+        let detailed = change(&updated, "log", Some("0.4")).unwrap();
+        assert_eq!(
+            detailed,
+            text.replace("0.3", "0.4")
+                .replace(r#"version = "1", features"#, r#"version = "1.2", features"#)
+        );
+    }
+
     #[test]
     fn version_changes_preserve_comments_sdk_and_detailed_entries() {
         let original = "[package]\nname = 'motor'\n[dependencies]\nphoxal = '1'\nother = { path = '../other' }\nserde = '1' # data\n";

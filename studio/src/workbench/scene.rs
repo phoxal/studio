@@ -223,7 +223,7 @@ pub(super) fn tools(ui: &mut egui::Ui, editor: &mut Editor) {
         "Grab · physical force",
         "Hold and drag a body to apply bounded force. Release lets go. Escape exits Grab. Step or Resume applies held input while paused.",
         Some(editor.run.grab_tool),
-        matches!(editor.run.state.mode, Mode::Running | Mode::Paused),
+        !editor.run.replay.active() && matches!(editor.run.state.mode, Mode::Running | Mode::Paused),
     )
     .clicked()
     {
@@ -240,7 +240,9 @@ pub(super) fn tools(ui: &mut egui::Ui, editor: &mut Editor) {
 pub(super) fn interaction_feedback(ui: &mut egui::Ui, editor: &Editor) {
     let paused = editor.run.state.mode == Mode::Paused;
     let observation = editor.run.state.observation.as_ref();
-    let label = if editor.run.preparing && editor.run.state.mode == Mode::Stopped {
+    let label = if editor.run.replay.active() {
+        Some("Replay · Read only".to_owned())
+    } else if editor.run.preparing && editor.run.state.mode == Mode::Stopped {
         Some("Placement is locked during preparation".into())
     } else if editor.run.grab_tool {
         let target = editor
@@ -864,7 +866,7 @@ pub(crate) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
     }
     let testing = super::activity::test_active(editor);
     let source_label = if testing {
-        "Open definition in Design"
+        "Open definition"
     } else {
         crate::assembly_ui::open_occurrence_label(editor, id)
     };
@@ -890,15 +892,21 @@ pub(crate) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             "",
             "Manage the source definition and its ownership.",
             |ui| {
-                for (label, unique) in [("Make Unique…", true), ("Create Independent Copy…", false)]
-                {
+                for (label, unique) in [
+                    (crate::reuse_ui::SEPARATE_COPY, true),
+                    ("Create Independent Copy…", false),
+                ] {
                     if widgets::submenu::command(
                         ui,
                         Icon::Duplicate,
                         label,
                         "",
                         true,
-                        "Review a source copy before creating files.",
+                        if unique {
+                            crate::reuse_ui::SEPARATE_COPY_HELP
+                        } else {
+                            "Create a standalone copy. Existing instances keep using the original."
+                        },
                     ) {
                         editor.select(id.clone());
                         crate::reuse_ui::begin(editor, unique);

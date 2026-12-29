@@ -327,10 +327,34 @@ impl CadCommand {
     }
 }
 
+pub(crate) fn cad_prerequisite(editor: &Editor, command: CadCommand) -> Option<&'static str> {
+    if command.uses_object_placement() {
+        if command == CadCommand::Move && editor.document().is_some_and(|doc| doc.kind().is_world())
+        {
+            return None;
+        }
+        return editor
+            .graph
+            .as_ref()
+            .is_none_or(|graph| graph.bodies.is_empty())
+            .then_some("Add a Solid or an occurrence to use this tool.");
+    }
+    let eligible = editor.document().is_some_and(|doc| {
+        matches!(doc.definition(),Definition::Assembly(component)
+        if component.solids.iter().any(|solid|command.accepts(&solid.geometry)))
+    });
+    (!eligible).then_some(if command.repeats_feature() {
+        "Create a Hole or Boolean feature before repeating it."
+    } else {
+        "Create or import a CAD Solid to use this tool."
+    })
+}
+
 pub(crate) fn cad_command_available(editor: &Editor, command: CadCommand) -> bool {
     selected_cad_command_available(editor, command)
         || (editor.editable()
             && !editor.edit_in_progress()
+            && cad_prerequisite(editor, command).is_none()
             && editor.document().is_some_and(|doc| match command {
                 CadCommand::Move => doc.kind().is_assembly() || doc.kind().is_world(),
                 CadCommand::AlignPlane => doc.kind().is_assembly(),
@@ -490,26 +514,7 @@ fn cad_target_guidance(editor: &Editor, command: CadCommand) -> &'static str {
     if command == CadCommand::Move && editor.document().is_some_and(|doc| doc.kind().is_world()) {
         return "Select a participant in the viewport or the browser.";
     }
-    let has_target = if command.uses_object_placement() {
-        editor
-            .graph
-            .as_ref()
-            .is_some_and(|graph| !graph.bodies.is_empty())
-    } else {
-        editor.document().is_some_and(|doc| {
-            matches!(doc.definition(), Definition::Assembly(component)
-                if component.solids.iter().any(|solid| command.accepts(&solid.geometry)))
-        })
-    };
-    if has_target {
-        command.target_hint()
-    } else if command.uses_object_placement() {
-        "Add a Solid or an occurrence to use this tool."
-    } else if command.repeats_feature() {
-        "Create a Hole or Boolean feature before repeating it."
-    } else {
-        "Create or import a CAD Solid to use this tool."
-    }
+    cad_prerequisite(editor, command).unwrap_or_else(|| command.target_hint())
 }
 
 pub(crate) fn selected_cad_command_available(editor: &Editor, command: CadCommand) -> bool {

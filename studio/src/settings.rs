@@ -355,6 +355,8 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             .cloned();
         let message = error.as_ref().or(draft.notice.as_ref()).cloned();
         let footer = bounds.with_min_y(body.bottom());
+        #[cfg(target_os = "macos")]
+        crate::ui::modal::resize::pin_footer(ui, footer.top() - 2.);
         ui.painter().hline(
             footer.x_range(),
             footer.top(),

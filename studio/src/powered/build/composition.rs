@@ -226,6 +226,21 @@ pub(crate) struct LivePort {
     pub contract: phoxal_host::management::hardware::PublicControllerPort,
 }
 
+// Only the public API of a System placed in the world is a live endpoint.
+// An export can resolve to a nested driver without exposing that driver directly.
+fn live_controllers(root: &ResolvedRoot) -> impl Iterator<Item = (&Occurrence, &Controller)> {
+    root.occurrences.iter().filter_map(|occurrence| {
+        let document = &root.definitions[&occurrence.source].document;
+        if occurrence.path.instances.len() != 1 || document.kind() != Kind::System {
+            return None;
+        }
+        Some((
+            occurrence,
+            document.definition().integration()?.controller.as_ref()?,
+        ))
+    })
+}
+
 pub(in crate::powered) fn live_catalog(
     root: &ResolvedRoot,
     hosts: &BTreeMap<Origin, crate::powered::Artifact>,
@@ -236,13 +251,9 @@ pub(in crate::powered) fn live_catalog(
     };
 
     let mut catalog = Vec::new();
-    for occurrence in &root.occurrences {
+    for (occurrence, controller) in live_controllers(root) {
         let Some(address) = RelativeOccurrencePath::from_instances(&occurrence.path.instances)
         else {
-            continue;
-        };
-        let document = &root.definitions[&occurrence.source].document;
-        let Some(integration) = document.definition().integration() else {
             continue;
         };
         let mut add = |name: &str, scope: &Scope, path: &str| {
@@ -302,8 +313,8 @@ pub(in crate::powered) fn live_catalog(
                 },
             });
         };
-        match &integration.controller {
-            Some(Controller::Program(program)) => {
+        match controller {
+            Controller::Program(program) => {
                 let mut scope = occurrence.path.instances.clone();
                 let Ok(id) = InstanceId::new(program.id.as_str()) else {
                     continue;
@@ -322,7 +333,7 @@ pub(in crate::powered) fn live_catalog(
                     }
                 }
             }
-            Some(Controller::Exports(exports)) => {
+            Controller::Exports(exports) => {
                 for export in exports {
                     if let Ok(endpoint) = public_port(root, occurrence, &export.port) {
                         add(
@@ -333,27 +344,6 @@ pub(in crate::powered) fn live_catalog(
                     }
                 }
             }
-            None if document.kind() == Kind::Component => {
-                let Definition::Assembly(component) = document.definition() else {
-                    continue;
-                };
-                for mapping in &component.simulation_mappings {
-                    for port in hosts
-                        .values()
-                        .filter_map(|host| host.live_ports.get(&occurrence.path.instances))
-                        .flatten()
-                    {
-                        if port.public && port.reference.port == mapping.port {
-                            add(
-                                mapping.port.as_str(),
-                                &occurrence.path.instances,
-                                mapping.port.as_str(),
-                            );
-                        }
-                    }
-                }
-            }
-            None => {}
         }
     }
     catalog
@@ -513,27 +503,7 @@ pub(in crate::powered) fn runtime_links(
             }
         }
     } else if root.root().kind().is_world() {
-        for occurrence in &root.occurrences {
-            let document = &root.definitions[&occurrence.source].document;
-            let definition = document.definition();
-            let Some(integration) = definition.integration() else {
-                continue;
-            };
-            let Some(controller) = &integration.controller else {
-                if root.definitions[&occurrence.source].document.kind() == Kind::Component
-                    && let Definition::Assembly(component) = definition
-                    && let Some(&(host, slot)) = slots.get(&occurrence.path.instances)
-                {
-                    let live = &mut hosts.entry(host.clone()).or_default().live_ports;
-                    for mapping in &component.simulation_mappings {
-                        let route = (slot, Some(mapping.port.clone()));
-                        if !live.contains(&route) {
-                            live.push(route);
-                        }
-                    }
-                }
-                continue;
-            };
+        for (occurrence, controller) in live_controllers(root) {
             match controller {
                 Controller::Program(controller) => {
                     let mut scope = occurrence.path.instances.clone();
@@ -1279,6 +1249,34 @@ fn check_contracts(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn live_routes_require_an_explicit_system_controller_even_with_mapped_drivers() {
+        let folder = tempfile::tempdir().unwrap();
+        let example = "examples/getting-started/light-strip";
+        crate::run::testing::copy_repository_paths(folder.path(), &[example]);
+        let dir = folder.path().join(example);
+        let routes = || {
+            let root = crate::resolution::resolve(dir.join("scene.xml")).unwrap();
+            root.require_valid().unwrap();
+            let plan = Plan::resolve(&root, 2_000_000);
+            runtime_links(&root, &plan, true)
+                .unwrap()
+                .into_values()
+                .flat_map(|host| host.live_ports)
+                .collect::<Vec<_>>()
+        };
+        let exported = routes();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].1.as_ref().unwrap().as_str(), "light.set");
+        let system = dir.join("system.xml");
+        let mut source = fs::read_to_string(&system).unwrap();
+        let start = source.find("<controller>").unwrap();
+        let end = source.find("</controller>").unwrap() + "</controller>".len();
+        source.replace_range(start..end, "");
+        fs::write(system, source).unwrap();
+        assert!(routes().is_empty());
+    }
 
     #[test]
     #[ignore = "requires the managed Linux builder"]

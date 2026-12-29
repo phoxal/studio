@@ -404,7 +404,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 job.show(ui);
             }
             let done = state.outcome.as_ref().is_some_and(Result::is_ok);
-            crate::ui::modal::body_reserving(ui, "create-release-fields", 72., |ui| {
+            crate::ui::modal::body(ui, "create-release-fields", |ui| {
                 if let Some(Ok(path)) = &state.outcome {
                     widgets::dialog::notice(
                         ui,

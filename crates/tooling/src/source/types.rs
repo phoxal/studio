@@ -1969,6 +1969,8 @@ impl Attachment {
 pub enum AttachmentMethod {
     #[default]
     Explicit,
+    /// A rigid offset maintained when the placed occurrence is moved.
+    Placement,
     Contact,
     ShaftBore,
     Fastener,

@@ -117,6 +117,7 @@ fn sync(
             .get(&request.route)
             .window_size
             .unwrap_or(match request.route.as_str() {
+                route if route.starts_with("inspection/") => [720., 460.],
                 "console" => [900., 360.],
                 crate::analysis_ui::PANEL_ROUTE => [760., 680.],
                 crate::run_ui::camera_view::ROUTE => [880., 604.],
@@ -205,6 +206,9 @@ fn render(
             }
         });
         match surface.route.as_str() {
+            route if route.starts_with("inspection/") => {
+                crate::workbench::dashboard::detached(ctx, &mut editor, route)
+            }
             "console" => crate::workbench::console::detached(ctx, &mut editor),
             crate::analysis_ui::PANEL_ROUTE => crate::analysis_ui::detached(ctx, &mut editor),
             crate::run_ui::camera_view::ROUTE => crate::run_ui::camera_view::detached(ctx, &editor),

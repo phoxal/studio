@@ -21,15 +21,16 @@ const REFRESH: Duration = Duration::from_millis(650);
 
 #[derive(Default)]
 pub(super) struct Outputs {
-    ports: Vec<PublicControllerPort>,
-    selected: usize,
+    pub(super) ports: Vec<PublicControllerPort>,
+    pub(super) selected: usize,
+    pub(super) subscription: controller::Subscription,
     phase: Phase,
     request: Option<Request>,
     reading: Option<Reading>,
     error: Option<String>,
     refresh_after: Option<Instant>,
     received_final: bool,
-    trend: std::collections::VecDeque<(u64, serde_json::Value)>,
+    trends: std::collections::BTreeMap<usize, std::collections::VecDeque<(u64, serde_json::Value)>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -87,22 +88,22 @@ impl Outputs {
             && let Some(result) = request.job.poll()
         {
             let selected = request.port == self.selected;
-            if selected {
-                match result {
-                    Ok(data) => {
-                        if data.kind == ControllerPortKind::State
-                            && let Some(sample) = data.samples.last()
-                            && self
-                                .trend
-                                .back()
-                                .is_none_or(|(time, _)| *time < sample.stamp.published_at_ns)
-                            && let Ok(value) = serde_json::from_str(sample.payload.get())
-                        {
-                            if self.trend.len() >= 60 {
-                                self.trend.pop_front();
-                            }
-                            self.trend.push_back((sample.stamp.published_at_ns, value));
+            match result {
+                Ok(data) => {
+                    let trend = self.trends.entry(request.port).or_default();
+                    if data.kind == ControllerPortKind::State
+                        && let Some(sample) = data.samples.last()
+                        && trend
+                            .back()
+                            .is_none_or(|(time, _)| *time < sample.stamp.published_at_ns)
+                        && let Ok(value) = serde_json::from_str(sample.payload.get())
+                    {
+                        if trend.len() >= 600 {
+                            trend.pop_front();
                         }
+                        trend.push_back((sample.stamp.published_at_ns, value));
+                    }
+                    if selected {
                         self.received_final = request.phase == Phase::Ended && !data.live;
                         self.reading = Some(Reading {
                             data,
@@ -110,15 +111,16 @@ impl Outputs {
                         });
                         self.error = None;
                     }
-                    Err(error) => self.error = Some(error),
                 }
-                if request.phase == phase {
-                    self.refresh_after = Some(now + REFRESH);
-                }
+                Err(error) if selected => self.error = Some(error),
+                Err(_) => {}
+            }
+            if request.phase == phase && (selected || phase == Phase::Active) {
+                self.refresh_after = Some(now + REFRESH);
             }
             self.request = None;
         }
-        let Some((host, port)) = host.zip(self.ports.get(self.selected)) else {
+        let Some(host) = host else {
             return;
         };
         if !matches!(phase, Phase::Active | Phase::Ended) || self.received_final {
@@ -133,10 +135,18 @@ impl Outputs {
             return;
         }
         let id = run.id.clone();
+        let index = if phase == Phase::Active {
+            self.subscription.next(&self.ports, self.selected, None)
+        } else {
+            self.selected
+        };
+        let Some(port) = self.ports.get(index) else {
+            return;
+        };
         let port = port.name.clone();
         let host = host.clone();
         self.request = Some(Request {
-            port: self.selected,
+            port: index,
             phase,
             sent: now,
             job: Job::spawn(move |_| {
@@ -151,18 +161,31 @@ impl Outputs {
         ctx.request_repaint_after(Duration::from_millis(55));
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, connected: bool) {
-        let mut selected = self.selected;
-        controller::output_choice(ui, &self.ports, &mut selected);
+    pub(super) fn fields(&self) -> controller::OutputTracks {
+        self.trends
+            .iter()
+            .filter_map(|(index, samples)| {
+                let port = self.ports.get(*index)?;
+                let (fields, times) = controller::fields(
+                    &port.payload,
+                    samples.iter().map(|(time, value)| (*time, value)),
+                );
+                Some((port.name.clone(), fields, times))
+            })
+            .collect()
+    }
+
+    pub(super) fn select(&mut self, selected: usize) {
         if self.selected != selected {
             self.selected = selected;
             self.refresh_after = None;
             self.received_final = false;
             self.reading = None;
-            self.trend.clear();
             self.error = None;
-            ui.ctx().request_repaint();
         }
+    }
+
+    pub(super) fn display(&mut self, ui: &mut egui::Ui, connected: bool) {
         if !connected {
             ui.colored_label(theme::WARNING.color(), "Output connection lost");
         } else if let Some(error) = &self.error {
@@ -193,68 +216,68 @@ impl Outputs {
                 deadline.saturating_sub(reading.estimated_host_time(now)),
             ));
         }
-        ui.add_space(4.);
-        widgets::surface::Surface::Card
-            .frame()
-            .inner_margin(12.)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                let Some(latest) = snapshot.samples.last() else {
-                    ui.weak(if self.phase == Phase::Ended && self.received_final {
-                        "No samples captured during this test."
-                    } else {
-                        "No samples received yet."
-                    });
-                    return;
-                };
-                ui.colored_label(status.color(), status.label(snapshot.kind));
-                ui.add_space(3.);
-                if snapshot.kind == ControllerPortKind::State {
-                    let port = &self.ports[self.selected];
-                    if let Ok(value) = serde_json::from_str(latest.payload.get()) {
-                        controller::output(ui, port, latest.stamp.published_at_ns, &value);
-                    }
-                    controller::chart(
-                        ui,
-                        &port.payload,
-                        self.trend.iter().map(|(time, value)| (*time, value)),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        ui.weak(format!(
-                            "Published at {}",
-                            time(latest.stamp.published_at_ns)
-                        ));
-                        if let Some(deadline) = latest.stamp.valid_until_ns {
-                            ui.weak(format!("· Valid until {}", time(deadline)));
-                        }
-                    });
+        ui.scope(|ui| {
+            let Some(latest) = snapshot.samples.last() else {
+                ui.weak(if self.phase == Phase::Ended && self.received_final {
+                    "No samples captured during this test."
                 } else {
-                    if snapshot.evicted != 0 {
-                        ui.weak(format!("{} older events dropped", snapshot.evicted));
+                    "No samples received yet."
+                });
+                return;
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(status.color(), status.label(snapshot.kind));
+                if snapshot.kind == ControllerPortKind::State {
+                    ui.weak(format!(
+                        "Published at {}",
+                        time(latest.stamp.published_at_ns)
+                    ));
+                    if let Some(deadline) = latest.stamp.valid_until_ns {
+                        ui.weak(format!("· Valid until {}", time(deadline)));
                     }
-                    ui.add_space(4.);
-                    event_row(ui, egui::RichText::new("Time").weak(), |ui| {
-                        ui.weak("Value");
-                    });
-                    for sample in snapshot.samples.iter().rev() {
-                        ui.push_id(sample.sequence, |ui| {
-                            event_row(
-                                ui,
-                                egui::RichText::new(time(sample.stamp.published_at_ns)).monospace(),
-                                |ui| {
-                                    if let Ok(value) = serde_json::from_str(sample.payload.get()) {
-                                        controller::value(
-                                            ui,
-                                            &self.ports[self.selected].payload,
-                                            &value,
-                                        );
-                                    }
-                                },
-                            );
-                        });
+                    if let Ok(value) = serde_json::from_str(latest.payload.get()) {
+                        controller::facts(ui, &self.ports[self.selected].payload, &value);
                     }
                 }
             });
+            if snapshot.kind == ControllerPortKind::State {
+                let port = &self.ports[self.selected];
+                controller::chart(
+                    ui,
+                    &port.payload,
+                    self.trends
+                        .get(&self.selected)
+                        .into_iter()
+                        .flatten()
+                        .map(|(time, value)| (*time, value)),
+                );
+            } else {
+                if snapshot.evicted != 0 {
+                    ui.weak(format!("{} older events dropped", snapshot.evicted));
+                }
+                ui.add_space(4.);
+                event_row(ui, egui::RichText::new("Time").weak(), |ui| {
+                    ui.weak("Value");
+                });
+                for sample in snapshot.samples.iter().rev() {
+                    ui.push_id(sample.sequence, |ui| {
+                        event_row(
+                            ui,
+                            egui::RichText::new(time(sample.stamp.published_at_ns)).monospace(),
+                            |ui| {
+                                if let Ok(value) = serde_json::from_str(sample.payload.get()) {
+                                    controller::value(
+                                        ui,
+                                        &self.ports[self.selected].payload,
+                                        &value,
+                                    );
+                                }
+                            },
+                        );
+                    });
+                }
+            }
+        });
         if snapshot.capture_omitted != 0 {
             ui.colored_label(
                 theme::WARNING.color(),

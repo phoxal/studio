@@ -915,7 +915,9 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
             );
             assert!(!nodes.contains_key("Hardware"));
             let top = header.bottom();
-            let workbench_chrome = editor.canvas.top() - top;
+            let board = mode != Mode::Stopped;
+            assert_eq!(nodes.contains_key("Views"), board);
+            let workbench_chrome = editor.canvas.top() - top - if board { 67. } else { 0. };
             assert!(
                 (52. ..=56.).contains(&workbench_chrome),
                 "one padded toolbar should sit above the viewport at {size:?}: {workbench_chrome}"
@@ -925,9 +927,29 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
                 egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(transport),
                 "the whole transport must fit in the window at {size:?}: {transport:?}"
             );
-            assert!((transport.top() - editor.canvas.bottom()).abs() < 1.);
+            let bottom = if editor.run.replay.bounds().is_some() {
+                let timeline = panel("recording");
+                assert!((timeline.bottom() - transport.top()).abs() < 1.);
+                assert!(
+                    timeline.height() <= 42.,
+                    "timeline wraps at {size:?}: {timeline:?}"
+                );
+                timeline.top()
+            } else {
+                transport.top()
+            };
+            if board {
+                assert!((editor.canvas.bottom() - bottom).abs() < 1.);
+                assert!(nodes.contains_key("Layout"));
+            } else {
+                let tray = panel("scenario-results");
+                assert!((tray.top() - editor.canvas.bottom()).abs() < 1.);
+                assert!((tray.bottom() - bottom).abs() < 1.);
+            }
             assert!((transport.left() - editor.canvas.left()).abs() < 1.);
-            assert!((transport.right() - editor.canvas.right()).abs() < 1.);
+            assert!(
+                transport.right() + 1. >= editor.canvas.right() && editor.canvas.width() > 200.
+            );
             let mut slots = Vec::new();
             for ((label, allowed), index) in [
                 if mode == Mode::Paused {
@@ -1007,7 +1029,7 @@ fn recent_signals_survive_pause_and_stop_while_authored_setup_stays_editable() {
     let paused = draw(&ctx, &mut editor, size);
     assert!(paused.contains_key("Step"));
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-    assert!(labels.contains_key("Simulation Inspector"));
+    assert!(labels.contains_key("Simulation only"));
     assert_eq!(editor.run.state.mode, Mode::Paused);
 
     click(&ctx, &mut editor, size, "Stop");
@@ -1145,7 +1167,9 @@ fn scene_assembly_is_a_design_action_and_recovers_an_unsaved_project_participant
             ],
         )
         .unwrap();
-    session.finish_component_draft(&staged, &draft).unwrap();
+    session
+        .finish_component_draft(&staged, &draft, None)
+        .unwrap();
     let mut editor = Editor::testing(session);
     let ctx = context();
     let size = egui::vec2(1024., 640.);
@@ -1160,9 +1184,10 @@ fn scene_assembly_is_a_design_action_and_recovers_an_unsaved_project_participant
     assert!(!draw(&ctx, &mut editor, size)["Create Assembly"].1);
     click(&ctx, &mut editor, size, "Create Assembly");
     let group = editor.active.clone().unwrap();
-    click(&ctx, &mut editor, size, "Assemble");
-    assert!(draw(&ctx, &mut editor, size).contains_key("Attach"));
-    click(&ctx, &mut editor, size, "Assemble");
+    let tools = draw(&ctx, &mut editor, size);
+    assert!(tools.contains_key("Design"));
+    assert!(tools.contains_key("Placement"));
+    assert!(tools.contains_key("Connections"));
     assert!(group.ends_with("components/assembly-1/component.xml"));
     assert_eq!(editor.document().unwrap().definition().children().len(), 2);
 

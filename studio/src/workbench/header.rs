@@ -487,9 +487,7 @@ pub(super) fn simulation_context(root: &mut egui::Ui, editor: &mut Editor) {
                 activity::simulation_phases(ui, editor);
                 if editor.simulation_uses_saved_design() {
                     ui.colored_label(theme::WARNING.color(), "Using saved design")
-                        .on_hover_text(
-                            "Save the Component or System in Design to use its latest changes.",
-                        );
+                        .on_hover_text("Save the Component or System to use its latest changes.");
                 }
             });
         });

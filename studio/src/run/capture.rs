@@ -32,6 +32,7 @@ pub(crate) enum PreparationStage {
     Geometry,
     TestProgram,
     Simulation,
+    CachedSimulation,
     TestExecution,
 }
 
@@ -40,10 +41,11 @@ impl PreparationStage {
         match self {
             Self::Source => "Checking saved source and resolving references…",
             Self::Environment(stage) => return stage.label(),
-            Self::Application => "Preparing simulation applications…",
+            Self::Application => "Checking simulation code and building if needed…",
             Self::Geometry => "Preparing physics geometry…",
             Self::TestProgram => "Preparing the Rust test program…",
             Self::Simulation => "Initializing the simulation…",
+            Self::CachedSimulation => "Reusing the existing build. Starting simulation hosts…",
             Self::TestExecution => "Running the Scenario test program…",
         }
         .into()
@@ -168,6 +170,15 @@ pub struct Prepared {
     pub(super) vacuums: Vec<vacuum::Model>,
 }
 impl Prepared {
+    pub(crate) fn startup_stage(&self) -> PreparationStage {
+        let hosts = &self.powered.hosts;
+        if !hosts.is_empty() && hosts.values().all(|host| host.builds.rustc_commands == 0) {
+            PreparationStage::CachedSimulation
+        } else {
+            PreparationStage::Simulation
+        }
+    }
+
     pub fn object_name(&self, id: &Address) -> String {
         if id.scope.is_empty() {
             return self.root.root().object_name(&id.object);

@@ -13,7 +13,7 @@ const OPEN_RESOURCES: &str = "Open Project Resources…";
 pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity) {
     let (title, guidance) = match activity {
         Activity::Design => (
-            "No Design definition is open",
+            "No System, Component or Scene is open",
             "Create a System or Component, or open a Scene in this Project.",
         ),
         Activity::Develop => (

@@ -3894,7 +3894,12 @@ mod qualification {
         let narrow = redraw(&mut editor);
         assert!(narrow["Show Grid"].y < narrow["Snap to Geometry"].y);
         assert!(palette().contains(narrow["Click the circle center."]));
-        assert!(editor.canvas.contains_rect(palette()));
+        assert!(
+            editor.canvas.contains_rect(palette()),
+            "{:?} vs {:?}",
+            editor.canvas,
+            palette()
+        );
         frame_size(
             &ctx,
             &mut editor,
@@ -3909,8 +3914,18 @@ mod qualification {
             ],
             size,
         );
+        // The saved height is now honored, so let the wheel impulse settle.
+        for _ in 0..15 {
+            frame_size(&ctx, &mut editor, vec![], size);
+        }
         let scrolled = redraw(&mut editor);
-        assert!(palette().contains(scrolled["Show Constraints"]));
+        assert!(
+            palette().contains(scrolled["Show Constraints"]),
+            "{:?} vs {:?}, was {:?}",
+            palette(),
+            scrolled["Show Constraints"],
+            narrow["Show Constraints"]
+        );
         assert_eq!(
             scrolled["Click the circle center."],
             narrow["Click the circle center."]

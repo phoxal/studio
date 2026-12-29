@@ -4,7 +4,7 @@ use crate::source::Definition;
 
 mod gpio;
 mod interfaces;
-mod target;
+pub(super) mod target;
 mod wiring;
 pub(super) use gpio::GpioRequirements;
 pub(super) use interfaces::InterfaceList;

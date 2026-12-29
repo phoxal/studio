@@ -20,6 +20,7 @@ pub(crate) struct ViewportGrab {
 }
 
 pub struct Controller {
+    pub(crate) replay: super::replay::Replay,
     pub(crate) live_controls: crate::run_ui::LiveControls,
     pub(super) worker: Worker,
     pub state: Readout,
@@ -55,6 +56,7 @@ pub enum PlaybackAction {
 impl Default for Controller {
     fn default() -> Self {
         Self {
+            replay: Default::default(),
             live_controls: Default::default(),
             worker: Worker::new(),
             state: Readout::default(),
@@ -82,6 +84,27 @@ impl Default for Controller {
     }
 }
 impl Controller {
+    fn require_live(&self) -> Result<(), String> {
+        if self.replay.active() {
+            return Err("Return to the latest frame before controlling the simulation.".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn review(&mut self, time: u64, play: bool) -> Result<(), String> {
+        if !self.replay.active() {
+            if self.grabbed.is_some() {
+                self.grab(None)?;
+            }
+            self.grabbed = None;
+            self.grab_tool = false;
+            self.grab_target = None;
+            if let Some(obs) = self.state.observation.as_ref() {
+                self.direct(obs.identity.clone(), None)?;
+            }
+        }
+        self.replay.seek(&self.state, time, play);
+        Ok(())
+    }
     pub(crate) fn queue_public_port(
         &self,
         identity: ExecutionIdentity,
@@ -89,6 +112,12 @@ impl Controller {
         expires: Instant,
         reply: tokio::sync::oneshot::Sender<Result<crate::powered::live::Receipt, String>>,
     ) {
+        if matches!(call.action, crate::powered::live::Operation::Send { .. })
+            && let Err(e) = self.require_live()
+        {
+            let _ = reply.send(Err(e));
+            return;
+        }
         // The worker returns queue errors through the same receipt channel.
         let _ = self.worker.send(Command::PublicPort {
             identity,
@@ -104,6 +133,7 @@ impl Controller {
         address: Address,
         changes: Vec<(super::live_inspector::Setting, Option<f64>)>,
     ) -> Result<(), String> {
+        self.require_live()?;
         self.worker.send(Command::Tune(identity, address, changes))
     }
 
@@ -112,6 +142,9 @@ impl Controller {
         identity: ExecutionIdentity,
         request: Option<(Address, super::live_inspector::Direct, Instant)>,
     ) -> Result<(), String> {
+        if request.is_some() {
+            self.require_live()?;
+        }
         self.worker.send(Command::Direct(identity, request))
     }
 
@@ -165,7 +198,7 @@ impl Controller {
                 host_mode,
                 update,
             )?;
-            update(PreparationStage::Simulation);
+            update(prepared.startup_stage());
             let simulation = Simulation::new(prepared, RunGeneration::INITIAL)?;
             Ok(Box::new(simulation))
         }));
@@ -303,6 +336,7 @@ impl Controller {
             self.grab_target = None;
             self.grabbed = None;
         }
+        self.replay.update(&new, Instant::now());
         self.speed.update(&new);
         self.state = new;
         if self.pause_when_ready && !self.preparing && !self.state.resetting {
@@ -311,10 +345,11 @@ impl Controller {
                 self.error = Some(error);
             }
         }
-        changed
+        changed || self.replay.playing()
     }
 
     pub(crate) fn pause_for_authoring(&mut self) -> Result<(), String> {
+        self.replay.live();
         self.pause_when_ready |= self.preparing || self.state.resetting;
         if !self.state.resetting && self.state.mode == Mode::Running {
             self.action(PlaybackAction::Pause)?;
@@ -323,6 +358,7 @@ impl Controller {
     }
 
     pub fn stop(&mut self) -> Result<(), String> {
+        self.replay = Default::default();
         self.grab_tool = false;
         self.grab_target = None;
         self.grabbed = None;
@@ -347,6 +383,7 @@ impl Controller {
     }
     pub fn action(&self, action: PlaybackAction) -> Result<(), String> {
         let id = self.identity()?;
+        self.require_live()?;
         let command = match action {
             PlaybackAction::Pause => Command::Pause(id),
             PlaybackAction::Resume => Command::Resume(id),
@@ -357,9 +394,13 @@ impl Controller {
     }
     pub fn grab(&self, spec: Option<GrabSpec>) -> Result<(), String> {
         let id = self.identity()?;
+        if spec.is_some() {
+            self.require_live()?;
+        }
         self.worker.send(Command::Grab(id, spec))
     }
     pub fn pacing(&self, value: Pacing) -> Result<(), String> {
+        self.require_live()?;
         self.worker.send(Command::Pacing(value))
     }
 }

@@ -234,8 +234,14 @@ pub(super) const ACTIONS: &[Action] = &[
     SCENARIOS,
     BEHAVIORS,
     phase_action!(
+        Assemble,
+        System,
+        "Go to Assemble",
+        "Place and connect Components in this System."
+    ),
+    phase_action!(
         Design,
-        Solid,
+        Sketch,
         "Go to Design",
         "Edit the current definition."
     ),

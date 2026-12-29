@@ -72,7 +72,7 @@ pub(crate) fn refresh_draft(editor: &mut Editor) -> Result<(), String> {
     let mut origin = preview
         .origin_draft
         .clone()
-        .ok_or("The preview has no retained Design source.")?;
+        .ok_or("The preview has no retained source.")?;
     let revision = draft_revision(&origin);
     let resolved = origin.resolve()?;
     let selected = resolved
@@ -80,7 +80,7 @@ pub(crate) fn refresh_draft(editor: &mut Editor) -> Result<(), String> {
         .iter()
         .find(|occurrence| occurrence.path.instances == preview.origin_occurrence);
     if selected.is_none_or(|occurrence| occurrence.source != preview.origin) {
-        return Err("The original design occurrence was removed or replaced. Return to Design to restore it, or open a new simulation preview for the replacement.".into());
+        return Err("The original occurrence was removed or replaced. Restore it in the source definition, or open a new simulation preview for the replacement.".into());
     }
     let document = resolved.definitions[&preview.origin].document.clone();
     let directory = tempfile::Builder::new()
@@ -1034,7 +1034,7 @@ mod tests {
         assert!(crate::run_ui::source_changed(&editor));
         let error = refresh_draft(&mut editor).unwrap_err();
         assert!(
-            error.contains("original design occurrence was removed or replaced"),
+            error.contains("original occurrence was removed or replaced"),
             "{error}"
         );
         assert!(Arc::ptr_eq(
@@ -1200,6 +1200,10 @@ mod tests {
         let bytes = std::fs::read(&origin).unwrap();
         editor.execute(Intent::OpenSimulationPreview).unwrap();
         assert!(active(&editor));
+        assert_eq!(
+            crate::workbench::dashboard::layout_owner(&editor, false),
+            format!("quick/{}", origin.display())
+        );
         assert!(
             editor
                 .preferences

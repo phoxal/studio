@@ -6,8 +6,8 @@ use bevy_egui::egui;
 use phoxal_host::management::{
     self,
     hardware::{
-        self, CommandInput, CommandReceipt, ControllerCatalog, ControllerCommand,
-        ControllerPortKind, HardwareRun, HardwareState, PublicControllerPort,
+        self, CommandInput, CommandReceipt, ControllerCatalog, ControllerCommand, HardwareRun,
+        HardwareState, PublicControllerPort,
     },
 };
 use tokio::sync::mpsc;
@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use crate::{
     preparation::Job,
     state::HardwareHost,
-    ui::{controller::CommandForm, theme, widgets},
+    ui::{controller::Deck, theme, widgets},
 };
 
 #[derive(Default)]
@@ -25,7 +25,9 @@ pub(super) struct Controller {
     ports: Option<Vec<PublicControllerPort>>,
     outputs: outputs::Outputs,
     error: Option<String>,
-    draft: CommandForm,
+    deck: Deck,
+    started: Option<std::time::Instant>,
+    pub(super) setup: bool,
     session: Option<Session>,
     receipt: Option<(String, CommandReceipt)>,
 }
@@ -58,6 +60,7 @@ impl Controller {
             next_id: 1,
             pending: None,
         });
+        self.started = Some(std::time::Instant::now());
         self.receipt = None;
         (commands, receipt)
     }
@@ -71,13 +74,23 @@ impl Controller {
                 .is_some_and(|(id, _)| *id == receipt.id())
             && let Some((_, port)) = session.pending.take()
         {
+            let elapsed = self.started.map_or(0, |t| t.elapsed().as_nanos() as u64);
+            self.deck.resolve(match &receipt {
+                CommandReceipt::Staged { .. } => Ok(elapsed),
+                CommandReceipt::Rejected { reason, .. } => Err(reason.clone()),
+                CommandReceipt::Unconfirmed { reason, .. } => {
+                    Err(format!("Receipt unconfirmed · {reason}"))
+                }
+            });
             self.receipt = Some((port, receipt));
         }
     }
 
     pub fn finish(&mut self) {
         self.receive();
+        self.deck.release();
         if let Some((id, port)) = self.session.take().and_then(|session| session.pending) {
+            self.deck.resolve(Err("Receipt unconfirmed".into()));
             self.receipt = Some((
                 port,
                 CommandReceipt::Unconfirmed {
@@ -86,6 +99,25 @@ impl Controller {
                 },
             ));
         }
+    }
+
+    pub(super) fn release(&mut self) {
+        self.deck.release();
+    }
+
+    pub(super) fn has_data(&self) -> bool {
+        self.needs_controls() || self.outputs.has_ports()
+    }
+
+    pub(super) fn needs_controls(&self) -> bool {
+        self.ports.as_ref().is_some_and(|ports| !ports.is_empty())
+    }
+
+    pub(super) fn set_ports(&mut self, ports: Vec<PublicControllerPort>) {
+        let (commands, outputs) = crate::ui::controller::ports(ports);
+        self.ports = Some(commands);
+        self.outputs.set_ports(outputs);
+        self.deck.output = self.outputs.selected;
     }
 
     pub fn poll(
@@ -107,14 +139,7 @@ impl Controller {
         {
             self.fetch = None;
             match result {
-                Ok(catalog) => {
-                    let (commands, outputs): (Vec<_>, Vec<_>) = catalog
-                        .ports
-                        .into_iter()
-                        .partition(|port| port.kind == ControllerPortKind::Command);
-                    self.ports = Some(commands);
-                    self.outputs.set_ports(outputs);
-                }
+                Ok(catalog) => self.set_ports(catalog.ports),
                 Err(error) => self.error = Some(error),
             }
         }
@@ -152,34 +177,65 @@ impl Controller {
     }
 }
 
+impl Controller {
+    pub(super) fn available(&self) -> bool {
+        self.ports.is_some()
+    }
+    pub(super) fn browser(&mut self, ui: &mut egui::Ui, query: &str) {
+        if self
+            .deck
+            .browser(
+                ui,
+                self.ports.as_deref().unwrap_or_default(),
+                &self.outputs.ports,
+                query,
+            )
+            .0
+            && self.deck.input.is_none()
+        {
+            self.outputs.select(self.deck.output);
+        }
+    }
+    pub(super) fn subscribe(&mut self, ids: &[String]) {
+        self.outputs.subscription.update(ids);
+    }
+
+    pub(super) fn fields(&self) -> crate::ui::controller::OutputTracks {
+        self.outputs.fields()
+    }
+
+    pub(super) fn data(&mut self, ui: &mut egui::Ui, connected: bool) {
+        let ports = self.ports.as_deref().unwrap_or_default();
+        if ports.is_empty() && !self.outputs.has_ports() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            self.deck.picker(ui, ports, &self.outputs.ports);
+        });
+        if self.deck.history(
+            ui,
+            ports,
+            "Local receipt time since supervision started",
+            None,
+        ) {
+            return;
+        }
+        self.outputs.select(self.deck.output);
+        self.outputs.display(ui, connected);
+    }
+}
 pub(super) fn show(
     ui: &mut egui::Ui,
     state: &mut Controller,
     unavailable: Option<&str>,
     ended: bool,
     connected: bool,
+    preferences: &mut crate::state::Preferences,
+    owner: &str,
 ) {
-    if state.ports.is_none() && state.fetch.is_none() && state.error.is_none() {
-        return;
-    }
-    let has_commands = state.ports.as_ref().is_some_and(|ports| !ports.is_empty());
-    let has_outputs = state.outputs.has_ports();
-    if ended
-        && !has_outputs
-        && state.receipt.is_none()
-        && state.fetch.is_none()
-        && state.error.is_none()
-    {
-        return;
-    }
-    super::separate(ui);
-    super::heading(ui, "Controller");
     if state.fetch.is_some() {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.weak("Loading public ports…");
-        });
-        return;
+        ui.spinner();
+        ui.weak("Loading public ports…");
     }
     if let Some(error) = &state.error {
         ui.colored_label(theme::ERROR.color(), "Couldn’t load Controller ports");
@@ -194,24 +250,12 @@ pub(super) fn show(
         if let Some((port, result)) = &state.receipt {
             show_receipt(ui, &format!("Last command · {port}"), result);
         }
-    } else if has_commands {
-        ui.strong("Commands");
-        show_commands(ui, state, unavailable);
+        return;
     }
-    if has_outputs {
-        ui.separator();
-        ui.strong("State and events");
-        state.outputs.show(ui, connected);
-    } else if !has_commands {
-        ui.weak("This System exposes no public Controller ports.");
-    }
-}
-
-fn show_commands(ui: &mut egui::Ui, state: &mut Controller, unavailable: Option<&str>) {
     let Some(ports) = &state.ports else {
         return;
     };
-    if ports.is_empty() {
+    if ports.is_empty() && !state.outputs.has_ports() {
         ui.weak("This System exposes no public Controller ports.");
         return;
     }
@@ -219,19 +263,19 @@ fn show_commands(ui: &mut egui::Ui, state: &mut Controller, unavailable: Option<
         .session
         .as_mut()
         .filter(|session| Some(session.test.as_str()) == state.test.as_deref());
-    let pending = session
-        .as_ref()
-        .is_some_and(|session| session.pending.is_some());
     let unavailable = unavailable.or_else(|| {
         session
             .is_none()
             .then_some("The Controller session is unavailable.")
     });
-    if let Some(command) = state.draft.show(ui, ports, unavailable, pending, 250)
+    if let Some(command) = state
+        .deck
+        .show(ui, ports, preferences, owner, unavailable, 250)
         && let Some(session) = session
     {
         let id = session.next_id;
         let port = command.port.name.clone();
+        state.deck.submitted(&port, &command.value);
         let request = ControllerCommand {
             id,
             port: port.clone(),
@@ -249,12 +293,13 @@ fn show_commands(ui: &mut egui::Ui, state: &mut Controller, unavailable: Option<
                 session.pending = Some((id, port));
                 state.receipt = None;
             }
-            Err(error) => state.receipt = Some((port, CommandReceipt::rejected(id, error))),
+            Err(error) => {
+                state.deck.resolve(Err(error.clone()));
+                state.receipt = Some((port, CommandReceipt::rejected(id, error)));
+            }
         }
     }
-    if let Some((port, receipt)) = &state.receipt {
-        show_receipt(ui, &format!("Last command · {port}"), receipt);
-    }
+    state.deck.reveal = false;
 }
 
 fn show_receipt(ui: &mut egui::Ui, port: &str, receipt: &CommandReceipt) {
@@ -283,16 +328,16 @@ mod tests {
     fn the_catalog_supplies_delivery_and_the_form_queues_without_a_mode_choice() {
         use egui::accesskit::{Action, ActionRequest, TreeId};
 
-        {
-            use phoxal_host::management::hardware::ControllerDelivery;
+        use phoxal_host::management::hardware::{ControllerDelivery, ControllerPortKind};
+        for (port, shape, action) in [("request", "unit", "Run"), ("drive", "boolean", "On")] {
             let delivery = ControllerDelivery::Discrete;
             let mut state = Controller {
                 test: Some("fixture".into()),
                 ports: Some(vec![PublicControllerPort {
-                    name: "request".into(),
+                    name: port.into(),
                     kind: ControllerPortKind::Command,
                     delivery: Some(delivery),
-                    payload: serde_json::json!({"type": "unit"}),
+                    payload: serde_json::json!({"type": shape}),
                 }]),
                 ..Controller::default()
             };
@@ -305,7 +350,17 @@ mod tests {
                         events: event.into_iter().collect(),
                         ..Default::default()
                     },
-                    |ui| show(ui, &mut state, None, false, true),
+                    |ui| {
+                        show(
+                            ui,
+                            &mut state,
+                            None,
+                            false,
+                            true,
+                            &mut Default::default(),
+                            "test",
+                        )
+                    },
                 )
             };
             let mut output = frame(None);
@@ -314,7 +369,7 @@ mod tests {
             let nodes = &accessibility.nodes;
             let (target, send) = nodes
                 .iter()
-                .find(|(_, node)| node.label() == Some("Send Command"))
+                .find(|(_, node)| node.label() == Some(action))
                 .unwrap();
             assert!(!send.is_disabled());
             let target = *target;
@@ -326,6 +381,11 @@ mod tests {
             })))
             .drop_without_applying_deltas();
             assert!(commands.try_recv().is_ok());
+            assert!(commands.try_recv().is_err());
+            assert_eq!(
+                state.session.as_ref().unwrap().pending,
+                Some((1, port.to_owned()))
+            );
         }
     }
 }

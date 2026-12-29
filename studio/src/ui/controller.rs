@@ -1,6 +1,8 @@
 //! Shared presentation for the public Rust Controller in Hardware and Simulate.
 
+mod deck;
 mod payload;
+pub(crate) use deck::Deck;
 
 use bevy_egui::egui;
 use phoxal_host::management::hardware::{
@@ -13,7 +15,6 @@ use super::{theme, widgets};
 
 #[derive(Default)]
 pub(crate) struct CommandForm {
-    selected: usize,
     payload: Option<payload::Payload>,
     held: Option<Value>,
     renew: Option<Instant>,
@@ -25,23 +26,98 @@ pub(crate) struct Command<'a> {
     pub ttl_ms: u64,
 }
 
-fn port_choice(
-    ui: &mut egui::Ui,
-    id: &str,
-    label: &str,
-    ports: &[PublicControllerPort],
-    selected: &mut usize,
-) {
-    if ports.len() == 1 {
-        ui.weak(&ports[0].name);
-    } else {
-        let name = ports[*selected].name.as_str();
-        widgets::form::choice(ui, id, label, name, |ui| {
-            for (i, port) in ports.iter().enumerate() {
-                widgets::form::menu_choice(ui, selected, i, &port.name);
-            }
-        });
+/// Keep the same movable palette and gesture boundaries in both workspaces.
+pub(crate) fn floating(
+    root: &egui::Ui,
+    canvas: egui::Rect,
+    system: &str,
+    content: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    use super::panels::{self, WorkspacePanel};
+    if canvas.width() < 220. || canvas.height() < 78. {
+        return false;
     }
+    let ctx = root.ctx();
+    let key = root.id().with("controller-folded");
+    let mut folded = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or_default();
+    let (rect, shown) = WorkspacePanel::Controller { folded }.show(
+        ctx,
+        canvas,
+        egui::Id::new(("controller", system)),
+        root.is_enabled(),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 5.;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.;
+                let (grip, _) = ui.allocate_exact_size(egui::vec2(10., 22.), egui::Sense::hover());
+                for x in [-2., 2.] {
+                    for y in [-5., 0., 5.] {
+                        ui.painter().circle_filled(
+                            grip.center() + egui::vec2(x, y),
+                            1.2,
+                            theme::SECONDARY.color(),
+                        );
+                    }
+                }
+                ui.strong("Controller");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if folded {
+                        "Expand Controller"
+                    } else {
+                        "Collapse Controller"
+                    };
+                    if widgets::button::toolbar_glyph(
+                        ui,
+                        label,
+                        label,
+                        None,
+                        true,
+                        egui::Vec2::splat(widgets::button::TOOLBAR_ICON_SIZE),
+                        |p, center, color| {
+                            let stroke = egui::Stroke::new(1.6, color);
+                            p.hline(center.x - 6. ..=center.x + 6., center.y, stroke);
+                            if folded {
+                                p.vline(center.x, center.y - 6. ..=center.y + 6., stroke);
+                            }
+                        },
+                    )
+                    .clicked()
+                    {
+                        folded = !folded;
+                        ctx.data_mut(|d| d.insert_temp(key, folded));
+                    }
+                    ui.add(egui::Label::new(egui::RichText::new(system).weak()).truncate())
+                        .on_hover_text(system);
+                });
+            });
+            if !folded {
+                ui.separator();
+                panels::fitted_body(ui, "controller-inputs", 0., content);
+            }
+            !folded
+        },
+    );
+    super::annotations::protect(ctx, rect);
+    shown
+}
+
+/// Hardware advertises ports in name order. Use the same order, initial
+/// inputs and output selection for a capture of the same System.
+pub(crate) fn ports(
+    mut catalog: Vec<PublicControllerPort>,
+) -> (Vec<PublicControllerPort>, Vec<PublicControllerPort>) {
+    catalog.sort_by(|a, b| a.name.cmp(&b.name));
+    catalog
+        .into_iter()
+        .partition(|p| p.kind == ControllerPortKind::Command)
+}
+
+pub(crate) fn display_name(key: &str) -> String {
+    let mut name = key.replace('_', " ").replace('.', " › ");
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    name
 }
 
 impl CommandForm {
@@ -50,25 +126,32 @@ impl CommandForm {
         self.renew = None;
     }
 
-    pub(crate) fn show<'a>(
+    fn show<'a>(
         &mut self,
         ui: &mut egui::Ui,
-        ports: &'a [PublicControllerPort],
-        unavailable: Option<&str>,
+        port: &'a PublicControllerPort,
+        (unavailable, status, staged): (Option<&str>, Option<&str>, Option<&Value>),
         pending: bool,
         ttl_ms: u64,
     ) -> Option<Command<'a>> {
-        let old = self.selected;
-        port_choice(ui, "command", "Command", ports, &mut self.selected);
-        let port = &ports[self.selected];
-        if old != self.selected || self.payload.is_none() {
-            self.held = None;
-            self.payload = Some(payload::Payload::from_schema(&port.payload));
+        let payload = self
+            .payload
+            .get_or_insert_with(|| payload::Payload::from_schema(&port.payload));
+        if port.delivery == Some(ControllerDelivery::Discrete)
+            && let Some(switch) = payload.switch(ui, unavailable.is_none() && !pending, staged)
+        {
+            let payload::Switch::Ready(value) = switch else {
+                ui.weak(unavailable.unwrap_or("Complete the fields to enable the switch."));
+                return None;
+            };
+            feedback(ui, unavailable, status, "Applies immediately");
+            return value.map(|value| Command {
+                port,
+                value,
+                ttl_ms,
+            });
         }
-        let payload = self.payload.as_mut().unwrap();
-        ui.push_id(self.selected, |ui| {
-            payload.show(ui, "Value");
-        });
+        payload.show(ui, "Value");
         let value = payload.value();
         let reason = unavailable.or_else(|| {
             if port.delivery.is_none() {
@@ -79,25 +162,41 @@ impl CommandForm {
                 None
             }
         });
-        if let Some(reason) = reason {
-            ui.weak(reason);
-        }
         let continuous = port.delivery == Some(ControllerDelivery::Continuous);
-        let label = if continuous {
-            "Hold to send"
-        } else {
-            "Send Command"
-        };
         let response = if continuous {
-            widgets::button::hold_action(ui, label, widgets::Action::Primary, reason.is_none())
+            widgets::button::hold_action(
+                ui,
+                "Hold to apply",
+                widgets::Action::Primary,
+                reason.is_none(),
+                ui.available_width(),
+            )
         } else {
-            widgets::action(
+            let label = if matches!(payload, payload::Payload::Unit) {
+                "Run"
+            } else {
+                "Apply"
+            };
+            widgets::button::action_with_min_width(
                 ui,
                 label,
                 widgets::Action::Primary,
                 reason.is_none() && !pending,
+                ui.available_width(),
             )
         };
+        feedback(
+            ui,
+            unavailable,
+            status,
+            if continuous {
+                "Continuous · Release to end"
+            } else {
+                "One-time command"
+            },
+        );
+        let response =
+            response.on_disabled_hover_text(reason.unwrap_or("Waiting for a command receipt."));
         let send = if continuous {
             let now = Instant::now();
             let held = reason.is_none() && holding(ui, &response);
@@ -128,6 +227,17 @@ impl CommandForm {
     }
 }
 
+fn feedback(ui: &mut egui::Ui, unavailable: Option<&str>, status: Option<&str>, hint: &str) {
+    if let Some(message) = unavailable {
+        ui.weak(message);
+    } else if let Some(status) = status {
+        ui.weak(status)
+            .on_hover_text("Staging confirms acceptance for delivery, not execution.");
+    } else {
+        ui.weak(hint);
+    }
+}
+
 /// A held action must own the press and have keyboard or pointer focus.
 pub(crate) fn holding(ui: &egui::Ui, response: &egui::Response) -> bool {
     let keyboard_focus = response.has_focus();
@@ -145,14 +255,6 @@ pub(crate) fn holding(ui: &egui::Ui, response: &egui::Response) -> bool {
         cancelled
     });
     response.enabled() && held && !cancelled
-}
-
-pub(crate) fn output_choice(
-    ui: &mut egui::Ui,
-    ports: &[PublicControllerPort],
-    selected: &mut usize,
-) {
-    port_choice(ui, "output", "Output", ports, selected);
 }
 
 pub(crate) fn value(ui: &mut egui::Ui, schema: &Value, value: &Value) {
@@ -210,104 +312,173 @@ pub(crate) fn value(ui: &mut egui::Ui, schema: &Value, value: &Value) {
     }
 }
 
-pub(crate) fn output(
-    ui: &mut egui::Ui,
-    port: &PublicControllerPort,
-    time_ns: u64,
-    payload: &Value,
-) {
-    if port.kind == ControllerPortKind::Event {
-        ui.weak(format!("{:.3} s", time_ns as f64 / 1e9));
-    }
-    value(ui, &port.payload, payload);
-}
-
 pub(crate) fn chart<'a>(
     ui: &mut egui::Ui,
     schema: &Value,
-    samples: impl Iterator<Item = (u64, &'a Value)> + Clone,
+    samples: impl Iterator<Item = (u64, &'a Value)>,
 ) {
-    let fields = schema["fields"].as_object();
-    let series = fields.map_or_else(
-        || vec![("Value", schema)],
-        |fields| {
-            fields
-                .iter()
-                .map(|(name, schema)| (name.as_str(), schema))
-                .collect()
-        },
-    );
-    for (name, shape) in series {
-        if !matches!(
-            shape["type"].as_str(),
-            Some("integer" | "float" | "quantity")
-        ) {
-            continue;
-        }
-        let points = samples
-            .clone()
-            .filter_map(|(time, value)| {
-                let number = if fields.is_some() {
-                    &value[name]
-                } else {
-                    value
-                };
-                Some((time, number.as_f64()?))
+    let (series, times) = fields(schema, samples);
+    crate::analysis_ui::controller_charts(ui, &series, &times);
+}
+
+/// Poll the selected port and every State mounted as an independent chart.
+/// Never drain an unselected event queue. One outstanding read per target
+/// keeps chart count from multiplying the request rate.
+#[derive(Default)]
+pub(crate) struct Subscription {
+    views: Vec<String>,
+    last: Option<usize>,
+}
+impl Subscription {
+    pub fn update(&mut self, views: &[String]) {
+        self.views = views
+            .iter()
+            .filter(|v| v.starts_with("output/"))
+            .cloned()
+            .collect();
+    }
+    pub fn next(
+        &mut self,
+        ports: &[PublicControllerPort],
+        selected: usize,
+        owner: Option<&str>,
+    ) -> usize {
+        let first = self.last.map_or(selected, |i| i + 1);
+        let port = (first..first + ports.len())
+            .map(|i| i % ports.len())
+            .find(|&i| {
+                if i == selected {
+                    return true;
+                }
+                let p = &ports[i];
+                p.kind == ControllerPortKind::State
+                    && self.views.iter().any(|key| {
+                        let Some(path) = key.strip_prefix("output/") else {
+                            return false;
+                        };
+                        let path = match owner {
+                            Some(prefix) => {
+                                path.strip_prefix(prefix).and_then(|s| s.strip_prefix('.'))
+                            }
+                            None => Some(path),
+                        };
+                        path.is_some_and(|s| {
+                            s.strip_prefix(&p.name).is_some_and(|s| s.starts_with('/'))
+                        })
+                    })
             })
-            .collect::<Vec<_>>();
-        let unit = shape["unit"].as_str().unwrap_or_default();
-        trend(ui, &format!("{name} {unit}"), &points);
+            .unwrap_or(selected);
+        self.last = Some(port);
+        port
+    }
+}
+pub(crate) type OutputTracks = Vec<(String, Fields, Vec<u64>)>;
+pub(crate) type Fields = std::collections::BTreeMap<String, Vec<(u64, f64)>>;
+pub(crate) fn fields<'a>(
+    schema: &Value,
+    samples: impl Iterator<Item = (u64, &'a Value)>,
+) -> (Fields, Vec<u64>) {
+    let mut series = Fields::new();
+    let mut times = Vec::new();
+    for (time, sample) in samples {
+        times.push(time);
+        numeric_fields(&mut series, schema, sample, "", time);
+    }
+    (series, times)
+}
+
+/// Numeric fields already have a readout in the plot header. Keep any
+/// other values (including structured data) visible alongside the status.
+pub(crate) fn facts(ui: &mut egui::Ui, schema: &Value, payload: &Value) {
+    if let Some(fields) = payload.as_object() {
+        for (name, child) in fields {
+            let shape = schema["variants"]
+                .get(name)
+                .unwrap_or(&schema["fields"][name]);
+            if numeric(shape, child).is_some() {
+                continue;
+            }
+            ui.weak(display_name(name));
+            value(ui, shape, child);
+        }
+    } else if numeric(schema, payload).is_none() {
+        value(ui, schema, payload);
     }
 }
 
-pub(crate) fn trend(ui: &mut egui::Ui, label: &str, points: &[(u64, f64)]) {
-    let (Some(first), Some(last)) = (points.first(), points.last()) else {
-        return;
-    };
-    let (low, high) = points
-        .iter()
-        .fold((first.1, first.1), |(low, high), &(_, v)| {
-            (low.min(v), high.max(v))
-        });
-    ui.weak(label.trim_end());
-    ui.label(format!("{:.3}", last.1));
-    if first.0 == last.0 {
-        return;
+fn numeric(schema: &Value, payload: &Value) -> Option<f64> {
+    match schema["type"].as_str() {
+        Some("integer" | "float" | "quantity") => payload.as_f64(),
+        _ => None,
     }
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 45.), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    let color = theme::SECONDARY.color();
-    painter.hline(
-        rect.x_range(),
-        rect.bottom(),
-        egui::Stroke::new(1., color.gamma_multiply(0.35)),
-    );
-    let points = points
-        .iter()
-        .map(|&(time, number)| {
-            egui::pos2(
-                egui::lerp(
-                    rect.x_range(),
-                    (time - first.0) as f32 / (last.0 - first.0) as f32,
-                ),
-                egui::lerp(
-                    rect.y_range(),
-                    if high == low {
-                        0.5
-                    } else {
-                        (1. - (number - low) / (high - low)) as f32
-                    },
-                ),
-            )
-        })
-        .collect::<Vec<_>>();
-    painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
+}
+
+// Walk the same record and enum contracts used by the typed command editor.
+// Do not turn missing fields or other variants into zero-valued samples.
+fn numeric_fields(
+    series: &mut std::collections::BTreeMap<String, Vec<(u64, f64)>>,
+    schema: &Value,
+    value: &Value,
+    path: &str,
+    time: u64,
+) {
+    if let Some(fields) = value.as_object() {
+        for (key, child) in fields {
+            let shape = schema["variants"]
+                .get(key)
+                .unwrap_or(&schema["fields"][key]);
+            let label = if path.is_empty() {
+                key.to_string()
+            } else {
+                format!("{path} › {key}")
+            };
+            numeric_fields(series, shape, child, &label, time);
+        }
+    } else if let Some(number) = numeric(schema, value) {
+        let mut label = if path.is_empty() {
+            "Value".to_owned()
+        } else {
+            path.to_owned()
+        };
+        if let Some(unit) = schema["unit"].as_str() {
+            label.push(' ');
+            label.push_str(unit);
+        }
+        series.entry(label).or_default().push((time, number));
+    }
+}
+
+fn command_summary(ui: &mut egui::Ui, schema: &Value, payload: &Value) {
+    if let Some(fields) = payload.as_object()
+        && let Some(variants) = schema["variants"].as_object()
+    {
+        for (name, child) in fields {
+            ui.strong(name);
+            value(ui, &variants[name], child);
+        }
+    } else {
+        value(ui, schema, payload);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_chart_tracks_variant_fields_and_ignores_absent_values() {
+        let schema = serde_json::json!({"type":"enum","variants":{"Motion":{"type":"record","fields":{"speed":{"type":"quantity","unit":"m/s"}}},"Stop":{"type":"unit"}}});
+        let mut history = std::collections::BTreeMap::new();
+        numeric_fields(
+            &mut history,
+            &schema,
+            &serde_json::json!({"Motion":{"speed":1.5}}),
+            "",
+            15,
+        );
+        numeric_fields(&mut history, &schema, &serde_json::json!("Stop"), "", 20);
+        assert_eq!(history["Motion › speed m/s"], [(15, 1.5)]);
+    }
 
     #[test]
     fn held_action_captures_a_stationary_press_across_the_click_timeout() {
@@ -328,6 +499,7 @@ mod tests {
                         "Hold to illuminate",
                         widgets::Action::Primary,
                         true,
+                        0.,
                     );
                     observed = Some((response.rect.center(), holding(ui, &response)));
                 },
@@ -348,5 +520,34 @@ mod tests {
         assert!(frame(3.1, vec![]).1);
         assert!(!frame(3.2, vec![button(false)]).1);
         assert!(!frame(4., vec![]).1);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn subscriptions_keep_plotted_states_live_without_consuming_other_events() {
+    let ports = ["status", "status.more", "alarm", "spare"].map(|name| PublicControllerPort {
+        kind: if name == "alarm" {
+            ControllerPortKind::Event
+        } else {
+            ControllerPortKind::State
+        },
+        name: name.into(),
+        delivery: None,
+        payload: Value::Null,
+    });
+    let mut reads = Subscription::default();
+    for owner in [Some("bench"), None] {
+        let prefix = owner.map_or("", |_| "bench.");
+        reads.update(&[
+            format!("output/{prefix}status.more/value"),
+            format!("output/{prefix}alarm/count"),
+            "output/other.spare/field".into(),
+        ]);
+        let indices: Vec<_> = (0..4).map(|_| reads.next(&ports, 0, owner)).collect();
+        assert_eq!(indices, [0, 1, 0, 1]);
+        reads.update(&[]);
+        assert_eq!(reads.next(&ports, 2, owner), 2);
+        assert_eq!(reads.next(&ports, 2, owner), 2);
     }
 }

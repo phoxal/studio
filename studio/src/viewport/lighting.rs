@@ -24,6 +24,60 @@ pub(crate) struct WorldPreview {
 #[derive(Component)]
 pub(super) struct Ground;
 
+const GROUND_WIDTH_M: f32 = 2000.;
+const TILE_M: f32 = 0.2;
+
+// Two squares per repeat. Build the exact filtered levels once, including
+// the average at the horizon, so distant checks don't flicker during motion.
+fn checkerboard() -> Image {
+    use bevy::{
+        asset::RenderAssetUsages,
+        image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    };
+    const SIZE: u32 = 64;
+    const DARK: u8 = 145;
+    const LIGHT: u8 = 255;
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.texture_descriptor.mip_level_count = SIZE.ilog2() + 1;
+    let mut pixels = Vec::new();
+    for level in 0..image.texture_descriptor.mip_level_count {
+        let side = SIZE >> level;
+        for y in 0..side {
+            for x in 0..side {
+                let value = if side == 1 {
+                    DARK.midpoint(LIGHT)
+                } else if (x < side / 2) == (y < side / 2) {
+                    LIGHT
+                } else {
+                    DARK
+                };
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+    }
+    image.data = Some(pixels);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    });
+    image
+}
+
 #[derive(Resource)]
 pub(crate) struct Backdrops {
     pub(super) dark_sky: Handle<Image>,
@@ -37,8 +91,13 @@ impl Backdrops {
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Self {
+        let checks = images.add(checkerboard());
         let ground = |palette: &palette::Backdrop| StandardMaterial {
             base_color: Color::srgb_from_array(palette.ground),
+            base_color_texture: Some(checks.clone()),
+            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(
+                GROUND_WIDTH_M / (2. * TILE_M),
+            )),
             perceptual_roughness: 1.,
             reflectance: 0.,
             ..default()
@@ -54,7 +113,7 @@ impl Backdrops {
     pub(super) fn spawn_ground(&self, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
         commands.spawn((
             Ground,
-            Mesh3d(meshes.add(Cuboid::new(2000., 0.1, 2000.))),
+            Mesh3d(meshes.add(Cuboid::new(GROUND_WIDTH_M, 0.1, GROUND_WIDTH_M))),
             MeshMaterial3d(self.dark_ground.clone()),
             Transform::from_translation(camera::point([0., 0., -0.05])),
             Visibility::Hidden,
@@ -448,6 +507,21 @@ mod backdrop_tests {
             assert_eq!(brightness(1.), 1.);
             assert_eq!(brightness(2.), 2.);
         }
+    }
+
+    #[test]
+    fn ground_checks_alternate_in_both_directions_and_fade_to_their_mean() {
+        let image = checkerboard();
+        let side = image.width() as usize;
+        let bytes = image.data.unwrap();
+        let row = side * 4;
+        let a = bytes[0];
+        let b = bytes[row / 2];
+        assert_ne!(a, b);
+        assert_eq!(b, bytes[row * side / 2]);
+        assert_eq!(a, bytes[row * side / 2 + row / 2]);
+        assert_eq!(bytes.len(), (4 * side * side - 1) / 3 * 4);
+        assert_eq!(bytes[bytes.len() - 4], a.midpoint(b));
     }
 
     #[test]

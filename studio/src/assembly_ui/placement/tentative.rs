@@ -39,6 +39,8 @@ pub(in crate::assembly_ui) struct Draft {
     stage: Option<Stage>,
     tool: PlacementTool,
     connect: bool,
+    independent: bool,
+    framing: Option<(crate::camera::View, crate::camera::View)>,
     fixed: Option<usize>,
     moving: Option<usize>,
     attachment: Option<Attachment>,
@@ -235,6 +237,8 @@ pub(in crate::assembly_ui) fn begin(
         stage: None,
         tool: PlacementTool::Move,
         connect: false,
+        independent: false,
+        framing: None,
         fixed: None,
         moving: None,
         attachment: None,
@@ -310,6 +314,17 @@ impl Draft {
         Ok(())
     }
 
+    fn offset_pair(&self) -> Option<(Endpoint, Endpoint)> {
+        if self.scene {
+            return None;
+        }
+        crate::assembly_ui::placement_contact::placement_pair(
+            &self.stage.as_ref()?.graph,
+            &self.boundary.scope,
+            &self.boundary.child,
+        )
+    }
+
     fn confirm(&mut self, editor: &Editor) -> Result<(), String> {
         verify_reference(&self.form)?;
         editor.verify_write_owner()?;
@@ -326,6 +341,13 @@ impl Draft {
         include.label = include.label.as_deref().map(str::trim).map(str::to_owned);
         let attachment = if self.connect {
             Some(self.attachment.clone().ok_or("Choose both Mounts first.")?)
+        } else if !self.scene && !self.independent {
+            crate::assembly_ui::placement_contact::placed_offset(
+                &stage.graph,
+                &candidate.assets,
+                &base.scope,
+                &base.child,
+            )?
         } else {
             None
         };
@@ -584,6 +606,7 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
         draft.preparation = None;
         draft.confirmation = None;
     }
+    let was_ready = draft.stage.is_some();
     if let Some(prepared) = draft.preparation.as_mut().and_then(Job::poll) {
         draft.preparation = None;
         match prepared {
@@ -633,18 +656,13 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
         .open(&mut open)
         .show(ctx, |ui| {
             widgets::dialog::body_with_footer(ui, "tentative-placement-fields", 48., |ui| {
-                if draft.scene {
-                    ui.weak(match draft.form.include.reference {
-                        Reference::Owned(_) => "Owned definition",
-                        _ => "Linked definition",
-                    })
-                    .on_hover_text(draft.form.reference_path.display().to_string());
+                let ownership = if matches!(draft.form.include.reference, Reference::Owned(_)) {
+                    "Owned"
                 } else {
-                    ui.weak(format!("Definition · {}", draft.form.definition_name));
-                    if matches!(draft.form.include.reference, Reference::External(_)) {
-                        ui.weak("The linked Component source stays read-only here.");
-                    }
-                }
+                    "Linked"
+                };
+                ui.weak(format!("{} · {ownership}", draft.form.definition_name))
+                    .on_hover_text(draft.form.reference_path.display().to_string());
                 if !current {
                     ui.colored_label(
                         theme::WARNING.color(),
@@ -692,7 +710,8 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
             dismiss = actions.dismiss;
         });
     if !open || dismiss {
-        editor.revision = editor.revision.wrapping_add(1);
+        editor.assembly.tentative = Some(draft);
+        cancel(editor);
         return;
     }
     if apply {
@@ -704,7 +723,20 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
             Err(error) => draft.error = Some(error),
         }
     }
+    let reveal = !was_ready && ready && !draft.scene;
     editor.assembly.tentative = Some(draft);
+    if reveal {
+        let before = editor.view.clone();
+        crate::viewport::reveal_placement(
+            editor,
+            crate::ui::panels::object_rect(ctx).unwrap_or(egui::Rect::NOTHING),
+        );
+        if before != editor.view
+            && let Some(draft) = editor.assembly.tentative.as_mut()
+        {
+            draft.framing = Some((before, editor.view.clone()));
+        }
+    }
 }
 
 fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
@@ -777,6 +809,17 @@ fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
         }
         return;
     }
+    if let Some((parent, _)) = draft.offset_pair() {
+        let name = crate::assembly_ui::attachment_endpoint_name(editor, &parent);
+        let mut connected = !draft.independent;
+        ui.checkbox(&mut connected, format!("Move with {name}")).on_hover_text("Keep this offset in simulation, even across a gap. Clear to place independently for a different connection.");
+        draft.independent = !connected;
+    } else if !draft.scene && !draft.boundary.owner.definition().children().is_empty() {
+        ui.colored_label(
+            theme::WARNING.color(),
+            "No primary body available. This part will be independent.",
+        );
+    }
     ui.separator();
     draft.fields.valid = true;
     if draft.scene
@@ -798,9 +841,6 @@ fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
             .is_some_and(|world| world.environment.ground);
     let set_on_ground = ui
         .horizontal_wrapped(|ui| {
-            if !draft.scene {
-                ui.label("Viewport tool");
-            }
             ui.selectable_value(&mut draft.tool, PlacementTool::Move, "Move")
                 .on_hover_text("Show translation handles.");
             ui.selectable_value(&mut draft.tool, PlacementTool::Rotate, "Rotate")
@@ -847,8 +887,13 @@ pub(in crate::assembly_ui) fn tool(editor: &Editor) -> Option<PlacementTool> {
 }
 
 pub(in crate::assembly_ui) fn cancel(editor: &mut Editor) -> bool {
-    if editor.assembly.tentative.take().is_none() {
+    let Some(draft) = editor.assembly.tentative.take() else {
         return false;
+    };
+    if let Some((before, automatic)) = draft.framing
+        && editor.view == automatic
+    {
+        editor.view = before;
     };
     editor.revision = editor.revision.wrapping_add(1);
     true

@@ -866,6 +866,105 @@ mod tests {
     }
 
     #[test]
+    fn supervised_workspace_keeps_the_stop_action_browser_and_inputs_inside_the_window() {
+        use bevy_egui::egui;
+        use phoxal_host::management::hardware::{
+            ControllerDelivery, ControllerPortKind, PublicControllerPort,
+        };
+        let (_folder, mut editor) = Editor::testing_rover();
+        let mut state = State::default();
+        let id = "a".repeat(32);
+        state.observe(observation(
+            Some(&id),
+            serde_json::json!({"phase":"active","duration_ms":3000,"authority":"supervised"}),
+            true,
+        ));
+        state.supervision = Some(Job::spawn(|_| Ok(Reply::Outdated(String::new()))));
+        let _channels = state.controller.start(&id);
+        state.controller.set_ports(vec![
+            PublicControllerPort {
+                name: "turn".into(),
+                kind: ControllerPortKind::Command,
+                delivery: Some(ControllerDelivery::Continuous),
+                payload: serde_json::json!({"type":"float"}),
+            },
+            PublicControllerPort {
+                name: "lamp".into(),
+                kind: ControllerPortKind::Command,
+                delivery: Some(ControllerDelivery::Discrete),
+                payload: serde_json::json!({"type":"unit"}),
+            },
+            PublicControllerPort {
+                name: "velocity".into(),
+                kind: ControllerPortKind::State,
+                delivery: None,
+                payload: serde_json::json!({"type":"float"}),
+            },
+        ]);
+        let ctx = crate::ui_qualification::context();
+        for size in [egui::vec2(1280., 800.), egui::vec2(900., 525.)] {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut draw = || {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ui, |ui| super::super::inspect(ui, &mut editor, &mut state));
+                    },
+                )
+            };
+            draw().drop_without_applying_deltas();
+            let mut output = draw();
+            let nodes = output
+                .platform_output
+                .accesskit_update
+                .take()
+                .unwrap()
+                .nodes;
+            output.drop_without_applying_deltas();
+            for label in [
+                "Stop Test",
+                "Views",
+                "Layout",
+                "Browser",
+                "Inputs 2 / 2",
+                "Hold to apply",
+                "Run",
+                "Robot data",
+                "velocity",
+            ] {
+                let b = nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.label().or_else(|| node.value()) == Some(label))
+                            .then(|| node.bounds())
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"));
+                assert!(
+                    b.x0 >= 0. && b.y0 >= 0. && b.x1 <= size.x as f64 && b.y1 <= size.y as f64,
+                    "{label} {b:?} outside {size:?}"
+                );
+            }
+            assert!(
+                !editor.canvas.is_positive(),
+                "Hardware has no measured 3D pose"
+            );
+            assert!(
+                !nodes
+                    .iter()
+                    .any(|(_, node)| matches!(node.label(), Some("3D view" | "Replay to latest")))
+            );
+            assert!(!nodes.iter().any(|(_, node)| node.label() == Some("Truth")));
+        }
+    }
+
+    #[test]
     fn execution_strip_leaves_the_details_visible_at_the_compact_size() {
         use bevy_egui::egui;
 

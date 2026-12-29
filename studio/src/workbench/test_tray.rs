@@ -1,11 +1,12 @@
 //! Test results and charts share a resizable panel inside the workspace.
 use super::*;
+use crate::run_ui::live_controls;
 use crate::{run_ui::charts, scenario_ui as results, ui::panels};
 use results::Drawer;
 
 const STRIP_HEIGHT: f32 = 30.;
-const COMPACT_DEFAULT_HEIGHT: f32 = 180.;
-const DEFAULT_HEIGHT: f32 = 240.;
+const COMPACT_DEFAULT_HEIGHT: f32 = 208.;
+const DEFAULT_HEIGHT: f32 = 248.;
 const MIN_HEIGHT: f32 = 120.;
 const DETAIL_WIDTH: f32 = 650.;
 // Keep the existing panel identity across the replacement of the results-only host.
@@ -15,6 +16,7 @@ const PANEL: &str = "scenario-results";
 pub(super) enum View {
     Results,
     Charts,
+    Controller,
 }
 
 impl View {
@@ -22,6 +24,7 @@ impl View {
         match self {
             Self::Results => "Test results",
             Self::Charts => "Charts",
+            Self::Controller => "Robot data",
         }
     }
 }
@@ -67,9 +70,13 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     let report = results::tray_drawer(editor);
     let chart = charts::available(editor);
     let state = &editor.activity.test_tray;
-    let mut available = Vec::with_capacity(2);
+    let mut available = Vec::with_capacity(3);
     if report.is_some() {
         available.push(View::Results);
+    }
+    let live = live_controls::visible(editor);
+    if live {
+        available.push(View::Controller);
     }
     if chart {
         available.push(View::Charts);
@@ -77,7 +84,14 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     if available.is_empty() {
         return;
     }
-    let requested = state.selected.unwrap_or(View::Results);
+    let requested =
+        state
+            .selected
+            .unwrap_or(if live && chart && !live_controls::has_outputs(editor) {
+                View::Charts
+            } else {
+                View::Results
+            });
     let view = if available.contains(&requested) {
         requested
     } else {
@@ -87,6 +101,8 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
         report.unwrap_or_default()
     } else if state.selected == Some(view) {
         state.auxiliary
+    } else if live {
+        Drawer::Expanded
     } else {
         Drawer::Collapsed
     };
@@ -123,7 +139,7 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
             let header =
                 egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), STRIP_HEIGHT));
             ui.allocate_rect(header, egui::Sense::hover());
-            strip(ui, editor, &available, view, drawer, header);
+            let (mut entity, inline) = strip(ui, editor, &available, view, drawer, header);
             if drawer == Drawer::Collapsed || height <= STRIP_HEIGHT {
                 return;
             }
@@ -133,14 +149,29 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 ui.set_clip_rect(body.intersect(ui.clip_rect()));
+                if !inline && view != View::Results {
+                    ui.horizontal(|ui| entity = picker(ui, editor, view));
+                }
                 match view {
                     View::Results => results::tray_body(ui, editor, rect.width() < DETAIL_WIDTH),
-                    View::Charts => charts::tray(ui, editor),
+                    View::Charts => charts::tray(ui, editor, entity),
+                    View::Controller => crate::run_ui::live_controls::data(ui, editor),
                 }
             });
         });
     if drawer == Drawer::Expanded {
         panels::dock_grip(root, response.response.rect, panels::ResizeEdge::Top);
+    }
+}
+
+fn picker(ui: &mut egui::Ui, editor: &mut Editor, view: View) -> Option<String> {
+    match view {
+        View::Charts => charts::picker(ui, editor),
+        View::Controller => {
+            live_controls::picker(ui, editor);
+            None
+        }
+        View::Results => None,
     }
 }
 
@@ -151,8 +182,10 @@ fn strip(
     current: View,
     drawer: Drawer,
     rect: egui::Rect,
-) {
+) -> (Option<String>, bool) {
     use widgets::button::toolbar_icon;
+    let mut entity = None;
+    let mut inline = false;
     ui.scope_builder(
         egui::UiBuilder::new()
             .id_salt("test-tray-tabs")
@@ -199,6 +232,11 @@ fn strip(
                         let label = view.label();
                         let visible = if compact && view == View::Results {
                             "Results"
+                        } else if view == View::Charts
+                            && views.contains(&View::Controller)
+                            && !compact
+                        {
+                            "Simulation charts"
                         } else {
                             label
                         };
@@ -211,14 +249,22 @@ fn strip(
                 {
                     activate(editor, views[index]);
                 }
-                if views.contains(&View::Results) && ui.available_width() > 36. {
+                if matches!(current, View::Controller | View::Charts)
+                    && drawer != Drawer::Collapsed
+                    && ui.available_width() > 140.
+                {
                     ui.separator();
-                    let include_details = is_results && rect.width() >= DETAIL_WIDTH;
+                    inline = true;
+                    entity = picker(ui, editor, current);
+                } else if is_results && ui.available_width() > 36. {
+                    ui.separator();
+                    let include_details = rect.width() >= DETAIL_WIDTH;
                     results::tray_summary(ui, editor, include_details, compact);
                 }
             });
         },
     );
+    (entity, inline)
 }
 
 fn activate(editor: &mut Editor, view: View) {

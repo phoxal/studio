@@ -674,7 +674,8 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             "Edit placement, coordinate space and snap increments for the selected physical owner.",
             |ui| spatial::transform_menu(ui, editor),
         );
-        if spatial::connect_available(editor)
+        if solid
+            && spatial::connect_available(editor)
             && menu::command(
                 ui,
                 Icon::Connect,
@@ -780,7 +781,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             "Duplicate",
             "",
             editable && duplicate_available(editor, id),
-            "Copy an ordinary Solid or occurrence in one undoable transaction. Occurrences share their definition. Use Make Unique for independent source. A Solid with owned capabilities requires a copy of its Component.",
+            "Copy an ordinary Solid or occurrence in one undoable transaction. Occurrences share their definition. Choose Use Separate Copy to edit one instance independently. A Solid with owned capabilities requires a copy of its Component.",
         )
         && let Err(error) = duplicate(editor, id)
     {
@@ -851,10 +852,10 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
                 if menu::command(
                     ui,
                     Icon::Duplicate,
-                    "Make Unique…",
+                    crate::reuse_ui::SEPARATE_COPY,
                     "",
                     editable,
-                    "Review an independent copy of this occurrence's owned source.",
+                    crate::reuse_ui::SEPARATE_COPY_HELP,
                 ) {
                     editor.select(id.clone());
                     crate::reuse_ui::begin(editor, true);
@@ -877,10 +878,11 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             },
         );
         if doc.kind().is_assembly()
+            && !matches!(doc.definition(),Definition::Assembly(a) if a.primary==Some(crate::source::Primary::Child(child.id.clone())))
             && menu::command(
                 ui,
                 Icon::System,
-                "Use this occurrence's primary body",
+                "Set as primary body",
                 "",
                 editable,
                 "Use the included assembly's primary body as this assembly's primary body.",
@@ -890,18 +892,6 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             ))])
         {
             editor.fail(error);
-        }
-        if super::system::active(editor)
-            && menu::command(
-                ui,
-                Icon::Connect,
-                "Connect surfaces…",
-                "",
-                editable,
-                "Pick two surfaces or choose two bodies to attach them at their current placement.",
-            )
-        {
-            crate::construction::begin_connect(editor);
         }
         if menu::command(
             ui,
@@ -1014,14 +1004,32 @@ fn duplicate(editor: &mut Editor, id: &ObjectId) -> Result<(), String> {
         Edit::AddInclude(child)
     };
     let name = format!("{} copy", doc.object_name(id));
-    editor.apply(&[
+    let mut edits = vec![
         edit,
         Edit::Rename {
             id: copy.clone(),
             label: name,
         },
-    ])?;
+    ];
+    let occurrence = matches!(&edits[0], Edit::AddInclude(_));
+    if let Edit::AddInclude(child) = &edits[0]
+        && doc.kind().is_assembly()
+    {
+        let graph = crate::mechanism_edit::preview_graph(editor, &edits)?;
+        if let Some(offset) = crate::assembly_ui::placement_contact::placed_offset(
+            &graph,
+            &editor.assets.ready,
+            &editor.occurrence,
+            &child.id,
+        )? {
+            edits.push(Edit::AddAttachment(offset));
+        }
+    }
+    editor.apply(&edits)?;
     editor.select(copy);
+    if occurrence {
+        editor.spatial.transform_enabled = true;
+    }
     Ok(())
 }
 
@@ -1077,6 +1085,20 @@ pub fn canvas_context(response: &egui::Response, editor: &mut Editor) {
             if let Some(surface) = target.as_ref().and_then(|target| target.local.as_ref()) {
                 object_actions(ui, editor, &surface.id);
             } else {
+                if editor.editable()
+                    && editor
+                        .document()
+                        .is_some_and(|doc| doc.can_include_components())
+                {
+                    widgets::submenu::branch(
+                        ui,
+                        Icon::definition(Kind::Component),
+                        "Add Component",
+                        "",
+                        "Create a new Component or place one in this assembly.",
+                        |ui| composition_menu(ui, editor),
+                    );
+                }
                 super::viewport_tools::restore_solid_visibility(ui, editor);
                 if ui.button("Frame all").clicked() {
                     crate::viewport::fit_all(editor);
@@ -2278,15 +2300,16 @@ mod tests {
             let tab = labels[&format!("System · {name}, unsaved")];
             let close = labels[&format!("Close {name}")];
             let home = labels["Home"];
-            let design = labels["Design"];
+            assert!(!labels.contains_key("Design"));
+            let assemble = labels["Assemble"];
             let simulate = labels["Simulate"];
             let undo = labels["Undo"];
             let redo = labels["Redo"];
             let save = labels["Save"];
             assert!((tab.y - home.y).abs() <= 1. && (close.y - tab.y).abs() <= 1.);
             assert!(home.x < tab.x && tab.x < close.x);
-            assert_eq!(design.x, simulate.x);
-            assert!(tab.y < undo.y && design.y < simulate.y);
+            assert_eq!(assemble.x, simulate.x);
+            assert!(tab.y < undo.y && assemble.y < simulate.y);
             assert!(undo.x < redo.x && redo.x < save.x && save.x + 15. < size.x);
             assert!(!labels.contains_key("Open documents"));
             assert!(labels.contains_key("Back in navigation"));

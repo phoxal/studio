@@ -15,6 +15,46 @@ pub(super) fn selection_header(ui: &mut egui::Ui, editor: &mut Editor, prepared:
     let Some(selection) = inspector(editor).selection.as_ref() else {
         return;
     };
+    let body = match selection {
+        Selection::Solid(address) => Some(address.clone()),
+        Selection::Light(address) => prepared
+            .graph
+            .assembly(&address.scope)
+            .and_then(|a| a.lights.iter().find(|l| l.id == address.object))
+            .map(|light| Address {
+                scope: address.scope.clone(),
+                object: light.body.clone(),
+            }),
+        _ => None,
+    };
+    if let Some(body) = body {
+        let options = body_controls(&prepared.graph, &body);
+        if options.len() > 1 {
+            ui.weak(format!(
+                "{} · Select a control",
+                object_name(prepared, &body)
+            ));
+            let mut next = None;
+            ui.horizontal_wrapped(|ui| {
+                for option in options {
+                    if let Selection::Light(id) | Selection::Actuation(id) = &option
+                        && widgets::tabs::button(
+                            ui,
+                            &option == selection,
+                            &object_name(prepared, id),
+                        )
+                        .clicked()
+                    {
+                        next = Some(option);
+                    }
+                }
+            });
+            if let Some(next) = next {
+                inspect_marker(editor, next);
+            }
+            return;
+        }
+    }
     let (address, active) = match selection {
         Selection::Joint(address) => (address, "Overview"),
         Selection::Actuation(address) => (address, "Actuator"),
@@ -36,11 +76,10 @@ pub(super) fn selection_header(ui: &mut egui::Ui, editor: &mut Editor, prepared:
     else {
         return;
     };
-    ui.weak(format!(
-        "{} › Joints",
-        prepared.graph.scope_name(&address.scope)
-    ));
-    ui.heading(object_name(prepared, address));
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(format!("{} ›", prepared.graph.scope_name(&address.scope)));
+        ui.strong(object_name(prepared, address));
+    });
     let mut next = None;
     ui.horizontal_wrapped(|ui| {
         for (label, selection) in [
@@ -126,6 +165,7 @@ pub(super) fn show(
         _ => return,
     };
     let can_control = interactive
+        && !editor.run.replay.active()
         && matches!(editor.run.state.mode, Mode::Running | Mode::Paused)
         && !editor.run.state.resetting
         && !editor.run.preparing;
@@ -138,7 +178,7 @@ pub(super) fn show(
             (Direct::Illuminate, "Hold to illuminate"),
         );
     }
-    super::charts::capability(ui, observation, address, selection);
+
     if can_control {
         let joint = prepared
             .graph
@@ -153,6 +193,51 @@ pub(super) fn show(
         let rotational = joint.is_some_and(|joint| joint.kind == JointKind::Rotational);
         let effort = if rotational { "N·m" } else { "N" };
         let speed = if rotational { "rad/s" } else { "m/s" };
+        let direct = if matches!(selection, Selection::Actuation(_)) {
+            joint
+                .and_then(|joint| joint.actuation.as_ref())
+                .map(|model| {
+                    let (setting, default, unit) = if model.servo.is_some() {
+                        (MaximumSpeed, model.maximum_speed, speed)
+                    } else {
+                        (MaximumEffort, model.maximum_effort, effort)
+                    };
+                    let limit = observation.tuning.get(address, setting, default);
+                    let key = ui.id().with(("direct-command-value", address));
+                    let mut value = ui
+                        .data_mut(|data| data.get_temp::<f64>(key))
+                        .unwrap_or(limit * 0.25)
+                        .clamp(-limit, limit);
+                    widgets::form::control_row(
+                        ui,
+                        if model.servo.is_some() {
+                            "Target speed"
+                        } else {
+                            "Target effort"
+                        },
+                        |ui, id| {
+                            ui.add(
+                                egui::DragValue::new(&mut value)
+                                    .range(-limit..=limit)
+                                    .speed(limit * 0.015)
+                                    .suffix(format!(" {unit}")),
+                            )
+                            .labelled_by(id);
+                        },
+                    );
+                    ui.data_mut(|data| data.insert_temp(key, value));
+                    if model.servo.is_some() {
+                        (Direct::Velocity(value), "Hold to drive actuator")
+                    } else {
+                        (Direct::Effort(value), "Hold to apply effort")
+                    }
+                })
+        } else {
+            None
+        };
+        if let Some(direct) = direct {
+            direct_command(ui, editor, observation, address, direct);
+        }
         let mut settings = fields
             .iter()
             .filter_map(|&(key, label, unit)| {
@@ -226,60 +311,19 @@ pub(super) fn show(
                     }
                 });
             }
-            if !updates.is_empty()
-                && let Err(error) =
-                    editor
+            if !updates.is_empty() {
+                match editor
+                    .run
+                    .tune(observation.identity.clone(), address.clone(), updates)
+                {
+                    Err(error) => editor.fail(error),
+                    Ok(()) => editor
                         .run
-                        .tune(observation.identity.clone(), address.clone(), updates)
-            {
-                editor.fail(error);
+                        .replay
+                        .mark(observation.time_ns, format!("Settings · {address}")),
+                }
             }
             ui.separator();
-        }
-        let direct = if matches!(selection, Selection::Actuation(_)) {
-            joint
-                .and_then(|joint| joint.actuation.as_ref())
-                .map(|model| {
-                    let (setting, default, unit) = if model.servo.is_some() {
-                        (MaximumSpeed, model.maximum_speed, speed)
-                    } else {
-                        (MaximumEffort, model.maximum_effort, effort)
-                    };
-                    let limit = observation.tuning.get(address, setting, default);
-                    let key = ui.id().with(("direct-command-value", address));
-                    let mut value = ui
-                        .data_mut(|data| data.get_temp::<f64>(key))
-                        .unwrap_or(limit * 0.25)
-                        .clamp(-limit, limit);
-                    widgets::form::control_row(
-                        ui,
-                        if model.servo.is_some() {
-                            "Target speed"
-                        } else {
-                            "Target effort"
-                        },
-                        |ui, id| {
-                            ui.add(
-                                egui::DragValue::new(&mut value)
-                                    .range(-limit..=limit)
-                                    .speed(limit * 0.015)
-                                    .suffix(format!(" {unit}")),
-                            )
-                            .labelled_by(id);
-                        },
-                    );
-                    ui.data_mut(|data| data.insert_temp(key, value));
-                    if model.servo.is_some() {
-                        (Direct::Velocity(value), "Hold to drive actuator")
-                    } else {
-                        (Direct::Effort(value), "Hold to apply effort")
-                    }
-                })
-        } else {
-            None
-        };
-        if let Some(direct) = direct {
-            direct_command(ui, editor, observation, address, direct);
         }
     }
 }
@@ -302,6 +346,7 @@ fn direct_command(
                 label,
                 widgets::Action::Primary,
                 running && !unpowered,
+                0.,
             );
             if light {
                 let (status, color) = match output {
@@ -334,6 +379,11 @@ fn direct_command(
             Some((address.clone(), command, now + Duration::from_millis(150))),
         ) {
             editor.fail(error);
+        } else if sent.is_none() {
+            editor
+                .run
+                .replay
+                .mark(observation.time_ns, format!("Override · {address}"));
         }
         ui.data_mut(|data| data.insert_temp(key, now));
     } else if !held && sent.is_some() {

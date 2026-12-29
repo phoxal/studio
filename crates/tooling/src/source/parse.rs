@@ -2707,6 +2707,7 @@ impl<'a> Reader<'a> {
             collide: self.boolean(i, "collide", false)?,
             method: match self.attr(i, "method") {
                 None | Some("explicit") => AttachmentMethod::Explicit,
+                Some("placement") => AttachmentMethod::Placement,
                 Some("contact") => AttachmentMethod::Contact,
                 Some("shaft_bore") => AttachmentMethod::ShaftBore,
                 Some("fastener") => AttachmentMethod::Fastener,
@@ -2714,7 +2715,7 @@ impl<'a> Reader<'a> {
                     return Err(self.error(
                         i,
                         Some("method"),
-                        "expected explicit, contact, shaft_bore or fastener",
+                        "expected explicit, placement, contact, shaft_bore or fastener",
                     ));
                 }
             },

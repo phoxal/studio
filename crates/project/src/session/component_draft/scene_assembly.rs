@@ -105,7 +105,7 @@ impl DocumentSession {
             .expect("checked Scene")
             .document = Arc::new(super::super::apply_edits(parent, &replacements)?);
         candidate.resolve()?.require_valid()?;
-        self.finish_component_draft(&draft, &candidate)
+        self.finish_component_draft(&draft, &candidate, None)
     }
 
     fn require_unused_scene_placements(
@@ -219,7 +219,9 @@ mod tests {
         let (draft, support) = session
             .begin_component_draft(&owner, "Support", uid(23), id("support"))
             .unwrap();
-        session.finish_component_draft(&support, &draft).unwrap();
+        session
+            .finish_component_draft(&support, &draft, None)
+            .unwrap();
 
         let group = id("bench-assembly");
         let view = session

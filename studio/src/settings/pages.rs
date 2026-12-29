@@ -25,7 +25,7 @@ pub(super) enum Page {
 const GROUPS: &[(&str, &[Page])] = &[
     ("Application", &[Page::Appearance, Page::General]),
     (
-        "Design",
+        "Design and assembly",
         &[
             Page::Viewport,
             Page::Navigation,
@@ -212,7 +212,7 @@ pub(super) fn content(
             );
             ui.checkbox(
                 &mut values.interface.toolbar_labels,
-                "Show Design toolbar labels",
+                "Show viewport toolbar labels",
             );
             ui.checkbox(&mut values.interface.tooltips, "Show tooltips");
             ui.checkbox(

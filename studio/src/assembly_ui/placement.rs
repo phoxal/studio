@@ -376,6 +376,31 @@ mod tests {
     }
 
     #[test]
+    fn preview_recovers_offscreen_handles_once_and_cancel_respects_camera_gestures() {
+        let (_dir, mut editor, child) = editor();
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        editor.view.pivot = [5., 0., 0.];
+        let before = editor.view.clone();
+        begin_review(&mut editor, child.clone()).unwrap();
+        ready(&ctx, &mut editor);
+        let point = project(&editor, tentative::pose(&editor).unwrap().position);
+        let panel = crate::ui::panels::object_rect(&ctx).unwrap();
+        assert!(
+            editor.canvas.shrink(50.).contains(point) && !panel.expand(50.).contains(point),
+            "{point:?} vs {panel:?}"
+        );
+        action(&ctx, &mut editor, "Cancel");
+        assert!(editor.view == before);
+        begin_review(&mut editor, child).unwrap();
+        ready(&ctx, &mut editor);
+        editor.view.orbit(egui::vec2(60., 40.));
+        let changed = editor.view.clone();
+        action(&ctx, &mut editor, "Cancel");
+        assert!(editor.view == changed);
+    }
+
+    #[test]
     fn linked_placement_can_cancel_then_commit_one_occurrence_and_undo() {
         let (_dir, mut editor, child) = editor();
         let before = editor.document().unwrap().digest();
@@ -399,7 +424,7 @@ mod tests {
         ready(&ctx, &mut editor);
         let part = tentative::child(&editor).unwrap().clone();
         let pose = Pose {
-            position: [0.25, -0.03, 0.1],
+            position: [0.30, 0., 0.],
             ..Default::default()
         };
         tentative::set_pose(&mut editor, pose).unwrap();
@@ -422,6 +447,48 @@ mod tests {
             crate::resolution::read_source(&child).unwrap().header().uid
         );
         assert_eq!(placed.pose, pose);
+        let offsets = document.definition().attachments();
+        assert_eq!(offsets.len(), 1);
+        assert_eq!(
+            offsets[0].method,
+            crate::source::AttachmentMethod::Placement
+        );
+        assert_eq!(offsets[0].b.child(), Some(&part));
+        let graph = editor.graph.as_ref().unwrap();
+        graph.require_attachment_frames().unwrap();
+        assert!(!graph.assembly_disconnected(&[]));
+        assert_eq!(graph.bodies.len(), 3);
+        assert_eq!(
+            graph
+                .constraints
+                .iter()
+                .filter(|c| c.joint.is_some())
+                .count(),
+            1
+        );
+        let moved = Pose {
+            position: [0.3, 0.12, 0.],
+            ..Default::default()
+        };
+        let edits = crate::workbench::spatial::move_component_edits(
+            graph,
+            document.definition(),
+            &[],
+            &part,
+            moved,
+        )
+        .unwrap();
+        editor.apply(&edits).unwrap();
+        let graph = editor.graph.as_ref().unwrap();
+        graph.require_attachment_frames().unwrap();
+        assert_eq!(graph.placements[&vec![part.clone()]], moved);
+        assert_eq!(
+            graph.placements[&vec![phoxal::model::identity::InstanceId::new("base").unwrap()]],
+            Pose::default()
+        );
+        assert!(editor.session.as_mut().unwrap().undo().unwrap());
+        editor.refresh().unwrap();
+        assert_eq!(editor.document().unwrap().digest(), document.digest());
         assert!(!editor.session.as_ref().unwrap().files()[&child].editable);
         assert_eq!(std::fs::read(child).unwrap(), child_bytes);
         assert!(editor.session.as_mut().unwrap().undo().unwrap());

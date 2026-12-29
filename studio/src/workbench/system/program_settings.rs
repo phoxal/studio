@@ -474,7 +474,7 @@ pub(in crate::workbench) fn overrides(ui: &mut egui::Ui, program: &Program) {
     for (name, setting) in &program.settings {
         let value = match setting {
             ProgramSetting::Literal(json) => json.as_str(),
-            ProgramSetting::Design(_) => "Linked to Design",
+            ProgramSetting::Design(_) => "Linked to geometry",
         };
         ui.label(format!("{name} · {value} (override)"));
     }
@@ -568,13 +568,13 @@ fn setting_row(
                     if let Some(bodies) = bodies {
                         let reveal = widgets::button::action(
                             ui,
-                            "Reveal in Design",
+                            "Reveal geometry",
                             widgets::Action::Toolbar,
                             draft.is_none(),
                         )
                         .on_hover_text(format!("Reveal the geometry for {label}."));
                         ui.ctx().accesskit_node_builder(reveal.id, |node| {
-                            node.set_label(format!("Reveal {label} in Design"))
+                            node.set_label(format!("Reveal {label} geometry"))
                         });
                         if reveal.clicked() {
                             design_setting_geometry::reveal(
@@ -1040,12 +1040,12 @@ fn choose_solid(
                 .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let button = widgets::button::action(
                         ui,
-                        "Pick in Design",
+                        "Pick in viewport",
                         widgets::Action::Toolbar,
                         true,
                     );
                     ui.ctx().accesskit_node_builder(button.id, |node| {
-                        node.set_label(format!("Pick {label} in Design"))
+                        node.set_label(format!("Pick {label} in viewport"))
                     });
                     button.clicked()
                 })

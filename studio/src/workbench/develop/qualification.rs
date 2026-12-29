@@ -598,6 +598,24 @@ fn component_develop_leaves_its_solid_inspector_in_design() {
 }
 
 #[test]
+fn simulation_only_hardware_test_offers_configuration_before_starting_a_build() {
+    let (_directory, mut editor) = fixture();
+    let ctx = crate::ui_qualification::context();
+    activate(&ctx, &mut editor, "Hardware Test");
+    let nodes = frame(&ctx, &mut editor, None);
+    assert!(
+        !nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Build Candidate"))
+    );
+    activate(&ctx, &mut editor, "Configure Host");
+    assert_eq!(Activity::current(&editor), Activity::Develop);
+    assert_eq!(editor.activity.develop.page, Page::Hardware);
+    assert_eq!(editor.activity.develop.selection, Selection::Host);
+    assert!(!editor.dirty());
+}
+
+#[test]
 fn system_host_platform_edit_writes_only_the_owning_component_and_undoes() {
     let (directory, mut editor) = fixture();
     let ctx = crate::ui_qualification::context();
@@ -858,7 +876,7 @@ fn linked_setting_reveals_its_solids_and_only_applies_an_eligible_pick_on_confir
     ctx.enable_accesskit();
     activate(&ctx, &mut editor, "Develop");
     activate(&ctx, &mut editor, "Motion");
-    activate(&ctx, &mut editor, "Reveal Track width in Design");
+    activate(&ctx, &mut editor, "Reveal Track width geometry");
     let left: Address = "left/wheel".parse().unwrap();
     let right: Address = "right/wheel".parse().unwrap();
     let electronics: Address = "electronics/case".parse().unwrap();
@@ -869,7 +887,7 @@ fn linked_setting_reveals_its_solids_and_only_applies_an_eligible_pick_on_confir
     assert_eq!(editor.document().unwrap().digest(), original);
 
     activate(&ctx, &mut editor, "Edit Wheel radius");
-    activate(&ctx, &mut editor, "Pick Solid in Design");
+    activate(&ctx, &mut editor, "Pick Solid in viewport");
     frame(&ctx, &mut editor, None);
     let click_solid = |editor: &mut Editor, address: &Address| {
         let body = crate::viewport::bodies(editor)
@@ -1831,7 +1849,7 @@ fn hardware_check_does_not_read_rust_inputs_outside_the_project_packages() {
 }
 
 #[test]
-fn design_and_develop_follow_the_same_component_occurrence() {
+fn assemble_and_develop_follow_the_same_component_occurrence() {
     let (_directory, mut editor) = fixture();
     let original = editor.document().unwrap().digest();
     let ctx = egui::Context::default();
@@ -1856,7 +1874,7 @@ fn design_and_develop_follow_the_same_component_occurrence() {
     activate(&ctx, &mut editor, "Composition");
     assert!(editor.selected().is_none());
     activate(&ctx, &mut editor, "Button and indicator");
-    activate(&ctx, &mut editor, "Design");
+    activate(&ctx, &mut editor, "Assemble");
     assert_eq!(editor.selected().unwrap().as_str(), "controls");
     assert!(crate::assembly_ui::inspecting_occurrence(&editor));
 
@@ -1886,7 +1904,7 @@ fn design_and_develop_follow_the_same_component_occurrence() {
     assert_eq!(editor.activity.develop.selection, driver);
     assert!(crate::assembly_ui::inspecting_occurrence(&editor));
     assert!(crate::assembly_ui::has_changes(&editor));
-    activate(&ctx, &mut editor, "Design");
+    activate(&ctx, &mut editor, "Assemble");
     assert!(frame(&ctx, &mut editor, None).iter().any(|(_, node)| {
         node.role() == egui::accesskit::Role::TextInput
             && node.value().is_some_and(|name| name.contains("-draft"))
@@ -1938,7 +1956,7 @@ fn a_composite_keeps_its_driver_paths_separate_across_workspace_changes() {
     assert_eq!(nested.detail(), "Button and indicator");
     assert_eq!(nested.subtitle, "Driver · Button and indicator");
     activate(&ctx, &mut editor, "Inspect Driver pair / second");
-    activate(&ctx, &mut editor, "Design");
+    activate(&ctx, &mut editor, "Assemble");
     assert_eq!(editor.selected().unwrap().as_str(), "pair");
     activate(&ctx, &mut editor, "Develop");
     assert_eq!(

@@ -9,6 +9,7 @@ pub(crate) mod console;
 mod console_qualification;
 #[cfg(test)]
 mod creation_qualification;
+pub(crate) mod dashboard;
 mod design_context;
 pub(crate) mod design_overlay;
 pub(crate) mod design_setting_geometry;
@@ -31,6 +32,7 @@ pub(crate) mod object_editor;
 mod scene;
 pub(crate) mod search;
 mod simulation_startup;
+mod simulation_tools;
 pub(crate) mod solid_visibility;
 mod status;
 pub(crate) use scene::{
@@ -101,6 +103,7 @@ fn properties_route(editor: &Editor) -> Option<&'static str> {
 
 pub(crate) fn has_model_viewport(editor: &Editor) -> bool {
     activity::Activity::current(editor).has_model(editor)
+        || (activity::hardware_active(editor) && editor.canvas.is_positive())
 }
 
 pub(crate) fn hardware_navigation_allowed(_editor: &Editor) -> Result<(), String> {
@@ -204,6 +207,10 @@ pub(crate) fn toggle_console(editor: &mut Editor) {
     }
 }
 
+pub(crate) fn show_controller_data(editor: &mut Editor) {
+    editor.activity.dashboard.reveal = true;
+    test_tray::select(editor, test_tray::View::Controller);
+}
 pub(crate) fn show_test_charts(editor: &mut Editor) {
     restore_work_area(editor);
     test_tray::select(editor, test_tray::View::Charts);
@@ -485,15 +492,14 @@ fn show_workspace(
         overlay.shown = design_overlay::Panels::default();
     }
     let structure_visible = model_visible
-        && !crate::run_ui::controller_visible(editor)
         && !setting_geometry
         && !maximized
         && !crate::construction::sketch::browser_hidden(editor);
     activity::explorer::show(&mut root, editor);
     let test_workspace = activity == activity::Activity::Test && !hardware;
     let transport_docked = test_workspace && model_visible;
-    if test_workspace && !maximized {
-        test_tray::show(&mut root, editor);
+    if test_workspace {
+        crate::run_ui::live_controls::prepare(editor);
     }
     if design_overlays {
         crate::construction::cad_timeline::show(&mut root, editor);
@@ -524,7 +530,13 @@ fn show_workspace(
         if transport_docked && root.available_height() >= 44. {
             viewport_transport(&mut root, editor);
         }
-        crate::analysis_ui::panel(&mut root, editor);
+        if !maximized && (!dashboard::active(editor) || crate::scenario_ui::results_visible(editor))
+        {
+            test_tray::show(&mut root, editor);
+        }
+        if crate::scenario_ui::visual_active(editor) {
+            crate::analysis_ui::panel(&mut root, editor);
+        }
     }
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
@@ -570,11 +582,32 @@ fn show_workspace(
                     system::design_toolbar(ui, editor);
                 }
             });
+            let board = test_workspace && dashboard::active(editor) && !maximized;
+            let area = model;
+            let model = if board { dashboard::simulation(ui, editor, model) } else { model };
             editor.canvas = model;
-            if model.width() < 1. || model.height() < 1. {
-                return;
+            let view_tools = simulation_tools::show(ui, editor);
+            if test_workspace {
+                let mut palette = if board {
+                    area.with_min_y(area.top() + 37.)
+                } else {
+                    model
+                };
+                if board && !editor.activity.dashboard.commands_visible {
+                    palette = egui::Rect::NOTHING;
+                } else if view_tools.is_positive() && view_tools.left() < palette.left() + 64. {
+                    if view_tools.height() > view_tools.width() {
+                        palette.min.x = view_tools.right();
+                    } else {
+                        palette.min.y = view_tools.bottom();
+                    }
+                }
+                crate::run_ui::live_controls::panel(ui, editor, palette);
+                if !crate::scenario_ui::visual_active(editor) {
+                    crate::analysis_ui::panel(ui, editor);
+                }
             }
-            crate::run_ui::controller_window(ctx, editor);
+            if !model.is_positive() { return; }
             if !maximized
                 && activity != activity::Activity::Test
                 && editor.console
@@ -647,9 +680,9 @@ fn show_workspace(
                         crate::construction::sketch::frame_editing(editor);
                     }
                 }
-                let over_panel = ctx.input(|input| input.pointer.interact_pos().is_some_and(|position| {
-                    panel_rect.contains(position) || toolbar_rect.contains(position)
-                }));
+                let over_panel = ctx.input(|input| input.pointer.interact_pos()).is_some_and(|position| {
+                    panel_rect.contains(position) || toolbar_rect.contains(position) || view_tools.contains(position) || (test_workspace && ctx.layer_id_at(position).is_some_and(|id|id.order>ui.layer_id().order))
+                });
                 let mut canvas_input = editor.canvas;
                 if structure_visible {
                     canvas_input.min.x += ui.style().interaction.resize_grab_radius_side + 1.;
@@ -868,6 +901,7 @@ fn show_workspace(
                             editor.construction.clear_selection();
                             if crate::run_ui::scene_visible(editor) {
                                 editor.run.inspector.selection = None;
+                                if crate::viewport::runtime(editor){crate::run_ui::close_inspection(editor);}
                             }
                             editor.revision += 1;
                             follow_selection(ctx, editor);
@@ -878,20 +912,19 @@ fn show_workspace(
                             && let Some(position) = response.interact_pointer_pos()
                             && let Some(hit) = crate::viewport::surface(editor, position)
                         {
-                            let id = hit.id.clone();
                             let click_mods = crate::ui::click_modifiers(ctx, &response);
+                            if crate::viewport::runtime(editor) {
+                                crate::run_ui::select_body(editor,hit.body,click_mods.alt);
+                                return;
+                            }
+                            let id=hit.id.clone();
                             let viewport_selection = (!click_mods.alt && !response.double_clicked())
                                 .then(|| crate::construction::capture_viewport_selection(editor, hit, (!click_mods.shift).then_some(position)))
                                 .flatten();
                             crate::construction::select(editor, id.clone(), click_mods.shift);
                             object_editor::selection_clicked(editor);
-                            crate::run_ui::select_at(editor, position, click_mods.alt);
                             if response.double_clicked() && scene::active(editor) {
-                                if crate::viewport::runtime(editor) {
-                                    scene::inspect_selected(editor);
-                                } else {
-                                    scene::open_selected(editor);
-                                }
+                                scene::open_selected(editor);
                             }
                             if response.double_clicked()
                                 && let Some(doc) = editor.document()
@@ -1403,7 +1436,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
         };
         widgets::dialog::show(ctx, "unsaved-root", context, |ui| {
             widgets::dialog::header(ui, Icon::Scene, title, context);
-            crate::ui::modal::body_reserving(ui, "preview-confirmation-details", 72., |ui| {
+            crate::ui::modal::body(ui, "preview-confirmation-details", |ui| {
                 if let Some(path) = &destination {
                     ui.strong(selection_name(path))
                         .on_hover_text(path.display().to_string());
@@ -1451,7 +1484,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 .map(|doc| doc.header().name.clone())
                 .unwrap_or_else(|| "Studio".into());
             widgets::dialog::header(ui, Icon::Save, "Save changes?", &owner);
-            crate::ui::modal::body_reserving(ui, "source-confirmation-details", 72., |ui| {
+            crate::ui::modal::body(ui, "source-confirmation-details", |ui| {
                 if draft {
                     widgets::dialog::notice(
                         ui,
@@ -1598,7 +1631,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 Icon::definition(new.kind)
             };
             widgets::dialog::header(ui, icon, &task_title, context);
-            let destination = crate::ui::modal::body_reserving(ui, "new-root-form", 72., |ui| {
+            let destination = crate::ui::modal::body(ui, "new-root-form", |ui| {
                 if new.project {
                     let previous = new.kind;
                     let label = ui.label("Template");

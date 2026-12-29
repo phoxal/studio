@@ -41,6 +41,7 @@ pub(crate) mod testing;
 mod vacuum;
 
 mod playback_clock;
+mod replay;
 
 mod management;
 mod worker;

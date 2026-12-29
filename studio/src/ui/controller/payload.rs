@@ -5,6 +5,11 @@ use serde_json::{Number, Value};
 
 use crate::ui::widgets;
 
+pub(super) enum Switch {
+    Incomplete,
+    Ready(Option<Value>),
+}
+
 pub(super) enum Payload {
     Unit,
     Boolean(Option<bool>),
@@ -158,6 +163,81 @@ impl Payload {
         })
     }
 
+    /// A discrete boolean, alone or with parameters, is a choice of two
+    /// complete commands. Editing a parameter never stages a command.
+    pub fn switch(
+        &mut self,
+        ui: &mut egui::Ui,
+        enabled: bool,
+        staged: Option<&Value>,
+    ) -> Option<Switch> {
+        let (label, values) = match self {
+            Self::Boolean(_) => ("Value", [Some(Value::Bool(false)), Some(Value::Bool(true))]),
+            Self::Record(fields) => {
+                let mut switches = fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, v))| matches!(v, Self::Boolean(_)));
+                let (index, _) = switches.next()?;
+                if switches.next().is_some() {
+                    return None;
+                }
+                for (i, (name, field)) in fields.iter_mut().enumerate() {
+                    if i != index {
+                        ui.push_id(&*name, |ui| field.field(ui, name));
+                    }
+                }
+                let values = [false, true].map(|choice| {
+                    let fields = fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (key, child))| {
+                            Some((
+                                key.clone(),
+                                if i == index {
+                                    Value::Bool(choice)
+                                } else {
+                                    child.value()?
+                                },
+                            ))
+                        })
+                        .collect::<Option<_>>()?;
+                    Some(Value::Object(fields))
+                });
+                (fields[index].0.as_str(), values)
+            }
+            _ => return None,
+        };
+        let mut action = None;
+        let ready = values[0].is_some();
+        widgets::form::control_row(ui, label, |ui, id| {
+            ui.add_enabled_ui(enabled && ready, |ui| {
+                ui.horizontal(|ui| {
+                    for (text, value) in ["Off", "On"].into_iter().zip(values) {
+                        let selected = staged.is_some() && staged == value.as_ref();
+                        if widgets::form::toggle_choice(ui, text, selected)
+                            .labelled_by(id)
+                            .on_hover_text(
+                                "Apply immediately. The highlight shows the requested value.",
+                            )
+                            .clicked()
+                            && !selected
+                            && enabled
+                            && ready
+                        {
+                            action = value;
+                        }
+                    }
+                });
+            });
+        });
+        Some(if ready {
+            Switch::Ready(action)
+        } else {
+            Switch::Incomplete
+        })
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, label: &str) {
         if matches!(self, Self::Unit) {
             return;
@@ -169,20 +249,15 @@ impl Payload {
         match self {
             Self::Unit => (),
             Self::Boolean(value) => {
-                let (label, false_label, true_label) = if label == "on" {
-                    ("Value", "Off", "On")
-                } else {
-                    (label, "False", "True")
-                };
                 widgets::form::control_row(ui, label, |ui, label_id| {
                     ui.horizontal_wrapped(|ui| {
-                        if widgets::form::toggle_choice(ui, false_label, *value == Some(false))
+                        if widgets::form::toggle_choice(ui, "False", *value == Some(false))
                             .labelled_by(label_id)
                             .clicked()
                         {
                             *value = Some(false);
                         }
-                        if widgets::form::toggle_choice(ui, true_label, *value == Some(true))
+                        if widgets::form::toggle_choice(ui, "True", *value == Some(true))
                             .labelled_by(label_id)
                             .clicked()
                         {
@@ -192,11 +267,6 @@ impl Payload {
                 });
             }
             Self::Integer { input, .. } => {
-                let label = if label == "effect_ms" {
-                    "Effect duration (ms)"
-                } else {
-                    label
-                };
                 field_text(ui, label, input, "Integer");
             }
             Self::Number { unit, input } => {
@@ -208,14 +278,36 @@ impl Payload {
             }
             Self::Text(input) => field_text(ui, label, input, "Text"),
             Self::Record(fields) => {
-                for (name, field) in fields {
-                    ui.push_id(name.as_str(), |ui| {
+                let paired = fields.len() == 2
+                    && ui.available_width() >= 290.
+                    && fields.iter().all(|(_, v)| {
+                        matches!(
+                            v,
+                            Self::Number { .. }
+                                | Self::Integer { .. }
+                                | Self::Boolean(_)
+                                | Self::Text(_)
+                        )
+                    });
+                let draw = |ui: &mut egui::Ui, name: &str, field: &mut Self| {
+                    ui.push_id(name, |ui| {
                         if label == "Value" {
                             field.field(ui, name);
                         } else {
                             field.field(ui, &format!("{label}.{name}"));
                         }
                     });
+                };
+                if paired {
+                    ui.columns(2, |cols| {
+                        for (ui, (name, field)) in cols.iter_mut().zip(fields) {
+                            draw(ui, name, field);
+                        }
+                    });
+                } else {
+                    for (name, field) in fields {
+                        draw(ui, name, field);
+                    }
                 }
             }
             Self::Optional { enabled, value } => {
@@ -255,12 +347,31 @@ impl Payload {
                 }
             }
             Self::Enum { selected, variants } => {
-                let chosen = selected.map_or("Choose a variant", |i| variants[i].0.as_str());
-                widgets::form::choice(ui, "enum", label, chosen, |ui| {
-                    for (i, (name, _)) in variants.iter().enumerate() {
-                        ui.selectable_value(selected, Some(i), name);
-                    }
-                });
+                if label == "Value"
+                    && variants.len() <= 4
+                    && variants
+                        .iter()
+                        .map(|(s, _)| s.chars().count() * 8 + 32)
+                        .sum::<usize>() as f32
+                        <= ui.available_width()
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, (name, _)) in variants.iter().enumerate() {
+                            if widgets::form::toggle_choice(ui, name, *selected == Some(i))
+                                .clicked()
+                            {
+                                *selected = Some(i);
+                            }
+                        }
+                    });
+                } else {
+                    let chosen = selected.map_or("Choose a variant", |i| variants[i].0.as_str());
+                    widgets::form::choice(ui, "enum", label, chosen, |ui| {
+                        for (i, (name, _)) in variants.iter().enumerate() {
+                            ui.selectable_value(selected, Some(i), name);
+                        }
+                    });
+                }
                 if let Some(i) = selected {
                     ui.push_id(*i, |ui| variants[*i].1.field(ui, label));
                 }

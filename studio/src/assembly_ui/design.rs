@@ -134,9 +134,16 @@ pub(crate) fn finish(editor: &mut Editor) -> Result<(), String> {
     draft
         .assets
         .require_finished(definition, &draft.component.path)?;
+    let placement = if let Some((child, scope)) = editor.occurrence.split_last()
+        && let Some(graph) = editor.graph.as_ref()
+    {
+        super::placement_contact::placed_offset(graph, &editor.assets.ready, scope, child)?
+    } else {
+        None
+    };
     let current = draft
         .parent
-        .finish_component_draft(&draft.component, candidate)?;
+        .finish_component_draft(&draft.component, candidate, placement)?;
     draft.assets.finish(definition, &draft.component.path);
     let draft = editor.design_draft.take().expect("checked design");
     let placed = ObjectId::new(draft.component.occurrence.as_str()).expect("valid occurrence ID");

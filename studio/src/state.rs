@@ -151,8 +151,10 @@ pub struct Preferences {
     pub structure_collapsed: bool,
     pub inspector_hidden: bool,
     pub inspector_width: f32,
+    pub(crate) controller_inputs: BTreeMap<String, Vec<String>>,
     pub inspection_height: f32,
     pub console_height: f32,
+    pub(crate) blueprints: BTreeMap<String, crate::workbench::dashboard::Layout>,
     pub panel_layouts: crate::ui::panels::Layouts,
     pub(crate) appearance: Appearance,
     pub(crate) mass_unit: MassUnit,
@@ -259,8 +261,10 @@ impl Default for Preferences {
             structure_collapsed: false,
             inspector_hidden: false,
             inspector_width: 284.,
+            controller_inputs: BTreeMap::new(),
             inspection_height: 224.,
             console_height: 180.,
+            blueprints: Default::default(),
             panel_layouts: Default::default(),
             appearance: Appearance::default(),
             mass_unit: MassUnit::default(),
@@ -442,6 +446,7 @@ impl Preferences {
         next.inspection_height = layout.inspection_height;
         next.console_height = layout.console_height;
         next.panel_layouts = layout.panel_layouts;
+        next.blueprints = layout.blueprints;
         let library = if choices.library {
             Self::default()
         } else {
@@ -801,7 +806,9 @@ mod tests {
         candidate
             .apply(&draft.path, &[Edit::RenameRoot("Modeled bracket".into())])
             .unwrap();
-        session.finish_component_draft(&draft, &candidate).unwrap();
+        session
+            .finish_component_draft(&draft, &candidate, None)
+            .unwrap();
         draft.path
     }
     #[test]
@@ -866,6 +873,7 @@ mod tests {
                     | "inspector_hidden"
                     | "inspection_height"
                     | "console_height"
+                    | "blueprints"
                     | "panel_layouts" => choices.layout,
                     "recents" | "work_sort" | "work_metadata" | "tag_catalog" => choices.library,
                     _ => choices.settings,

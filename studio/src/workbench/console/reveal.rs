@@ -45,7 +45,7 @@ impl Target {
             return "Open owning definition…";
         }
         match self.workspace {
-            Activity::Design => "Open in Design",
+            Activity::Design => activity::open_design_label(self.document.kind()),
             Activity::Develop => "Open in Develop",
             Activity::Test => "Open in Test",
         }
@@ -442,7 +442,7 @@ mod tests {
             .unwrap();
         let target = source(&editor, diagnostic).unwrap();
         let ctx = egui::Context::default();
-        assert_eq!(target.action_label(), "Open in Design");
+        assert_eq!(target.action_label(), "Open in Assemble");
         editor.settings = true;
         assert!(!target.available(&editor));
         assert!(target.reveal(&mut editor, &ctx).is_err());

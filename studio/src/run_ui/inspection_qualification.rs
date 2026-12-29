@@ -350,7 +350,7 @@ fn run_data_and_console_can_open_together_in_either_order() {
     let both_visible = |editor: &mut crate::app::Editor| {
         let labels = frame(&ctx, editor, vec![]);
         assert!(
-            labels.contains_key("Simulation Inspector"),
+            labels.contains_key("Simulation only"),
             "the attached Console hid Run data"
         );
         assert!(
@@ -358,17 +358,14 @@ fn run_data_and_console_can_open_together_in_either_order() {
             "opening Run data hid the Console"
         );
         assert!(labels.contains_key("Console"));
-        assert!(labels["Simulation Inspector"].x >= editor.canvas.right());
+        assert!(editor.canvas.contains(labels["Simulation only"]));
         assert!(labels["Filter messages"].y > editor.canvas.bottom());
         let console = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("app-console"))
             .unwrap()
             .outer_rect;
         assert_eq!(console.x_range(), ctx.viewport_rect().x_range());
-        let inspector =
-            egui::containers::panel::PanelState::load(&ctx, egui::Id::new("runtime-analysis"))
-                .unwrap()
-                .outer_rect;
-        assert!((inspector.bottom() - editor.canvas.bottom()).abs() < 1.);
+        let inspector = crate::ui::panels::WorkspacePanel::Simulation.bounds(&ctx, editor.canvas);
+        assert!(editor.canvas.contains_rect(inspector));
         assert!(inspector.bottom() < labels["Pause"].y);
         assert!(labels["Pause"].y < console.top());
     };
@@ -381,7 +378,7 @@ fn run_data_and_console_can_open_together_in_either_order() {
     both_visible(&mut editor);
     click(&ctx, &mut editor, "Current issues");
     let problems = frame(&ctx, &mut editor, vec![]);
-    assert!(problems.contains_key("Simulation Inspector"));
+    assert!(problems.contains_key("Simulation only"));
     assert!(problems.contains_key("No current issues."));
     assert!(!problems.contains_key("Filter messages"));
     assert!(editor.run.inspector.logs);
@@ -393,14 +390,14 @@ fn run_data_and_console_can_open_together_in_either_order() {
 
     click(&ctx, &mut editor, "Close analysis");
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(!labels.contains_key("Simulation Inspector"));
+    assert!(!labels.contains_key("Simulation only"));
     assert!(labels.contains_key("Filter messages"));
     open_run_data(&mut editor);
     both_visible(&mut editor);
     assert!(!editor.run.inspector.logs);
     click(&ctx, &mut editor, "Console");
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Simulation Inspector"));
+    assert!(labels.contains_key("Simulation only"));
     assert!(!labels.contains_key("Filter messages"));
     assert!(!labels.contains_key("Current issues"));
     assert_eq!(editor.run.inspector.selection, Some(select));
@@ -425,8 +422,11 @@ fn analysis_can_resize_open_charts_and_detach_without_losing_the_selection() {
             .outer_rect
     };
     frame(&ctx, &mut editor, vec![]);
-    let rail = panel("runtime-analysis");
-    let from = rail.left_center();
+    let overlay = |ctx: &egui::Context, canvas| {
+        crate::ui::panels::WorkspacePanel::Simulation.bounds(ctx, canvas)
+    };
+    let rail = overlay(&ctx, editor.canvas);
+    let from = rail.left_bottom() + egui::vec2(7., -7.);
     let to = from - egui::vec2(220., 0.);
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
@@ -442,12 +442,12 @@ fn analysis_can_resize_open_charts_and_detach_without_losing_the_selection() {
     ] {
         frame(&ctx, &mut editor, events);
     }
-    assert!(panel("runtime-analysis").width() > 480.);
+    assert!(overlay(&ctx, editor.canvas).width() > 480.);
     assert!(editor.canvas.width() >= 400.);
     let labels = frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 800.));
-    assert!(labels["Frame all"].x < panel("runtime-analysis").left());
-    assert!(labels["Frame selection"].x < panel("runtime-analysis").left());
-    assert!(labels["Simulation Inspector"].x >= panel("runtime-analysis").left());
+    assert!(labels["Frame all"].x < overlay(&ctx, editor.canvas).left());
+    assert!(labels["Frame selection"].x < overlay(&ctx, editor.canvas).left());
+    assert!(labels["Simulation only"].x >= overlay(&ctx, editor.canvas).left());
     assert!((labels["Pause"].y - labels["Paused"].y).abs() < 12.);
     let captured = editor.run.state.observation.as_ref().unwrap().clone();
     editor.view.distance = crate::camera::MIN_DISTANCE;
@@ -460,7 +460,7 @@ fn analysis_can_resize_open_charts_and_detach_without_losing_the_selection() {
     let current = editor.run.state.observation.as_ref().unwrap();
     assert_eq!(current.identity, captured.identity);
     assert_eq!(current.tick, captured.tick);
-    let from = panel("runtime-analysis").left_center();
+    let from = overlay(&ctx, editor.canvas).left_bottom() + egui::vec2(7., -7.);
     let to = from + egui::vec2(80., 0.);
     frame(
         &ctx,
@@ -471,24 +471,21 @@ fn analysis_can_resize_open_charts_and_detach_without_losing_the_selection() {
             button(to, false),
         ],
     );
-    assert!((panel("runtime-analysis").left() - to.x).abs() < 2.);
-    let width = panel("runtime-analysis").width();
+    assert!((overlay(&ctx, editor.canvas).left() + 7. - to.x).abs() < 2.);
+    let width = overlay(&ctx, editor.canvas).width();
     let preferences = serde_json::to_vec(&editor.preferences.panel_layouts).unwrap();
     editor.preferences.panel_layouts = serde_json::from_slice(&preferences).unwrap();
     let reopened = context();
     frame(&reopened, &mut editor, vec![]);
-    let restored =
-        egui::containers::panel::PanelState::load(&reopened, egui::Id::new("runtime-analysis"))
-            .unwrap()
-            .outer_rect;
+    let restored = overlay(&reopened, editor.canvas);
     assert!((restored.width() - width).abs() < 2.);
     click(&ctx, &mut editor, "Show Charts");
     let labels = frame(&ctx, &mut editor, vec![]);
     let tray = panel("scenario-results");
     assert!(tray.top() >= editor.canvas.bottom());
     assert!(tray.height() > 30.);
-    assert!((panel("runtime-analysis").width() - width).abs() < 2.);
-    assert!(labels["Signals"].x > editor.canvas.right());
+    assert!((overlay(&ctx, editor.canvas).width() - width).abs() < 2.);
+    assert!(editor.canvas.contains(labels["Signals"]));
     assert!(labels["Charts"].y > editor.canvas.bottom());
     let current = editor.run.state.observation.as_ref().unwrap();
     assert_eq!(current.identity, captured.identity);
@@ -505,7 +502,7 @@ fn analysis_can_resize_open_charts_and_detach_without_losing_the_selection() {
             .detached
     );
     assert!(!dock.contains_key("Signals"));
-    assert!(editor.canvas.width() > docked_width);
+    assert_eq!(editor.canvas.width(), docked_width);
     assert_eq!(editor.run.inspector.selection, Some(selection));
 }
 

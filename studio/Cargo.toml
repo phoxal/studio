@@ -66,8 +66,10 @@ zip = { version = "=8.6.0", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "=0.6.2" }
 objc2 = { version = "=0.6.5" }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSWindow", "NSButton", "NSView", "NSMenu", "NSMenuItem", "NSScreen", "NSGraphics", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSWindow", "NSButton", "NSView", "objc2-quartz-core", "NSMenu", "NSMenuItem", "NSScreen", "NSGraphics", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGColor"] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "CATransaction", "objc2-core-graphics", "objc2-core-foundation"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSURL", "NSNotification", "NSOperation", "block2"] }
 muda = { version = "=0.21.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

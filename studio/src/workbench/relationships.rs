@@ -117,20 +117,18 @@ pub fn related(ui: &mut egui::Ui, editor: &mut Editor, owner: &ObjectId) {
             .zip(primary_group.as_ref())
             .map(|(parent, group)| group.contains(&parent.body));
         endpoint(ui, editor, "Parent", &parent);
-        ui.weak(match method {
-            AttachmentMethod::Contact => "Detected from face contact",
-            AttachmentMethod::ShaftBore => "Detected from shaft and bore",
-            AttachmentMethod::Fastener => "Detected from seated STEP fasteners",
-            AttachmentMethod::Explicit => "Selected explicitly",
-        });
-        match reaches_primary {
-            Some(true) => {
-                ui.weak("Connected to primary body");
-            }
-            Some(false) => {
-                ui.colored_label(theme::WARNING.color(), "No path to primary body");
-            }
-            None => {}
+        let detail = match method {
+            AttachmentMethod::Contact => Some("Face contact"),
+            AttachmentMethod::ShaftBore => Some("Shaft and bore"),
+            AttachmentMethod::Fastener => Some("Seated STEP fasteners"),
+            AttachmentMethod::Placement => Some("Rigid offset · Move to reposition"),
+            AttachmentMethod::Explicit => None,
+        };
+        if let Some(detail) = detail {
+            ui.weak(detail);
+        }
+        if reaches_primary == Some(false) {
+            ui.colored_label(theme::WARNING.color(), "No path to primary body");
         }
     }
     if !links.is_empty() {

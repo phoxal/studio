@@ -654,7 +654,7 @@ impl Editor {
         if crate::scenario_ui::visual_active(self) {
             &self.scenarios.snapshot.as_ref().unwrap().state
         } else {
-            &self.run.state
+            self.run.replay.view().unwrap_or(&self.run.state)
         }
     }
 
@@ -3072,7 +3072,7 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
         .add_systems(
             PreUpdate,
             (
-                crate::native_input::ordered_pointer,
+                crate::native_input::prepare_window_input,
                 crate::native_input::accessibility_actions,
             )
                 .after(bevy_egui::EguiInputSet::WriteEguiEvents)

@@ -38,8 +38,7 @@ enum Tool {
     SceneParticipant,
     SceneFrame,
     Joint,
-    Attach,
-    Detach,
+    Connections,
     Align,
     Mount,
     Measure,
@@ -65,7 +64,7 @@ const COMPONENT_CATEGORIES: &[Category] = &[
 ];
 
 const ASSEMBLY_CATEGORIES: &[Category] = &[
-    ("Assemble", &[Component, Attach, Move, Align, Mount, Detach]),
+    ("Placement", &[Component, Move, Align, Mount, Connections]),
     ("Inspect", &[Measure, Clearance, Section]),
 ];
 
@@ -156,15 +155,10 @@ impl Tool {
                 Glyph(Icon::Connect),
                 "Use two selected local Solids or pick two surfaces. Shortcut: C.",
             ),
-            Attach => (
-                "Attach",
+            Connections => (
+                "Connections",
                 Glyph(Icon::Connect),
-                "Choose how to connect two physical parts.",
-            ),
-            Detach => (
-                "Detach",
-                Glyph(Icon::Close),
-                "Disconnect the selected Attachment. The Components stay in the assembly.",
+                "Connect loose parts using bodies, surfaces or Mounts, or disconnect a selected link.",
             ),
             Align => ("Align", Mark::Align, "Align parts to a reference or plane."),
             Mount => (
@@ -235,7 +229,7 @@ impl Tool {
             SceneFrame => editor
                 .document()
                 .is_some_and(|doc| doc.kind() == Kind::Scene),
-            Attach | Detach => !integrated && !super::scene::active(editor),
+            Connections => !integrated && !super::scene::active(editor) && self.available(editor),
             Align => !super::scene::active(editor),
             Clearance => measurement::clearance_available(editor),
             Move | Measure | Section => true,
@@ -260,12 +254,12 @@ impl Tool {
             PhysicalMaterial => construction::material_assignment::has_solids(editor),
             SceneParticipant | SceneFrame => !crate::scene_ui::has_draft(editor),
             Joint => spatial::connect_targets_available(editor),
-            Attach => {
-                spatial::connect_targets_available(editor)
+            Connections => {
+                selected_attachment(editor).is_some()
                     || assembly_ui::can_connect_mounts(editor)
                     || assembly_ui::can_attach_at_current_positions(editor)
             }
-            Detach => selected_attachment(editor).is_some(),
+
             Align => {
                 editor.viewport_command_active()
                     || construction::cad_command_available(editor, CadCommand::AlignPlane)
@@ -281,7 +275,7 @@ impl Tool {
     fn is_menu(self) -> bool {
         matches!(
             self,
-            Solid | Component | SceneParticipant | Attach | Align | Mount | Capability
+            Solid | Component | SceneParticipant | Connections | Align | Mount | Capability
         )
     }
 
@@ -291,16 +285,19 @@ impl Tool {
             Solid => construction::primitive_menu(ui, editor),
             Component => super::system::composition_menu(ui, editor),
             SceneParticipant => super::scene::system_add(ui, editor),
-            Attach => {
-                if submenu::command(
-                    ui,
-                    Icon::Connect,
-                    "Connect surfaces…",
-                    "C",
-                    spatial::connect_available(editor),
-                    "Choose two physical surfaces and review their attachment.",
-                ) {
-                    construction::begin_connect(editor);
+            Connections => {
+                if let Some(id) = selected_attachment(editor)
+                    && submenu::command(
+                        ui,
+                        Icon::Close,
+                        "Disconnect",
+                        "",
+                        true,
+                        "Keep both parts in place and remove this connection.",
+                    )
+                    && let Err(error) = assembly_ui::remove(editor, id)
+                {
+                    editor.fail(error);
                 }
                 assembly_ui::connections_menu(ui, editor);
             }
@@ -317,6 +314,22 @@ impl Tool {
             }
             _ => unreachable!("only tools with a menu can open a submenu"),
         }
+    }
+
+    fn availability(
+        self,
+        editor: &Editor,
+        sketch_active: bool,
+        help: &'static str,
+    ) -> (bool, &'static str) {
+        if !sketch_active
+            && let Some(reason) = self
+                .command()
+                .and_then(|command| construction::cad_prerequisite(editor, command))
+        {
+            return (false, reason);
+        }
+        (self.available_in(editor, sketch_active), help)
     }
 
     fn available_in(self, editor: &Editor, sketch_active: bool) -> bool {
@@ -357,13 +370,6 @@ impl Tool {
                 Import => construction::begin_import(editor),
                 PhysicalMaterial => construction::material_assignment::begin(editor),
                 Joint => construction::begin_connect(editor),
-                Detach => {
-                    if let Some(id) = selected_attachment(editor)
-                        && let Err(error) = assembly_ui::remove(editor, id)
-                    {
-                        editor.fail(error);
-                    }
-                }
                 Measure => measurement::begin(editor),
                 Clearance => measurement::begin_clearance(editor),
                 Section => crate::viewport::section::begin(editor),
@@ -375,7 +381,7 @@ impl Tool {
 
     fn dropdown(self, ui: &mut egui::Ui, editor: &mut Editor, sketch_active: bool) {
         let (label, mark, help) = self.presentation();
-        let available = self.available_in(editor, sketch_active);
+        let (available, help) = self.availability(editor, sketch_active, help);
         if self.is_menu() && available {
             widgets::submenu::branch_with_glyph(
                 ui,
@@ -521,7 +527,7 @@ pub(super) fn toolbar(
         let button = widgets::button::toolbar_icon(
             ui,
             Icon::More,
-            "Design tools",
+            "More viewport tools",
             "Show the tools that do not fit in the toolbar.",
             None,
             true,
@@ -577,7 +583,7 @@ pub(super) fn toolbar(
                 || tool
                     .command()
                     .is_some_and(|command| construction::cad_target_is(editor, command));
-            let available = tool.available_in(editor, sketch_active);
+            let (available, help) = tool.availability(editor, sketch_active, help);
             let response = labeled_tool(
                 &mut tools_ui,
                 label,
@@ -899,6 +905,20 @@ mod tests {
             assert_eq!(groups.map(|group| group.visible), counts);
         }
         assert!(!fit_groups(&mut groups(), 123.));
+    }
+
+    #[test]
+    fn primitive_only_components_explain_unavailable_cad_tools_before_opening_a_task() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("component.xml");
+        std::fs::write(&source,r#"<component schema="1" uid="uid://mmjljon26etxb7l5y4yhc2n7um"><solid id="body" geometry="box" size="0.1 0.1 0.1"/><primary body="body"/></component>"#).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
+        for tool in [Fillet, Chamfer, Hole, Shell, Pattern, Mirror] {
+            let (enabled, reason) = tool.availability(&editor, false, "");
+            assert!(!enabled && !reason.is_empty());
+            construction::begin_cad_command(&mut editor, tool.command().unwrap());
+            assert!(!construction::picking_cad_target(&editor));
+        }
     }
 
     #[test]

@@ -38,6 +38,7 @@ pub(in crate::workbench) fn can_browse(editor: &Editor) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::workbench) enum Phase {
+    Assemble,
     Design,
     Develop,
     Test,
@@ -51,6 +52,7 @@ pub(in crate::workbench) enum Phase {
 impl Phase {
     fn label(self) -> &'static str {
         match self {
+            Self::Assemble => "Assemble",
             Self::Design => "Design",
             Self::Develop => "Develop",
             Self::Test => "Test",
@@ -64,6 +66,7 @@ impl Phase {
 
     fn icon(self) -> Icon {
         match self {
+            Self::Assemble => Icon::System,
             Self::Design => Icon::Sketch,
             Self::Develop => Icon::FileCode,
             Self::Test => Icon::Experiment,
@@ -79,7 +82,7 @@ impl Phase {
 
     fn activity(self) -> Activity {
         match self {
-            Self::Design | Self::Configure => Activity::Design,
+            Self::Assemble | Self::Design | Self::Configure => Activity::Design,
             Self::Develop => Activity::Develop,
             Self::Test | Self::Simulate | Self::PreviewScene | Self::Run | Self::Hardware => {
                 Activity::Test
@@ -90,12 +93,14 @@ impl Phase {
     pub(in crate::workbench) fn available(self, editor: &Editor) -> bool {
         navigation_blocker(editor).is_none()
             && self.enabled(editor)
-            && current_kind(editor).is_some_and(|kind| {
-                let local_scenario = editor.simulation_parent().is_some()
-                    && matches!(self, Self::Configure | Self::Run);
-                (local_scenario || phases(editor, kind).contains(&self))
-                    && active_phase(editor, kind) != self
-            })
+            && if matches!(self, Self::Configure | Self::Run) {
+                current_kind(editor) == Some(Kind::Scenario)
+                    && active_phase(editor, Kind::Scenario) != self
+            } else {
+                rail_kind(editor).is_some_and(|kind| {
+                    phases(editor, kind).contains(&self) && rail_phase(editor, kind) != self
+                })
+            }
     }
 
     pub(in crate::workbench) fn select(self, editor: &mut Editor) {
@@ -107,8 +112,10 @@ impl Phase {
             editor.switch_tab_simulation(crate::app::SimulationTarget::Resume);
             return;
         }
-        if matches!(self, Self::Design | Self::Develop | Self::Hardware)
-            && let Err(error) = editor.leave_tab_simulation()
+        if matches!(
+            self,
+            Self::Assemble | Self::Design | Self::Develop | Self::Hardware
+        ) && let Err(error) = editor.leave_tab_simulation()
         {
             editor.fail(error);
             return;
@@ -143,7 +150,7 @@ fn phases(editor: &Editor, kind: Kind) -> &'static [Phase] {
         return &[Test];
     }
     match kind {
-        Kind::System => &[Design, Develop, Simulate, Hardware],
+        Kind::System => &[Assemble, Develop, Simulate, Hardware],
         Kind::Component => &[Design, Develop, Simulate, Hardware],
         Kind::Scene => &[Design, PreviewScene],
         Kind::Scenario => &[Configure, Run],
@@ -159,9 +166,24 @@ fn active_phase(editor: &Editor, kind: Kind) -> Phase {
         (Kind::Scene, Activity::Test) => Phase::PreviewScene,
         (Kind::Scenario, Activity::Test) => Phase::Run,
         (Kind::Scenario, Activity::Design) => Phase::Configure,
+        (Kind::System, Activity::Design) => Phase::Assemble,
         (_, Activity::Design) => Phase::Design,
         (_, Activity::Develop) => Phase::Develop,
         (_, Activity::Test) => Phase::Test,
+    }
+}
+
+fn rail_kind(editor: &Editor) -> Option<Kind> {
+    editor
+        .simulation_parent_kind()
+        .or_else(|| current_kind(editor))
+}
+
+fn rail_phase(editor: &Editor, kind: Kind) -> Phase {
+    if editor.simulation_parent().is_some() {
+        Phase::Simulate
+    } else {
+        active_phase(editor, kind)
     }
 }
 
@@ -170,20 +192,13 @@ pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Edit
     const SIDE_PADDING: i8 = 3;
     const ICON_SIZE: f32 = 21.;
 
-    let Some(kind) = editor
-        .simulation_parent_kind()
-        .or_else(|| current_kind(editor))
-    else {
+    let Some(kind) = rail_kind(editor) else {
         return;
     };
     if phases(editor, kind).len() < 2 {
         return;
     }
-    let phase = if editor.simulation_parent().is_some() {
-        Phase::Simulate
-    } else {
-        active_phase(editor, kind)
-    };
+    let phase = rail_phase(editor, kind);
     egui::Panel::left("document-activity-rail")
         .show_separator_line(false)
         .exact_size(BUTTON_SIZE + 2. * f32::from(SIDE_PADDING))

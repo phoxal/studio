@@ -25,11 +25,20 @@ pub(super) enum Activity {
     Test,
 }
 
+pub(crate) fn open_design_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::System => "Open in Assemble",
+        Kind::Scenario => "Open in Setup",
+        _ => "Open in Design",
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     selected: Activity,
     explorer_focus: Option<Kind>,
     locations: std::collections::BTreeMap<Activity, navigation::Location>,
+    pub(super) dashboard: super::dashboard::State,
     pub(super) test_tray: super::test_tray::State,
     pub(super) test_targets: Option<super::test_targets::Targets>,
     pub(super) local_scenarios: Option<super::test_targets::LocalScenarios>,

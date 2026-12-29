@@ -194,6 +194,7 @@ impl DocumentSession {
         &mut self,
         draft: &ComponentDraft,
         candidate: &DocumentSession,
+        placement: Option<phoxal_tooling::source::Attachment>,
     ) -> Result<ResolvedRoot, String> {
         if self.component_draft.is_some()
             || candidate.component_draft.as_deref() != Some(&draft.path)
@@ -252,16 +253,23 @@ impl DocumentSession {
         let document = authored.document.clone();
         let object = ObjectId::new(draft.occurrence.as_str()).map_err(|error| error.to_string())?;
         let label = unique_label(&parent.document, &document.header().name);
-        let assembly = if edited_parent.document.object_name(&object) == label {
+        let mut edits = Vec::new();
+        if edited_parent.document.object_name(&object) != label {
+            edits.push(Edit::Rename {
+                id: object.clone(),
+                label,
+            });
+        }
+        if let Some(offset) = placement {
+            if offset.b.child() != Some(&draft.occurrence) {
+                return Err("The placement no longer matches this Component.".into());
+            }
+            edits.push(Edit::AddAttachment(offset));
+        }
+        let assembly = if edits.is_empty() {
             edited_parent.document.clone()
         } else {
-            Arc::new(super::apply_edits(
-                &edited_parent.document,
-                &[Edit::Rename {
-                    id: object.clone(),
-                    label,
-                }],
-            )?)
+            Arc::new(super::apply_edits(&edited_parent.document, &edits)?)
         };
         let mut next = self.clone();
         next.created_components.insert(draft.path.clone(), None);
@@ -668,7 +676,9 @@ mod tests {
         assert!(candidate.redo().unwrap());
         assert!(candidate.save().is_err());
 
-        let view = live.finish_component_draft(&draft, &candidate).unwrap();
+        let view = live
+            .finish_component_draft(&draft, &candidate, None)
+            .unwrap();
         assert!(view.definitions.contains_key(&draft.path));
         assert_eq!(
             live.files()[&draft.path].document.header().name,
@@ -753,14 +763,18 @@ mod tests {
         let asset = folder.join("mesh.glb");
         fs::write(&asset, b"immutable asset").unwrap();
         fs::write(&draft.path, "intervening draft file").unwrap();
-        assert!(live.finish_component_draft(&draft, &candidate).is_err());
+        assert!(
+            live.finish_component_draft(&draft, &candidate, None)
+                .is_err()
+        );
         assert!(live.root().definition().children().is_empty());
         assert_eq!(
             fs::read_to_string(&draft.path).unwrap(),
             "intervening draft file"
         );
         fs::remove_file(&draft.path).unwrap();
-        live.finish_component_draft(&draft, &candidate).unwrap();
+        live.finish_component_draft(&draft, &candidate, None)
+            .unwrap();
         let exported = tempfile::tempdir().unwrap();
         let destination = exported.path().join("first-save");
         let plan = live

@@ -192,13 +192,36 @@ fn occurrence_bodies(
         .collect()
 }
 
+// Moving the base carries its children. Moving a placed child adjusts its
+// rigid offset. Precision connections and internal joints stay intact.
+fn movement_groups(
+    graph: &Graph,
+    definition: &Definition,
+    scope: &[InstanceId],
+    visible: &BTreeSet<Address>,
+    seeds: Option<&BTreeSet<Address>>,
+) -> Vec<BTreeSet<Address>> {
+    let offsets = definition
+        .attachments()
+        .iter()
+        .filter(|a| a.method == crate::source::AttachmentMethod::Placement)
+        .map(|a| &a.id)
+        .collect::<BTreeSet<_>>();
+    graph.groups_matching(visible, |c| {
+        c.address.scope != scope
+            || !offsets.contains(&c.address.object)
+            || seeds.is_some_and(|s| !s.contains(&c.b) || s.contains(&c.a))
+    })
+}
+
 fn connected_bodies(
     graph: &Graph,
+    definition: &Definition,
+    scope: &[InstanceId],
     visible: &BTreeSet<Address>,
     seeds: &BTreeSet<Address>,
 ) -> BTreeSet<Address> {
-    graph
-        .groups(visible)
+    movement_groups(graph, definition, scope, visible, Some(seeds))
         .into_iter()
         .filter(|group| !group.is_disjoint(seeds))
         .flatten()
@@ -263,7 +286,7 @@ fn target(editor: &Editor, stamp: Stamp) -> Result<Target, String> {
     let (owner, nodes) = if doc.kind().is_world() {
         (Owner::Placements(placements), seeds)
     } else {
-        let nodes = connected_bodies(graph, &visible, &seeds);
+        let nodes = connected_bodies(graph, doc.definition(), &stamp.scope, &visible, &seeds);
         (Owner::Assembly(nodes.clone()), nodes)
     };
     let base = graph
@@ -404,7 +427,52 @@ fn assembly_edits(
         mechanics::compose(base, delta),
         mechanics::source(mechanics::rigid(base).inverse()),
     );
-    crate::mechanism_edit::group_edits(graph, definition, scope, nodes, world)
+    let mut edits = crate::mechanism_edit::group_edits(graph, definition, scope, nodes, world)?;
+    update_offsets(graph, definition, scope, &mut edits)?;
+    Ok(edits)
+}
+
+/// Recompute the relative frame after all selected occurrences have moved.
+/// Use actual body frames, including nested primary bodies and rotated owners.
+fn update_offsets(
+    graph: &Graph,
+    definition: &Definition,
+    scope: &[InstanceId],
+    edits: &mut Vec<Edit>,
+) -> Result<(), String> {
+    let base = graph.placements.get(scope).copied().unwrap_or_default();
+    for offset in definition
+        .attachments()
+        .iter()
+        .filter(|a| a.method == crate::source::AttachmentMethod::Placement)
+    {
+        let endpoint = |end: &crate::source::Endpoint| -> Result<_, String> {
+            let body = mechanics::relative(base, graph.world(&graph.endpoint(scope, end)?)?);
+            let child = definition
+                .children()
+                .iter()
+                .find(|child| Some(&child.id) == end.child())
+                .ok_or("Missing placement owner")?;
+            let next = edits.iter().find_map(|edit| match edit {
+                Edit::SetPose { id, pose } if id.as_str() == child.id.as_str() => Some(*pose),
+                _ => None,
+            });
+            Ok((
+                next.is_some(),
+                next.map_or(body, |pose| {
+                    mechanics::compose(pose, mechanics::relative(child.pose, body))
+                }),
+            ))
+        };
+        let (moved_a, a) = endpoint(&offset.a)?;
+        let (moved_b, b) = endpoint(&offset.b)?;
+        if moved_a || moved_b {
+            let mut updated = offset.clone();
+            updated.frame_a = mechanics::relative(a, mechanics::compose(b, offset.frame_b));
+            edits.push(Edit::ReplaceAttachment(updated));
+        }
+    }
+    Ok(())
 }
 
 /// Set one direct Component placement and carry its connected bodies in the same owner.
@@ -455,7 +523,7 @@ pub(crate) fn move_component_edits(
     {
         return Ok(Vec::new());
     }
-    let nodes = connected_bodies(graph, &visible, &seeds);
+    let nodes = connected_bodies(graph, definition, scope, &visible, &seeds);
     assembly_edits(
         graph,
         definition,
@@ -750,15 +818,13 @@ pub fn transform_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         open_exact(editor);
     }
     alignment_menu(ui, editor);
-    if editor
-        .document()
-        .is_some_and(|doc| doc.kind().is_assembly())
+    if placement_selection(editor).is_some()
         && menu::command(
             ui,
             Icon::Connect,
             "Place & attach…",
             "",
-            placement_selection(editor).is_some(),
+            true,
             "Move or rotate a loose part, then attach it at the previewed placement.",
         )
     {
@@ -886,17 +952,6 @@ fn transform_settings_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             );
         },
     );
-    menu::separator(ui);
-    if menu::command(
-        ui,
-        Icon::Focus,
-        "Frame selection",
-        "F",
-        true,
-        "Fit the selected physical object, or all objects when nothing is selected.",
-    ) {
-        crate::viewport::fit(editor);
-    }
 }
 pub fn has_draft(editor: &Editor) -> bool {
     editor.spatial.alignment.is_some()

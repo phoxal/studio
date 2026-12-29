@@ -180,7 +180,8 @@ mod tests {
                 .map(|(&(time, _, _), signal)| Point {
                     frame: steps.binary_search(&time).unwrap(),
                     time,
-                    signal,
+                    value: signal.value,
+                    reading: signal.reading.as_ref(),
                 })
                 .collect(),
         };

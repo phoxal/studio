@@ -7,9 +7,8 @@ use crate::{
     assembly::{Address, Graph},
     assets::Prepared,
     construction::cad_task,
-    mechanics,
     preparation::Job,
-    source::{Attachment, AttachmentMethod, Collider, Edit, Endpoint, Pose},
+    source::{Attachment, AttachmentMethod, Collider, Edit, Endpoint},
     ui::{icons::Icon, theme, widgets},
 };
 use bevy::math::DVec3;
@@ -153,29 +152,96 @@ impl Draft {
         {
             return Err("Source or geometry changed. Cancel and start the placement again.".into());
         }
-        let parent = self.graph.endpoint(&self.scope, &a)?;
-        let moving = self.graph.endpoint(&self.scope, &b)?;
-        let mut attachment = Attachment {
-            id: crate::construction::id("attachment"),
-            a,
-            b,
-            frame_a: mechanics::relative(self.graph.world(&parent)?, self.graph.world(&moving)?),
-            frame_b: Pose::default(),
-            collide: false,
-            method,
-            geometry_a: None,
-            geometry_b: None,
-        };
-        crate::assets::acknowledge_attachment(
-            &self.graph,
-            &editor.assets.ready,
-            &self.scope,
-            &mut attachment,
-        )?;
+        let attachment =
+            rigid_offset(&self.graph, &editor.assets.ready, &self.scope, a, b, method)?;
         let mut edits = self.edits.clone();
         edits.push(Edit::AddAttachment(attachment));
         editor.apply(&edits)
     }
+}
+
+pub(crate) fn placed_offset(
+    graph: &Graph,
+    assets: &Prepared,
+    scope: &[InstanceId],
+    child: &InstanceId,
+) -> Result<Option<Attachment>, String> {
+    placement_pair(graph, scope, child)
+        .map(|(a, b)| rigid_offset(graph, assets, scope, a, b, AttachmentMethod::Placement))
+        .transpose()
+}
+
+fn rigid_offset(
+    graph: &Graph,
+    assets: &Prepared,
+    scope: &[InstanceId],
+    a: Endpoint,
+    b: Endpoint,
+    method: AttachmentMethod,
+) -> Result<Attachment, String> {
+    let (frame_a, frame_b) = super::rigid_frames_at_current_pose(graph, scope, &a, &b)?;
+    let mut attachment = Attachment {
+        id: crate::construction::id("attachment"),
+        a,
+        b,
+        frame_a,
+        frame_b,
+        collide: false,
+        method,
+        geometry_a: None,
+        geometry_b: None,
+    };
+    crate::assets::acknowledge_attachment(graph, assets, scope, &mut attachment)?;
+    Ok(attachment)
+}
+
+/// The first occurrence supplies the assembly primary. Place subsequent mechanisms
+/// by their own primary body, leaving every internal joint free.
+pub(super) fn placement_pair(
+    graph: &Graph,
+    scope: &[InstanceId],
+    child: &InstanceId,
+) -> Option<(Endpoint, Endpoint)> {
+    let owner = graph.assembly(scope)?;
+    let parent = if owner.primary.is_some() {
+        graph.primary(scope).ok()?
+    } else {
+        // Systems can have a connected chassis without an authored primary.
+        // Infer only a unique physical root. Never pick an arbitrary motor.
+        let mut roots = owner
+            .integration
+            .children
+            .iter()
+            .filter(|part| {
+                &part.id != child
+                    && !owner
+                        .integration
+                        .attachments
+                        .iter()
+                        .any(|a| a.b.child() == Some(&part.id))
+            })
+            .filter_map(|part| {
+                let path = crate::assembly::child_scope(scope, &part.id);
+                graph
+                    .bodies
+                    .keys()
+                    .any(|b| b.scope.starts_with(&path))
+                    .then_some(path)
+            });
+        let root = roots.next()?;
+        if roots.next().is_some() {
+            return None;
+        }
+        graph.primary(&root).ok()?
+    };
+    let parent = body_endpoint(scope, &parent.body)?;
+    if parent.child()? == child {
+        return None;
+    }
+    let moving = graph
+        .primary(&crate::assembly::child_scope(scope, child))
+        .ok()?;
+    Some((parent, body_endpoint(scope, &moving.body)?))
 }
 
 pub(crate) fn task_active(editor: &Editor) -> bool {
@@ -518,6 +584,7 @@ mod tests {
     use super::*;
     use crate::assembly_ui::cancel;
     use crate::documents::DocumentSession;
+    use crate::source::Pose;
     use bevy::math::DQuat;
     use phoxal::model::identity::{DefinitionUid, ObjectId};
 

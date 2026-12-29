@@ -81,7 +81,7 @@ pub(crate) fn show_output(ctx: &egui::Context, editor: &mut Editor) {
             let context = format!("Simulation · {}", selection.target.label());
             dialog::header(ui, Icon::Hardware, &name, &context);
             // This window's minimum width keeps all actions in one footer row.
-            crate::ui::modal::body_reserving(ui, OUTPUT_ROUTE, 72., |ui| {
+            crate::ui::modal::body(ui, OUTPUT_ROUTE, |ui| {
                 match attempt {
                     AttemptStatus::Idle => dialog::notice(
                         ui,

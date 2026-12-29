@@ -240,7 +240,7 @@ fn connection_guidance_uses_the_active_assembly_during_in_context_design() {
     click(&ctx, &mut editor, "Set up simulation");
     assert!(!crate::try_system::active(&editor));
     assert!(editor.error.is_none());
-    click(&ctx, &mut editor, "Design");
+    click(&ctx, &mut editor, "Assemble");
 
     crate::assembly_ui::design::begin(&mut editor, "Raven Offset Bracket").unwrap();
     assert!(modeling_context::visible(&editor));
@@ -695,10 +695,10 @@ fn desktop_minimum_shows_the_full_system_name_beside_retained_preview_actions() 
     let size = egui::vec2(1280., 800.);
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
     let definition = labels[&format!("System · {name}")];
-    let design = labels["Design"];
+    let assemble = labels["Assemble"];
     let save = labels["Save"];
     let simulation = labels["Return to simulation · Stopped"];
-    assert!(design.x < definition.x && definition.x < save.x);
+    assert!(assemble.x < definition.x && definition.x < save.x);
     assert!(definition.y < save.y);
     assert!((simulation.y - save.y).abs() <= 1.);
     assert!(simulation.x < save.x);
@@ -849,6 +849,52 @@ fn a_powered_capability_exposes_supply_setup_before_adding_a_driver() {
 }
 
 #[test]
+fn duplicate_and_new_design_use_the_only_physical_root_without_changing_existing_links() {
+    let (_dir, mut editor) = fixture();
+    let original = editor.document().unwrap();
+    duplicate(&mut editor, &id("right")).unwrap();
+    let copy = editor.document().unwrap();
+    let links = copy.definition().attachments();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0], original.definition().attachments()[0]);
+    assert_eq!(links[1].method, crate::source::AttachmentMethod::Placement);
+    assert_eq!(links[1].a.child().unwrap().as_str(), "left");
+    assert_eq!(
+        links[1].b.child().unwrap().as_str(),
+        editor.selected().unwrap().as_str()
+    );
+    assert!(editor.session.as_mut().unwrap().undo().unwrap());
+    editor.refresh().unwrap();
+    assert_eq!(editor.document().unwrap().digest(), original.digest());
+
+    crate::assembly_ui::design::begin(&mut editor, "Bracket").unwrap();
+    let mut shape = crate::construction::new_solid(crate::source::Geometry::Box([0.1; 3]));
+    shape.pose.position = [0., 0., 0.3];
+    editor
+        .apply(&[
+            Edit::AddSolid(shape.clone()),
+            Edit::SetPrimary(crate::source::Primary::Body(shape.id)),
+        ])
+        .unwrap();
+    crate::assembly_ui::design::finish(&mut editor).unwrap();
+    let assembly = editor.document().unwrap();
+    assert_eq!(assembly.definition().attachments().len(), 2);
+    assert_eq!(
+        assembly.definition().attachments()[1].frame_a.position,
+        [0., 0., 0.3]
+    );
+    editor
+        .graph
+        .as_ref()
+        .unwrap()
+        .require_attachment_frames()
+        .unwrap();
+    assert!(editor.session.as_mut().unwrap().undo().unwrap());
+    editor.refresh().unwrap();
+    assert_eq!(editor.document().unwrap().digest(), original.digest());
+}
+
+#[test]
 fn reused_occurrences_share_context_and_keep_anchored_inspector_actions_reachable() {
     for size in [egui::vec2(1280., 800.), egui::vec2(1024., 640.)] {
         let (_dir, mut editor) = fixture();
@@ -863,12 +909,12 @@ fn reused_occurrences_share_context_and_keep_anchored_inspector_actions_reachabl
             "Viewing a saved occurrence is not an unapplied edit"
         );
         assert_eq!(nodes["right"].description(), Some("2 uses · Drive · Owned"));
-        assert!(nodes.contains_key("Owned definition · 2 uses"));
+        assert!(nodes.contains_key("Drive · Owned · 2 uses"));
         assert!(!nodes["Save"].is_disabled());
         let inspector = ui::panels::object_rect(&ctx).unwrap();
         let visible = crate::workbench::design_overlay::frame_rect(&editor);
         assert!(editor.canvas.contains_rect(inspector));
-        for label in ["Open in new tab", "Make Unique…", "Remove", "Done"] {
+        for label in ["Open in new tab", "Use Separate Copy…", "Remove", "Done"] {
             let r = nodes[label].bounds().unwrap();
             assert!(
                 r.x0 >= f64::from(visible.right()) && r.x1 <= f64::from(inspector.right()),
@@ -879,8 +925,8 @@ fn reused_occurrences_share_context_and_keep_anchored_inspector_actions_reachabl
                 "{label} clipped: {r:?}"
             );
         }
-        let provenance = nodes["Source definition"].bounds().unwrap();
-        for label in ["Open in new tab", "Make Unique…"] {
+        let provenance = nodes["Drive · Owned · 2 uses"].bounds().unwrap();
+        for label in ["Open in new tab", "Use Separate Copy…"] {
             assert!(nodes[label].bounds().unwrap().y1 <= provenance.y0);
         }
         assert!(!nodes.contains_key("Apply"));

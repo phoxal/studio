@@ -21,23 +21,23 @@ mod inspection;
 #[cfg(test)]
 mod inspection_qualification;
 mod joint_features;
-mod live_controls;
+pub(crate) mod live_controls;
 mod live_inspector;
 mod physical_capabilities;
 mod playback;
 pub(crate) mod readiness;
+mod timeline;
 pub(crate) use build_result::{available as build_output_available, open as open_build_output};
 pub(crate) use inspection::{
     Inspection, analysis_content, capture_structure, close_inspection, dock_visible,
     inspect_marker, motion_speed, open_inspection,
 };
-pub(crate) use live_controls::{
-    LiveControls, visible as controller_visible, window as controller_window,
-};
+pub(crate) use live_controls::LiveControls;
 pub(crate) use playback::{panel as transport, source_lifecycle};
 
 /// Release inputs before navigation retains this simulation capture.
 pub(crate) fn release_viewport(editor: &mut Editor) -> Result<(), String> {
+    editor.run.replay.live();
     if editor.run.grabbed.is_some() {
         editor.run.grab(None)?;
         editor.run.grabbed = None;
@@ -508,17 +508,65 @@ pub fn select_root(editor: &mut Editor) {
         editor.run.inspector.selection = Some(Selection::Occurrence(path));
     }
 }
-pub fn select_at(editor: &mut Editor, position: egui::Pos2, detail: bool) {
-    if !scene_visible(editor) || editor.run.state.observation.is_none() {
-        return;
-    }
-    if detail && let Some(hit) = crate::viewport::surface(editor, position) {
-        editor.run.inspector.selection = Some(Selection::Solid(hit.body));
-        open_inspection(editor);
-    } else if let Some(path) = selected_root(editor) {
-        editor.run.inspector.selection = Some(Selection::Occurrence(path));
-    }
+pub fn select_body(editor: &mut Editor, body: crate::assembly::Address, detail: bool) {
+    let selection = if detail {
+        None
+    } else {
+        editor
+            .run
+            .state
+            .prepared
+            .as_ref()
+            .and_then(|p| control_target(&p.graph, &body))
+    };
+    inspect_marker(editor, selection.unwrap_or(Selection::Solid(body)));
 }
+
+// Never target another occurrence through a shared mounting or attachment.
+fn control_target(
+    graph: &crate::assembly::Graph,
+    body: &crate::assembly::Address,
+) -> Option<Selection> {
+    let mut choices = body_controls(graph, body);
+    (choices.len() == 1).then(|| choices.remove(0))
+}
+
+fn body_controls(
+    graph: &crate::assembly::Graph,
+    body: &crate::assembly::Address,
+) -> Vec<Selection> {
+    let motions = graph.constraints.iter().filter(|c| {
+        c.address.scope == body.scope && c.joint.as_ref().is_some_and(|j| j.actuation.is_some())
+    });
+    let mut controls: Vec<_> = motions
+        .clone()
+        .filter(|c| c.b == *body)
+        .map(|c| Selection::Actuation(c.address.clone()))
+        .collect();
+    if let Some(assembly) = graph.assembly(&body.scope) {
+        controls.extend(
+            assembly
+                .lights
+                .iter()
+                .filter(|m| m.body == body.object)
+                .map(|light| {
+                    Selection::Light(crate::assembly::Address {
+                        scope: body.scope.clone(),
+                        object: light.id.clone(),
+                    })
+                }),
+        );
+    }
+    if controls.is_empty() {
+        controls.extend(
+            motions
+                .filter(|c| c.a == *body)
+                .map(|c| Selection::Actuation(c.address.clone())),
+        );
+    }
+    controls
+}
+
 pub fn highlighted(editor: &Editor, address: &crate::assembly::Address) -> bool {
     inspector(editor)
         .selection
@@ -589,7 +637,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     let Some(prepared) = editor.run.state.prepared.clone() else {
         return;
     };
-    let Some(obs) = editor.run.state.observation.clone() else {
+    let Some(obs) = editor.displayed_run().observation.clone() else {
         return;
     };
     let Some(occurrence) = prepared
@@ -1530,7 +1578,8 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
     if editor.run.state.resetting {
         return false;
     }
-    if !editor.run.grab_tool
+    if editor.run.replay.active()
+        || !editor.run.grab_tool
         || !scene_visible(editor)
         || !matches!(editor.run.state.mode, Mode::Running | Mode::Paused)
     {
@@ -1608,12 +1657,16 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
         if n.dot(d).abs() > 1e-9 {
             let t = n.dot(p - o) / n.dot(d);
             if t > 0. {
+                let started = !gesture.dragging;
                 gesture.dragging = true;
                 gesture.spec.target = (o + d * t).to_array();
                 gesture.spec.valid_until_ns = obs.time_ns.saturating_add(100_000_000);
                 let spec = gesture.spec.clone();
+                let time = obs.time_ns;
                 if let Err(e) = editor.run.grab(Some(spec)) {
                     editor.fail(e);
+                } else if started {
+                    editor.run.replay.mark(time, "Grab".into());
                 }
             }
         }

@@ -36,6 +36,7 @@ pub(super) struct Benches {
 }
 
 struct Bench {
+    definition: DefinitionUid,
     path: PathBuf,
     name: String,
     detail: String,
@@ -59,6 +60,12 @@ fn read_bench(path: &Path, source: &Path, uid: &DefinitionUid) -> Result<Bench, 
     );
     let detail = format!("{} · {host}", matching.join(", "));
     Ok(Bench {
+        definition: root
+            .root()
+            .header()
+            .uid
+            .clone()
+            .ok_or("Missing bench System UID")?,
         name: root.root().header().name.clone(),
         path: root.entry,
         detail,
@@ -160,6 +167,18 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.activity.hardware = state;
         return;
     }
+    let available = state.controller.available() && !state.confirming;
+    let active = state.run().is_some_and(|run| {
+        matches!(
+            run.state,
+            HardwareState::Active { .. } | HardwareState::Stopping | HardwareState::Stopped { .. }
+        )
+    });
+    if available && active && !state.controller.setup {
+        inspect(ui, editor, &mut state);
+        editor.activity.hardware = state;
+        return;
+    }
     widgets::surface::Surface::Canvas.frame().show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         egui::Frame::NONE
@@ -175,6 +194,12 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                 super::source_conflict(ui, editor);
                 if system.is_some() {
                     authority_strip(ui, &mut state);
+                    if available && active && ordinary(ui, "Inspect robot", true).clicked() {
+                        state.controller.setup = false;
+                    }
+                    if !available && !state.confirming {
+                        commands(ui, &mut state, editor);
+                    }
                 }
             });
         let mut content = egui::ScrollArea::vertical()
@@ -230,7 +255,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                                 for column in &mut *columns {
                                     column.spacing_mut().item_spacing.x = spacing;
                                 }
-                                commands(&mut columns[0], &mut state);
+
                                 host(&mut columns[1], &mut state);
                                 separate(&mut columns[1]);
                                 candidate(&mut columns[0], editor, &mut state, system.as_deref());
@@ -243,7 +268,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                         host(ui, &mut state);
                         separate(ui);
                         execution(ui, &mut state, editor.dirty());
-                        commands(ui, &mut state);
+
                         separate(ui);
                         candidate(ui, editor, &mut state, system.as_deref());
                         separate(ui);
@@ -263,7 +288,7 @@ fn component_bench(ui: &mut egui::Ui, editor: &mut Editor, state: &State) {
     let mut selected = None;
     let choose = widgets::surface::Surface::Card.frame().inner_margin(16.).show(ui, |ui| {
         ui.set_width(ui.available_width().min(534.));
-        if let Some(Bench { path, name, detail }) = bench {
+        if let Some(Bench { path, name, detail,.. }) = bench {
             ui.weak("Bench System");
             ui.add(egui::Label::new(egui::RichText::new(name).font(ui::typography::semibold(16.)))
                 .truncate()).on_hover_text(path.display().to_string());
@@ -514,7 +539,85 @@ fn stop_test(ui: &mut egui::Ui, state: &mut State) {
     }
 }
 
-fn commands(ui: &mut egui::Ui, state: &mut State) {
+fn inspect(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) {
+    use super::structure;
+    use crate::ui::widgets::surface::Surface;
+    if !structure::collapsed(editor) {
+        structure::panel(ui, editor, |ui, editor| {
+            let query = structure::heading(ui, editor, false);
+            egui::ScrollArea::vertical().show(ui, |ui| state.controller.browser(ui, &query));
+        });
+    }
+    egui::Panel::top("hardware-session")
+        .frame(Surface::Chrome.frame().inner_margin(6.))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if structure::collapsed(editor) && ordinary(ui, "Show Browser", true).clicked() {
+                    structure::set_collapsed(editor, false);
+                }
+                if ordinary(ui, "Test setup", true).clicked() {
+                    state.controller.setup = true;
+                }
+                ui.strong("Hardware test");
+                if editor
+                    .document()
+                    .is_some_and(|doc| doc.kind() == crate::source::Kind::Component)
+                    && let Some(bench) = &editor.activity.component_hardware.selected
+                {
+                    ui.weak(format!("Bench · {}", bench.name));
+                }
+                ui.weak("Controller feedback");
+            });
+            authority_strip(ui, state);
+            if let Some(error) = &state.error {
+                ui.colored_label(theme::ERROR.color(), error);
+            }
+        });
+    let area = ui.available_rect_before_wrap();
+    editor.canvas = egui::Rect::from_min_size(area.min, egui::Vec2::ZERO);
+    let robot = state.controller.has_data();
+    let fields = state.controller.fields();
+    std::mem::swap(state, &mut editor.activity.hardware);
+    super::dashboard::show(ui, editor, area, true, robot, fields);
+    std::mem::swap(state, &mut editor.activity.hardware);
+    if !editor.activity.dashboard.commands_visible {
+        state.controller.release();
+    } else if state.controller.needs_controls() {
+        let system = editor
+            .activity
+            .component_hardware
+            .selected
+            .as_ref()
+            .filter(|_| {
+                editor
+                    .document()
+                    .is_some_and(|doc| doc.kind() == crate::source::Kind::Component)
+            })
+            .map(|bench| bench.name.clone())
+            .or_else(|| editor.document().map(|doc| doc.header().name.clone()))
+            .unwrap_or_default();
+        if !crate::ui::controller::floating(ui, area.with_min_y(area.top() + 35.), &system, |ui| {
+            commands(ui, state, editor)
+        }) {
+            state.controller.release();
+        }
+    }
+}
+
+pub(super) fn subscribe(editor: &mut Editor, ids: &[String]) {
+    editor.activity.hardware.controller.subscribe(ids);
+}
+
+pub(super) fn data(ui: &mut egui::Ui, editor: &mut Editor) {
+    let state = &mut editor.activity.hardware;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            state.controller.data(ui, state.connection_error.is_none());
+        });
+}
+
+fn commands(ui: &mut egui::Ui, state: &mut State, editor: &mut Editor) {
     if state.confirming {
         return;
     }
@@ -525,12 +628,29 @@ fn commands(ui: &mut egui::Ui, state: &mut State) {
             HardwareState::Stopped { .. } | HardwareState::Faulted { .. }
         )
     });
+    let owner = editor
+        .document()
+        .and_then(|d| {
+            if d.kind() == crate::source::Kind::Component {
+                editor
+                    .activity
+                    .component_hardware
+                    .selected
+                    .as_ref()
+                    .map(|bench| bench.definition.to_string())
+            } else {
+                d.header().uid.as_ref().map(ToString::to_string)
+            }
+        })
+        .unwrap_or_default();
     controller::show(
         ui,
         &mut state.controller,
         unavailable,
         ended,
         state.connection_error.is_none(),
+        &mut editor.preferences,
+        &owner,
     );
 }
 
@@ -766,6 +886,21 @@ fn candidate(
 ) {
     heading(ui, "Hardware Candidate");
     let building = state.action() == Some(Action::Build);
+    if !building
+        && state.candidate.is_none()
+        && system.is_some()
+        && let Some(message) = super::develop::target_setup(editor)
+    {
+        ui.label(message);
+        let enabled = state.can_act()
+            && !state.locks_navigation()
+            && editor.recovery.is_none()
+            && !editor.has_unapplied_editor_draft();
+        if primary(ui, "Configure Host", enabled).clicked() {
+            super::develop::configure_host(editor, ui.ctx());
+        }
+        return;
+    }
     if let Some(candidate) = &state.candidate {
         let manifest = candidate.bundle.manifest();
         let gpio = manifest.gpio_requirements();

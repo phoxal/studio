@@ -196,9 +196,10 @@ impl Setup {
                 )
                 .on_hover_text(plan.download_notice());
             } else if let Some(ready) = ready {
-                ui.colored_label(theme::SUCCESS.color(), ready).on_hover_text(
-                    "Authored setup checks passed. Starting still checks files and builds Rust code.",
-                );
+                ui.colored_label(theme::SUCCESS.color(), ready)
+                    .on_hover_text(
+                        "Setup checks passed. Play checks the files and builds only when needed.",
+                    );
             }
             return None;
         }

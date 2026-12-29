@@ -114,7 +114,9 @@ fn choose_host(ui: &mut egui::Ui, editor: &mut Editor, authored: Option<&SystemH
     }
 }
 
-fn selected_board(editor: &Editor) -> Option<(&Origin, &Computing)> {
+pub(in crate::workbench::develop) fn selected_board(
+    editor: &Editor,
+) -> Option<(&Origin, &Computing)> {
     let root = editor.resolved.as_ref()?;
     let origin = root.system_host(&editor.occurrence)?;
     let occurrence = root

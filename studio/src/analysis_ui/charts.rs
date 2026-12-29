@@ -6,22 +6,21 @@ use super::{Pin, SignalKey};
 use bevy_egui::egui::{self, Align2, Color32, Pos2, Stroke};
 use phoxal::physical::Validity;
 
-use crate::run_observation::{Frame, Signal};
+use crate::run_observation::{Frame, Reading};
 use crate::ui::{quantity::simulation_seconds, theme, widgets};
 
 struct Point<'a> {
     frame: usize,
     time: u64,
-    signal: &'a Signal,
+    value: f64,
+    reading: Option<&'a Reading>,
 }
 
 impl Point<'_> {
     fn value(&self) -> Option<f64> {
-        self.signal
-            .reading
-            .as_ref()
+        self.reading
             .is_none_or(|reading| reading.validity == Validity::Fresh)
-            .then_some(self.signal.value)
+            .then_some(self.value)
             .filter(|value| value.is_finite())
     }
 }
@@ -79,11 +78,13 @@ enum Zoom {
     TwoSeconds,
     TwoHundredMs,
     HalfRange,
+    Span(u64),
 }
 
 impl Zoom {
     fn span(self, duration: u64) -> u64 {
         match self {
+            Self::Span(ns) => ns.min(duration),
             Self::Overview => duration,
             Self::TwoSeconds => TWO_SECONDS,
             Self::TwoHundredMs => TWO_HUNDRED_MS,
@@ -105,6 +106,7 @@ impl Zoom {
 
     fn presentation(self, recent_only: bool) -> (&'static str, &'static str) {
         match self {
+            Self::Span(_) => ("Custom", "Custom time span"),
             Self::Overview if recent_only => (
                 "Recent range",
                 "Show all steps still held in Studio’s recent capture.",
@@ -120,9 +122,10 @@ impl Zoom {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct TimelineWindow {
     zoom: Zoom,
+    compact: bool,
     fit_values: bool,
     // A fractional offset retains small trackpad movements between frames.
     start: Option<f64>,
@@ -209,7 +212,8 @@ pub(crate) fn signals<'a>(
             series.entry(&signal.label).or_default().push(Point {
                 frame: index,
                 time: frame.time_ns,
-                signal,
+                value: signal.value,
+                reading: signal.reading.as_ref(),
             });
         }
     }
@@ -357,7 +361,8 @@ pub(crate) fn pinned<'a>(
                 points[slot].push(Point {
                     frame: index,
                     time: frame.time_ns,
-                    signal,
+                    value: signal.value,
+                    reading: signal.reading.as_ref(),
                 });
             }
         }
@@ -383,6 +388,57 @@ pub(crate) fn pinned<'a>(
     render_timeline(ui, &charts, &step_times, recent_only, None, true, window)
 }
 
+/// Plot typed Controller readings against their publication clock. Missing
+/// fields retain their frame gaps, including when a command changes variant.
+pub(crate) fn controller_charts(
+    ui: &mut egui::Ui,
+    fields: &BTreeMap<String, Vec<(u64, f64)>>,
+    times: &[u64],
+) {
+    if fields.is_empty() || times.is_empty() {
+        return;
+    }
+    let labels: Vec<_> = fields
+        .keys()
+        .map(|name| crate::ui::controller::display_name(name))
+        .collect();
+    let charts: Vec<_> = fields
+        .values()
+        .zip(&labels)
+        .enumerate()
+        .map(|(index, (samples, title))| {
+            let points = samples
+                .iter()
+                .map(|&(time, value)| Point {
+                    frame: times.partition_point(|t| *t < time),
+                    time,
+                    value,
+                    reading: None,
+                })
+                .collect();
+            Chart {
+                title,
+                series: vec![Series {
+                    label: "",
+                    points,
+                    color: [
+                        theme::ACCENT.color(),
+                        theme::SUCCESS.color(),
+                        theme::WARNING.color(),
+                    ][index % 3],
+                }],
+                states: None,
+                pin: None,
+            }
+        })
+        .collect();
+    let key = ui.id().with(("port-window", labels.as_slice()));
+    let mut window = ui.data_mut(|d| d.get_temp::<TimelineWindow>(key).unwrap_or_default());
+    window.compact = true;
+    render_timeline(ui, &charts, times, true, None, true, &mut window);
+    ui.data_mut(|d| d.insert_temp(key, window));
+}
+
 fn render_timeline(
     ui: &mut egui::Ui,
     charts: &[Chart<'_>],
@@ -396,7 +452,9 @@ fn render_timeline(
     let end = step_times.last().copied().unwrap_or(start);
     let current = cursor.unwrap_or(end).clamp(start, end);
     let duration = end - start;
-    if window.zoom != Zoom::Overview && !Zoom::choices(duration).any(|zoom| window.zoom == zoom) {
+    if !matches!(window.zoom, Zoom::Overview | Zoom::Span(_))
+        && !Zoom::choices(duration).any(|zoom| window.zoom == zoom)
+    {
         let zoom = if window.zoom == Zoom::HalfRange && duration > TWO_HUNDRED_MS {
             Zoom::TwoHundredMs
         } else {
@@ -405,13 +463,17 @@ fn render_timeline(
         window.zoom = zoom;
         window.start = None;
     }
-    let range_top = ui.cursor().top();
+    let range_top = ui.min_rect().top();
     ui.horizontal_wrapped(|ui| {
         if step_times.is_empty() {
             return;
         }
         if duration <= 1 {
             ui.weak(Zoom::Overview.presentation(recent_only).0);
+            return;
+        }
+        if window.compact {
+            window.toolbar(ui, start..=end, current);
             return;
         }
         for zoom in std::iter::once(Zoom::Overview).chain(Zoom::choices(duration)) {
@@ -431,6 +493,9 @@ fn render_timeline(
         {
             window.fit_values = !window.fit_values;
         }
+        if ui.available_rect_before_wrap().width() > 188. && ui.available_width() > 520. {
+            window.navigation(ui, start, end, current);
+        }
         if window.start.is_some() {
             if ui.button("Center on latest").clicked() {
                 window.start = None;
@@ -442,36 +507,15 @@ fn render_timeline(
                 .on_hover_text("The latest sample is outside the visible chart range.");
             }
         }
-        let hint = "Drag or scroll sideways to pan.";
-        let width = ui
-            .painter()
-            .layout_no_wrap(
-                hint.into(),
-                egui::TextStyle::Body.resolve(ui.style()),
-                theme::SECONDARY.color(),
-            )
-            .size()
-            .x;
-        if width <= ui.available_rect_before_wrap().width() {
-            ui.weak(hint);
-        }
     });
-    let two_column_width = if charts.first().is_some_and(|chart| chart.pin.is_some()) {
-        690.
-    } else {
-        800.
-    };
-    let columns = if ui.available_width() >= two_column_width {
-        2
-    } else {
-        1
-    };
+    let columns = if ui.available_width() >= 552. { 2 } else { 1 };
     // Use viewport height and the height of the range controls. Both stay stable while scrolling.
     let card_space = large.then(|| CardSpace {
         available: ui.clip_rect().height() - (ui.cursor().top() - range_top),
         single_row: charts.len() <= columns,
     });
     let limits = window.range(start, end, current);
+    let current = visible_sample(step_times, &limits, current);
     let mut interaction = None;
     let mut removed = None;
     let mut show = |ui: &mut egui::Ui, chart: &Chart<'_>| {
@@ -548,7 +592,7 @@ fn draw(
     card_space: Option<CardSpace>,
     fit_values: bool,
 ) -> (Option<Pan>, bool) {
-    let margin = if chart.pin.is_some() { 8 } else { 10 };
+    let margin = 8;
     let card_top = ui.cursor().top();
     let mut removed = false;
     let response = egui::Frame::new()
@@ -597,7 +641,14 @@ fn draw(
                 (space, space.available - chrome)
             });
             let height = match (chart.states, available) {
-                (Some(_), Some((_, height))) if chart.pin.is_some() => height.clamp(72., 100.),
+                (Some(_), Some((space, height))) => {
+                    let minimum = if chart.series.len() > 1 { 128. } else { 72. };
+                    if space.single_row {
+                        height.max(minimum)
+                    } else {
+                        height.clamp(minimum, 204.)
+                    }
+                }
                 (Some(_), _) if chart.series.len() == 1 => 100.,
                 (Some(_), _) => 158.,
                 (None, Some((space, available))) => {
@@ -625,7 +676,7 @@ fn pin_heading(
 ) -> bool {
     let point = current.and_then(|time| series.at(time));
     let value = if point
-        .and_then(|point| point.signal.reading.as_ref())
+        .and_then(|point| point.reading)
         .is_some_and(|reading| reading.validity == Validity::Unavailable)
     {
         "Unavailable".into()
@@ -633,7 +684,7 @@ fn pin_heading(
         sample_text(point, states)
     };
     let sample = if let Some(point) = point {
-        Some(match &point.signal.reading {
+        Some(match point.reading {
             Some(reading) if point.value().is_some() => {
                 format!("Fresh · {} s", simulation_seconds(reading.time_ns, 6))
             }
@@ -721,10 +772,7 @@ fn sample_text(point: Option<&Point<'_>>, states: Option<StateLabels>) -> String
             || value_text(value),
             |states| if value > 0. { states.high } else { states.low }.to_owned(),
         ),
-        None => match point
-            .and_then(|point| point.signal.reading.as_ref())
-            .map(|r| r.validity)
-        {
+        None => match point.and_then(|point| point.reading).map(|r| r.validity) {
             Some(Validity::Expired) => "Expired".into(),
             Some(Validity::Unpowered) => "Unpowered".into(),
             _ => "No sample".into(),
@@ -748,11 +796,7 @@ fn series_readout(
     };
     let response = ui.colored_label(series.color, text);
     if let Some(point) = point {
-        let sampled = point
-            .signal
-            .reading
-            .as_ref()
-            .map_or(point.time, |reading| reading.time_ns);
+        let sampled = point.reading.map_or(point.time, |reading| reading.time_ns);
         response.on_hover_text(format!("Sample at {} s", simulation_seconds(sampled, 3)));
     }
 }
@@ -879,6 +923,7 @@ fn draw_axes(
         );
         egui::Tooltip::for_enabled(&response).gap(28.).show(|ui| {
             ui.strong(format!("{} s", simulation_seconds(target, 3)));
+            ui.weak("Drag or scroll sideways to pan.");
             for series in &chart.series {
                 series_readout(ui, series, target, chart.states, true);
             }
@@ -1187,7 +1232,7 @@ fn format_tick(value: f64, interval: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::run_observation::{Reading, SignalGroup};
+    use crate::run_observation::{Signal, SignalGroup};
 
     #[test]
     fn pinned_charts_keep_exact_scopes_gaps_and_remove_identity() {
@@ -1706,7 +1751,8 @@ mod tests {
                     .map(|(frame, signal)| Point {
                         frame,
                         time: frame as u64,
-                        signal,
+                        value: signal.value,
+                        reading: signal.reading.as_ref(),
                     })
                     .collect(),
                 color: theme::ACCENT.color(),
@@ -1742,7 +1788,8 @@ mod tests {
                     .map(|(frame, signal)| Point {
                         frame,
                         time: frame as u64,
-                        signal,
+                        value: signal.value,
+                        reading: signal.reading.as_ref(),
                     })
                     .collect(),
                 color: theme::ACCENT.color(),
@@ -1796,7 +1843,8 @@ mod tests {
         });
         // A 180-point Test tray reserves a 30-point tab strip and 8 points for insets.
         for (width, height, complete) in [
-            (700., 142., 1),
+            (520., 142., 1),
+            (700., 142., 2),
             (1010., 142., 2),
             (1010., 248., 2),
             (1010., 440., 2),
@@ -1995,4 +2043,206 @@ mod tests {
             assert!(late_pan.start() < fast_pan.start(), "chart width {width}");
         }
     }
+}
+
+fn visible_sample(times: &[u64], limits: &RangeInclusive<u64>, cursor: u64) -> u64 {
+    let t = cursor.min(*limits.end());
+    times
+        .partition_point(|v| *v <= t)
+        .checked_sub(1)
+        .map(|i| times[i])
+        .filter(|t| limits.contains(t))
+        .unwrap_or(t)
+}
+
+impl TimelineWindow {
+    fn zoom_by(&mut self, bounds: RangeInclusive<u64>, current: u64, closer: bool) {
+        let (start, end) = (*bounds.start(), *bounds.end());
+        let visible = self.range(start, end, current);
+        let old = visible.end() - visible.start();
+        let duration = end - start;
+        let span = if closer {
+            old / 2
+        } else {
+            old.saturating_mul(2)
+        }
+        .clamp(1, duration.max(1));
+        if span >= duration {
+            self.zoom = Zoom::Overview;
+            self.start = None;
+            return;
+        }
+        self.zoom = Zoom::Span(span);
+        if self.start.is_some() {
+            self.start = Some(
+                (visible.start() + old / 2)
+                    .saturating_sub(span / 2)
+                    .clamp(start, end - span) as f64,
+            );
+        }
+    }
+
+    fn navigation(&mut self, ui: &mut egui::Ui, start: u64, end: u64, current: u64) {
+        use crate::ui::icons::Icon;
+        let limits = self.range(start, end, current);
+        let span = limits.end() - limits.start();
+        for (icon, label, delta, enabled) in [
+            (
+                Icon::Back,
+                "Earlier samples",
+                0.5,
+                *limits.start() > start || span == end - start,
+            ),
+            (Icon::Forward, "Later samples", -0.5, *limits.end() < end),
+        ] {
+            if widgets::button::toolbar_icon(ui, icon, label, label, None, enabled && span > 1)
+                .clicked()
+            {
+                self.pan(start..=end, limits.clone(), Pan { anchor: 1., delta });
+            }
+        }
+        for (closer, label, help, enabled) in [
+            (false, "−", "Zoom out", span < end - start),
+            (true, "+", "Zoom in", span > 1),
+        ] {
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(label).min_size(egui::vec2(24., 22.)),
+                )
+                .on_hover_text(help)
+                .clicked()
+            {
+                self.zoom_by(start..=end, current, closer);
+            }
+        }
+    }
+
+    pub(crate) fn toolbar(&mut self, ui: &mut egui::Ui, bounds: RangeInclusive<u64>, cursor: u64) {
+        let (a, b) = (*bounds.start(), *bounds.end());
+        self.navigation(ui, a, b, cursor);
+        if ui.available_rect_before_wrap().width() > 275. {
+            let span = self.zoom.span(b - a);
+            ui.weak(format!("{} s", simulation_seconds(span, 3)));
+        }
+        if widgets::tabs::button(ui, self.zoom == Zoom::Overview, "All")
+            .on_hover_text("Fit all available samples")
+            .clicked()
+        {
+            self.start = None;
+            self.zoom = Zoom::Overview;
+        }
+        if widgets::tabs::button(ui, self.start.is_none(), "Follow")
+            .on_hover_text("Follow the current time")
+            .clicked()
+        {
+            self.start = None;
+        }
+        if ui.available_rect_before_wrap().width() > 86.
+            && widgets::tabs::button(ui, self.fit_values, "Fit values").clicked()
+        {
+            self.fit_values = !self.fit_values;
+        }
+    }
+
+    pub(crate) fn track(
+        &mut self,
+        ui: &mut egui::Ui,
+        track: &Track,
+        bounds: RangeInclusive<u64>,
+        cursor: u64,
+    ) {
+        let range = self.range(*bounds.start(), *bounds.end(), cursor);
+        let current = visible_sample(&track.times, &range, cursor);
+        let series = Series {
+            label: "",
+            color: theme::ACCENT.color(),
+            points: track
+                .samples
+                .iter()
+                .map(|&(frame, value)| Point {
+                    frame,
+                    time: track.times[frame],
+                    value,
+                    reading: None,
+                })
+                .collect(),
+        };
+        let states = track
+            .title
+            .strip_suffix(" (0 or 1)")
+            .map(StateLabels::for_signal);
+        let chart = Chart {
+            title: &track.title,
+            series: vec![series],
+            states,
+            pin: None,
+        };
+        let height = ui.available_height();
+        if height < 52. || ui.available_width() < 138. {
+            ui.weak("Enlarge to see the plot");
+            return;
+        }
+        if let Some(pan) = draw_axes(
+            ui,
+            &chart,
+            &range,
+            current,
+            &track.times,
+            height,
+            self.fit_values,
+        ) {
+            self.pan(bounds, range, pan);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(crate) fn readout(
+        &self,
+        track: &Track,
+        bounds: RangeInclusive<u64>,
+        cursor: u64,
+    ) -> String {
+        let range = self.range(*bounds.start(), *bounds.end(), cursor);
+        let t = visible_sample(&track.times, &range, cursor);
+        let i = track
+            .samples
+            .partition_point(|&(frame, _)| track.times[frame] < t);
+        track
+            .samples
+            .get(i)
+            .filter(|&&(frame, value)| {
+                track.times[frame] == t && value.is_finite() && range.contains(&t)
+            })
+            .map_or_else(|| "No sample".into(), |&(_, value)| value_text(value))
+    }
+}
+
+/// A missing or invalid reading creates a gap in a track, never a zero.
+pub(crate) struct Track {
+    pub title: String,
+    pub times: std::sync::Arc<[u64]>,
+    pub samples: Vec<(usize, f64)>,
+}
+
+#[cfg(test)]
+#[test]
+fn shared_detail_follows_time_until_manually_panned() {
+    let mut w = TimelineWindow::default();
+    w.zoom_by(0..=100, 100, true);
+    assert_eq!(w.range(0, 120, 120), 70..=120);
+    w.pan(
+        0..=120,
+        70..=120,
+        Pan {
+            delta: 0.5,
+            anchor: 1.,
+        },
+    );
+    w.zoom_by(0..=120, 120, true);
+    assert_eq!(w.range(0, 150, 150), 58..=83);
+    assert_eq!(visible_sample(&[40, 60, 80, 100], &(58..=83), 150), 80);
+    w.zoom_by(0..=100, 100, false);
+    w.zoom_by(0..=100, 100, false);
+    assert_eq!(w.range(0, 100, 100), 0..=100);
 }

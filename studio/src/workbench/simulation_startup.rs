@@ -29,7 +29,7 @@ pub(super) fn show(ui: &egui::Ui, editor: &mut Editor) -> bool {
             ui,
             frame,
             "Resetting simulation",
-            "Restoring the captured world and initializing Driver Hosts…",
+            "Restoring the captured world without rebuilding…",
             false,
         );
     } else if free_play_visible(editor) && editor.run.preparing {

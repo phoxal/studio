@@ -174,6 +174,7 @@ pub(crate) fn capture_structure(
             egui::ScrollArea::vertical()
                 .id_salt("capture-filter")
                 .show(ui, |ui| {
+                    count += super::live_controls::browser(ui, editor, &query);
                     let mut hit = |name: &str, context: &str, icon: Icon, target: Selection| {
                         if !widgets::tree::matches(&query, &format!("{name} {context}")) {
                             return;
@@ -239,6 +240,7 @@ pub(crate) fn capture_structure(
         });
     } else {
         widgets::tree::scroll(ui, ("captured-structure", scripted), |ui| {
+            super::live_controls::browser(ui, editor, &query);
             let environment = widgets::tree::TreeRow {
                 label: "Environment",
                 icon: Icon::Scene,
@@ -387,14 +389,19 @@ pub(super) fn open_occurrence_in_design(
     let action = widgets::button::icon_action(
         ui,
         Icon::Solid,
-        "Open in Design",
+        activity::open_design_label(
+            prepared.root.definitions[&occurrence.source]
+                .document
+                .kind(),
+        ),
         widgets::Action::Ordinary,
         enabled,
     )
     .on_hover_text("Open this occurrence’s authored definition. A running simulation pauses.");
     let action = if current {
-        action
-            .on_disabled_hover_text("Finish preparation or the active edit before opening Design.")
+        action.on_disabled_hover_text(
+            "Finish preparation or the active edit before opening this definition.",
+        )
     } else {
         action.on_disabled_hover_text(
             "This captured occurrence no longer matches the authored setup.",
@@ -480,7 +487,7 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
                 } else {
                     (Icon::Driver, "Inspect Driver")
                 };
-                let response = if ui.available_width() > 260. {
+                let response = if ui.available_width() > 260. && (scripted || detached) {
                     widgets::button::icon_action(ui, icon, label, widgets::Action::Ordinary, true)
                 } else {
                     widgets::button::toolbar_icon(ui, icon, label, label, None, true)
@@ -534,21 +541,6 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
         ui.weak("Select a captured object in the Scene Browser or in the viewport.");
         return;
     };
-    if !inspector(editor).execution
-        && !inspector(editor).logs
-        && let Some(occurrence) = prepared.root.occurrences.iter().find(|occurrence| {
-            occurrence.path.instances == selection.scope() && !selection.scope().is_empty()
-        })
-        && open_occurrence_in_design(
-            ui,
-            editor,
-            &prepared,
-            occurrence,
-            authored_object(selection),
-        )
-    {
-        return;
-    }
     if inspector(editor).execution {
         if let Some(trace) = &observation.trace {
             let host = match selection {
@@ -560,6 +552,7 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .entries();
+            entries.retain(|entry| entry.time_ns <= observation.time_ns);
             entries.sort_by_key(|entry| entry.time_ns);
             ui.push_id(&observation.identity, |ui| {
                 crate::analysis_ui::event_list(
@@ -614,6 +607,17 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
                 frame_mount(editor, constraint, &observation);
             }
             super::live_inspector::show(ui, editor, &prepared, &observation, selection, !scripted);
+            if let Some(occurrence) = prepared.root.occurrences.iter().find(|occurrence| {
+                occurrence.path.instances == selection.scope() && !selection.scope().is_empty()
+            }) && open_occurrence_in_design(
+                ui,
+                editor,
+                &prepared,
+                occurrence,
+                authored_object(selection),
+            ) {
+                return;
+            }
             super::charts::add_to_plot(ui, editor, &prepared, &observation, selection);
             if !scripted && matches!(selection, Selection::Light(_)) {
                 ui.collapsing("Light details", |ui| {

@@ -175,9 +175,17 @@ pub(crate) fn hold_action(
     label: &str,
     kind: Action,
     enabled: bool,
+    min_width: f32,
 ) -> egui::Response {
     // Capture the press past egui's click timeout without changing global input settings.
-    action_with_sense(ui, label, kind, enabled, 0., egui::Sense::click_and_drag())
+    action_with_sense(
+        ui,
+        label,
+        kind,
+        enabled,
+        min_width,
+        egui::Sense::click_and_drag(),
+    )
 }
 
 fn action_with_sense(

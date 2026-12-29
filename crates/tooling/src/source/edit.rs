@@ -3170,6 +3170,7 @@ impl SourceDocument {
                     a.collide,
                     match a.method {
                         AttachmentMethod::Explicit => "",
+                        AttachmentMethod::Placement => " method=\"placement\"",
                         AttachmentMethod::Contact => " method=\"contact\"",
                         AttachmentMethod::ShaftBore => " method=\"shaft_bore\"",
                         AttachmentMethod::Fastener => " method=\"fastener\"",

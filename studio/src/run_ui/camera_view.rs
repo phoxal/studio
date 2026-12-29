@@ -160,24 +160,51 @@ struct View<'a> {
 
 fn current(editor: &Editor) -> Option<View<'_>> {
     let target = editor.analysis.camera.as_ref()?;
+    let view = sensor_view(editor, &target.sensor)?;
+    (view.observation.identity == target.capture).then_some(view)
+}
+fn sensor_view<'a>(editor: &'a Editor, sensor: &'a Address) -> Option<View<'a>> {
     let (prepared, observation) = super::inspection::capture(editor)?;
-    if observation.identity != target.capture {
-        return None;
-    }
     let model = prepared
         .graph
-        .assembly(&target.sensor.scope)?
+        .assembly(&sensor.scope)?
         .perception_sensors
         .iter()
-        .find(|sensor| sensor.id == target.sensor.object)?;
+        .find(|model| model.id == sensor.object)?;
     Some(View {
         prepared,
         observation,
-        sensor: &target.sensor,
+        sensor,
         model,
         kind: model.camera?.kind,
         phase: editor.displayed_run().mode.into(),
     })
+}
+
+pub(crate) fn preview(ui: &mut egui::Ui, editor: &Editor, sensor: &Address) {
+    let Some(view) = sensor_view(editor, sensor) else {
+        ui.weak("Camera unavailable");
+        return;
+    };
+    let Some((sample, frame)) = fresh_frame(&view) else {
+        ui.centered_and_justified(|ui| ui.weak("Waiting for camera frame"));
+        return;
+    };
+    let texture = texture(ui.ctx(), &view, sample.sampled_at_ns, frame);
+    let native = egui::vec2(f32::from(frame.width), f32::from(frame.height));
+    let size = ui.available_size();
+    let scale = (size.x / native.x).min(size.y / native.y);
+    if scale > 0. {
+        ui.centered_and_justified(|ui| image(ui, &texture, native * scale));
+    }
+}
+
+fn fresh_frame<'a>(view: &View<'a>) -> Option<(&'a Reading<SampleValue>, &'a CameraFrame)> {
+    let sample = view.observation.powered.perception.get(view.sensor)?;
+    let SampleValue::Camera(frame) = sample.value.as_ref()? else {
+        return None;
+    };
+    (sample.validity == Validity::Fresh && frame.valid()).then_some((sample, frame))
 }
 
 pub(crate) fn detached(ctx: &egui::Context, editor: &Editor) {
@@ -209,14 +236,7 @@ fn content(ui: &mut egui::Ui, view: &View<'_>) {
     };
     widgets::dialog::header(ui, Icon::View, &name, context);
     let sample = view.observation.powered.perception.get(view.sensor);
-    let frame = sample
-        .filter(|sample| sample.validity == Validity::Fresh)
-        .and_then(|sample| {
-            let SampleValue::Camera(frame) = sample.value.as_ref()? else {
-                return None;
-            };
-            frame.valid().then_some((sample, frame))
-        });
+    let frame = fresh_frame(view);
     let zoom_id = ui.make_persistent_id(("camera-zoom", view.sensor));
     let mut actual = ui
         .data(|data| data.get_temp::<bool>(zoom_id))
@@ -309,7 +329,7 @@ fn texture(
     sampled_at_ns: u64,
     frame: &CameraFrame,
 ) -> egui::TextureHandle {
-    let key = egui::Id::new("camera-frame-texture");
+    let key = egui::Id::new(("camera-frame-texture", view.sensor));
     let cached = ctx.data(|data| data.get_temp::<Texture>(key));
     if let Some(cached) = &cached
         && cached.capture == view.observation.identity
@@ -331,7 +351,13 @@ fn texture(
     };
     let handle = if let Some(cached) = cached {
         let mut handle = cached.handle;
-        handle.set(pixels, egui::TextureOptions::NEAREST);
+        // Full replacements allocate a new Bevy image before the render
+        // thread can bind it. Keep the existing GPU resource for a stream.
+        if handle.size() == size {
+            handle.set_partial([0, 0], pixels, egui::TextureOptions::NEAREST);
+        } else {
+            handle.set(pixels, egui::TextureOptions::NEAREST);
+        }
         handle
     } else {
         ctx.load_texture("Sensor frame", pixels, egui::TextureOptions::NEAREST)

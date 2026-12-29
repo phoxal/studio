@@ -1,8 +1,8 @@
 //! Workbench controls for current and recent Run observations.
-mod charts;
+pub(crate) mod charts;
 pub(crate) mod events;
 mod pins;
-pub(crate) use charts::{pinned as pinned_charts, signals};
+pub(crate) use charts::{controller_charts, pinned as pinned_charts, signals};
 use pins::CapturePins;
 pub(crate) use pins::{MAX_PLOT_PINS, Pin, PlotLane, SignalKey};
 
@@ -196,7 +196,8 @@ fn scope_path(scope: &[phoxal::model::identity::InstanceId]) -> String {
 pub(crate) const PANEL_ROUTE: &str = "run-analysis";
 
 pub(crate) fn beside_viewport(ctx: &egui::Context, editor: &Editor) -> bool {
-    !crate::ui::panels::layout(ctx, PANEL_ROUTE).detached
+    crate::scenario_ui::visual_active(editor)
+        && !crate::ui::panels::layout(ctx, PANEL_ROUTE).detached
         && crate::run_ui::dock_visible(ctx, editor)
 }
 
@@ -205,6 +206,21 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
         return;
     }
     if crate::ui::panels::request(root.ctx(), PANEL_ROUTE, "Run data") {
+        return;
+    }
+    if !crate::scenario_ui::visual_active(editor) {
+        let area = editor.canvas;
+        if area.width() < 50. || area.height() < 50. {
+            return;
+        }
+        let (rect, ()) = crate::ui::panels::WorkspacePanel::Simulation.show(
+            root.ctx(),
+            area,
+            egui::Id::new("simulation-details"),
+            root.is_enabled(),
+            |ui| content(ui, editor, false),
+        );
+        crate::ui::annotations::protect(root.ctx(), rect);
         return;
     }
     use crate::ui::panels::{self, ResizeEdge};
@@ -270,7 +286,7 @@ fn content(ui: &mut egui::Ui, editor: &mut Editor, detached: bool) {
             egui::RichText::new(if crate::scenario_ui::visual_active(editor) {
                 "Run data"
             } else {
-                "Simulation Inspector"
+                "Simulation only"
             })
             .color(theme::ANALYSIS_HEADING.color()),
         );

@@ -1549,7 +1549,7 @@ impl DocumentSession {
             return Err("Choose a location outside the untitled package.".into());
         }
         if retarget.is_some() && !destination.starts_with(&self.package) {
-            return Err("Make Unique destination must be inside the owning package".into());
+            return Err("Save the separate copy inside the owning package.".into());
         }
         let doc = &root
             .definitions
@@ -2001,7 +2001,7 @@ impl DocumentSession {
                 .ok_or("ancestor declaration is absent")?;
             if !matches!(include.reference, Reference::Owned(_)) {
                 return Err(format!(
-                    "Make Unique on linked ancestor {} explicitly before isolating its descendant",
+                    "Create a separate copy of the linked ancestor {} first.",
                     id
                 ));
             }

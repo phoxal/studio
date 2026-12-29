@@ -1,5 +1,7 @@
 //! One native task-window shell and shared form/action composition.
 //! The application retains all drafts, validation and source transactions.
+#[cfg(target_os = "macos")]
+pub(crate) mod resize;
 mod utility;
 use super::{theme, widgets};
 use crate::app::Editor;
@@ -13,6 +15,16 @@ use bevy::{
     },
 };
 use bevy_egui::{EguiContext, EguiContexts, EguiSchedule, PrimaryEguiContext, egui};
+
+const TASK_INSET: i8 = 16;
+const ACTION_GAP: f32 = 12.;
+
+#[derive(Clone, Copy)]
+struct BodyMeasurement {
+    key: egui::Id,
+    bottom: f32,
+    overflow: f32,
+}
 
 const LIBRARY_ROUTE: &str = "system-library";
 
@@ -78,6 +90,8 @@ pub(crate) fn task_owns_input(editor: &Editor) -> bool {
 }
 impl bevy::prelude::Plugin for Plugin {
     fn build(&self, app: &mut App) {
+        #[cfg(target_os = "macos")]
+        resize::install(app);
         app.add_plugins(utility::Plugin)
             .init_resource::<Host>()
             .add_message::<bevy::window::WindowClosing>()
@@ -153,11 +167,12 @@ fn show_owned(
         {
             return Response { close: false };
         }
+        let inset = if id == "settings" { 0 } else { TASK_INSET };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
                     .fill(theme::SURFACE.color())
-                    .inner_margin(if id == "settings" { 0 } else { 24 }),
+                    .inner_margin(inset),
             )
             .show(
                 &mut egui::Ui::new(
@@ -187,17 +202,19 @@ fn show_owned(
                 ),
                 |ui| {
                     let top = ui.cursor().min.y;
-                    ctx.data_mut(|d| {
-                        d.insert_temp(egui::Id::new("native-modal-scroll-delta"), 0_f32)
-                    });
+                    let measurement = egui::Id::new("native-modal-body");
                     widgets::numeric::form_scope(ui, contents);
-                    // Measure natural content through the scroll area's content size, without
-                    // drawing a larger coordinate space into the still-small native surface.
-                    let delta = ctx
-                        .data(|d| d.get_temp::<f32>(egui::Id::new("native-modal-scroll-delta")))
-                        .unwrap_or(0.);
-                    let height = ui.cursor().min.y - top + 48. + delta;
+                    // CentralPanel fills the viewport even for a short form. Measure the
+                    // cursor after the last row, excluding its trailing item spacing.
+                    let bottom = ui.cursor().top() - ui.spacing().item_spacing.y;
                     ctx.data_mut(|d| {
+                        let mut height = bottom - top + 2. * f32::from(inset);
+                        if let Some(body) = d.get_temp::<BodyMeasurement>(measurement) {
+                            d.remove::<BodyMeasurement>(measurement);
+                            // Include wrapped buttons and any validation below the scroll area.
+                            d.insert_temp(body.key, bottom - body.bottom);
+                            height += body.overflow;
+                        }
                         d.insert_temp(egui::Id::new("native-modal-content-height"), height)
                     });
                 },
@@ -218,16 +235,15 @@ fn show_owned(
 }
 /// The content area scrolls independently; the separated action bar stays at the bottom.
 pub fn body<R>(ui: &mut egui::Ui, id: &str, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    body_reserving(ui, id, 88., contents)
-}
-pub fn body_reserving<R>(
-    ui: &mut egui::Ui,
-    id: &str,
-    footer_height: f32,
-    contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
+    let key = ui.id().with(("native-footer-height", id));
     let max = if widgets::dialog::is_native(ui.ctx()) {
-        (ui.available_height() - footer_height).max(0.)
+        let reserve = ui
+            .ctx()
+            .data(|d| d.get_temp::<f32>(key))
+            .unwrap_or_else(|| {
+                2. * ACTION_GAP + ui.spacing().interact_size.y.max(theme::CONTROL_HEIGHT)
+            });
+        (ui.available_height() - reserve).max(0.)
     } else {
         (ui.ctx().viewport_rect().height() - 280.).clamp(80., 360.)
     };
@@ -264,8 +280,12 @@ pub fn body_reserving<R>(
         let allocated = ui.cursor().min.y - start - ui.spacing().item_spacing.y;
         ui.ctx().data_mut(|d| {
             d.insert_temp(
-                egui::Id::new("native-modal-scroll-delta"),
-                output.content_size.y - allocated,
+                egui::Id::new("native-modal-body"),
+                BodyMeasurement {
+                    key,
+                    bottom: start + allocated,
+                    overflow: output.content_size.y - allocated,
+                },
             )
         });
     }
@@ -284,9 +304,28 @@ pub fn footer(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
             (key, ui.cursor().top())
         });
     let compact = widgets::dialog::uses_compact_footer(ui.ctx());
-    ui.add_space(if compact { 0. } else { 20. });
-    ui.separator();
-    ui.add_space(if compact { 0. } else { 12. });
+    #[cfg(target_os = "macos")]
+    if widgets::dialog::is_native(ui.ctx()) {
+        resize::pin_footer(
+            ui,
+            ui.cursor().top() - ui.spacing().item_spacing.y
+                + if compact { 1. } else { ACTION_GAP / 2. },
+        );
+    }
+    if widgets::dialog::is_native(ui.ctx()) && pinned.is_none() && !compact {
+        // The scroll area has already advanced the cursor by one item spacing.
+        ui.add_space(ACTION_GAP - ui.spacing().item_spacing.y);
+        ui.painter().hline(
+            ui.available_rect_before_wrap().x_range(),
+            ui.cursor().top(),
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+        ui.add_space(ACTION_GAP);
+    } else {
+        ui.add_space(if compact { 0. } else { 20. });
+        ui.separator();
+        ui.add_space(if compact { 0. } else { 12. });
+    }
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), theme::CONTROL_HEIGHT),
         egui::Layout::right_to_left(egui::Align::Center),
@@ -358,7 +397,7 @@ fn minimum(id: &str) -> Vec2 {
         crate::assembly_ui::design::DISCARD_ROUTE => Vec2::new(440., 240.),
         crate::construction::SOLID_EXPORT_ROUTE => Vec2::new(460., 320.),
         "new-root" | "work-discoveries" => Vec2::new(460., 300.),
-        "source-editor" => Vec2::new(460., 410.),
+        "source-editor" => Vec2::new(460., 240.),
         "placement-editor" => Vec2::new(460., 420.),
         "work-task" => Vec2::new(440., 240.),
         "work-progress" => Vec2::new(420., 150.),
@@ -957,6 +996,7 @@ fn attach_native_task(parent: &objc2_app_kit::NSWindow, task: &objc2_app_kit::NS
     if let Some(owner) = task.parentWindow() {
         return std::ptr::eq(&*owner, parent);
     }
+    resize::anchor(task);
     // SAFETY: Both NSWindows are retained by the caller and confined to the
     // AppKit main thread. They are distinct, the ancestor check is acyclic, and the
     // task has no existing parent, so this cannot create an ownership cycle.
@@ -1517,9 +1557,12 @@ mod tests {
             ctx.enable_accesskit();
             let mut draft = "pi /".to_string();
             let mut heights = Vec::new();
+            let mut origin = None;
             for size in [
                 egui::vec2(900., 600.),
                 egui::vec2(600., 360.),
+                egui::vec2(600., 710.),
+                egui::vec2(600., 240.),
                 egui::vec2(760., 440.),
             ] {
                 let mut output = ctx.run_ui(
@@ -1531,7 +1574,13 @@ mod tests {
                         task_context(&ctx, "resize", 1000., false);
                         show(&ctx, "resize", "Edit", |ui| {
                             body(ui, "fields", |ui| {
-                                widgets::text_field::labeled(ui, "Name", &mut draft);
+                                let field = widgets::text_field::labeled(ui, "Name", &mut draft);
+                                let first = *origin.get_or_insert(field.rect.min);
+                                assert!(
+                                    (first.y - field.rect.min.y).abs() <= 1.,
+                                    "field moved from {first:?} to {:?} at {size:?}",
+                                    field.rect
+                                );
                                 for i in 0..20 {
                                     ui.label(format!("Field {i}"));
                                 }
@@ -1563,6 +1612,11 @@ mod tests {
                         .bounds()
                         .unwrap();
                     let bounds = ctx.viewport_rect();
+                    let inset = f64::from(bounds.bottom()) - rect.y1;
+                    assert!(
+                        (inset - f64::from(TASK_INSET)).abs() <= 1.,
+                        "{label} bottom inset {inset} at {size:?}"
+                    );
                     assert!(
                         rect.x0 >= 0.
                             && rect.y0 >= 0.
@@ -1985,7 +2039,7 @@ mod tests {
                     task_context(&ctx, "fit-regression", 1000., measuring);
                     show(&ctx, "fit-regression", "Driver", |ui| {
                         if !measuring {
-                            assert_eq!(ui.max_rect().height(), height - 48.);
+                            assert_eq!(ui.max_rect().height(), height - 2. * f32::from(TASK_INSET));
                         }
                         body(ui, "long-disclosure", |ui| {
                             for _ in 0..20 {
@@ -2004,7 +2058,12 @@ mod tests {
                     .unwrap(),
             );
         }
-        assert!(measured[0] > 720., "the full expanded content is measured");
+        let rows = 20. * 30. + 19. * theme::GAP;
+        let expected = rows + 2. * f32::from(TASK_INSET) + 2. * ACTION_GAP + theme::CONTROL_HEIGHT;
+        assert!(
+            (measured[0] - expected).abs() <= 1.,
+            "expected {expected}, got {measured:?}"
+        );
         assert!(
             measured
                 .iter()
@@ -2135,7 +2194,7 @@ mod tests {
                 use widgets::dialog::{Footer, Secondary, header};
                 show(&ctx, "unsaved-root", "Unsaved changes", |ui| {
                     header(ui, crate::ui::icons::Icon::Save, "Save changes?", "System");
-                    body_reserving(ui, "source-confirmation-details", 72., |ui| {
+                    body(ui, "source-confirmation-details", |ui| {
                         ui.label("Save changes before quitting Studio.");
                     });
                     Footer {

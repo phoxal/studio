@@ -45,13 +45,60 @@ Choosing another tool, activity, document tab, or Home cancels an unapplied Move
 Choose **Play** to interact with the simulation, or **Run Test** to execute the assertions in the Rust program.
 A Scenario keeps its own participant placements and overrides for its linked Scene.
 A new Scenario uses default ground until you choose a Scene.
+The viewport marks the built-in ground with 20 cm checkerboard squares for judging distance and motion.
+The pattern does not change physical contact or simulated sensor data.
 Scenarios created from Home use `~/phoxal/scenarios` as the default save location.
-In Play, **Controller** shows the selected System or Component's Rust commands, state, and events.
-Use **View → Joint markers** and **View → Capability markers** to select simulation details in the **Simulation Inspector**.
+In **Simulate** and **HW Test**, use the Browser to inspect public Controller inputs, state and events.
+The floating **Controller** lists commands declared by the selected System, using the same port names, types and units in both modes.
+A System without public commands has no command panel.
+Drag the header to move it, resize from the lower right, or collapse it independently of **Robot data**.
+Choose **Off** or **On** to apply a discrete boolean immediately.
+For a command with one boolean and additional fields, complete the fields first, then choose the switch value.
+The switch highlights the requested value.
+Read the published state or events in **Robot data** to see how the System responded.
+Use **Run** for a command without a payload and **Apply** for other discrete payloads.
+For Controllers with several inputs, choose **Inputs** to show several commands together or hide a command with its × button.
+Studio remembers the visible input names for this Controller.
+Command fields and history are local to the session.
+Select an input or its **History** button to inspect staged commands.
+Staging confirms acceptance for delivery, not execution by the robot.
+Continuous commands renew only while held.
+Release the control to stop renewing it.
+Simulation timestamps use simulation time and hardware command receipts use local elapsed supervision time.
+
+In **Simulate** and **HW Test**, choose **Views** to add or hide panels.
+Drag a panel title onto another panel to swap them, or drop it near an edge to split that space.
+Drag the divider to resize the views.
+Double-click a title to maximize or restore a view.
+Open charts, camera feeds or Robot data in separate windows and close them to dock them again.
+Studio remembers the layout separately for each document and target.
+Use **Layout** to balance panels or restore the defaults.
+Use **Controller** to show the floating command panel over any layout.
+With three or more views it starts hidden so you can see your plots.
+
+In the simulation, **3D view** is optional.
+You can keep it small beside multiple plots or hide it.
+Choose a signal from **Views** or use **Add to Plot…** in the object inspector.
+Drag within a chart to pan, use the arrows to step through samples, and use **+** and **−** to change the time span.
+**Follow** tracks the current time and **All** fits the available history.
+
+Scrub the bottom timeline to inspect recent simulation frames without changing the running world.
+Use **Events** to jump to recorded actions and messages.
+Replay catches up at twice the running speed or plays a paused recording at normal speed.
+Robot inputs, grabs and simulation overrides are unavailable until you return to the latest frame.
+The rolling recording retains up to 30 seconds or 900 observations, with an estimated 128 MiB budget.
+Large images shorten that interval.
+Select a body in the viewport for **Simulation only** controls.
+If it has several controls, select the one you want before issuing a direct command.
+Use **Truth** for simulated joint speeds, **Joints** for physical frames, **Contacts** for contact points and normals, and **Rays** for fresh range scans projected from the current sensor pose.
+Use **View → Capability markers** for individual sensors and actuators.
 Simulation settings apply immediately and survive a playback reset.
 **Reset to defaults** restores the selected model's authored values.
 Direct simulation commands, such as illuminating an LED or driving an actuator, act on the simulated capability while held.
 Choose **HW Test** on the activity rail to test a saved System on an authorized Development Host.
+Hardware inspection shows Controller feedback.
+The current Host interface supplies neither a live 3D pose nor a camera stream.
+Use **Test setup** to review the connection and **Inspect robot** to return to the Controller.
 A Component can choose a bench System that references it and supplies the Host and device configuration.
 
 The first managed run may prepare an isolated Linux environment.
@@ -89,7 +136,7 @@ Standalone Systems offer **From File…** for existing packages.
 When you add an existing Project Behavior, save the System to keep its reference.
 Selecting **Behaviors** shows the instances and the same **Add Behavior** menu in the Inspector.
 With the Browser hidden, **Add Behavior** is also available on the Software toolbar.
-Drivers come from the Components you place in Design.
+Drivers come from the Components you place in **Assemble**.
 Select **Drivers** to inspect them.
 In a System, choose **Develop → Add Controller**, then **Create Controller** to write its Rust package and start editing in the System tab.
 Choose **Software**, **Hardware**, or **Controller code** at the start of the viewport toolbar to switch views.
@@ -98,7 +145,7 @@ Save the System to keep its Controller attachment.
 Select the Controller in **Develop** and choose **Discover ports** to load its Rust contracts.
 Choose **Connect** beside an output and select a compatible Behavior input or Component Driver input.
 After connecting, **Save and test in simulation** opens the saved wiring in the System tab.
-Press **Play** and use the **Controller** panel to send a public command and observe State or Events.
+Press **Play** to use public commands in **Controller** and inspect State or Events in **Robot data**.
 For repeatable assertions, choose a saved Scenario and select **Run Test…** in Setup.
 Use **Open Code** on a Component to edit its Driver.
 Switch between **Driver** and **Source** in Component Develop, or **Scene setup** and **Test code** in a Scenario with a Rust test.
@@ -111,8 +158,9 @@ Select a payload or callback in the Browser or a port or setting in the Inspecto
 Controller declarations appear together in the System Browser.
 Use **Find in file** or **Command-F** to search the open buffer, then select **Replace** to replace all matches.
 Open a Cargo manifest to browse its declared dependencies and jump to their entries.
-Use **Manage dependencies** in the Browser to add, change or remove simple registry version requirements in the current buffer.
-Edit detailed Cargo entries directly to preserve their features, source and options.
+Use **Manage dependencies** in the Browser to add a registry dependency or select one to update or remove.
+Changing a version preserves features, aliases, optional flags and comments in simple, inline and table declarations.
+Edit path, Git and inherited dependencies directly in the manifest.
 The **SDK guide** describes the current package type.
 The Inspector shows instance overrides, the last validated contract when available and recent captured activity for matching occurrences in other open simulations.
 The **+** beside a file group starts a new Rust file in that package.
@@ -135,7 +183,29 @@ Dismiss an issue after reviewing it.
 Compiler diagnostics link to the source when the compiler identifies a file in the open package.
 Choose **External editor** to open the saved package in your configured application.
 
-## Design in the viewport
+## Assembly and design in the viewport
+
+In a System, choose **Assemble** to place and connect Components.
+In a Component, choose **Design** to edit the part itself.
+
+Choose **Component** in an assembly to create one or place one from a Project, Library or file.
+Drag the handles or enter exact values, then choose **Place Component**.
+The first physical Component provides the base of an empty assembly.
+Later Components with a primary body move with that base by default.
+A rigid offset can span empty space without adding a collider, and joints inside the Component retain their motion.
+Move the placed part to adjust its offset or move the base to carry the assembly.
+Clear **Move with** before placing to leave a part independent for a different connection.
+Use **Connections** for precise surface, body or Mount connections.
+Scene participants remain independent.
+
+Several instances can share one Component definition.
+To edit just one, select it and choose **Use Separate Copy…**.
+Review the destination and any sources that will stay linked, then choose **Create and use copy**.
+Studio switches the selected instance to the copy and leaves the others on the original.
+Undo switches the instance back and keeps the copied files.
+
+Drag a floating panel by its header or resize it in both directions from the diagonal grip.
+Right-click its header to reset its position and size.
 
 In Component Design, select a Sketch profile in the viewport and choose **Extrude** or **Revolve** from the Create group above the viewport.
 Drag the handle or enter an exact distance or angle beside the geometry.
@@ -199,8 +269,10 @@ Author programs with the [Phoxal Rust SDK](https://github.com/phoxal/phoxal), wh
 Studio generates source bindings in its build cache.
 
 A Run captures validated source and steps on a logical clock.
-Reset starts fresh execution from the retained capture.
-Restart prepares current source and preserves the previous capture if preparation fails.
+The **Restart** arrow resets the world and simulation hosts from the retained capture without compiling code.
+**Stop** followed by **Play** checks current inputs and reuses a matching application build.
+Starting a fresh simulation host can take a few seconds even when no code is compiled.
+**Restart from current source** checks the current files and preserves the previous capture if preparation fails.
 Scenario results show assertions, bounded diagnostics, and candidate identity and can be exported as JSON.
 
 ## Build from source

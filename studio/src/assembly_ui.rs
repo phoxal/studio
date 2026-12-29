@@ -1153,57 +1153,35 @@ fn attachment_group(
 }
 fn source_summary(
     ui: &mut egui::Ui,
-    name: Option<&str>,
+    name: &str,
     linked: bool,
     uses: usize,
     path: Option<&std::path::Path>,
 ) {
-    widgets::surface::Surface::Inset.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        if let Some(name) = name {
-            ui.label(
-                egui::RichText::new("Source definition")
-                    .small()
-                    .color(theme::SECONDARY.color()),
+    let ownership = if linked { "Linked" } else { "Owned" };
+    let mut label = format!("{name} · {ownership}");
+    if uses > 1 {
+        label.push_str(&format!(" · {uses} uses"));
+    }
+    if let Some(path) = path {
+        widgets::dialog::disclosure(ui, &label, ui.id().with("source-location"), false, |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(path.display().to_string())
+                        .small()
+                        .monospace(),
+                )
+                .wrap()
+                .selectable(true),
             );
-            ui.strong(name);
-        }
-        let ownership = if linked {
-            "Linked definition"
-        } else {
-            "Owned definition"
-        };
-        let context = match uses {
-            0 => ownership.to_owned(),
-            1 => format!("{ownership} · 1 use"),
-            count => format!("{ownership} · {count} uses"),
-        };
-        ui.label(
-            egui::RichText::new(context)
-                .small()
-                .color(theme::SECONDARY.color()),
-        );
-        if let Some(path) = path {
-            widgets::dialog::disclosure(
-                ui,
-                "Source location",
-                egui::Id::new("system-source-location"),
-                false,
-                |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(path.display().to_string())
-                                .small()
-                                .monospace(),
-                        )
-                        .wrap()
-                        .selectable(true),
-                    );
-                },
-            );
-        }
-    });
+        })
+        .header_response
+        .on_hover_text("Show source location");
+    } else {
+        ui.weak(label);
+    }
 }
+
 fn refresh_occurrence(editor: &mut Editor) {
     let Some(mut form) = editor.assembly.occurrence.take() else {
         return;
@@ -1321,12 +1299,12 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                             enter = widgets::button::icon_action(ui, crate::ui::icons::Icon::definition(kind), open_occurrence_label(editor, &form.id), widgets::Action::Ordinary, can_navigate)
                                 .on_hover_text("Open this definition in its own tab. Changes to shared source affect every use.").clicked();
                             if linked || uses > 1 {
-                                unique = widgets::button::icon_action(ui, crate::ui::icons::Icon::Duplicate, "Make Unique…", widgets::Action::Ordinary, can_navigate && editor.editable())
-                                    .on_hover_text("Review an independent owned copy for this occurrence. Other uses retain their existing source.").clicked();
+                                unique = widgets::button::icon_action(ui, crate::ui::icons::Icon::Duplicate, crate::reuse_ui::SEPARATE_COPY, widgets::Action::Ordinary, can_navigate && editor.editable())
+                                    .on_hover_text(crate::reuse_ui::SEPARATE_COPY_HELP).clicked();
                             }
                         });
                         ui.add_space(6.);
-                        source_summary(ui, Some(definition.map_or("Unavailable definition", |d|d.document.header().name.as_str())), linked, uses, source.as_deref());
+                        source_summary(ui, definition.map_or("Unavailable definition", |d|d.document.header().name.as_str()), linked, uses, source.as_deref());
                     }
                     if let (Some(battery), Some(include)) = (&mut form.battery, &form.include) {
                         ui.add_space(6.);
@@ -2177,6 +2155,18 @@ pub(crate) fn current_positions_menu(ui: &mut egui::Ui, editor: &mut Editor) {
 
 pub(crate) fn connections_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     current_positions_menu(ui, editor);
+    if can_attach_at_current_positions(editor)
+        && widgets::submenu::command(
+            ui,
+            Icon::Connect,
+            "Connect surfaces…",
+            "C",
+            crate::workbench::spatial::connect_available(editor),
+            "Choose two surfaces to align and connect.",
+        )
+    {
+        crate::construction::begin_connect(editor);
+    }
     if can_connect_mounts(editor) {
         connect_mounts_menu(ui, editor);
     }

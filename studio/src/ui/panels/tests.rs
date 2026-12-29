@@ -189,6 +189,71 @@ fn floating_forms_fit_the_fields_and_actual_action_height() {
 }
 
 #[test]
+fn diagonal_grips_resize_both_axes_and_hold_the_opposite_corner() {
+    for panel in [
+        WorkspacePanel::FitInspector {
+            beside_orientation: true,
+        },
+        WorkspacePanel::SceneInspector,
+        WorkspacePanel::SketchPalette,
+        WorkspacePanel::CadTask(310.),
+    ] {
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 850.));
+        let frame = |events| {
+            let mut rect = egui::Rect::NOTHING;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(canvas),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |_| {
+                    rect = panel
+                        .show(&ctx, canvas, egui::Id::new("test"), true, |ui| {
+                            ui.label("Properties");
+                            fitted_body(ui, "fields", 32., |ui| {
+                                ui.allocate_space(egui::vec2(10., 200.));
+                            });
+                            ui.label("Done");
+                        })
+                        .0;
+                },
+            )
+            .drop_without_applying_deltas();
+            rect
+        };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let before = frame(vec![]);
+        let dir = panel.resize_direction();
+        let start = before.center() + dir * (before.size() * 0.5 - egui::Vec2::splat(7.));
+        let end = start + dir * egui::vec2(44., 85.);
+        frame(vec![egui::Event::PointerMoved(start), pointer(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![pointer(end, false)]);
+        let after = frame(vec![]);
+        let area = ctx.memory(|m| m.area_rect(panel.preference())).unwrap();
+        assert!(
+            canvas.contains_rect(area) && (area.height() - after.height()).abs() < 2.,
+            "{area:?} vs {after:?}"
+        );
+        assert!(
+            (after.size() - before.size() - egui::vec2(44., 85.)).length() < 3.,
+            "{before:?} -> {after:?}"
+        );
+        assert!(
+            (before.center() - dir * before.size() * 0.5)
+                .distance(after.center() - dir * after.size() * 0.5)
+                < 2.
+        );
+    }
+}
+
+#[test]
 fn dragging_properties_moves_the_panel_without_panning_the_model() {
     let (_dir, mut editor, ctx) = fixture();
     for _ in 0..3 {

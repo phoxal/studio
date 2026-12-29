@@ -633,6 +633,7 @@ fn alignment_edits(
         )?);
         moved.extend(groups[group].iter().cloned());
     }
+    super::update_offsets(graph, definition, scope, &mut edits)?;
     Ok(Movement {
         edits,
         moved,
@@ -645,7 +646,13 @@ fn movement_groups(
     definition: &Definition,
     scope: &[InstanceId],
 ) -> Vec<BTreeSet<Address>> {
-    let mut groups = graph.groups(&graph.bodies.keys().cloned().collect());
+    let mut groups = super::movement_groups(
+        graph,
+        definition,
+        scope,
+        &graph.bodies.keys().cloned().collect(),
+        None,
+    );
     for child in definition.children() {
         // A direct occurrence has one authored placement, including disconnected bodies in its package.
         let child_scope = crate::assembly::child_scope(scope, &child.id);

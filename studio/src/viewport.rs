@@ -565,6 +565,50 @@ pub(crate) fn fit_solid_preview(
     fit_model_points(editor, &points);
 }
 
+/// Reveal a new occurrence once, keeping the camera untouched when its
+/// geometry and translation handles are already clear of the properties panel.
+pub(crate) fn reveal_placement(editor: &mut Editor, panel: bevy_egui::egui::Rect) {
+    let Some(child) = crate::assembly_ui::placement_child(editor) else {
+        return;
+    };
+    let canvas = editor.canvas;
+    let clear = crate::ui::panels::viewport_clear_frame(canvas, panel);
+    if !clear.is_positive() || !clear.is_finite() {
+        return;
+    }
+    let bodies = bodies(editor);
+    let mut moving = bodies
+        .iter()
+        .filter(|b| b.address.scope.get(editor.occurrence.len()) == Some(child))
+        .peekable();
+    if moving.peek().is_none()
+        || moving.all(|b| {
+            projected_bounds(editor, b).is_some_and(|rect| clear.shrink(64.).contains_rect(rect))
+        })
+    {
+        return;
+    }
+    let Some(points) = frame_points(editor, &FrameTarget::All, &bodies) else {
+        return;
+    };
+    if points.is_empty() {
+        return;
+    }
+    let safe = clear.shrink(40.);
+    if !safe.is_positive() {
+        return;
+    }
+    fit_points(&mut editor.view, &points, canvas_aspect(safe));
+    editor.view.distance = (editor.view.distance * canvas.height() / safe.height()).min(100000.);
+    let shift = safe.center() - canvas.center();
+    editor.view.pan(
+        shift / editor.view.pan_sensitivity.max(0.01),
+        canvas.height(),
+    );
+    editor.pending_frame = None;
+    editor.frame_request = editor.frame_request.wrapping_add(1);
+}
+
 pub(crate) fn fit_model_points(editor: &mut Editor, points: &[Vec3]) {
     fit_points(&mut editor.view, points, canvas_aspect(editor.canvas));
     editor.pending_frame = None;
@@ -1653,6 +1697,55 @@ pub fn update_camera(
         .then(|| editor.displayed_run().observation.as_deref())
         .flatten();
     let mark_size = f64::from(editor.view.distance) * 0.016;
+    if editor.view.sensor_rays
+        && let Some((prepared, obs)) = editor.displayed_run().prepared.as_ref().zip(observation)
+    {
+        for (id, sample) in &obs.powered.perception {
+            if sample.validity != phoxal::physical::Validity::Fresh {
+                continue;
+            }
+            let Some(phoxal::driver::SampleValue::Range(scan)) = sample.value.as_ref() else {
+                continue;
+            };
+            let Some(sensor) = prepared
+                .graph
+                .assembly(&id.scope)
+                .and_then(|a| a.perception_sensors.iter().find(|s| s.id == id.object))
+            else {
+                continue;
+            };
+            let body = crate::assembly::Address {
+                scope: id.scope.clone(),
+                object: sensor.body.clone(),
+            };
+            let Some(pose) = obs.poses.get(&body) else {
+                continue;
+            };
+            let frame = crate::mechanics::rigid(*pose) * crate::mechanics::rigid(sensor.pose);
+            for (index, hit) in scan
+                .returns
+                .iter()
+                .enumerate()
+                .step_by(scan.returns.len().div_ceil(256).max(1))
+            {
+                let angle = scan.first_angle.0 + index as f64 * scan.angle_step.0;
+                let (sin, cos) = angle.sin_cos();
+                let direction = frame.rotation * rapier3d::prelude::Vector::new(sin, 0., cos);
+                let end =
+                    frame.translation + direction * hit.map_or(sensor.max_m, |distance| distance.0);
+                let color = if hit.is_some() {
+                    Color::srgb(0.82, 0.65, 1.)
+                } else {
+                    Color::srgb(0.46, 0.36, 0.64)
+                };
+                gizmos.line(
+                    camera::point(frame.translation.to_array()),
+                    camera::point(end.to_array()),
+                    color,
+                );
+            }
+        }
+    }
     if editor.view.contact_marks
         && let Some(snapshot) =
             observation.and_then(|observation| observation.contact_snapshot.as_ref())

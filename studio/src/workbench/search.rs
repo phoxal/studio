@@ -616,6 +616,39 @@ mod tests {
     }
 
     #[test]
+    fn search_returns_from_simulation_to_the_owners_authoring_activity() {
+        use crate::{documents::DocumentSession, source::Kind};
+        use phoxal::model::identity::DefinitionUid;
+
+        let action = |label: &str| {
+            actions::ACTIONS
+                .iter()
+                .find(|action| action.label == label)
+                .unwrap()
+        };
+        for (kind, destination, other) in [
+            (Kind::System, "Go to Assemble", "Go to Design"),
+            (Kind::Component, "Go to Design", "Go to Assemble"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let uid = DefinitionUid::from_bytes([1; 16]).unwrap();
+            let mut session =
+                DocumentSession::create(directory.path(), kind, uid, "Robot").unwrap();
+            session.save().unwrap();
+            let owner = session.entry.clone();
+            let mut editor = Editor::testing(session);
+            action("Go to Simulate").invoke(&mut editor);
+            assert!(editor.quick_simulation(), "{:?}", editor.error);
+            assert!(!action("Go to Simulate").available(&editor));
+            assert!(!action(other).available(&editor));
+            action(destination).invoke(&mut editor);
+            assert_eq!(editor.active.as_ref(), Some(&owner));
+            assert!(!action(destination).available(&editor));
+            assert!(action("Go to Develop").available(&editor));
+        }
+    }
+
+    #[test]
     fn action_search_routes_the_active_command_and_owns_escape_and_return() {
         use super::super::activity::Activity;
 

@@ -207,6 +207,29 @@ pub(super) fn has_cable_draft(editor: &Editor) -> bool {
     editor.activity.develop.cable.is_some()
 }
 
+pub(super) fn target_setup(editor: &Editor) -> Option<String> {
+    if editor.document()?.kind() != Kind::System || editor.resolved.is_none() {
+        return None;
+    }
+    match hardware::target::selected_board(editor) {
+        None => Some("Choose a System Host before building for hardware.".into()),
+        Some((host, board)) if board.target.is_none() => Some(format!(
+            "{host} is configured for simulation only. Choose a physical target in its Host Component."
+        )),
+        _ => None,
+    }
+}
+
+pub(super) fn configure_host(editor: &mut Editor, ctx: &egui::Context) {
+    Activity::Develop.switch_here(editor);
+    if Activity::current(editor) == Activity::Develop {
+        reveal_hardware(editor);
+        let mut state = std::mem::take(&mut editor.activity.develop);
+        state.select(editor, ctx, Selection::Host);
+        editor.activity.develop = state;
+    }
+}
+
 pub(super) fn reveal_hardware(editor: &mut Editor) {
     sync_owner(editor);
     super::source_editor::return_to_workspace(editor);

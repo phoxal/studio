@@ -53,6 +53,32 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
     if !scene_visible(editor) {
         return;
     }
+    if editor.run.replay.active() {
+        widgets::transport::panel(root, "scene-playback", |ui| {
+            ui.set_min_height(32.);
+            ui.colored_label(
+                theme::WARNING.color(),
+                if editor.run.replay.playing() && editor.run.state.mode == Mode::Running {
+                    "Catching up · 2×"
+                } else {
+                    "Replay · Read only"
+                },
+            );
+            let t = editor.run.replay.time().unwrap();
+            if let Some((at, label)) = editor
+                .run
+                .replay
+                .marks
+                .iter()
+                .rev()
+                .find(|(at, _)| *at <= t)
+            {
+                ui.label(format!("{:.2} s   {label}", *at as f64 / 1e9));
+            }
+        });
+        super::timeline::panel(root, editor);
+        return;
+    }
     widgets::transport::panel(root, "scene-playback", |ui| {
         let alongside_results = crate::scenario_ui::results_visible(editor);
         let editing = editor.edit_in_progress();
@@ -116,7 +142,7 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
                 editor.fail(error);
             }
         }
-        super::live_controls::toggle(ui, editor);
+
         let capture_restart = run_options(ui, editor, stale, blocked);
         crate::scenario_ui::setup_runner_action(ui, editor);
         let capture_status = capture_outdated(editor, stale);
@@ -180,6 +206,9 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
             setup.show(ui, editor, ready, play_review.or(restart));
         }
     });
+    if editor.run.replay.bounds().is_some() && editor.displayed_capture().is_some() {
+        super::timeline::panel(root, editor);
+    }
 }
 
 fn scenario_playback(editor: &Editor) -> bool {
@@ -458,13 +487,22 @@ mod qualification {
                     .outer_rect
             };
             let transport = panel("scene-playback");
-            let tray = panel("scenario-results");
-            assert!((tray.top() - transport.bottom()).abs() < 1.);
+            let bottom = if editor.run.replay.bounds().is_some() {
+                let recording = panel("recording");
+                assert!((recording.bottom() - transport.top()).abs() < 1.);
+                assert!(recording.contains(labels["Back one second"]));
+                recording.top()
+            } else {
+                transport.top()
+            };
+            assert!(labels.contains_key("Views") && labels.contains_key("Layout"));
             assert!(crate::ui_qualification::structure_rect(&ctx).contains(labels["Browser"]));
             assert!(!transport.contains(labels["Browser"]));
             assert!((editor.canvas.left() - transport.left()).abs() < 1.);
-            assert!((editor.canvas.right() - transport.right()).abs() < 1.);
-            assert!((editor.canvas.bottom() - transport.top()).abs() < 1.);
+            assert!(
+                editor.canvas.right() <= transport.right() + 1. && editor.canvas.width() > 200.
+            );
+            assert!((editor.canvas.bottom() - bottom).abs() < 1.);
             for label in [
                 "Resume",
                 "Pause",

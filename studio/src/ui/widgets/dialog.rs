@@ -235,7 +235,7 @@ fn body_reserving_footer<R>(
             .inner;
     }
     if is_native(ui.ctx()) {
-        return crate::ui::modal::body_reserving(ui, id, footer_height.max(48.) + 40., contents);
+        return crate::ui::modal::body(ui, id, contents);
     }
     // Offscreen qualification retains its bounded workspace layout.
     let reserve = 190.;

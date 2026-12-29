@@ -13,6 +13,10 @@ use phoxal::model::identity::{DefinitionUid, InstanceId, ObjectId};
 use phoxal_tooling::project::{self, LibraryPin, Project};
 use std::path::PathBuf;
 
+pub(crate) const SEPARATE_COPY: &str = "Use Separate Copy…";
+pub(crate) const SEPARATE_COPY_HELP: &str =
+    "Switch only this instance to a new copy. Other instances keep using the original.";
+
 #[derive(Default)]
 pub struct State {
     form: Option<Form>,
@@ -63,6 +67,7 @@ struct Form {
     plan: Option<CopyPlan>,
     error: Option<FormError>,
 }
+#[derive(Debug, Hash)]
 enum FormError {
     InvalidName,
     Destination(String),
@@ -113,7 +118,7 @@ fn request(editor: &Editor, unique: bool) -> Result<Request, String> {
         )
     } else {
         if unique {
-            return Err("Select a System occurrence to make unique".into());
+            return Err("Select the instance that should use a separate copy.".into());
         }
         (
             editor.active.clone().unwrap(),
@@ -138,7 +143,7 @@ pub(crate) fn save_scenario(editor: &mut Editor) {
         preview.origin_draft.is_some() || crate::app::is_untitled_entry(&preview.origin)
     }) {
         editor.fail(
-            "Return to Design and save the source before saving a Scenario from this preview."
+            "Save the original System or Component before saving a Scenario from this preview."
                 .into(),
         );
         return;
@@ -427,9 +432,13 @@ pub fn poll(editor: &mut Editor) {
                 if let Err(error) = editor.persist_recovery() {
                     editor.fail(error);
                 }
-                editor.reuse.notice=Some(Notice { path: entry, kind: NoticeKind::Source, message: "Selected occurrence now uses independent owned source. Save the root to persist its reference. Undo restores the reference and keeps copied files, including later edits.".into() });
+                editor.reuse.notice=Some(Notice { path: entry, kind: NoticeKind::Source, message: "This instance now uses its own copy. Save the document to keep the change. Undo switches back to the original and keeps the copied files.".into() });
             } else {
-                editor.reuse.notice=Some(Notice { path: entry, kind: NoticeKind::Source, message: "Independent root created. Existing occurrences keep using their original source.".into() });
+                editor.reuse.notice = Some(Notice {
+                    path: entry,
+                    kind: NoticeKind::Source,
+                    message: "Copy created. All existing instances still use the original.".into(),
+                });
             }
         }
         Err(error) => {
@@ -496,11 +505,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         let (title, context, open_label) = match kind {
             NoticeKind::Project => ("Project created", "Saved to disk", "Open Project"),
             NoticeKind::Scenario => ("Scenario saved", "Saved to disk", "Open Scenario"),
-            NoticeKind::Source => (
-                "Source copy ready",
-                "Independent package",
-                "Open copied root",
-            ),
+            NoticeKind::Source => ("Source copy ready", "Independent package", "Open copy"),
         };
         widgets::dialog::task_window(ctx, title)
             .route("source-result")
@@ -537,7 +542,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     } else if saving_scenario {
         "Save as Scenario"
     } else if form.request.selected.is_some() {
-        "Make Unique"
+        "Use Separate Copy"
     } else if crate::documents::catalog_source(&form.request.source) {
         "Make Editable Copy"
     } else {
@@ -546,6 +551,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     let accept = match (reviewed, saving_scenario, creating_project) {
         (true, _, true) => "Create Project",
         (true, true, false) => "Save Scenario",
+        (true, false, false) if form.request.selected.is_some() => "Create and use copy",
         (true, false, false) => "Create reviewed copy",
         (false, true, _) => "Review destination",
         (false, false, true) => "Review Project",
@@ -563,6 +569,13 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                 } else {
                     "From the simulation preview".into()
                 }
+            } else if let Some(scope) = &form.request.selected {
+                let path = scope
+                    .iter()
+                    .map(InstanceId::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                format!("{} · {path}", form.request.kind.label())
             } else {
                 format!("{} source copy", form.request.kind.name())
             };
@@ -747,6 +760,21 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     editor.reuse.form = Some(form);
 }
 fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
+    // Reveal a newly reported problem once. A persistent error must not pull the
+    // scroll position back while the user is reading or correcting other fields.
+    let key = ui.id().with("copy-validation");
+    let current = egui::Id::new(&form.error);
+    let reveal = ui.data_mut(|d| {
+        let changed = d.get_temp::<egui::Id>(key) != Some(current);
+        d.insert_temp(key, current);
+        changed
+    });
+    let validation = |ui: &mut egui::Ui, message: &str| {
+        let label = ui.colored_label(theme::ERROR.color(), message);
+        if reveal {
+            label.scroll_to_me(None);
+        }
+    };
     let can_edit = form.preparing.is_none();
     let project = form.request.published.is_some();
     if form.request.save_scenario || project {
@@ -774,12 +802,15 @@ fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
             } else {
                 "Enter a Scenario name."
             };
-            ui.colored_label(theme::ERROR.color(), error);
+            validation(ui, error);
         }
         ui.add_space(theme::GAP);
     }
-    if form.request.selected.is_some() {
-        ui.label("Only this occurrence will use the copied package.");
+    if let Some(instance) = form.request.selected.as_ref().and_then(|path| path.last()) {
+        ui.label(format!(
+            "Only “{}” will use this copy. You can edit it without changing the original.",
+            instance.as_str()
+        ));
         ui.add_space(theme::GAP);
     }
     ui.horizontal(|ui| {
@@ -836,7 +867,7 @@ fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
         form.error = None;
     }
     if let Some(FormError::Destination(error)) = &form.error {
-        ui.colored_label(theme::ERROR.color(), error);
+        validation(ui, error);
     }
     if let Some(project) = &form.request.scenario_project {
         ui.label("Scenario file");
@@ -886,7 +917,9 @@ fn review_copy(ui: &mut egui::Ui, editor: &Editor, request: &Request, plan: &Cop
                 .unwrap_or("shared owned ancestor");
             ui.colored_label(
                 theme::WARNING.color(),
-                format!("This also copies {name} to keep the selected occurrence independent."),
+                format!(
+                    "Studio will also copy {name} so other instances keep their original files."
+                ),
             );
         }
         ui.label("Undo restores the previous source and keeps the copied files.");
@@ -1047,11 +1080,13 @@ mod qualification {
                     let output = draw(&mut editor);
                     for label in [
                         if unique {
-                            "Make Unique"
+                            "Use Separate Copy"
                         } else {
                             "Create Independent Copy"
                         },
-                        if reviewed {
+                        if reviewed && unique {
+                            "Create and use copy"
+                        } else if reviewed {
                             "Create reviewed copy"
                         } else {
                             "Review copy"
@@ -1095,6 +1130,62 @@ mod qualification {
                 }
             }
         }
+    }
+
+    #[test]
+    fn short_copy_dialog_reveals_destination_error_without_hiding_actions() {
+        let temp = tempfile::tempdir().unwrap();
+        let uid = DefinitionUid::from_bytes([125; 16]).unwrap();
+        let mut session = DocumentSession::create(temp.path(), Kind::Scene, uid, "Copy").unwrap();
+        session.save().unwrap();
+        let mut editor = Editor::testing(session);
+        begin(&mut editor, false);
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        ctx.style_mut_of(ctx.theme(), |s| {
+            s.scroll_animation = egui::style::ScrollAnimation::none()
+        });
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("native-tool-window"), true);
+            d.insert_temp(
+                egui::Id::new("native-modal-id"),
+                "source-editor".to_string(),
+            );
+            d.insert_temp(egui::Id::new("native-modal-measuring"), false);
+        });
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(460., 240.));
+        let draw = |editor: &mut Editor| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ui| show(ui.ctx(), editor),
+            )
+        };
+        draw(&mut editor).drop_without_applying_deltas();
+        let error = "Choose a different folder.";
+        editor.reuse.form.as_mut().unwrap().error = Some(FormError::Destination(error.into()));
+        for _ in 0..3 {
+            draw(&mut editor).drop_without_applying_deltas();
+        }
+        let output = draw(&mut editor);
+        for label in [error, "Review copy", "Cancel"] {
+            assert!(
+                output.shapes.iter().any(|entry| {
+                    let egui::Shape::Text(t) = &entry.shape else {
+                        return false;
+                    };
+                    t.galley.job.text == label
+                        && entry
+                            .clip_rect
+                            .intersect(viewport)
+                            .contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }),
+                "{label} is clipped"
+            );
+        }
+        output.drop_without_applying_deltas();
     }
 
     #[test]

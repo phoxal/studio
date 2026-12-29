@@ -877,7 +877,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 let opened = if can_open_project_copy(editor, &project) {
                     editor.select_design_target(&path)
                 } else {
-                    Err("Return to the Project to find the new resource in the Design navigation menu.".into())
+                    Err("Open the Project panel to find the new resource.".into())
                 };
                 library.project = Some(project);
                 match opened {

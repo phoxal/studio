@@ -1111,11 +1111,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             widgets::dialog::notice(ui, widgets::dialog::Tone::Error, "Test task could not continue", error);
         }
         };
-        if widgets::dialog::is_native(ui.ctx()) {
-            crate::ui::modal::body_reserving(ui, "scenario-session-content", reserve + 24., run_settings);
-        } else {
-            widgets::dialog::body_with_footer(ui, "scenario-session-content", reserve, run_settings);
-        }
+        widgets::dialog::body_with_footer(ui, "scenario-session-content", reserve, run_settings);
         let can_run = seeds_valid && (run_case.is_some() || suite) && can_run(editor);
         let actions = widgets::dialog::Footer {
             accept: if run_case.is_some() { "Run in Viewport" } else if suite { "Run Folder Tests" } else { "" },

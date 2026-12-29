@@ -1,4 +1,4 @@
-//! Preserve native pointer and task-shortcut modifiers before Bevy reconciles a batch.
+//! Keep window geometry and ordered pointer input in sync for each egui pass.
 use bevy::{
     camera::RenderTarget,
     prelude::*,
@@ -15,6 +15,10 @@ pub struct OrderedPointer {
     modifiers: egui::Modifiers,
     position: egui::Pos2,
     scrolling_gesture: bool,
+    lost_focus: bool,
+    pending: Vec<egui::Event>,
+    pending_wheels: Vec<Option<bool>>,
+    held: [bool; egui::NUM_POINTER_BUTTONS],
 }
 impl OrderedPointer {
     fn correct<'a>(
@@ -23,6 +27,7 @@ impl OrderedPointer {
         events: impl Iterator<Item = &'a WindowEvent>,
         input: &mut egui::RawInput,
     ) -> Vec<Option<bool>> {
+        self.lost_focus = !input.focused;
         let mut clicks = VecDeque::new();
         let mut keys = VecDeque::new();
         let mut wheels = VecDeque::new();
@@ -94,6 +99,7 @@ impl OrderedPointer {
                     wheels.push_back((self.modifiers, trackpad));
                 }
                 WindowEvent::Focused(false) => {
+                    self.lost_focus = true;
                     self.modifiers = egui::Modifiers::NONE;
                     self.scrolling_gesture = false;
                 }
@@ -125,7 +131,67 @@ impl OrderedPointer {
                 clicks.pop_front();
             }
         }
+        self.sequence(input, &mut sources);
         sources
+    }
+
+    // egui resolves one hit position per pass and cannot start and end a drag
+    // in the same pass. Keep stationary clicks together, but give a press,
+    // its drag motion and the release separate passes when needed.
+    fn sequence(&mut self, input: &mut egui::RawInput, sources: &mut Vec<Option<bool>>) {
+        use egui::Event::{MouseWheel, PointerButton, PointerMoved, WindowFocused};
+        if self.lost_focus
+            || input
+                .events
+                .iter()
+                .any(|e| matches!(e, WindowFocused(false)))
+        {
+            self.pending.clear();
+            self.pending_wheels.clear();
+            self.held.fill(false);
+            return;
+        }
+        if !self.pending.is_empty() {
+            self.pending.append(&mut input.events);
+            std::mem::swap(&mut self.pending, &mut input.events);
+            self.pending_wheels.append(sources);
+            std::mem::swap(&mut self.pending_wheels, sources);
+        }
+        let mut hit = None;
+        let mut released = false;
+        let mut moved_held = false;
+        let mut wheels = 0;
+        for (index, event) in input.events.iter().enumerate() {
+            match event {
+                PointerMoved(pos) if hit.is_some_and(|p| p != *pos) => {}
+                PointerButton { pressed: true, .. } if released => {}
+                PointerButton { pressed: false, .. } if moved_held => {}
+                PointerButton {
+                    pressed,
+                    button,
+                    pos,
+                    ..
+                } => {
+                    self.held[*button as usize] = *pressed;
+                    released = !*pressed;
+                    hit = Some(*pos);
+                    continue;
+                }
+                _ => {
+                    if matches!(event, PointerMoved(_))
+                        && hit.is_none()
+                        && self.held.contains(&true)
+                    {
+                        moved_held = true;
+                    }
+                    wheels += usize::from(matches!(event, MouseWheel { .. }));
+                    continue;
+                }
+            }
+            self.pending = input.events.split_off(index);
+            self.pending_wheels = sources.split_off(wheels);
+            break;
+        }
     }
 
     fn wheel_is_trackpad(&mut self, delta: &MouseScrollDelta, phase: TouchPhase) -> bool {
@@ -191,10 +257,30 @@ type NativeContextInput = (
     &'static mut EguiInput,
     &'static EguiZoomFactor,
     Option<&'static RenderTarget>,
+    Option<&'static Camera>,
     Option<&'static PrimaryEguiContext>,
     &'static mut EguiContext,
 );
-pub fn ordered_pointer(
+// bevy_egui reads the camera in PreUpdate, but Bevy updates the camera in
+// PostUpdate. A reactive window can keep that stale layout until its next wake.
+// Full-window UI can use the current logical window size directly, in the same
+// coordinate system as pointer events. Leave custom camera viewports alone.
+fn sync_window_geometry(input: &mut egui::RawInput, window: &Window, zoom: f32) {
+    let size = window.resolution.size() / zoom;
+    if size.is_finite() && size.min_element() >= 1. {
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(size.x, size.y),
+        ));
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(window.scale_factor());
+    }
+}
+
+pub fn prepare_window_input(
     mut events: MessageReader<RawWinitWindowEvent>,
     windows: Query<(Entity, &Window, Option<&PrimaryWindow>)>,
     _main_thread: bevy::ecs::system::NonSendMarker,
@@ -207,11 +293,11 @@ pub fn ordered_pointer(
         .find(|(_, _, p)| p.is_some())
         .map(|(e, _, _)| e);
     states.retain(|entity, _| contexts.contains(*entity));
-    for (entity, mut input, zoom, target, is_primary, mut context) in &mut contexts {
+    for (entity, mut input, zoom, target, camera, is_primary, mut context) in &mut contexts {
         let target = match target {
             Some(RenderTarget::Window(WindowRef::Entity(window))) => Some(*window),
             Some(RenderTarget::Window(WindowRef::Primary)) => primary,
-            _ if is_primary.is_some() => primary,
+            None if is_primary.is_some() => primary,
             _ => None,
         };
         let Some(window_entity) = target else {
@@ -220,12 +306,16 @@ pub fn ordered_pointer(
         let Ok((_, window, _)) = windows.get(window_entity) else {
             continue;
         };
+        if camera.is_some_and(|camera| camera.viewport.is_none()) {
+            sync_window_geometry(&mut input.0, window, zoom.zoom_factor);
+        }
         let Some(native_id) =
             WINIT_WINDOWS.with_borrow(|w| w.get_window(window_entity).map(|w| w.id()))
         else {
             continue;
         };
-        let sources = states.entry(entity).or_default().correct(
+        let state = states.entry(entity).or_default();
+        let sources = state.correct(
             window.scale_factor() * zoom.zoom_factor,
             events
                 .iter()
@@ -233,6 +323,16 @@ pub fn ordered_pointer(
                 .map(|e| &e.event),
             &mut input.0,
         );
+        if state.lost_focus {
+            // A release can be delivered to another window. Cancel capture
+            // without synthesizing a click on the last hovered control.
+            context
+                .get_mut()
+                .input_mut(|i| i.pointer = Default::default());
+        }
+        if !state.pending.is_empty() {
+            context.get_mut().request_repaint();
+        }
         context
             .get_mut()
             .data_mut(|data| data.insert_temp(egui::Id::new(WHEEL_SOURCES), sources));
@@ -293,6 +393,64 @@ pub fn accessibility_actions(
 #[cfg(test)]
 mod qualification {
     use super::*;
+    #[test]
+    fn fast_native_input_hits_the_pressed_widget_and_preserves_a_complete_orbit() {
+        use egui::{Event::*, PointerButton as Button, pos2};
+        let ctx = egui::Context::default();
+        let mut state = OrderedPointer::default();
+        let start = pos2(45., 45.);
+        let end = pos2(165., 45.);
+        let button = |pos, button, pressed| PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut clicks = [0; 2];
+        let mut orbit = 0.;
+        let mut frame = |events| {
+            let mut input = egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            state.correct(1., std::iter::empty(), &mut input);
+            ctx.run_ui(input, |ui| {
+                for (i, pos) in [start, end].into_iter().enumerate() {
+                    let response = ui.allocate_rect(
+                        egui::Rect::from_center_size(pos, egui::vec2(60., 40.)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if response.clicked() {
+                        clicks[i] += 1;
+                    }
+                    if i == 0 && response.dragged_by(Button::Secondary) {
+                        orbit += response.drag_delta().x;
+                    }
+                }
+            })
+            .drop_without_applying_deltas();
+        };
+        frame(vec![]);
+        frame(vec![
+            PointerMoved(start),
+            button(start, Button::Primary, true),
+            button(start, Button::Primary, false),
+            PointerMoved(end),
+        ]);
+        frame(vec![]);
+        frame(vec![
+            PointerMoved(start),
+            button(start, Button::Secondary, true),
+            PointerMoved(end),
+            button(end, Button::Secondary, false),
+        ]);
+        frame(vec![]);
+        frame(vec![]);
+        assert_eq!(clicks, [1, 0]);
+        assert_eq!(orbit, end.x - start.x);
+    }
+
     #[test]
     fn native_accessibility_clicks_reach_only_the_active_window_and_blocked_parents_are_drained() {
         use bevy::winit::accessibility::{WinitActionRequestHandler, WinitActionRequestHandlers};
@@ -511,12 +669,69 @@ mod qualification {
         keyboard::ModifiersState,
     };
     #[test]
-    fn pointer_system_initializes_without_removed_winit_non_send_resource() {
+    fn first_resize_pass_uses_the_target_window_before_camera_refresh() {
+        use bevy::window::WindowResolution;
         let mut app = App::new();
         app.add_message::<RawWinitWindowEvent>()
-            .add_systems(Update, ordered_pointer);
-        app.update();
+            .add_systems(Update, prepare_window_input);
+        let owner = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let task = app
+            .world_mut()
+            .spawn(Window {
+                resolution: WindowResolution::new(1200, 1200).with_scale_factor_override(2.),
+                ..default()
+            })
+            .id();
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera::default(),
+                RenderTarget::Window(WindowRef::Entity(task)),
+                EguiContext::default(),
+                EguiZoomFactor { zoom_factor: 1.25 },
+            ))
+            .id();
+        let fixed = app
+            .world_mut()
+            .spawn((
+                Camera {
+                    viewport: Some(default()),
+                    ..default()
+                },
+                RenderTarget::Window(WindowRef::Entity(owner)),
+                EguiContext::default(),
+            ))
+            .id();
+        for height in [1200, 600, 1500, 800] {
+            app.world_mut()
+                .get_mut::<Window>(task)
+                .unwrap()
+                .resolution
+                .set_physical_resolution(1200, height);
+            app.update();
+            let input = &app.world().get::<EguiInput>(camera).unwrap().0;
+            assert_eq!(
+                input.screen_rect.unwrap().size(),
+                egui::vec2(480., height as f32 / 2.5)
+            );
+            assert_eq!(
+                input.viewports[&egui::ViewportId::ROOT].native_pixels_per_point,
+                Some(2.)
+            );
+            assert!(
+                app.world()
+                    .get::<EguiInput>(fixed)
+                    .unwrap()
+                    .0
+                    .screen_rect
+                    .is_none()
+            );
+        }
     }
+
     #[test]
     fn wheel_keeps_shift_when_the_key_is_released_in_the_same_native_batch() {
         let native = [

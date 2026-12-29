@@ -453,7 +453,10 @@ fn contextual_rename_and_duplicate_preserve_ids_relationships_and_one_undo() {
         doc.definition().children()[1].reference,
         doc.definition().children()[2].reference
     );
-    assert_eq!(doc.definition().integration().unwrap().attachments.len(), 1);
+    let links = doc.definition().attachments();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[1].method, crate::source::AttachmentMethod::Placement);
+    assert_eq!(links[1].b.child(), Some(&doc.definition().children()[2].id));
     crate::workbench::history(&mut editor, false);
     assert_eq!(editor.document().unwrap().digest(), source);
 }

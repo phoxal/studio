@@ -2152,7 +2152,7 @@ fn stepped(
         }
         builds
     });
-    progress.set(crate::run::PreparationStage::Simulation.label());
+    progress.set(prepared.startup_stage().label());
     let mut simulation =
         crate::run::Simulation::new(prepared, phoxal::model::identity::RunGeneration::INITIAL)?;
     let mut recent_ports = diagnostics.then(crate::run_observation::ports::Recent::default);

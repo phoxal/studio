@@ -121,7 +121,7 @@ fn managed_build_remains_cancelable_after_its_host_selection_changes() {
     };
     let (release, token) = hold_build(&mut editor, &selection);
 
-    click(&ctx, &mut editor, "Design");
+    click(&ctx, &mut editor, "Assemble");
     editor.apply(&[Edit::SetSystemHost(None)]).unwrap();
     click(&ctx, &mut editor, "Develop");
     editor.poll();
