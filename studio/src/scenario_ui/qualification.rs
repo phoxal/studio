@@ -18,13 +18,59 @@ fn editor() -> (tempfile::TempDir, Editor) {
     (folder, Editor::testing(session))
 }
 
-fn browse_cube_system(ctx: &egui::Context, editor: &mut Editor) {
+fn open_cube_system_tab(ctx: &egui::Context, editor: &mut Editor) {
+    if frame(ctx, editor, vec![]).contains_key("Show Project") {
+        click(ctx, editor, "Show Project");
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !frame(ctx, editor, vec![]).contains_key("Cube, Project System definition") {
-        assert!(Instant::now() < deadline, "System picker did not load");
+    let open = "Open Cube in a new tab";
+    loop {
+        let labels = frame(ctx, editor, vec![]);
+        if labels.contains_key(open) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Missing {open}. Available actions: {:?}",
+            labels.keys()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
-    click(ctx, editor, "Cube, Project System definition");
+    click(ctx, editor, open);
+    assert_eq!(editor.document().unwrap().kind(), Kind::System);
+}
+
+#[test]
+fn scenario_tracks_saved_system_changes_and_ignores_drafts_in_other_tabs() {
+    let (folder, mut editor) = editor();
+    let system = folder.path().canonicalize().unwrap().join("system.xml");
+    let ctx = context();
+    open_cube_system_tab(&ctx, &mut editor);
+    editor
+        .apply(&[Edit::RenameRoot("Edited subject".into())])
+        .unwrap();
+
+    click(&ctx, &mut editor, "Back in navigation");
+    assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
+    assert!(!editor.source_dirty());
+    let subject_name = |editor: &Editor| {
+        editor.session.as_ref().unwrap().files()[&system]
+            .document
+            .header()
+            .name
+            .clone()
+    };
+    assert_eq!(subject_name(&editor), "Cube");
+
+    click(&ctx, &mut editor, "Forward in navigation");
+    assert_eq!(editor.document().unwrap().kind(), Kind::System);
+    assert_eq!(subject_name(&editor), "Edited subject");
+    assert!(editor.source_dirty());
+    editor.save().unwrap();
+    click(&ctx, &mut editor, "Back in navigation");
+    assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
+    assert_eq!(subject_name(&editor), "Edited subject");
+    assert!(!editor.source_dirty());
 }
 
 fn capture_free_scene(path: &Path) -> Arc<crate::run::Prepared> {
@@ -819,9 +865,11 @@ fn visual_test_pause_step_and_projection_remain_independent_of_the_running_free_
 
 #[test]
 #[ignore = "requires the managed Linux builder and runtime"]
-fn workspace_rail_restores_parked_scenario_capture_after_system_edit() {
+fn switching_tabs_restores_the_capture_after_a_saved_system_edit() {
     let (folder, mut editor) = editor();
     let ctx = context();
+    open_cube_system_tab(&ctx, &mut editor);
+    click(&ctx, &mut editor, "Scenario · Scenario basics");
     editor.view.distance = 8.;
     let authored_view = editor.view.clone();
     click(&ctx, &mut editor, "Run Test…");
@@ -849,7 +897,7 @@ fn workspace_rail_restores_parked_scenario_capture_after_system_edit() {
     editor.view.yaw += 0.3;
     let captured_view = editor.view.clone();
 
-    browse_cube_system(&ctx, &mut editor);
+    click(&ctx, &mut editor, "System · Cube");
     assert_eq!(editor.document().unwrap().kind(), Kind::System);
     assert!(!visual_active(&editor));
     assert!(!results_visible(&editor));
@@ -857,6 +905,7 @@ fn workspace_rail_restores_parked_scenario_capture_after_system_edit() {
     editor
         .apply(&[Edit::RenameRoot("Revised cube".into())])
         .unwrap();
+    editor.save().unwrap();
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(!labels.contains_key("Read-only capture"));
     assert!(!labels.contains_key("settle · seed 7 · Passed"));
@@ -864,8 +913,7 @@ fn workspace_rail_restores_parked_scenario_capture_after_system_edit() {
     assert_eq!(editor.document().unwrap().header().name, "Revised cube");
     assert!(!visual_active(&editor));
 
-    click(&ctx, &mut editor, "Back in navigation");
-    click(&ctx, &mut editor, "Back in navigation");
+    click(&ctx, &mut editor, "Scenario · Scenario basics");
     assert!(visual_active(&editor), "{:?}", editor.error);
     assert!(captured_view == editor.view);
     assert!(Arc::ptr_eq(
@@ -887,7 +935,7 @@ fn workspace_rail_restores_parked_scenario_capture_after_system_edit() {
     click(&ctx, &mut editor, "Return to setup");
     assert!(!visual_active(&editor));
     assert!(authored_view == editor.view);
-    assert!(editor.source_dirty());
+    assert!(!editor.source_dirty());
     assert_eq!(
         editor.session.as_ref().unwrap().files()
             [&folder.path().canonicalize().unwrap().join("system.xml")]
@@ -917,14 +965,24 @@ fn rerunning_an_outdated_workspace_capture_uses_applied_project_source() {
     let old_capture = editor.displayed_run().prepared.clone().unwrap();
     let old_report = results::selected_report(&editor).unwrap().clone();
     let ctx = context();
-    browse_cube_system(&ctx, &mut editor);
-    editor
-        .apply(&[Edit::RenameRoot("Updated test subject".into())])
+    click(&ctx, &mut editor, "Return to setup");
+    // Edit this Scenario's own copy of the input. Another tab keeps its drafts separate.
+    let warning = editor
+        .apply_to_checked(
+            &system,
+            &[Edit::RenameRoot("Updated test subject".into())],
+            |_| Ok(()),
+        )
         .unwrap();
-    let applied = editor.document().unwrap().source().to_owned();
+    assert!(warning.is_none(), "{warning:?}");
+    let applied = editor.session.as_ref().unwrap().files()[&system]
+        .document
+        .source()
+        .to_owned();
     assert_ne!(saved, applied);
     assert_eq!(std::fs::read_to_string(&system).unwrap(), saved);
-    click(&ctx, &mut editor, "Back in navigation");
+    click(&ctx, &mut editor, "Run again…");
+    click(&ctx, &mut editor, "View test state");
     assert!(matches!(
         capture_status(&editor),
         Some(CaptureStatus::Outdated(_))
@@ -958,7 +1016,7 @@ fn rerunning_an_outdated_workspace_capture_uses_applied_project_source() {
         applied
     );
 
-    click(&ctx, &mut editor, "Configure");
+    click(&ctx, &mut editor, "Return to setup");
     std::fs::write(&system, &saved).unwrap();
     editor
         .session
@@ -967,7 +1025,8 @@ fn rerunning_an_outdated_workspace_capture_uses_applied_project_source() {
         .resolve_conflict(&system, crate::documents::ConflictChoice::KeepDraft)
         .unwrap();
     editor.refresh().unwrap();
-    click(&ctx, &mut editor, "Run");
+    click(&ctx, &mut editor, "Run again…");
+    click(&ctx, &mut editor, "View test state");
     click(&ctx, &mut editor, "Save and run updated test");
     until(&mut editor, |editor| {
         editor.scenarios.replacement.is_none()
