@@ -277,16 +277,10 @@ fn blank_and_heartbeat_starters_compile_from_the_authored_workspace_and_retain_o
         let api = std::fs::read_to_string(driver.join("src/lib.rs")).unwrap();
         let code = std::fs::read_to_string(driver.join("simulation/src/lib.rs")).unwrap();
         assert_eq!(form.driver.manifest, DRIVER_MANIFEST);
-        let project = crate::powered::build::program_project(
-            &form.source,
-            Some(&driver.join("Cargo.toml")),
-            &std::sync::atomic::AtomicBool::new(false),
-        )
-        .unwrap();
-        let crate::powered::build::ProgramProject::DriverWorkspace(manifest) = project else {
-            panic!("Open Code must use the original Cargo workspace");
-        };
-        assert_eq!(manifest, driver.join("Cargo.toml").canonicalize().unwrap());
+        assert_eq!(
+            crate::code_editor::package(&driver.join("Cargo.toml")).unwrap(),
+            driver.canonicalize().unwrap()
+        );
         if starter == templates::Starter::Blank {
             assert!(!code.contains("//") && !code.contains("Heartbeat"));
             assert_eq!(api, "#![no_std]\n");

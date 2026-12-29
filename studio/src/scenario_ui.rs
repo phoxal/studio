@@ -454,11 +454,6 @@ pub(super) fn open_program(editor: &mut Editor, id: ObjectId) {
     }
 }
 
-pub(crate) fn show_program_source(editor: &mut Editor) {
-    editor.scenarios.open = false;
-    dismiss_results(editor);
-}
-
 pub(crate) fn setup_runner_action(ui: &mut egui::Ui, editor: &mut Editor) {
     let Ok((_, document)) = owner(editor) else {
         return;

@@ -191,29 +191,15 @@ pub(super) fn open_source(editor: &mut Editor, owner: &Path) {
     }
 }
 
-/// A parked document keeps its current activity. Only a new tab needs
-/// an initial source file. Defer navigation until panel state is restored.
-pub(super) fn source_tab(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    path: &Path,
-    name: &str,
-    compact: Option<bool>,
-) {
-    let existing = editor.has_document_tab(path);
-    if tab_button(ui, editor, existing, name, compact) {
-        visit_source(editor, path);
-    }
-}
-
-pub(super) fn visit_source(editor: &mut Editor, path: &Path) {
-    if editor.has_document_tab(path) {
-        editor.activity.panels.destination = Some(path.to_owned());
-    } else {
+pub(super) fn source_action(ui: &mut egui::Ui, editor: &mut Editor, path: &Path, name: &str) {
+    if ui
+        .button("Open Code…")
+        .on_hover_text(format!("Open {name} in your editor"))
+        .clicked()
+    {
         open_source(editor, path);
     }
 }
-
 /// Use only as much of the path as needed to distinguish namesakes.
 pub(super) fn distinguishing_path<'a>(
     path: &Path,
@@ -230,18 +216,6 @@ pub(super) fn distinguishing_path<'a>(
         }
     }
     path.display().to_string()
-}
-
-/// Preserve room for the destination even when the name wraps.
-pub(super) fn document_row(
-    ui: &mut egui::Ui,
-    editor: &Editor,
-    entry: widgets::tree::TreeRow<'_>,
-    path: &Path,
-) -> (egui::Response, bool) {
-    linked_row(ui, editor, path, entry.label, entry.selected, |ui| {
-        entry.show_wrapped(ui)
-    })
 }
 
 pub(super) fn linked_row(

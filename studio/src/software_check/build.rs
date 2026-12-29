@@ -20,13 +20,13 @@ use crate::{
     powered::{
         BuildFailure, PREPARATION_REPORT_CAPACITY, PreparationUpdate,
         build::{
-            DiagnosticOrigin, LinuxReadiness,
+            LinuxReadiness,
             standalone::{self, SimulationTarget},
         },
     },
     resolution::{self, Overlay, ResolvedRoot},
     source::Environment,
-    ui::{icons::Icon, theme, widgets},
+    ui::{icons::Icon, widgets},
 };
 use bevy_egui::egui;
 
@@ -584,7 +584,7 @@ pub(crate) fn status(ctx: &egui::Context, editor: &mut Editor, show_idle: bool) 
     Some(format!("{} · {status}", selection.target.label()))
 }
 
-fn show_failure(ui: &mut egui::Ui, failure: &Failure) {
+fn show_failure(ui: &mut egui::Ui, failure: &Failure) -> Option<crate::code_editor::CodeTarget> {
     let Some(compiler) = &failure.compiler else {
         widgets::dialog::notice(
             ui,
@@ -592,7 +592,7 @@ fn show_failure(ui: &mut egui::Ui, failure: &Failure) {
             "Simulation build failed",
             &failure.message,
         );
-        return;
+        return None;
     };
     let output = compiler
         .output
@@ -617,42 +617,10 @@ fn show_failure(ui: &mut egui::Ui, failure: &Failure) {
         "Simulation build failed",
         detail,
     );
+    let mut clicked = None;
     for diagnostic in compiler.diagnostics.iter().take(4) {
-        ui.colored_label(theme::ERROR.color(), &diagnostic.message);
-        if let Some(file) = &diagnostic.file {
-            let path = match &diagnostic.origin {
-                DiagnosticOrigin::Authored(code) => {
-                    if code.editable {
-                        ui.weak(&code.label);
-                    } else {
-                        ui.weak(format!("{} · Read-only", code.label));
-                    }
-                    code.manifest
-                        .parent()
-                        .and_then(|package| file.strip_prefix(package).ok())
-                        .unwrap_or(file)
-                }
-                DiagnosticOrigin::Generated => {
-                    ui.weak("Generated build source");
-                    file.as_path()
-                }
-                DiagnosticOrigin::Unattributed => {
-                    ui.weak("No registered authored package for this diagnostic.");
-                    file.as_path()
-                }
-            };
-            let location = if diagnostic.line == 0 {
-                path.display().to_string()
-            } else {
-                format!(
-                    "{}:{}:{}",
-                    path.display(),
-                    diagnostic.line,
-                    diagnostic.column
-                )
-            };
-            ui.monospace(location)
-                .on_hover_text(file.display().to_string());
+        if let Some(target) = crate::code_editor::CodeTarget::link(ui, diagnostic) {
+            clicked = Some(target);
         }
     }
     widgets::diagnostics::disclosure(
@@ -664,6 +632,7 @@ fn show_failure(ui: &mut egui::Ui, failure: &Failure) {
         },
         output,
     );
+    clicked
 }
 
 pub(crate) fn retained(
@@ -777,7 +746,9 @@ mod diagnostic_qualification {
                 .any(|error| error.message == marker && error.file.as_ref() == Some(&source))
         );
         let code = compiler
-            .editable_source()
+            .diagnostics
+            .iter()
+            .find_map(crate::powered::CompilerDiagnostic::editable_source)
             .expect("the failing authored Behavior offers Open Code");
         assert_eq!(code.manifest, manifest);
         assert_eq!(code.source, behavior);
@@ -797,12 +768,12 @@ mod diagnostic_qualification {
     #[test]
     #[ignore = "requires the managed Linux builder"]
     fn controller_error_opens_its_rust_package_with_the_system_owner() {
-        const EXAMPLE: &str = "examples/getting-started/light-strip";
+        const EXAMPLE: &str = "examples/getting-started/light-strip/panel";
         let scratch = tempfile::tempdir().unwrap();
         let folder = scratch.path().canonicalize().unwrap();
         crate::run::testing::copy_repository_paths(&folder, &[EXAMPLE]);
         let project = folder.join(EXAMPLE);
-        let system = project.join("panel.system.xml");
+        let system = project.join("system.xml");
         let manifest = project.join("controller/Cargo.toml");
         let source = project.join("controller/src/lib.rs");
         let working = fs::read_to_string(&source).unwrap();
@@ -818,7 +789,9 @@ mod diagnostic_qualification {
                 .any(|error| error.message == marker && error.file.as_ref() == Some(&source))
         );
         let code = compiler
-            .editable_source()
+            .diagnostics
+            .iter()
+            .find_map(crate::powered::CompilerDiagnostic::editable_source)
             .expect("the failing authored Controller offers Open Code");
         assert_eq!(code.manifest, manifest);
         assert_eq!(code.source, system);

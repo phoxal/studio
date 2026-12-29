@@ -128,16 +128,6 @@ impl Editor {
             .collect()
     }
 
-    /// Includes unsaved composition edits parked with the other document tabs.
-    pub(crate) fn parked_captures(
-        &self,
-    ) -> impl Iterator<Item = (&crate::run::Prepared, &crate::run::Observation)> {
-        self.tabs.parked.iter().filter_map(|tab| {
-            let state = &tab.workspace.run.state;
-            Some((state.prepared.as_deref()?, state.observation.as_deref()?))
-        })
-    }
-
     pub(crate) fn parked_systems(&self) -> impl Iterator<Item = &ResolvedRoot> {
         self.tabs
             .parked
@@ -460,7 +450,6 @@ impl Editor {
         self.materials = None;
         self.temporary_reference = None;
         self.viewport_hover = None;
-        crate::workbench::source_editor::suspend(self);
         let workspace = Workspace::park(self);
         self.tabs.parked.push(Tab {
             entry,

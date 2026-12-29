@@ -8,7 +8,6 @@ pub(super) struct Packages<'a> {
     manifests: BTreeMap<PathBuf, toml_edit::DocumentMut>,
     visited: BTreeMap<PathBuf, Option<PathBuf>>,
     remaining: usize,
-    editor: Option<PathBuf>,
     bindings: &'a super::build::ProgramBindings<'a>,
     library: crate::library_cargo::Packages,
 }
@@ -22,14 +21,9 @@ impl<'a> Packages<'a> {
             manifests,
             visited: BTreeMap::new(),
             remaining: 0,
-            editor: None,
             bindings,
             library: Default::default(),
         }
-    }
-
-    pub(super) fn for_editor(&mut self, manifest: &Path) {
-        self.editor = Some(manifest.to_owned());
     }
 
     pub(super) fn relocate(&mut self, path: &Path) -> Result<PathBuf, String> {
@@ -88,13 +82,7 @@ fn package(path: &Path, packages: &mut Packages<'_>) -> Result<PathBuf, String> 
         .map(|source| source.render())
         .transpose()?;
     let result = if relocate || bindings.is_some() {
-        stage(
-            &path,
-            directory,
-            manifest,
-            bindings.as_deref(),
-            packages.editor.as_ref() == Some(&path),
-        )?
+        stage(&path, directory, manifest, bindings.as_deref())?
     } else {
         path.clone()
     };
@@ -163,7 +151,6 @@ fn stage(
     directory: &Path,
     mut manifest: toml_edit::DocumentMut,
     bindings: Option<&str>,
-    editor: bool,
 ) -> Result<PathBuf, String> {
     let library = manifest
         .get("lib")
@@ -171,23 +158,7 @@ fn stage(
         .and_then(Item::as_str)
         .unwrap_or("src/lib.rs");
     let library = directory.join(library);
-    // Keep the editor's crate root inside its project while saving through to the authored directory.
-    let entry = library.strip_prefix(directory).ok().filter(|relative| {
-        editor
-            && cfg!(unix)
-            && relative
-                .components()
-                .all(|component| matches!(component, std::path::Component::Normal(_)))
-    });
-    let staged_library = entry.map_or_else(
-        || library.clone(),
-        |relative| Path::new("source").join(relative),
-    );
-    manifest["lib"]["path"] = value(
-        staged_library
-            .to_str()
-            .ok_or("Rust source path must be UTF-8")?,
-    );
+    manifest["lib"]["path"] = value(library.to_str().ok_or("Rust source path must be UTF-8")?);
     manifest["package"]["metadata"]["phoxal-program-source"] =
         value(directory.to_str().ok_or("Source directory must be UTF-8")?);
     let build = manifest["package"].get("build");
@@ -202,51 +173,19 @@ fn stage(
         }
     }
     let manifest = manifest.to_string();
-    let mut key = Sha256::new().chain_update(path.as_os_str().as_encoded_bytes());
-    let kind = if editor {
-        // Refresh this same IDE project when its System or any part of its world changes.
-        "editor"
-    } else {
-        key = key
-            .chain_update(manifest.as_bytes())
-            .chain_update([0])
-            .chain_update(bindings.unwrap_or_default().as_bytes());
-        "program"
-    };
+    let key = Sha256::new()
+        .chain_update(path.as_os_str().as_encoded_bytes())
+        .chain_update(manifest.as_bytes())
+        .chain_update([0])
+        .chain_update(bindings.unwrap_or_default().as_bytes());
     let stage = crate::bindings::artifact_directory()?
         .join("packages")
-        .join(format!("{kind}-{:x}", key.finalize()));
+        .join(format!("program-{:x}", key.finalize()));
     fs::create_dir_all(&stage).map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    if entry.is_some() {
-        let source = stage.join("source");
-        match fs::read_link(&source) {
-            Ok(link) if link == directory => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                std::os::unix::fs::symlink(directory, &source)
-                    .map_err(|error| error.to_string())?;
-            }
-            _ => {
-                return Err(format!(
-                    "Unexpected editor source link {}",
-                    source.display()
-                ));
-            }
-        }
-    }
     if let Some(bindings) = bindings {
         let directory = stage.join("target/phoxal");
         fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         write_if_changed(&directory.join("bindings.rs"), bindings)?;
-    }
-    if editor {
-        // A Cargo clean in the editor keeps the inputs provided by Phoxal.
-        let config = stage.join(".cargo");
-        fs::create_dir_all(&config).map_err(|error| error.to_string())?;
-        write_if_changed(
-            &config.join("config.toml"),
-            "[build]\ntarget-dir = \"target/cargo\"\n",
-        )?;
     }
     let target = stage.join("Cargo.toml");
     write_if_changed(&target, &manifest)?;

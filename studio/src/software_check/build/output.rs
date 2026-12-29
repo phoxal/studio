@@ -46,8 +46,8 @@ pub(crate) fn show_output(ctx: &egui::Context, editor: &mut Editor) {
     let code = failure
         .filter(|_| matches!(attempt, AttemptStatus::Failed))
         .and_then(|failure| failure.compiler.as_ref())
-        .and_then(crate::powered::BuildFailure::editable_source)
-        .cloned();
+        .and_then(crate::code_editor::CodeTarget::first);
+    let mut clicked = None;
     let name = editor
         .document()
         .expect("the selected System is open")
@@ -95,7 +95,7 @@ pub(crate) fn show_output(ctx: &egui::Context, editor: &mut Editor) {
                     }
                     AttemptStatus::Failed => {
                         if let Some(failure) = failure {
-                            show_failure(ui, failure);
+                            clicked = show_failure(ui, failure);
                         }
                     }
                     AttemptStatus::Succeeded => {}
@@ -173,10 +173,10 @@ pub(crate) fn show_output(ctx: &egui::Context, editor: &mut Editor) {
         });
     if !open || actions.dismiss {
         close_output(editor);
-    } else if actions.accept
-        && let Some(package) = code.as_ref()
+    } else if let Some(target) =
+        clicked.or_else(|| actions.accept.then_some(code.clone()).flatten())
     {
-        if let Err(error) = crate::code_editor::open(editor, &package.source, &package.manifest) {
+        if let Err(error) = target.open(editor) {
             editor.fail(error);
         }
     } else if actions.accept || actions.secondary && code.is_some() {

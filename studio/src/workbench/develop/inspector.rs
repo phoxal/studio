@@ -1,7 +1,7 @@
 use super::*;
 use crate::source::{Controller, RelativeOccurrencePath};
 
-fn reveal_action(ui: &mut egui::Ui, editor: &Editor, state: &mut State) {
+fn reveal_action(ui: &mut egui::Ui, state: &mut State) {
     let hardware = matches!(state.selection, Selection::Host | Selection::Wiring);
     let (target, icon, label, intent) = if hardware {
         (
@@ -18,7 +18,7 @@ fn reveal_action(ui: &mut egui::Ui, editor: &Editor, state: &mut State) {
             Intent::Software,
         )
     };
-    if target != state.page || super::super::source_editor::visible(editor, Activity::Develop) {
+    if target != state.page {
         if widgets::button::icon_action(
             ui,
             icon,
@@ -48,7 +48,7 @@ pub(super) fn show(
     egui::ScrollArea::vertical()
         .id_salt(("development-selection", &state.selection))
         .show(ui, |ui| {
-        reveal_action(ui, editor, state);
+        reveal_action(ui, state);
         match state.selection.clone() {
             Selection::Connection(_) | Selection::NewConnection => {
                 if !connections::edit_form(ui, editor, doc, &mut state.connection)
@@ -101,9 +101,7 @@ pub(super) fn show(
                             ui.colored_label(theme::document(Kind::System).color(),entry).on_hover_text(format!("System occurrence · {}", program.id));
                         }
                         if let Some(node) = composition.node(&NodeKey::Controller) {
-                            if !super::super::source_editor::visible(editor, Activity::Develop) {
                                 code_action(ui, editor, node);
-                            }
                             wiring(ui, editor, doc, state, node);
                         }
                         system::program_settings::show(ui, editor, doc.digest(), program);
@@ -365,12 +363,6 @@ fn validation(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 fn code_action(ui: &mut egui::Ui, editor: &mut Editor, node: &Node) {
-    if matches!(node.key, NodeKey::Driver(_))
-        && let Some(path) = &node.source
-    {
-        workspace::source_tab(ui, editor, path, node.display_title(), None);
-        return;
-    }
     if widgets::button::icon_action(
         ui,
         Icon::FileCode,
@@ -393,11 +385,11 @@ fn inspect_entry(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, node
         muted: false,
     };
     let response = if let Some(path) = &node.source {
-        let (row, open) = workspace::document_row(ui, editor, row, path);
-        if open || row.double_clicked() {
-            workspace::visit_source(editor, path);
+        let response = row.show_wrapped(ui);
+        if response.double_clicked() {
+            workspace::open_source(editor, path);
         }
-        row
+        response
     } else {
         row.editable_wrapped(ui, node.detail(), false).response
     };

@@ -115,20 +115,16 @@ Changing views keeps the Browser and Inspector in place without starting a simul
 Tabs use a blue System icon, an orange Component cube, a purple Behavior file, a green Scene globe and a pink Scenario flask.
 The active tab has an underline, and each tab includes the document type as text.
 Click an item in the Browser or graph to inspect it.
-Beside a Behavior or Driver, **+ Tab** opens its source in a new document and **→ Tab** returns to the document already open.
-The Inspector spells these actions out as **Open in new tab** and **Go to tab**.
-Double-click a Behavior or Driver to open its source or resume its existing tab.
 Selecting something from another view keeps the viewport in place.
 Use **Show Hardware** or **Show Software** in the Inspector to switch views while keeping the selection.
-Return to the System tab to resume the previous view and selection, or choose **Go to tab** under **Used by** in the source Inspector.
 The Browser and the docked Inspector share their preferred widths and visibility across documents.
 Use **Search Browser** to filter the current list and press Escape in the search field to clear the filter.
 Drag the inner edge of either side panel to resize it, or hide it and use the matching toolbar button to bring it back.
 
-## Edit Rust in Studio
+## System software and external editors
 
-Create a Behavior from Home to start with a Rust package and its source editor.
-In a Project, use **+** beside **Behaviors** in the Project panel to create a reusable definition and open its source.
+A Behavior has its own Rust package.
+In a Project, use **+** beside **Behaviors** in the Project panel to create a reusable definition and open its package externally.
 To add a Behavior to a System, choose **Develop** and click **+** beside **Behaviors** in the Browser.
 Choose **Create Behavior…** to create and attach a package, **From Project…** to reuse a definition, or **From Library…** to use a Library Behavior.
 Standalone Systems offer **From File…** for existing packages.
@@ -138,9 +134,9 @@ Selecting **Behaviors** shows the instances and the same **Add Behavior** menu i
 With the Browser hidden, **Add Behavior** is also available on the Software toolbar.
 Drivers come from the Components you place in **Assemble**.
 Select **Drivers** to inspect them.
-In a System, choose **Develop → Add Controller**, then **Create Controller** to write its Rust package and start editing in the System tab.
+In a System, choose **Develop → Add Controller**, then **Create Controller** to open its package in your editor.
 Choose **Software**, **Hardware**, or **Controller code** at the start of the viewport toolbar to switch views.
-Double-click the Controller to reopen its code.
+Double-click a Driver, Controller or Behavior to open its code in your external editor.
 Save the System to keep its Controller attachment.
 Select the Controller in **Develop** and choose **Discover ports** to load its Rust contracts.
 Choose **Connect** beside an output and select a compatible Behavior input or Component Driver input.
@@ -148,40 +144,24 @@ After connecting, **Save and test in simulation** opens the saved wiring in the 
 Press **Play** to use public commands in **Controller** and inspect State or Events in **Robot data**.
 For repeatable assertions, choose a saved Scenario and select **Run Test…** in Setup.
 Use **Open Code** on a Component to edit its Driver.
-Switch between **Driver** and **Source** in Component Develop, or **Scene setup** and **Test code** in a Scenario with a Rust test.
+### Working with Rust outside Studio
 
-The Browser lists source files and Cargo manifests, including the Driver’s shared API, hardware, and simulation packages.
-Behavior documents use the full width for the Browser, editor, and Inspector because they have only one activity.
-Use **New Rust file** to create a module file in an existing source directory.
-Declare the module in Rust to include it in the crate.
-Select a payload or callback in the Browser or a port or setting in the Inspector to jump to its declaration in the current file.
-Controller declarations appear together in the System Browser.
-Use **Find in file** or **Command-F** to search the open buffer, then select **Replace** to replace all matches.
-Open a Cargo manifest to browse its declared dependencies and jump to their entries.
-Use **Manage dependencies** in the Browser to add a registry dependency or select one to update or remove.
-Changing a version preserves features, aliases, optional flags and comments in simple, inline and table declarations.
-Edit path, Git and inherited dependencies directly in the manifest.
-The **SDK guide** describes the current package type.
-The Inspector shows instance overrides, the last validated contract when available and recent captured activity for matching occurrences in other open simulations.
-The **+** beside a file group starts a new Rust file in that package.
-**Create file** writes an empty file to disk immediately.
-Source tabs retain edits while you switch files and documents.
-Save writes the document’s applied XML and Rust changes together.
-Studio reloads clean files after an external edit and keeps conflicting drafts available for review.
+**Open Code** hands a Driver, Controller, Behavior or Scenario package to your configured editor.
+Choose an editor at first use or change it in Settings.
+If it is unavailable you can choose a replacement or cancel without changing the source.
+Keep Rust files and Cargo dependencies in that editor and save there before retrying a simulation.
+Studio checks the saved inputs again during preparation and keeps changes out of a running simulation until you rebuild.
 
-The **Code** menu offers completion (**Ctrl-Space**), go to definition (**F12**), find references (**Shift-F12**), and format file (**Command-Option-L**).
-Suggestions appear beside the caret as you type.
-Select a suggestion with the arrow keys and press Return or Tab to insert it.
-Analysis uses unsaved Rust buffers, and formatting leaves the result in the document for review and Save.
-Studio supplies rust-analyzer, rustfmt, and the standard-library source in its managed Linux VM.
-Progress, reference locations, and issues appear in the upper-right of the code area.
-Hover over an underlined compiler diagnostic or click its line number to go to the reported column.
-Editing the source hides outdated markers.
-Dismiss an issue after reviewing it.
+Select an editable compiler location in Build Output to open the original source.
+RustRover, Visual Studio Code and Zed accept a line and column.
+For another command-line editor, Studio passes the file as one argument and supplies the one-based position in `PHOXAL_SOURCE_LINE` and `PHOXAL_SOURCE_COLUMN`.
+Generated files, dependencies and read-only sources remain diagnostic information.
+Managed builds still run in the isolated Linux guest.
 
-**Check** runs the saved definition through the same managed Rust checks as `phoxal-studio check`.
-Compiler diagnostics link to the source when the compiler identifies a file in the open package.
-Choose **External editor** to open the saved package in your configured application.
+If an earlier session left Rust drafts, the recovery dialog lets you copy their text.
+Choose **Recover**, then **Save** before editing those files externally.
+A conflicting disk change blocks a write and keeps the draft available.
+
 
 ## Assembly and design in the viewport
 

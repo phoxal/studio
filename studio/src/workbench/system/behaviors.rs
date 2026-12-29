@@ -412,7 +412,7 @@ pub(in crate::workbench) fn inspect(
                     "Linked Rust package"
                 };
                 ui.weak(origin).on_hover_text(path.display().to_string());
-                crate::workbench::workspace::source_tab(ui, editor, &path, &name, None);
+                crate::workbench::workspace::source_action(ui, editor, &path, &name);
             } else {
                 ui.colored_label(theme::WARNING.color(), "Behavior source unavailable.");
             }

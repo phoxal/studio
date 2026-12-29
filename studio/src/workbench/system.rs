@@ -174,12 +174,6 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     if !sketch_active && !feature_active {
                         return_actions(ui, editor);
                     }
-                    if !sketch_active
-                        && !feature_active
-                        && super::activity::navigation_blocker(editor).is_none()
-                    {
-                        super::source_editor::scenario_views(ui, editor, false);
-                    }
                     super::header::viewport_left_actions(ui, editor);
                     super::cad_commands::toolbar(ui, editor, sketch_active, feature_active);
                 },

@@ -53,12 +53,11 @@ struct Launcher {
             )
             return
         }
-        if (arguments.count == 8 || arguments.count == 9) && ["build", "analyze"].contains(arguments[1]) {
+        if (arguments.count == 8 || arguments.count == 9) && arguments[1] == "build" {
             let urls = arguments.dropFirst(2).map { URL(fileURLWithPath: $0) }
             try await cargo(
                 disk: urls[0], efi: urls[1], writable: urls[2], input: urls[3], output: urls[4],
-                job: .build(dependencies: urls[5]), sysroot: urls.count == 7 ? urls[6] : nil,
-                languageServer: arguments[1] == "analyze"
+                job: .build(dependencies: urls[5]), sysroot: urls.count == 7 ? urls[6] : nil
             )
             return
         }
@@ -240,7 +239,7 @@ struct Launcher {
     }
 
     @MainActor private static func cargo(
-        disk: URL, efi: URL, writable: URL, input: URL, output: URL, job: CargoJob, sysroot: URL?, languageServer: Bool = false
+        disk: URL, efi: URL, writable: URL, input: URL, output: URL, job: CargoJob, sysroot: URL?
     ) async throws {
         let configuration = try configuration(
             disk: disk, efi: efi, payload: writable, identifier: job.writableIdentifier, writablePayload: true,
@@ -267,12 +266,7 @@ struct Launcher {
             }
             let connection = try await connect(socket, port: 7333, in: vm, deadline: .now + .seconds(45))
             defer { connection.close() }
-            if languageServer {
-                signal(SIGPIPE, SIG_IGN)
-                await relay(control: try blockingDescriptor(connection), bulk: nil)
-            } else {
                 try await receiveBuild(try blockingDescriptor(connection), at: output)
-            }
             // The guest unmounts the Cargo disk before reporting success. Its root is disposable.
             if vm.canStop { try await stop(vm) }
         } catch {

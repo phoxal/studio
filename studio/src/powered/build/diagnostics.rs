@@ -128,7 +128,7 @@ impl Sources {
 }
 
 /// Resolve an execution slot without touching the filesystem or recomputing a manifest.
-pub(crate) fn authored_source<'a>(
+fn authored_source<'a>(
     root: &'a ResolvedRoot,
     plan: &Plan,
     driver: &'a DriverInstance,

@@ -842,8 +842,13 @@ fn case_result(
         ui.push_id(index, |ui| {
             preparation_failure(ui, &case.detail, |ui| {
                 if let Some((source, manifest)) = current_test_package(editor, case)
-                    && ui.button("Open test code…").clicked()
-                    && let Err(error) = crate::code_editor::open(editor, &source, &manifest)
+                    && let Err(error) = crate::code_editor::CodeTarget::test_error(
+                        ui,
+                        editor,
+                        source,
+                        manifest,
+                        &case.detail,
+                    )
                 {
                     editor.scenarios.error = Some(error);
                 }

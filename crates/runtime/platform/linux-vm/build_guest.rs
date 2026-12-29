@@ -281,10 +281,10 @@ fn toolchain() -> io::Result<Vec<u8>> {
     Ok(toolchain.stdout)
 }
 
-fn tool(name: &str) -> Command {
+fn cargo() -> Command {
     let mut cargo = unprivileged();
     cargo
-        .arg(format!("{TOOLCHAIN}/{name}"))
+        .arg(format!("{TOOLCHAIN}/cargo"))
         .env_clear()
         .env("PATH", format!("{TOOLCHAIN}:/usr/bin:/bin"))
         .env("HOME", CARGO_HOME)
@@ -293,8 +293,6 @@ fn tool(name: &str) -> Command {
         .env("CARGO_TERM_COLOR", "never");
     cargo
 }
-
-fn cargo() -> Command { tool("cargo") }
 
 fn prepare_dependencies() -> io::Result<ResultData> {
     let job = mount_input()?;
@@ -464,17 +462,6 @@ fn build() -> io::Result<ResultData> {
         .next()
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("missing Cargo workspace"))?;
-    if Path::new(INPUT).join("language-server").is_file() {
-        use std::os::unix::process::CommandExt as _;
-        expose_sources(&workspace)?;
-        mount_build_disks()?;
-        fs::copy(CARGO_CONFIG, Path::new(CARGO_HOME).join("config.toml"))?;
-        return Err(tool("rust-analyzer")
-            .current_dir(&workspace)
-            .env("CARGO_TARGET_DIR", TARGET_DIR)
-            .env("CARGO_NET_OFFLINE", "true")
-            .exec());
-    }
     let binary = lines
         .next()
         .ok_or_else(|| io::Error::other("missing Cargo target selector"))?;

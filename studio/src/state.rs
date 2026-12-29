@@ -556,11 +556,17 @@ pub fn dirty(session: &DocumentSession) -> bool {
 }
 
 pub(crate) fn source_dirty(session: &DocumentSession) -> bool {
-    session.rust_buffers().values().any(|f| f.dirty())
+    session.recovered_sources().values().any(|f| f.dirty())
         || session.pending_component_removals().next().is_some()
         || session.files().values().any(|source| source.is_dirty())
 }
 impl Recovery {
+    pub(crate) fn source_drafts(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.rust_files
+            .iter()
+            .map(|(path, (_, _, text))| (path.as_path(), text.as_str()))
+    }
+
     fn check_scope(&self, key: &Path) -> Result<(), String> {
         if self.key != key {
             return Err("recovery belongs to a different root".into());
@@ -633,7 +639,7 @@ impl Recovery {
         let recovery = Self {
             key: key.to_path_buf(),
             rust_files: session
-                .rust_buffers()
+                .recovered_sources()
                 .iter()
                 .filter(|(_, f)| f.dirty())
                 .map(|(path, f)| {
@@ -898,6 +904,54 @@ mod tests {
         );
         Preferences::load_at(&path).save_at(&path).unwrap();
         assert!(serde_json::from_slice::<Preferences>(&fs::read(&path).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn recovered_rust_drafts_save_once_and_never_overwrite_later_external_edits() {
+        let folder = Folder::new();
+        let owner = folder.0.join("behavior.xml");
+        fs::write(
+            &owner,
+            format!(
+                r#"<behavior schema="1" uid="{}" version="0.1.0" name="Draft" entry="Draft"/>"#,
+                DefinitionUid::from_bytes([37; 16]).unwrap()
+            ),
+        )
+        .unwrap();
+        let manifest = folder.0.join("Cargo.toml");
+        fs::write(&manifest, "[package]\nname='draft'\nversion='0.1.0'\n").unwrap();
+        fs::create_dir(folder.0.join("src")).unwrap();
+        let path = folder.0.join("src/lib.rs");
+        let (original, draft, external) = ("// original", "// recovered", "// external");
+        fs::write(&path, original).unwrap();
+        let mut session = DocumentSession::open(&owner).unwrap();
+        session
+            .restore_rust_file(&owner, &path, original, draft)
+            .unwrap();
+        Recovery::persist(&session).unwrap();
+        let recovery = Recovery::load(&owner).unwrap().unwrap();
+        let saved = DocumentSession::open(&owner).unwrap();
+        let mut restored = recovery.restore(&saved).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(dirty(&restored));
+        fs::write(&path, external).unwrap();
+        assert!(restored.save().is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), external);
+        assert!(recovery.restore(&saved).is_err());
+        assert_eq!(
+            recovery.source_drafts().next(),
+            Some((path.as_path(), draft))
+        );
+        fs::write(&path, original).unwrap();
+        restored.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), draft);
+        assert!(restored.recovered_sources().is_empty());
+        assert!(!dirty(&recovery.restore(&saved).unwrap()));
+        fs::write(&path, external).unwrap();
+        restored.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), external);
+        Recovery::persist(&restored).unwrap();
+        assert!(Recovery::load(&owner).unwrap().is_none());
     }
 
     #[test]

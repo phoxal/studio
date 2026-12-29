@@ -153,6 +153,10 @@ fn registry_resolution_failure_offers_retry_without_suggesting_source_edits() {
 #[test]
 #[ignore = "requires a provisioned managed build and runtime environment"]
 fn a_real_compiler_failure_has_a_focused_result_and_explicit_retry() {
+    use tracing_subscriber::prelude::*;
+    let log = crate::diagnostics::application_log();
+    let _capture =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(log.layer()));
     let (_dir, mut editor, code) = fixture();
     editor.run.prepare(
         editor.session.as_ref().unwrap().entry.clone(),
@@ -165,7 +169,9 @@ fn a_real_compiler_failure_has_a_focused_result_and_explicit_retry() {
             .error
             .as_ref()
             .unwrap()
-            .contains("checkpoint deliberate build failure")
+            .contains("checkpoint deliberate build failure"),
+        "{:?}",
+        editor.run.error
     );
     assert_eq!(editor.run.state.mode, Mode::Stopped);
     let ctx = egui::Context::default();
@@ -187,7 +193,12 @@ fn a_real_compiler_failure_has_a_focused_result_and_explicit_retry() {
     let workbench = crate::ui_qualification::context();
     crate::ui_qualification::frame(&workbench, &mut editor, vec![]);
     let logs = crate::ui_qualification::frame(&workbench, &mut editor, vec![]);
-    assert!(logs.contains_key("Collapse bottom panel"), "{logs:?}");
+    assert!(logs.contains_key("Close Console"), "{logs:?}");
+    assert!(
+        log.messages()
+            .iter()
+            .any(|entry| entry.message.contains("Run build failed"))
+    );
     assert!(logs.contains_key("Filter messages"), "{logs:?}");
     let labels = frame(&ctx, &mut editor, vec![]);
     click(&ctx, &mut editor, &labels, "Run build failed…");
@@ -217,7 +228,12 @@ fn a_real_compiler_failure_has_a_focused_result_and_explicit_retry() {
     );
     assert_eq!(failure.diagnostics[0].line, 2);
     assert_eq!(
-        failure.editable_source().unwrap().manifest,
+        failure
+            .diagnostics
+            .iter()
+            .find_map(crate::powered::CompilerDiagnostic::editable_source)
+            .unwrap()
+            .manifest,
         code.parent()
             .unwrap()
             .parent()
@@ -270,7 +286,46 @@ fn a_real_compiler_failure_has_a_focused_result_and_explicit_retry() {
     );
     finish(&mut editor);
     assert!(editor.run.build_failure.is_some());
-    std::fs::write(code, valid_code()).unwrap();
+    // A configured command-line editor repairs the original file at the compiler span.
+    // The test editor records the exact path and position that Studio passed to it.
+    let package = code
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    let command = package.join("editor.sh");
+    std::fs::write(
+        &command,
+        r#"set -eu
+printf '%s|%s|%s' "$1" "$PHOXAL_SOURCE_LINE" "$PHOXAL_SOURCE_COLUMN" > opened
+test "$1" = "$PWD/src/lib.rs"
+test "$PHOXAL_SOURCE_LINE" = 2
+cp corrected "$1"
+"#,
+    )
+    .unwrap();
+    std::fs::write(package.join("corrected"), valid_code()).unwrap();
+    editor.preferences.code_editor = Some(crate::code_editor::Configuration::Custom {
+        executable: "/bin/sh".into(),
+        arguments: "editor.sh".into(),
+    });
+    let labels = frame(&ctx, &mut editor, vec![]);
+    click(&ctx, &mut editor, &labels, "src/lib.rs:2:1");
+    assert!(crate::code_editor::launching(&editor));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while crate::code_editor::launching(&editor) {
+        crate::code_editor::poll(&mut editor);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!crate::code_editor::busy(&editor));
+    assert_eq!(
+        std::fs::read_to_string(package.join("opened")).unwrap(),
+        format!("{}|2|1", code.canonicalize().unwrap().display())
+    );
+    assert_eq!(std::fs::read_to_string(&code).unwrap(), valid_code());
     let labels = frame(&ctx, &mut editor, vec![]);
     click(&ctx, &mut editor, &labels, "Retry build");
     finish(&mut editor);

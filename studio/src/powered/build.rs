@@ -4,7 +4,7 @@ use super::*;
 pub(crate) mod composition;
 pub(crate) mod dep_witness;
 mod diagnostics;
-pub(crate) use diagnostics::{AuthoredCode, DiagnosticOrigin, authored_source};
+pub(crate) use diagnostics::{AuthoredCode, DiagnosticOrigin};
 pub(crate) mod driver_settings;
 mod fingerprint;
 pub(crate) use fingerprint::{CheckedInputs, ReviewedInputs, fingerprint};
@@ -195,55 +195,18 @@ pub(crate) fn program_bindings(root: &ResolvedRoot) -> ProgramBindings<'_> {
     bindings
 }
 
-pub(crate) enum ProgramProject {
-    DriverWorkspace(PathBuf),
-    Staged { manifest: PathBuf, lease: Lease },
-}
-
-/// Resolve the authored workspace or prepare a standalone project with generated bindings.
-pub(crate) fn program_project(
-    owner: &Path,
-    entry: Option<&Path>,
-    cancel: &AtomicBool,
-) -> Result<ProgramProject, String> {
-    let root = crate::resolution::resolve(owner)?;
-    let requested = entry
-        .map(Path::canonicalize)
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let manifest = match root.root().definition() {
-        Definition::Assembly(component) if root.root().kind() == crate::source::Kind::Component => {
-            component
-                .integration
-                .driver
-                .as_ref()
-                .map(|driver| &driver.manifest)
-        }
-        Definition::Scenario(scenario) => {
-            scenario.program.as_ref().map(|program| &program.manifest)
-        }
-        _ => None,
-    }
-    .ok_or("Open a Component with a Driver or a Scenario with a Rust program")?;
-    let manifest = root
-        .entry
-        .parent()
-        .ok_or("Program has no owner directory")?
-        .join(manifest)
+/// Prepare the saved test program with generated bindings for an isolated check.
+fn check_project(root: &ResolvedRoot, cancel: &AtomicBool) -> Result<(PathBuf, Lease), String> {
+    let manifest = phoxal_project::rust_manifest(&root.entry, root.root())
+        .ok_or("Open a Scenario with a Rust program")?
         .canonicalize()
         .map_err(|error| error.to_string())?;
-    if requested.as_ref().is_some_and(|path| path != &manifest) {
-        return Err("The Rust package changed; reopen its owning source".into());
-    }
-    let bindings = program_bindings(&root);
-    let binding = bindings
+    let bindings = program_bindings(root);
+    bindings
         .sources
         .get(&manifest)
         .ok_or("Program manifest must remain inside its owning package")?;
     let mut authored = read_manifest(&manifest)?;
-    if matches!(binding, BindingSource::Driver(_)) && workspace::declared(&authored) {
-        return Ok(ProgramProject::DriverWorkspace(manifest));
-    }
     let (package, dependency) = phoxal_dependency(&authored, &manifest)?;
     let registry = dependency
         .get("registry")
@@ -259,15 +222,9 @@ pub(crate) fn program_project(
     }
     let mut packages =
         super::packages::Packages::new(BTreeMap::from([(manifest.clone(), authored)]), &bindings);
-    if requested.is_some() {
-        packages.for_editor(&manifest);
-    }
     let lease = lease(cancel)?;
     let project = packages.relocate(&manifest)?;
-    Ok(ProgramProject::Staged {
-        manifest: project,
-        lease,
-    })
+    Ok((project, lease))
 }
 
 fn phoxal_dependency<'a>(
@@ -468,7 +425,11 @@ fn linked_application_manifest<'a>(
     manifest["profile"]["release"]["opt-level"] = toml_edit::value("s");
     manifest["profile"]["release"]["lto"] = toml_edit::value(true);
     manifest["dependencies"]["phoxal"]["package"] = toml_edit::value(sdk_package);
-    manifest["dependencies"]["phoxal"]["version"] = toml_edit::value(requirement);
+    // An explicit path without a version admits a local prerelease. Adding a wildcard
+    // would make Cargo reject the same SDK selected by the authored manifest.
+    if sdk.is_none() || requirement != "*" {
+        manifest["dependencies"]["phoxal"]["version"] = toml_edit::value(requirement);
+    }
     manifest["dependencies"]["phoxal"]["default-features"] = toml_edit::value(false);
     if let Some(path) = &sdk {
         manifest["dependencies"]["phoxal"]["path"] =
@@ -641,13 +602,7 @@ pub(crate) fn check_definition(
             return Ok(outputs);
         }
     }
-    let ProgramProject::Staged {
-        manifest,
-        lease: _lease,
-    } = program_project(source, None, cancel)?
-    else {
-        return Err("Check a Driver through its Component or workspace manifest.".into());
-    };
+    let (manifest, _lease) = check_project(&root, cancel)?;
     outputs.push(check_relocated_program(
         manifest.parent().ok_or("Missing prepared Cargo package")?,
         cancel,
@@ -888,58 +843,6 @@ fn check_managed_package(
     let builder = environment.prepare(metadata, &cache, cancel)?;
     let output = builder.check(directory, binary, &inputs, &cache, cancel)?;
     Ok((output, inputs))
-}
-
-/// Capture the same packages, generated bindings and locked offline dependencies used by Check.
-pub(crate) fn language_server(
-    owner: &Path,
-    directory: &Path,
-    progress: &crate::software_check::CheckProgress,
-    cancel: &AtomicBool,
-) -> Result<(Command, PathBuf, ReviewedInputs), String> {
-    let root = crate::resolution::resolve(owner)?;
-    let source = phoxal_project::rust_manifest(&root.entry, root.root())
-        .ok_or("This definition has no Rust package.")?;
-    managed_check_readiness()?.prepare(cancel, |stage| progress.update(Some(stage)))?;
-    progress.update(None);
-    let environment =
-        linux_environment::CheckEnvironment::open(linux_environment::Profile::Virtual)?;
-    let _lease = lease(cancel)?;
-    let mut manifest = linked_application_manifest(
-        "language",
-        [("authored", source.as_path(), None)],
-        &program_bindings(&root),
-    )?;
-    manifest["dependencies"]["phoxal"]
-        .as_table_like_mut()
-        .unwrap()
-        .remove("features");
-    if root.root().kind() == crate::source::Kind::Component {
-        for member in ["hardware", "simulation"] {
-            let path = source.with_file_name(member);
-            if path.join("Cargo.toml").is_file() {
-                let member_manifest = read_manifest(&path.join("Cargo.toml"))?;
-                let name = member_manifest["package"]["name"]
-                    .as_str()
-                    .ok_or("Missing Driver package name.")?;
-                manifest["dependencies"][member]["path"] =
-                    toml_edit::value(path.to_str().ok_or("Non-UTF-8 Driver path.")?);
-                manifest["dependencies"][member]["package"] = toml_edit::value(name);
-            }
-        }
-    }
-    let (package, _) = generated_package("language", manifest, "")?;
-    let (output, _) = cargo_metadata_on(&package, Some(environment.cargo_target()), cancel)?;
-    if !output.success || output.truncated {
-        return Err(output.diagnostics());
-    }
-    let metadata = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Invalid Cargo metadata: {e}"))?;
-    let inputs = CheckedInputs::capture(&metadata)?;
-    let cache = crate::bindings::artifact_directory()?.join("software-checks");
-    let builder = environment.prepare(&metadata, &cache, cancel)?;
-    let command = builder.language_server(directory, &package, &inputs, &cache, cancel)?;
-    Ok((command, package, inputs.reviewed_files()?))
 }
 
 pub(crate) fn managed_check_readiness() -> Result<LinuxReadiness, String> {
@@ -1464,18 +1367,18 @@ impl CargoOutput {
         rendered
     }
 }
-impl BuildFailure {
+impl CompilerDiagnostic {
     pub(crate) fn editable_source(&self) -> Option<&AuthoredCode> {
+        let DiagnosticOrigin::Authored(code) = &self.origin else {
+            return None;
+        };
         let ordinary =
             |path: &Path| path.is_file() && path.canonicalize().is_ok_and(|actual| actual == path);
-        self.diagnostics.iter().find_map(|diagnostic| {
-            let DiagnosticOrigin::Authored(code) = &diagnostic.origin else {
-                return None;
-            };
-            (code.editable && ordinary(&code.source) && ordinary(&code.manifest)).then_some(code)
-        })
+        (code.editable && ordinary(&code.source) && ordinary(&code.manifest)).then_some(code)
     }
+}
 
+impl BuildFailure {
     fn capture(
         root: &ResolvedRoot,
         host: &Origin,
@@ -2043,6 +1946,32 @@ fn ensure_driver_cache(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod qualification {
     use super::*;
+
+    #[test]
+    fn local_sdk_without_a_version_keeps_path_only_semantics_for_prereleases() {
+        let folder = tempfile::tempdir().unwrap();
+        let package = folder.path().canonicalize().unwrap();
+        let manifest = package.join("Cargo.toml");
+        let sdk = package.join("sdk");
+        fs::create_dir(&sdk).unwrap();
+        for requirement in [None, Some("=1.0.0-alpha.1")] {
+            let version =
+                requirement.map_or_else(String::new, |value| format!(", version={value:?}"));
+            fs::write(&manifest, format!("[package]\nname='device'\nversion='0.1.0'\n[dependencies]\nphoxal={{path='sdk'{version}}}")).unwrap();
+            let generated = linked_application_manifest(
+                "proof",
+                [("driver_0", manifest.as_path(), None)],
+                &ProgramBindings::for_source(&manifest),
+            )
+            .unwrap();
+            let selected = &generated["dependencies"]["phoxal"];
+            assert_eq!(selected["path"].as_str(), sdk.to_str());
+            assert_eq!(
+                selected.get("version").and_then(toml_edit::Item::as_str),
+                requirement
+            );
+        }
+    }
 
     #[test]
     fn cache_lease_releases_the_lock_while_an_inherited_descriptor_is_open() {

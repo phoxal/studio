@@ -233,39 +233,12 @@ impl Environment {
         dependencies: &Path,
         sysroot: Option<&Path>,
     ) -> io::Result<Command> {
-        self.builder_command(
-            directory,
-            input,
-            Some(previous_cache),
-            dependencies,
-            sysroot,
-        )
-    }
-
-    /// Keep a private offline builder alive for one document's LSP connection.
-    pub fn language_server(
-        &self,
-        directory: &Path,
-        input: &Path,
-        dependencies: &Path,
-    ) -> io::Result<Command> {
-        self.builder_command(directory, input, None, dependencies, None)
-    }
-
-    fn builder_command(
-        &self,
-        directory: &Path,
-        input: &Path,
-        previous_cache: Option<&Path>,
-        dependencies: &Path,
-        sysroot: Option<&Path>,
-    ) -> io::Result<Command> {
         if let Some(sysroot) = sysroot {
             validate_sysroot(sysroot)?;
         }
         self.clone_guest(directory)?;
         let cache = directory.join("cache");
-        if let Some(previous_cache) = previous_cache.filter(|p| p.is_file()) {
+        if previous_cache.is_file() {
             clone_disk(previous_cache, &cache)?;
         } else {
             sparse_cargo_disk(&cache)?;
@@ -275,11 +248,7 @@ impl Environment {
         let mut command = Command::new(&self.launcher);
         command
             .env_clear()
-            .arg(if previous_cache.is_some() {
-                "build"
-            } else {
-                "analyze"
-            })
+            .arg("build")
             .args([directory.join("disk"), directory.join("efi"), cache])
             .arg(input)
             .arg(result)

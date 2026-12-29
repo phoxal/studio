@@ -232,7 +232,7 @@ pub(super) fn configure_host(editor: &mut Editor, ctx: &egui::Context) {
 
 pub(super) fn reveal_hardware(editor: &mut Editor) {
     sync_owner(editor);
-    super::source_editor::return_to_workspace(editor);
+    super::clear_inspection(editor);
     editor.activity.develop.page = Page::Hardware;
 }
 
@@ -259,7 +259,7 @@ pub(super) fn reveal_search_target(
     };
     let mut state = std::mem::take(&mut editor.activity.develop);
     state.page = Page::Software;
-    super::source_editor::return_to_workspace(editor);
+    super::clear_inspection(editor);
     editor.preferences.inspector_hidden = false;
     super::restore_work_area(editor);
     state.select(editor, ctx, selection);
@@ -309,7 +309,7 @@ pub(super) fn finish_frame(editor: &mut Editor, ctx: &egui::Context) {
         Some(Intent::Hardware) => reveal_hardware(editor),
         Some(Intent::Software) => {
             editor.activity.develop.page = Page::Software;
-            super::source_editor::return_to_workspace(editor);
+            super::clear_inspection(editor);
         }
         None => {}
     }
@@ -333,7 +333,7 @@ fn create_controller(editor: &mut Editor, ctx: &egui::Context) -> Result<(), Str
     editor.refresh()?;
     editor.persist_recovery()?;
     reveal_search_target(editor, ctx, &SearchTarget::Controller { executable: true });
-    super::source_editor::open(editor, &owner, &manifest)
+    crate::code_editor::open(editor, &owner, &manifest)
 }
 
 fn behavior_menu(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, compact: bool) {
@@ -364,29 +364,13 @@ fn software_commands(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) 
     widgets::submenu::popup(&build, |ui| crate::software_check::build::show(ui, editor));
 }
 
-pub(super) fn controller_views(ui: &mut egui::Ui, editor: &mut Editor) {
-    let mut state = std::mem::take(&mut editor.activity.develop);
-    page_tabs(ui, editor, &mut state, true, true);
-    editor.activity.develop = state;
-}
-
-fn page_tabs(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    state: &mut State,
-    source: bool,
-    controller: bool,
-) {
+fn page_tabs(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, controller: bool) {
     let labels: &[&str] = if controller {
         &["Software", "Hardware", "Controller code"]
     } else {
         &["Software", "Hardware"]
     };
-    let selected = if source {
-        2
-    } else {
-        usize::from(state.page == Page::Hardware)
-    };
+    let selected = usize::from(state.page == Page::Hardware);
     if let Some(page) = ui
         .add_enabled_ui(state.cable.is_none(), |ui| {
             workspace::views(ui, labels, selected)
@@ -403,7 +387,7 @@ fn page_tabs(
             } else {
                 Page::Hardware
             };
-            super::source_editor::return_to_workspace(editor);
+            super::clear_inspection(editor);
         }
     }
 }
@@ -419,7 +403,6 @@ fn tools(
         ui,
         editor,
         state,
-        false,
         composition
             .node(&NodeKey::Controller)
             .is_some_and(|node| !node.exposes_public_mappings()),
@@ -558,7 +541,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.push_id(&owner, |ui| {
         let mut state = std::mem::take(&mut editor.activity.develop);
         state.follow_source(editor, ui.ctx(), &doc, &composition);
-        panels(ui, editor, &doc, &composition, &mut state, |_, _, _| 0);
+        panels(ui, editor, &doc, &composition, &mut state);
         workspace::toolbar(ui, editor, |ui, editor| {
             tools(ui, editor, &doc, &composition, &mut state)
         });
@@ -589,32 +572,18 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     });
 }
 
-pub(super) fn controller_panels(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    doc: &SourceDocument,
-    files: impl FnOnce(&mut egui::Ui, &mut Editor, &str) -> usize,
-) {
-    sync_owner(editor);
-    let mut state = std::mem::take(&mut editor.activity.develop);
-    let composition = Composition::read(editor, doc);
-    panels(ui, editor, doc, &composition, &mut state, files);
-    editor.activity.develop = state;
-}
-
 fn panels(
     ui: &mut egui::Ui,
     editor: &mut Editor,
     doc: &SourceDocument,
     composition: &Composition,
     state: &mut State,
-    files: impl FnOnce(&mut egui::Ui, &mut Editor, &str) -> usize,
 ) {
     workspace::browser(ui, editor, |ui, editor, query| {
         if state.cable.is_some() {
             ui.disable();
         }
-        browser::show(ui, editor, composition, state, query, files)
+        browser::show(ui, editor, composition, state, query)
     });
     workspace::inspector(ui, editor, |ui, editor| {
         if state.cable.is_some() {
@@ -628,11 +597,7 @@ fn open_source(editor: &mut Editor, node: &Node) {
     if !node.exposes_public_mappings()
         && let Some(owner) = &node.source
     {
-        if matches!(node.key, NodeKey::Controller) {
-            workspace::open_source(editor, owner);
-        } else {
-            workspace::visit_source(editor, owner);
-        }
+        workspace::open_source(editor, owner);
     }
 }
 

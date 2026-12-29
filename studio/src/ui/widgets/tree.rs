@@ -379,17 +379,6 @@ pub(crate) fn results(ui: &mut egui::Ui, query: &str, render: impl FnOnce(&mut e
     }
 }
 
-pub(crate) fn highlighted(text: &str, query: &str, ui: &egui::Ui) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::simple(
-        text.into(),
-        egui::FontId::proportional(13.),
-        theme::TEXT.color(),
-        ui.available_width(),
-    );
-    highlight(&mut job, query);
-    job
-}
-
 fn highlight(job: &mut egui::text::LayoutJob, query: &str) {
     let lower = job.text.to_lowercase();
     if lower.len() != job.text.len() || query.is_empty() {

@@ -4,7 +4,7 @@ mod controller;
 mod project_edits;
 mod rust_source;
 pub use rust_source::{
-    MAX_SOURCE_BYTES, RustBuffer, rust_library_file, rust_manifest, starter_rust_manifest,
+    MAX_SOURCE_BYTES, RecoveredSource, rust_library_file, rust_manifest, starter_rust_manifest,
 };
 
 pub use component_draft::ComponentDraft;
@@ -114,7 +114,7 @@ pub struct DocumentSession {
     pub package: PathBuf,
     project: Option<ProjectSession>,
     files: BTreeMap<PathBuf, DocumentState>,
-    rust_buffers: BTreeMap<PathBuf, RustBuffer>,
+    recovered_sources: BTreeMap<PathBuf, RecoveredSource>,
     created_components: BTreeMap<PathBuf, Option<String>>,
     component_draft: Option<PathBuf>,
     pub selection: Option<Selection>,
@@ -208,7 +208,7 @@ impl DocumentSession {
             package: root.package,
             project,
             files,
-            rust_buffers: BTreeMap::new(),
+            recovered_sources: BTreeMap::new(),
             created_components: BTreeMap::new(),
             component_draft: None,
             selection: None,
@@ -251,7 +251,7 @@ impl DocumentSession {
             package,
             project: None,
             files,
-            rust_buffers: BTreeMap::new(),
+            recovered_sources: BTreeMap::new(),
             created_components: BTreeMap::new(),
             component_draft: None,
             selection: None,
@@ -1126,7 +1126,11 @@ impl DocumentSession {
         }
         let new_count = changed.len() - authored_count;
         changed.rotate_left(authored_count);
-        for (path, file) in self.rust_buffers.iter().filter(|(_, file)| file.dirty()) {
+        for (path, file) in self
+            .recovered_sources
+            .iter()
+            .filter(|(_, file)| file.dirty())
+        {
             self.writable(&file.owner)?;
             self.validate_rust_path(&file.owner, path)?;
             if !paths.insert(path.clone()) {
@@ -1190,9 +1194,7 @@ impl DocumentSession {
             self.require_unreferenced_removals(project.as_ref(), &removals)?;
             Ok(())
         })?;
-        for file in self.rust_buffers.values_mut().filter(|f| f.dirty()) {
-            file.baseline.clone_from(&file.text);
-        }
+        self.recovered_sources.clear();
         for change in changed.into_iter().skip(new_count).take(authored_count) {
             let state = self.files.get_mut(&change.path).unwrap();
             state.baseline = Some(state.document.write());

@@ -1,4 +1,4 @@
-//! Rust and Cargo buffers use the same save journal as the owning definition.
+//! Preserve unsaved Rust and Cargo drafts from recovery journals until the owner saves them.
 use super::*;
 
 pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
@@ -12,13 +12,13 @@ pub fn starter_rust_manifest(name: &str) -> String {
 }
 
 #[derive(Clone, Debug)]
-pub struct RustBuffer {
+pub struct RecoveredSource {
     pub owner: PathBuf,
     pub baseline: String,
     pub text: String,
 }
 
-impl RustBuffer {
+impl RecoveredSource {
     pub fn dirty(&self) -> bool {
         self.text != self.baseline
     }
@@ -86,8 +86,8 @@ fn source_path(root: &Path, path: &Path, driver: bool) -> bool {
 }
 
 impl DocumentSession {
-    pub fn rust_buffers(&self) -> &BTreeMap<PathBuf, RustBuffer> {
-        &self.rust_buffers
+    pub fn recovered_sources(&self) -> &BTreeMap<PathBuf, RecoveredSource> {
+        &self.recovered_sources
     }
 
     pub(super) fn validate_rust_path(&self, owner: &Path, path: &Path) -> Result<(), String> {
@@ -112,67 +112,6 @@ impl DocumentSession {
         Ok(())
     }
 
-    pub fn open_rust_file(&mut self, path: &Path) -> Result<(), String> {
-        self.validate_rust_path(&self.entry, path)?;
-        if !self.rust_buffers.contains_key(path) {
-            let text = resolution::read_text(path, MAX_SOURCE_BYTES)?;
-            self.rust_buffers.insert(
-                path.into(),
-                RustBuffer {
-                    owner: self.entry.clone(),
-                    baseline: text.clone(),
-                    text,
-                },
-            );
-        }
-        Ok(())
-    }
-
-    pub fn validate_new_rust_file(&self, path: &Path) -> Result<(), String> {
-        self.writable(&self.entry)?;
-        let manifest = rust_manifest(&self.entry, self.root())
-            .ok_or("This definition has no Rust package.")?;
-        let root = manifest.parent().ok_or("Missing Rust package directory.")?;
-        let parent = path.parent().ok_or("Choose a source folder.")?;
-        if !root.starts_with(self.entry.parent().ok_or("Missing owning document")?)
-            || !source_path(root, path, self.root().kind() == Kind::Component)
-            || path.extension().is_none_or(|ext| ext != "rs")
-            || parent.canonicalize().ok().as_deref() != Some(parent)
-            || path.symlink_metadata().is_ok()
-        {
-            return Err(
-                "Choose a new .rs file in an existing source directory inside this package.".into(),
-            );
-        }
-        Ok(())
-    }
-
-    pub fn create_rust_file(&mut self, path: &Path) -> Result<(), String> {
-        self.validate_new_rust_file(path)?;
-        save::transaction(
-            self.journal_owner(),
-            &[save::FileChange {
-                path: path.into(),
-                before: None,
-                after: Vec::new(),
-            }],
-        )?;
-        self.open_rust_file(path)
-    }
-
-    pub fn edit_rust_file(&mut self, path: &Path, text: String) -> Result<(), String> {
-        self.writable(&self.entry)?;
-        self.validate_rust_path(&self.entry, path)?;
-        if text.len() > MAX_SOURCE_BYTES {
-            return Err("Source exceeds the 1 MiB editor limit.".into());
-        }
-        self.rust_buffers
-            .get_mut(path)
-            .ok_or("Open the source file first.")?
-            .text = text;
-        Ok(())
-    }
-
     pub fn restore_rust_file(
         &mut self,
         owner: &Path,
@@ -188,38 +127,24 @@ impl DocumentSession {
         if baseline.len().max(text.len()) > MAX_SOURCE_BYTES {
             return Err("Recovered source exceeds 1 MiB.".into());
         }
-        self.rust_buffers.insert(
+        let saved = resolution::read_text(path, MAX_SOURCE_BYTES)?;
+        if saved == text {
+            return Ok(());
+        }
+        if saved != baseline {
+            return Err(format!(
+                "{} changed on disk. Copy the recovered draft before discarding it or restoring the original file.",
+                path.display()
+            ));
+        }
+        self.recovered_sources.insert(
             path.into(),
-            RustBuffer {
+            RecoveredSource {
                 owner: owner.to_owned(),
                 baseline: baseline.into(),
                 text: text.into(),
             },
         );
         Ok(())
-    }
-
-    pub fn reload_rust_file(&mut self, path: &Path) -> Result<(), String> {
-        self.validate_rust_path(&self.entry, path)?;
-        let text = resolution::read_text(path, MAX_SOURCE_BYTES)?;
-        self.rust_buffers.insert(
-            path.into(),
-            RustBuffer {
-                owner: self.entry.clone(),
-                baseline: text.clone(),
-                text,
-            },
-        );
-        Ok(())
-    }
-
-    pub fn close_rust_file(&mut self, path: &Path) {
-        if self
-            .rust_buffers
-            .get(path)
-            .is_some_and(|file| !file.dirty())
-        {
-            self.rust_buffers.remove(path);
-        }
     }
 }

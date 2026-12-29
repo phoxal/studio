@@ -6,7 +6,6 @@ pub(super) fn show(
     composition: &Composition,
     state: &mut State,
     query: &str,
-    files: impl FnOnce(&mut egui::Ui, &mut Editor, &str) -> usize,
 ) -> usize {
     egui::ScrollArea::vertical()
         .id_salt("development-objects")
@@ -82,7 +81,6 @@ pub(super) fn show(
                     open_source(editor, node);
                 }
             }
-            count += files(ui, editor, query);
             ui.add_space(theme::GAP);
             for drivers in [false, true] {
                 let (title, icon, group, collapsed) = if drivers {
@@ -169,16 +167,7 @@ pub(super) fn show(
                                     node.display_title(),
                                     state.selection == selected,
                                 );
-                                let response = if let Some(source) = &node.source {
-                                    let (row, open) =
-                                        workspace::document_row(ui, editor, entry, source);
-                                    if open {
-                                        workspace::visit_source(editor, source);
-                                    }
-                                    row
-                                } else {
-                                    entry.show_wrapped(ui)
-                                };
+                                let response = entry.show_wrapped(ui);
                                 let mut help = node.inspection_help();
                                 if node.source.is_some() {
                                     help.push_str("\nDouble-click to open source");
@@ -186,7 +175,7 @@ pub(super) fn show(
                                 if response.double_clicked()
                                     && let Some(source) = &node.source
                                 {
-                                    workspace::visit_source(editor, source);
+                                    workspace::open_source(editor, source);
                                 }
                                 if response.on_hover_text(help).clicked() {
                                     state.select(editor, ui.ctx(), selected);

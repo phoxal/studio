@@ -2389,30 +2389,25 @@ fn scenario_seed_input_has_a_persistent_accessible_label_without_editing_source(
 }
 
 #[test]
-fn scenario_test_code_and_setup_share_one_document_and_preserve_edits() {
+fn scenario_opens_its_external_editor_without_leaving_the_current_test() {
     let (_folder, mut editor) = editor();
+    editor.preferences.code_editor = None;
     let owner = editor.active.clone();
     let ctx = context();
     frame(&ctx, &mut editor, vec![]);
-    click(&ctx, &mut editor, "Setup");
-    click(&ctx, &mut editor, "Test code");
-    crate::code_editor::poll(&mut editor);
-    frame(&ctx, &mut editor, vec![]);
-    let session = editor.session.as_mut().unwrap();
-    let path = session.rust_buffers().keys().next().unwrap().clone();
-    let draft = format!("{}\n// keep my change", session.rust_buffers()[&path].text);
-    session.edit_rust_file(&path, draft.clone()).unwrap();
-    click(&ctx, &mut editor, "Scene setup");
+    click(&ctx, &mut editor, "Run Test…");
+    click(&ctx, &mut editor, "Open Code…");
+    assert!(crate::code_editor::busy(&editor));
+    crate::code_editor::cancel(&mut editor);
     assert_eq!(editor.active, owner);
-    assert!(!frame(&ctx, &mut editor, vec![]).contains_key("Find in file"));
-    click(&ctx, &mut editor, "Test code");
-    crate::code_editor::poll(&mut editor);
-    frame(&ctx, &mut editor, vec![]);
-    assert_eq!(editor.active, owner);
-    assert!(frame(&ctx, &mut editor, vec![]).contains_key("Find in file"));
-    assert_eq!(
-        editor.session.as_ref().unwrap().rust_buffers()[&path].text,
-        draft
+    assert!(!editor.dirty());
+    assert!(
+        editor
+            .session
+            .as_ref()
+            .unwrap()
+            .recovered_sources()
+            .is_empty()
     );
 }
 

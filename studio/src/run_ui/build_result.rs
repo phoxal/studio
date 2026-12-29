@@ -1,6 +1,5 @@
 //! Build Output for the simulation preparation owned by the current Scene or Scenario.
 use super::*;
-use crate::powered::build::DiagnosticOrigin;
 
 pub(crate) fn available(editor: &Editor) -> bool {
     scene_visible(editor)
@@ -27,25 +26,6 @@ fn captured_applications(editor: &Editor) -> Option<&crate::run::Prepared> {
     (capture.root.entry == session.entry && !capture.powered.hosts.is_empty()).then_some(capture)
 }
 
-fn location(diagnostic: &crate::powered::CompilerDiagnostic, file: &std::path::Path) -> String {
-    let relative = match &diagnostic.origin {
-        DiagnosticOrigin::Authored(code) => code
-            .manifest
-            .parent()
-            .and_then(|package| file.strip_prefix(package).ok())
-            .unwrap_or(file),
-        _ => file,
-    };
-    if diagnostic.line == 0 {
-        return relative.display().to_string();
-    }
-    format!(
-        "{}:{}:{}",
-        relative.display(),
-        diagnostic.line,
-        diagnostic.column
-    )
-}
 pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
     if !editor.run.build_result_open {
         return;
@@ -124,7 +104,8 @@ fn show_failure(ctx: &egui::Context, editor: &mut Editor, failure: &crate::power
             .output
             .contains("Cannot acquire locked dependencies in Linux:")
         && crate::powered::build::registry_lookup_failed(&failure.output);
-    let target = failure.editable_source();
+    let target = crate::code_editor::CodeTarget::first(failure);
+    let mut clicked = None;
     let draft = editor.edit_in_progress() || editor.has_editor_draft();
     let scene = editor.document().is_some_and(|d| d.kind().is_world())
         && editor
@@ -144,7 +125,7 @@ fn show_failure(ctx: &egui::Context, editor: &mut Editor, failure: &crate::power
             enabled: can_recover,
         })
     } else {
-        target.map(|_| widgets::dialog::Secondary {
+        target.as_ref().map(|_| widgets::dialog::Secondary {
             label: "Open Code…",
             enabled: true,
         })
@@ -189,13 +170,8 @@ fn show_failure(ctx: &egui::Context, editor: &mut Editor, failure: &crate::power
                     ui.label("Cargo could not prepare the Run. Review its output below.");
                 }
                 for diagnostic in failure.diagnostics.iter().take(4) {
-                    ui.colored_label(theme::ERROR.color(), &diagnostic.message);
-                    if let DiagnosticOrigin::Authored(source) = &diagnostic.origin {
-                        ui.weak(&source.label);
-                    }
-                    if let Some(file) = &diagnostic.file {
-                        ui.monospace(location(diagnostic, file))
-                            .on_hover_text(file.display().to_string());
+                    if let Some(target) = crate::code_editor::CodeTarget::link(ui, diagnostic) {
+                        clicked = Some(target);
                     }
                     ui.add_space(4.);
                 }
@@ -273,9 +249,8 @@ fn show_failure(ctx: &egui::Context, editor: &mut Editor, failure: &crate::power
     } else {
         actions.accept
     };
-    if show_code
-        && let Some(target) = target
-        && let Err(error) = crate::code_editor::open(editor, &target.source, &target.manifest)
+    if let Some(target) = clicked.or_else(|| show_code.then_some(target).flatten())
+        && let Err(error) = target.open(editor)
     {
         editor.fail(error);
     }

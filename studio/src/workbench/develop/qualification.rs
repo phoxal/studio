@@ -166,17 +166,18 @@ fn browser_search_reports_empty_and_escape_restores_each_document() {
     verify(&mut editor);
     Activity::Develop.select(&mut editor);
     verify(&mut editor);
-    let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Open Indicator in a new tab");
-    crate::code_editor::poll(&mut editor);
-    assert_eq!(editor.document().unwrap().kind(), Kind::Behavior);
-    verify(&mut editor);
     drop(editor);
     let mut component =
         Editor::testing(DocumentSession::open(dir.path().join("component/component.xml")).unwrap());
     verify(&mut component);
+    // The Component's driver page has no file browser.
     Activity::Develop.select(&mut component);
-    verify(&mut component);
+    let ctx = crate::ui_qualification::context();
+    assert!(
+        frame(&ctx, &mut component, None)
+            .iter()
+            .all(|(_, n)| n.label() != Some("Search Browser"))
+    );
     let worlds = crate::scenario::qualification::fixture();
     for file in ["scene.xml", "scenario.xml"] {
         let mut world = Editor::testing(DocumentSession::open(worlds.path().join(file)).unwrap());
@@ -186,7 +187,7 @@ fn browser_search_reports_empty_and_escape_restores_each_document() {
 }
 
 #[test]
-fn reciprocal_view_links_retain_selection_and_history_reuses_the_source_tab() {
+fn external_code_keeps_the_current_robot_and_selection() {
     let (_directory, mut editor) = fixture();
     let ctx = crate::ui_qualification::context();
     let system = editor.active.clone().unwrap();
@@ -201,20 +202,13 @@ fn reciprocal_view_links_retain_selection_and_history_reuses_the_source_tab() {
     activate(&ctx, &mut editor, "Show Software");
     assert_eq!(editor.activity.develop.page, Page::Software);
     assert_eq!(editor.activity.develop.selection, target);
-    activate(&ctx, &mut editor, "Open in new tab");
-    crate::code_editor::poll(&mut editor);
-    let behavior = editor.active.clone().unwrap();
-    assert_ne!(system, behavior);
-    activate(&ctx, &mut editor, "Back in navigation");
+    editor.preferences.code_editor = None;
+    activate(&ctx, &mut editor, "Open Code…");
+    assert!(crate::code_editor::busy(&editor));
+    crate::code_editor::cancel(&mut editor);
     assert_eq!(editor.active.as_ref(), Some(&system));
     assert_eq!(editor.activity.develop.selection, target);
-    activate(&ctx, &mut editor, "Forward in navigation");
-    assert_eq!(editor.active.as_ref(), Some(&behavior));
-    assert_eq!(editor.document_tabs().len(), 2);
-    activate(&ctx, &mut editor, "Back in navigation");
-    editor.close_document_tab(&behavior);
     assert_eq!(editor.document_tabs().len(), 1);
-    assert!(!editor.navigation.can_move(true));
 }
 
 #[test]
@@ -484,79 +478,6 @@ fn a_new_connection_stays_in_the_inspector_across_representations() {
 }
 
 #[test]
-fn reusable_source_has_its_own_tab_and_keeps_unsaved_text_and_cursor() {
-    let (_directory, mut editor) = fixture();
-    let system = editor.active.clone().unwrap();
-    let ctx = crate::ui_qualification::context();
-    for action in [
-        "Develop",
-        "Indicator · Behavior · indicator",
-        "Table",
-        "Hardware",
-    ] {
-        activate(&ctx, &mut editor, action);
-        assert_eq!(editor.active.as_ref(), Some(&system));
-    }
-    let selection = editor.activity.develop.selection.clone();
-    let width = crate::ui_qualification::structure_rect(&ctx).width();
-    activate(&ctx, &mut editor, "Open in new tab");
-    crate::code_editor::poll(&mut editor);
-    frame(&ctx, &mut editor, None);
-    let behavior = editor.active.clone().unwrap();
-    assert_eq!(editor.document().unwrap().kind(), Kind::Behavior);
-    let labels = frame(&ctx, &mut editor, None);
-    assert!(
-        !labels
-            .iter()
-            .any(|(_, node)| node.label() == Some("Develop"))
-    );
-    for label in [
-        "Browser",
-        "Search Browser",
-        "Hide Browser",
-        "Inspector",
-        "USED BY",
-    ] {
-        assert!(
-            labels
-                .iter()
-                .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label)),
-            "missing {label}"
-        );
-    }
-    assert_eq!(crate::ui_qualification::structure_rect(&ctx).width(), width);
-    let file = behavior.with_file_name("src/lib.rs");
-    let saved = std::fs::read_to_string(&file).unwrap();
-    crate::ui_qualification::focus_text_input(&ctx, &mut editor, &saved);
-    frame(
-        &ctx,
-        &mut editor,
-        Some(egui::Event::Text("// Draft".into())),
-    );
-    let cursor = crate::workbench::source_editor::cursor(&editor).unwrap();
-    activate(&ctx, &mut editor, "Go to tab");
-    assert_eq!(editor.active.as_ref(), Some(&system));
-    frame(&ctx, &mut editor, None);
-    assert_eq!(editor.activity.develop.selection, selection);
-    assert_eq!(editor.activity.develop.page, Page::Hardware);
-    assert!(editor.activity.develop.table);
-    activate(&ctx, &mut editor, "Go to Indicator tab");
-    assert_eq!(editor.active.as_ref(), Some(&behavior));
-    assert_eq!(editor.document_tabs().len(), 2);
-    frame(&ctx, &mut editor, None);
-    assert_eq!(
-        crate::workbench::source_editor::cursor(&editor),
-        Some(cursor)
-    );
-    assert!(
-        editor.session.as_ref().unwrap().rust_buffers()[&file]
-            .text
-            .contains("// Draft")
-    );
-    assert_eq!(std::fs::read_to_string(file).unwrap(), saved);
-}
-
-#[test]
 fn component_develop_leaves_its_solid_inspector_in_design() {
     let (directory, _) = fixture();
     let source = directory.path().join("component/component.xml");
@@ -572,25 +493,6 @@ fn component_develop_leaves_its_solid_inspector_in_design() {
     assert!(has(&mut editor, "Position & Rotation"));
     activate(&ctx, &mut editor, "Develop");
     assert!(has(&mut editor, "Configure Driver"));
-    let browser = crate::ui_qualification::structure_rect(&ctx);
-    activate(&ctx, &mut editor, "Source");
-    let nodes = frame(&ctx, &mut editor, None);
-    let bounds = |name: &str| {
-        nodes
-            .iter()
-            .find_map(|(_, node)| {
-                (node.label() == Some(name))
-                    .then(|| node.bounds())
-                    .flatten()
-            })
-            .unwrap_or_else(|| panic!("missing {name}"))
-    };
-    assert!(bounds("Driver").x1 <= bounds("Source").x0);
-    assert!(bounds("Source").x1 <= bounds("Find in file").x0);
-    assert_eq!(crate::ui_qualification::structure_rect(&ctx), browser);
-    activate(&ctx, &mut editor, "Driver");
-    assert!(has(&mut editor, "Configure Driver"));
-    assert!(!has(&mut editor, "Find in file"));
     assert!(!has(&mut editor, "Position & Rotation"));
     activate(&ctx, &mut editor, "Design");
     assert!(has(&mut editor, "Position & Rotation"));
@@ -1247,24 +1149,19 @@ fn repeated_drivers_show_occurrence_names_and_keep_stable_port_addresses() {
     }
     assert_eq!(editor.document().unwrap().digest(), digest);
 
-    activate(&ctx, &mut editor, "Open Left controls in a new tab");
-    crate::code_editor::poll(&mut editor);
-    assert_eq!(editor.document().unwrap().kind(), Kind::Component);
-    activate(&ctx, &mut editor, "Design");
-    let component = editor.active.clone();
-    let system = editor.parked_systems().next().unwrap().entry.clone();
-    editor.request(crate::app::Intent::Open(system));
-    let labels = frame(&ctx, &mut editor, None);
-    for label in ["Go to Left controls tab", "Go to Right controls tab"] {
-        assert!(
-            labels.iter().any(|(_, node)| node.label() == Some(label)),
-            "missing {label}"
-        );
+    editor.preferences.code_editor = None;
+    for (name, id) in [
+        ("Left controls", "controls"),
+        ("Right controls", "spare_controls"),
+    ] {
+        activate(&ctx, &mut editor, name);
+        activate(&ctx, &mut editor, "Open Code");
+        assert!(crate::code_editor::busy(&editor));
+        crate::code_editor::cancel(&mut editor);
+        assert_eq!(editor.selected().unwrap().as_str(), id);
+        assert_eq!(editor.document().unwrap().digest(), digest);
+        assert_eq!(editor.document_tabs().len(), 1);
     }
-    activate(&ctx, &mut editor, "Go to Right controls tab");
-    assert_eq!(editor.active, component);
-    assert_eq!(Activity::current(&editor), Activity::Design);
-    assert_eq!(editor.document_tabs().len(), 2);
 }
 
 #[test]
@@ -2043,83 +1940,6 @@ fn graph_labels_two_unlabeled_copies_of_the_same_driver_by_occurrence() {
         activate(&ctx, &mut editor, label);
         assert_eq!(editor.selected().unwrap().as_str(), occurrence);
     }
-}
-
-#[test]
-fn add_controller_opens_its_source_and_save_keeps_it_with_the_system() {
-    let (dir, mut editor) = fixture();
-    let owner = editor.active.clone().unwrap();
-    let before = std::fs::read_to_string(&owner).unwrap();
-    let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Develop");
-    activate(&ctx, &mut editor, "Table");
-    activate(&ctx, &mut editor, "Add Controller");
-    assert_eq!(std::fs::read_to_string(&owner).unwrap(), before);
-    assert!(!editor.source_dirty());
-    activate(&ctx, &mut editor, "Create Controller");
-    assert_eq!(editor.active.as_ref(), Some(&owner));
-    assert!(
-        !frame(&ctx, &mut editor, None)
-            .iter()
-            .any(|(_, node)| node.label() == Some("Open Code"))
-    );
-    activate(&ctx, &mut editor, "Software");
-    assert!(editor.activity.develop.table);
-    assert!(!editor.activity.source_shown);
-    activate(&ctx, &mut editor, "Controller code");
-    crate::code_editor::poll(&mut editor);
-    assert!(editor.activity.source_shown);
-    activate(&ctx, &mut editor, "Hardware");
-    assert_eq!(editor.activity.develop.page, Page::Hardware);
-    assert!(!editor.activity.source_shown);
-    activate(&ctx, &mut editor, "Software");
-    assert!(editor.activity.develop.table);
-    activate(&ctx, &mut editor, "Open Code");
-    crate::code_editor::poll(&mut editor);
-    assert!(editor.activity.source_shown);
-    let source = dir
-        .path()
-        .join("controller/src/lib.rs")
-        .canonicalize()
-        .unwrap();
-    assert!(
-        editor
-            .session
-            .as_ref()
-            .unwrap()
-            .rust_buffers()
-            .contains_key(&source)
-    );
-    assert_eq!(std::fs::read_to_string(&owner).unwrap(), before);
-    assert!(editor.dirty());
-    let session = editor.session.as_mut().unwrap();
-    assert!(session.add_rust_controller().is_err());
-    let authored = std::fs::read_to_string(&source).unwrap() + "\n// Authored controller logic.\n";
-    session.edit_rust_file(&source, authored.clone()).unwrap();
-    session.save().unwrap();
-    assert!(session.undo().unwrap());
-    assert!(
-        session
-            .root()
-            .definition()
-            .integration()
-            .unwrap()
-            .controller
-            .is_none()
-    );
-    session.add_rust_controller().unwrap();
-    session.save().unwrap();
-    assert_eq!(std::fs::read_to_string(&source).unwrap(), authored);
-    let reopened = DocumentSession::open(owner).unwrap();
-    assert!(
-        reopened
-            .root()
-            .definition()
-            .integration()
-            .unwrap()
-            .controller_program()
-            .is_some()
-    );
 }
 
 #[test]

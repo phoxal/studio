@@ -25,7 +25,6 @@ mod dialogs;
 mod driver_check;
 mod file_io;
 mod integration_ui;
-mod language;
 mod library_cargo;
 mod library_ui;
 mod linux_setup;

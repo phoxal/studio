@@ -14,7 +14,7 @@ pub(super) use entities::{
 };
 pub(crate) use navigation::{DESIGN_KINDS, EntityNavigation, EntityVisit, open_occurrence};
 pub(super) use navigation::{
-    open_authored_target, open_entity, open_test_target, project_manifest, switch_here,
+    open_authored_target, open_entity, open_test_target, project_manifest,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -56,8 +56,6 @@ pub(crate) struct State {
     pub(super) camera_history: super::navigation::History,
     pub(super) panels: super::workspace::Panels,
     pub(super) develop: super::develop::State,
-    pub(super) source_shown: bool,
-    pub(super) source: super::source_editor::State,
     pub(super) setting_geometry: Option<super::design_setting_geometry::Task>,
     pub(super) design_targets: Option<super::design_targets::Targets>,
     pub(super) component_properties: Option<super::component_properties::Target>,
@@ -186,9 +184,6 @@ impl Activity {
     }
 
     pub(super) fn has_model(self, editor: &Editor) -> bool {
-        if super::source_editor::visible(editor, self) {
-            return false;
-        }
         match self {
             Self::Design => workspace(editor) && !crate::scenario_ui::visual_active(editor),
             Self::Develop => false,
@@ -329,6 +324,14 @@ pub(super) fn content(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity
         ui.colored_label(theme::document(doc.kind()).color(), doc.kind().label());
         ui.add_space(12.);
         match (activity, doc.kind()) {
+            (Activity::Develop, Kind::Behavior) => {
+                ui.label("This Behavior runs as part of a System.");
+                if ui.button("Open Code…").clicked()
+                    && let Some(owner) = editor.active.clone()
+                {
+                    super::workspace::open_source(editor, &owner);
+                }
+            }
             (Activity::Develop, Kind::Component) => {
                 system::component_development(ui, editor, &doc);
             }

@@ -266,23 +266,6 @@ fn matching_success(editor: &mut Editor, allow_source_edits: bool) -> Option<&Re
     .then_some(&*report)
 }
 
-/// Only show a parked System's contract for the exact definition set that was checked.
-pub(crate) fn source_inventory<'a>(
-    editor: &'a Editor,
-    root: &ResolvedRoot,
-) -> Option<&'a composition::Inventory> {
-    let report = editor.software_check.last.as_ref()?;
-    if report.target.system != root.entry
-        || report.target.session != root.entry
-        || !matches!(report.outcome, Outcome::Checked { passed: true, .. })
-        || !report.inputs.as_ref()?.current(root)
-        || report.rust.as_ref()?.status() == RustStatus::Outdated
-    {
-        return None;
-    }
-    report.inventory.as_ref()?.as_ref().ok()
-}
-
 pub(crate) fn validation_status(editor: &mut Editor) -> Option<(&'static str, egui::Color32)> {
     if building(editor) {
         return None;

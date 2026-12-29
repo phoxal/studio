@@ -5,7 +5,9 @@ use crate::{
     ui::{icons::Icon, theme, widgets},
 };
 mod application;
+mod location;
 use bevy_egui::egui;
+use location::SourceLocation;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -178,12 +180,12 @@ pub fn package(path: &Path) -> Result<PathBuf, String> {
     };
     if !manifest.is_file() {
         return Err(format!(
-            "Cargo package is missing: {}. Restore Cargo.toml and its source files, or change the Driver/Scenario package reference. No editor was launched.",
+            "Cargo package is missing: {}. Restore Cargo.toml and its source files, or change the package reference. No editor was launched.",
             manifest.display()
         ));
     }
     if manifest.file_name().is_none_or(|n| n != "Cargo.toml") {
-        return Err("Choose the Cargo.toml belonging to this Driver or Scenario package.".into());
+        return Err("Choose the Cargo.toml belonging to this Rust package.".into());
     }
     crate::file_io::read(&manifest, 1024 * 1024).map_err(|_| "Cannot read Cargo.toml. Check file permissions or restore the package before opening code.")?;
     // Invalid Rust/TOML is precisely what users need their editor to repair.
@@ -193,35 +195,14 @@ pub fn package(path: &Path) -> Result<PathBuf, String> {
     })
 }
 fn launch(config: &Configuration, project: &Path, pass_path: bool) -> Result<(), String> {
-    launch_paths(config, project, pass_path, None)
-}
-
-fn launch_paths(
-    config: &Configuration,
-    project: &Path,
-    pass_path: bool,
-    source: Option<&Path>,
-) -> Result<(), String> {
     config.validate()?;
     let input = pass_path.then_some(project);
     match config {
         Configuration::Application(app) => {
-            let rustrover = app.join("Contents/MacOS/rustrover");
-            if let Some(source) = source
-                && rustrover.is_file()
-            {
-                return launch_process(
-                    Command::new(rustrover)
-                        .current_dir(project)
-                        .args([project, source]),
-                    config,
-                );
-            }
             let output = Command::new("/usr/bin/open")
                 .arg("-a")
                 .arg(app)
                 .args(input)
-                .args(source)
                 .output()
                 .map_err(|_| "The application launcher is unavailable. Choose an executable or try again.")?;
             if !output.status.success() {
@@ -309,7 +290,7 @@ impl Purpose {
 
     fn launch_help(self) -> &'static str {
         match self {
-            Self::Code => "Studio opens the owning Driver or test package folder in your editor.",
+            Self::Code => "Studio opens the Rust package or the file selected in a compiler error.",
             Self::Solid => {
                 "Open File passes the Solid’s original geometry to this application. Choose manual import if the application uses its File menu."
             }
@@ -512,61 +493,19 @@ fn editor_artwork(name: &str) -> widgets::choice_card::Artwork {
     }
 }
 #[derive(Clone)]
-struct CodeTarget {
+pub(crate) struct CodeTarget {
+    location: Option<SourceLocation>,
     owner: PathBuf,
     manifest: PathBuf,
 }
 
 impl CodeTarget {
-    fn launch(
-        self,
-        config: &Configuration,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<(), String> {
+    fn launch(self, config: &Configuration) -> Result<(), String> {
         let original = package(&self.manifest)?;
-        use crate::powered::build;
-        let (prepared, _lease) =
-            match build::program_project(&self.owner, Some(&self.manifest), cancel) {
-                Ok(build::ProgramProject::DriverWorkspace(manifest)) => {
-                    return launch(config, &package(&manifest)?, true);
-                }
-                Ok(build::ProgramProject::Staged { manifest, lease }) => (manifest, lease),
-                Err(error) if cancel.load(std::sync::atomic::Ordering::Acquire) => {
-                    return Err(error);
-                }
-                Err(error) => {
-                    tracing::warn!("Could not prepare Phoxal editor bindings: {error}");
-                    return launch(config, &original, true);
-                }
-            };
-        let project = package(&prepared)?;
-        let manifest = build::read_manifest(&prepared)?;
-        let source = manifest
-            .get("lib")
-            .and_then(|lib| lib.get("path"))
-            .and_then(toml_edit::Item::as_str)
-            .map(Path::new);
-        let source = source.map(|path| project.join(path));
-        if let Configuration::Application(app) = config
-            && app.join("Contents/MacOS/rustrover").is_file()
-            && let Some(name) = manifest
-                .get("package")
-                .and_then(|package| package.get("name"))
-                .and_then(toml_edit::Item::as_str)
-        {
-            let directory = project.join(".idea");
-            if std::fs::create_dir_all(&directory).is_ok() {
-                use std::io::Write as _;
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(directory.join(".name"))
-                {
-                    let _ = writeln!(file, "{name}");
-                }
-            }
+        if let Some(location) = &self.location {
+            return location.launch(config, &original);
         }
-        launch_paths(config, &project, true, source.as_deref())
+        launch(config, &original, true)
     }
 }
 
@@ -602,9 +541,9 @@ impl Chooser {
 }
 #[derive(Default)]
 pub struct State {
-    source_request: Option<CodeTarget>,
     chooser: Option<Chooser>,
     launch: Option<Job<()>>,
+    retry: Option<(CodeTarget, Configuration)>,
     pub(crate) settings_choice: Option<(Purpose, Configuration)>,
 }
 pub(crate) fn launching(editor: &Editor) -> bool {
@@ -699,48 +638,67 @@ pub fn open(editor: &mut Editor, owner: &Path, manifest: &Path) -> Result<(), St
         }));
         return Ok(());
     }
-    editor.code_editor.source_request = Some(CodeTarget {
-        owner: owner.to_owned(),
-        manifest: manifest.to_owned(),
-    });
-    Ok(())
+    external(editor, owner, manifest)
 }
 
-pub(crate) fn external(editor: &mut Editor, owner: &Path, manifest: &Path) -> Result<(), String> {
-    package(manifest)?;
-    let project = CodeTarget {
+fn external(editor: &mut Editor, owner: &Path, manifest: &Path) -> Result<(), String> {
+    CodeTarget {
         owner: owner.to_owned(),
         manifest: manifest.to_owned(),
-    };
-    if busy(editor) || editor.code_editor.launch.is_some() {
-        return Err(
-            "Finish the current editor selection or launch before opening another package.".into(),
-        );
+        location: None,
     }
-    if let Some(config) = Purpose::Code.preference(&editor.preferences).cloned() {
-        if let Err(error) = config.validate() {
-            begin(editor, Some(project), Some(config));
-            editor.code_editor.chooser.as_mut().unwrap().error = Some(error);
-        } else {
-            editor.code_editor.launch =
-                Some(Job::spawn(move |cancel| project.launch(&config, &cancel)));
+    .open(editor)
+}
+fn launch_code(editor: &mut Editor, project: CodeTarget, config: Configuration) {
+    editor.code_editor.retry = Some((project.clone(), config.clone()));
+    editor.code_editor.launch = Some(Job::spawn(move |_| project.launch(&config)));
+}
+impl CodeTarget {
+    pub(crate) fn open(self, editor: &mut Editor) -> Result<(), String> {
+        let project = self;
+        package(&project.manifest)?;
+        if editor.session.as_ref().is_some_and(|session| {
+            session
+                .recovered_sources()
+                .values()
+                .any(|draft| draft.owner == project.owner && draft.dirty())
+        }) {
+            return Err(
+                "Save the recovered Rust drafts before opening this package in your editor.".into(),
+            );
         }
-    } else {
-        begin(editor, Some(project), None);
+        if busy(editor) || editor.code_editor.launch.is_some() {
+            return Err(
+                "Finish the current editor selection or launch before opening another package."
+                    .into(),
+            );
+        }
+        if let Some(config) = Purpose::Code.preference(&editor.preferences).cloned() {
+            if let Err(error) = config.validate() {
+                begin(editor, Some(project), Some(config));
+                editor.code_editor.chooser.as_mut().unwrap().error = Some(error);
+            } else {
+                launch_code(editor, project, config);
+            }
+        } else {
+            begin(editor, Some(project), None);
+        }
+        Ok(())
     }
-    Ok(())
 }
 pub fn poll(editor: &mut Editor) {
-    if let Some(target) = editor.code_editor.source_request.take()
-        && let Err(error) =
-            crate::workbench::source_editor::open(editor, &target.owner, &target.manifest)
-    {
-        editor.fail(error);
-    }
     if let Some(result) = editor.code_editor.launch.as_mut().and_then(Job::poll) {
         editor.code_editor.launch = None;
+        let retry = editor.code_editor.retry.take();
         if let Err(error) = result {
-            editor.fail(error);
+            if let Some((project, config)) = retry
+                && !busy(editor)
+            {
+                begin(editor, Some(project), Some(config));
+                editor.code_editor.chooser.as_mut().unwrap().error = Some(error);
+            } else {
+                editor.fail(error);
+            }
         }
     }
 }
@@ -889,6 +847,10 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             };
             widgets::dialog::header(ui, icon, title, context);
             widgets::dialog::body(ui, "code-editor-options", |ui| {
+                if let Some(error) = &form.error {
+                    ui.colored_label(theme::ERROR.color(), error);
+                    ui.add_space(theme::GAP);
+                }
                 if let Some(target) = &mut form.solid {
                     ui.strong(&target.name);
                     let label = target.label();
@@ -909,15 +871,19 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                 if let Some(project) = &form.project
                     && let Some(folder) = project.manifest.parent()
                 {
-                    widgets::text_field::read_only(
-                        ui,
-                        "Package folder",
-                        &folder.display().to_string(),
+                    ui.weak("Package folder");
+                    ui.add(
+                        egui::Label::new(folder.display().to_string())
+                            .wrap()
+                            .selectable(true),
                     );
                     ui.add_space(12.);
                 }
                 for installed in &form.installed {
                     let value = installed_configuration(installed);
+                    if form.scan.is_none() && value.is_none() {
+                        continue;
+                    }
                     let selected = !form.custom && value.is_some() && value == form.selected;
                     let subtitle = if form.scan.is_some() {
                         "Checking installation…"
@@ -1006,6 +972,9 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                                     .configure(|edit| edit.hint_text(form.purpose.path_hint())),
                             )
                             .labelled_by(heading.id);
+                        if field.changed() {
+                            form.error = None;
+                        }
                         if field.changed() || field.gained_focus() {
                             form.custom = true;
                         }
@@ -1053,9 +1022,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                 }
                 ui.add_space(12.);
                 ui.weak("Studio remembers your application. You can change it in Settings.");
-                if let Some(error) = &form.error {
-                    ui.colored_label(theme::ERROR.color(), error);
-                }
             });
             let copy_label = form
                 .solid
@@ -1117,8 +1083,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         })
                     }));
                 } else if let Some(project) = form.project.clone() {
-                    editor.code_editor.launch =
-                        Some(Job::spawn(move |cancel| project.launch(&config, &cancel)));
+                    launch_code(editor, project, config);
                 } else {
                     editor.code_editor.settings_choice = Some((form.purpose, config));
                 }
@@ -1277,7 +1242,6 @@ mod tests {
             }
             poll(&mut editor);
             assert!(editor.error.is_none(), "{:?}", editor.error);
-            click(&ctx, &mut editor, "External editor");
             assert!(
                 !busy(&editor),
                 "a saved editor must bypass the chooser for {kind:?}"
@@ -1376,7 +1340,14 @@ mod tests {
             .first_save(&destination, "Saved".into(), true, false)
             .unwrap();
         let destination = destination.canonicalize().unwrap();
-        let target = editor.code_editor.source_request.as_ref().unwrap();
+        let target = editor
+            .code_editor
+            .chooser
+            .as_ref()
+            .unwrap()
+            .project
+            .as_ref()
+            .unwrap();
         assert_eq!(target.owner, destination.join("component.xml"));
         assert_eq!(target.manifest, destination.join("driver/Cargo.toml"));
         assert!(target.manifest.is_file());

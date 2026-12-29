@@ -511,7 +511,7 @@ fn copied_uid(root: &DefinitionUid, old: &DefinitionUid, binding: &str) -> Defin
     DefinitionUid::from_bytes(id).expect("nonzero derived copy identity")
 }
 struct Builder<'a> {
-    first_save_buffers: Option<&'a BTreeMap<PathBuf, crate::RustBuffer>>,
+    first_save_drafts: Option<&'a BTreeMap<PathBuf, crate::RecoveredSource>>,
     root: &'a ResolvedRoot,
     preserve_identity: bool,
     simulation_snapshot: bool,
@@ -963,7 +963,7 @@ impl Builder<'_> {
             .inputs
             .insert(path.to_path_buf(), SourceDigest::capture(&bytes));
         if let Some(buffer) = self
-            .first_save_buffers
+            .first_save_drafts
             .and_then(|files| files.get(path))
             .filter(|f| f.dirty())
         {
@@ -1625,7 +1625,7 @@ impl DocumentSession {
             scenario_project: None,
         };
         let mut builder = Builder {
-            first_save_buffers: first_save.then_some(self.rust_buffers()),
+            first_save_drafts: first_save.then_some(self.recovered_sources()),
             root: &root,
             preserve_identity,
             simulation_snapshot,

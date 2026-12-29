@@ -75,9 +75,6 @@ impl OrderedPointer {
                     use winit::keyboard::{KeyCode, PhysicalKey};
                     let key = match event.physical_key {
                         PhysicalKey::Code(KeyCode::KeyF) => Some(egui::Key::F),
-                        PhysicalKey::Code(KeyCode::F12) => Some(egui::Key::F12),
-                        PhysicalKey::Code(KeyCode::Space) => Some(egui::Key::Space),
-                        PhysicalKey::Code(KeyCode::KeyL) => Some(egui::Key::L),
                         PhysicalKey::Code(KeyCode::KeyZ) => Some(egui::Key::Z),
                         PhysicalKey::Code(KeyCode::KeyN) => Some(egui::Key::N),
                         PhysicalKey::Code(KeyCode::KeyO) => Some(egui::Key::O),
@@ -231,8 +228,6 @@ fn correct_keys(
             *modifiers = keys.remove(index).unwrap().2;
             let typed = match *key {
                 egui::Key::P | egui::Key::Z if modifiers.command => Some(key.name()),
-                egui::Key::L if modifiers.command && modifiers.alt => Some("l"),
-                egui::Key::Space if modifiers.ctrl => Some(" "),
                 _ => None,
             };
             if *pressed

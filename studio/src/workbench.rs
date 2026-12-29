@@ -18,7 +18,6 @@ mod design_targets;
 mod develop;
 pub(crate) mod file_actions;
 mod free_simulation;
-pub(crate) mod source_editor;
 pub(crate) use free_simulation::select_scene as select_simulation_scene;
 mod header;
 pub(crate) fn clear_inspection(editor: &mut Editor) {
@@ -508,20 +507,14 @@ fn show_workspace(
         structure::sidebar(&mut root, editor);
     }
     header::simulation_context(&mut root, editor);
-    let source_visible = source_editor::owns_workspace(editor, activity);
-    if !source_visible
-        && !develop::active(editor, activity)
-        && editor.activity.panels.preview.is_some()
-    {
+    if !develop::active(editor, activity) && editor.activity.panels.preview.is_some() {
         workspace::inspector(&mut root, editor, |_, _| {});
     }
-    let design_toolbar = !source_visible
-        && activity == activity::Activity::Design
+    let design_toolbar = activity == activity::Activity::Design
         && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind().is_world()));
     if setting_geometry {
         design_setting_geometry::toolbar(&mut root, editor);
-    } else if !source_visible
-        && !develop::active(editor, activity)
+    } else if !develop::active(editor, activity)
         && (!design_toolbar || editor.design_draft.is_some())
     {
         command_bar(&mut root, editor, activity, hardware);
@@ -551,11 +544,6 @@ fn show_workspace(
                 #[cfg(unix)]
                 if hardware {
                     test_hardware::show(ui, editor);
-                    return;
-                }
-                if source_visible {
-                    source_editor::show(ui, editor);
-                    develop::finish_frame(editor, ctx);
                     return;
                 }
                 if develop::active(editor, activity) {
@@ -1029,9 +1017,6 @@ fn command_bar(
 }
 
 pub(crate) fn history_available(editor: &Editor, redo: bool) -> bool {
-    if source_editor::visible(editor, activity::Activity::current(editor)) {
-        return source_editor::history_available(editor, redo);
-    }
     editor.editable()
         && !crate::scenario_ui::visual_active(editor)
         && if let Some(available) = crate::construction::sketch::history::available(editor, redo) {
@@ -1049,10 +1034,6 @@ pub(crate) fn history_available(editor: &Editor, redo: bool) -> bool {
         }
 }
 fn history(editor: &mut Editor, redo: bool) {
-    if source_editor::visible(editor, activity::Activity::current(editor)) {
-        source_editor::history(editor, redo);
-        return;
-    }
     if crate::scenario_ui::visual_active(editor) {
         editor.fail("Return to setup before undoing authored source changes".into());
         return;
@@ -1876,6 +1857,25 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 .unwrap_or_else(|| "Studio".into());
             widgets::dialog::header(ui, Icon::Undo, "Restore the previous session", &owner);
             ui.label("Recover source edits and field drafts. Studio will flag conflicts with changes on disk.");
+            if let Some(recovery) = editor.recovery.as_ref()
+                && recovery.source_drafts().next().is_some()
+            {
+                ui.label("Save after recovery to apply the Rust drafts before opening an external editor. Copy any draft you want to keep separately.");
+                egui::ScrollArea::vertical()
+                    .max_height(140.)
+                    .show(ui, |ui| {
+                        for (path, text) in recovery.source_drafts() {
+                            ui.push_id(path, |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.button("Copy draft").clicked() {
+                                        ui.ctx().copy_text(text.to_owned());
+                                    }
+                                    ui.add(egui::Label::new(path.display().to_string()).wrap());
+                                });
+                            });
+                        }
+                    });
+            }
             crate::ui::modal::footer(ui, |ui| {
                 if widgets::action(ui, "Recover", widgets::Action::Primary, true).clicked()
                     && let Err(error) = editor.restore_recovery()
