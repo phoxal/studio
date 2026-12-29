@@ -160,7 +160,7 @@ fn obsolete_references_report_the_file_and_reference_without_rewriting_it() {
     let plain = r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Body">
       <solid id="case" geometry="box" size="0.1 0.1 0.1"/><primary body="case"/>
     </component>"#;
-    let validate = |file: &std::path::Path, source: &str, reference: &str| {
+    let validate = |file: &std::path::Path, source: &str, reference: &str, recovery: &str| {
         fs::write(file, source).unwrap();
         let result = super::cli()
             .env("PHOXAL_STATE_DIR", scratch.path().join("state"))
@@ -172,7 +172,8 @@ fn obsolete_references_report_the_file_and_reference_without_rewriting_it() {
         assert!(!result.status.success(), "{result:?}");
         assert!(
             diagnostic.contains(file.file_name().unwrap().to_str().unwrap())
-                && diagnostic.contains(reference),
+                && diagnostic.contains(reference)
+                && diagnostic.contains(recovery),
             "{diagnostic}"
         );
         assert_eq!(fs::read_to_string(file).unwrap(), source);
@@ -188,6 +189,7 @@ fn obsolete_references_report_the_file_and_reference_without_rewriting_it() {
             &component,
             &plain.replace("</component>", &format!("{record}</component>")),
             name,
+            "connect the solids directly",
         );
     }
     fs::write(&component, plain).unwrap();
@@ -200,5 +202,6 @@ fn obsolete_references_report_the_file_and_reference_without_rewriting_it() {
       <attachment id="link" a="left.solid:case" b="right.mount:socket"/>
     </system>"#,
         "right.mount:socket",
+        "motor.solid:shaft",
     );
 }

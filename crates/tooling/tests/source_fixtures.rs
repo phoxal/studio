@@ -68,15 +68,14 @@ fn obsolete_design_records_fail_with_a_specific_diagnostic_and_preserve_the_orig
         );
         let document = SourceDocument::parse(&input).unwrap();
         assert!(!document.is_valid());
-        assert!(
-            document
-                .issues()
-                .iter()
-                .any(|issue| issue.diagnostic.message.contains(name)
-                    && issue.diagnostic.message.contains("GLB")),
-            "{:?}",
-            document.issues()
-        );
+        let messages = document
+            .issues()
+            .iter()
+            .map(|issue| &issue.diagnostic.message)
+            .filter(|message| message.contains("GLB"))
+            .collect::<Vec<_>>();
+        assert_eq!(messages.len(), 1, "{:?}", document.issues());
+        assert!(messages[0].contains(name), "{messages:?}");
         assert_eq!(document.write(), input);
     }
 }

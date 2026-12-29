@@ -36,9 +36,7 @@ fn repair_label(kind: &IssueKind) -> &'static str {
 
 pub(crate) struct Setup {
     issues: Arc<[Issue]>,
-    source_issues: usize,
-    mechanical_issues: usize,
-    asset_issues: usize,
+    world_problem: Option<String>,
     checking_assets: bool,
     scenario_test: bool,
     test_source_error: Option<String>,
@@ -55,6 +53,33 @@ pub(crate) fn inspect_test(ctx: &egui::Context, editor: &Editor) -> Option<Setup
 
 pub(super) fn inspect_command(editor: &Editor) -> Option<Setup> {
     inspect_world(None, editor, false)
+}
+
+/// Keep the reason for stopping next to Play, even with the Console closed.
+fn world_problem(editor: &Editor, root: &crate::resolution::ResolvedRoot) -> Option<String> {
+    if let Some(source) = root.diagnostics.first() {
+        let path = source
+            .path
+            .strip_prefix(&root.package)
+            .ok()
+            .or_else(|| {
+                let origin = root.definitions.get(&source.path)?;
+                source.path.strip_prefix(&origin.package).ok()
+            })
+            .unwrap_or(&source.path);
+        let issue = &source.issue.diagnostic;
+        return Some(format!(
+            "{}:{}:{}\n{}",
+            path.display(),
+            issue.line,
+            issue.column,
+            issue.message
+        ));
+    }
+    if let Some(issue) = editor.graph.as_ref().and_then(|graph| graph.issues.first()) {
+        return Some(issue.clone());
+    }
+    editor.assets.errors.first().map(ToString::to_string)
 }
 
 fn inspect_world(
@@ -126,9 +151,7 @@ fn inspect_world(
     };
     Some(Setup {
         issues: checks.issues,
-        source_issues: root.diagnostics.len(),
-        mechanical_issues: editor.graph.as_ref().map_or(0, |graph| graph.issues.len()),
-        asset_issues: editor.assets.errors.len(),
+        world_problem: world_problem(editor, root),
         checking_assets: editor.assets.is_loading(),
         scenario_test,
         test_source_error,
@@ -145,30 +168,30 @@ pub(crate) fn show(ui: &mut egui::Ui, editor: &mut Editor, ready: Option<&str>) 
 impl Setup {
     #[cfg(unix)]
     pub(super) fn require_playable(&self) -> Result<(), String> {
-        if self.source_blocked() {
-            return Err(self.issues.first().map_or_else(
-                || "Review the Scene's source, mechanical or model issues in Studio.".into(),
-                |issue| issue.message.clone(),
-            ));
+        if let Some(reason) = self.source_blocker() {
+            return Err(reason.to_owned());
         }
         self.linux.as_ref().map(|_| ()).map_err(Clone::clone)
     }
 
     pub(crate) fn blocked(&self) -> bool {
-        self.source_blocked() || self.linux.is_err()
+        self.source_blocker().is_some() || self.linux.is_err()
     }
 
     pub(crate) fn test_source_error(&self) -> Option<&str> {
         self.test_source_error.as_deref()
     }
 
-    fn source_blocked(&self) -> bool {
-        self.test_source_error.is_some()
-            || self
-                .issues
-                .iter()
-                .any(|issue| !self.scenario_test || !issue.warning_in_scenario())
-            || self.source_issues + self.mechanical_issues + self.asset_issues > 0
+    fn source_blocker(&self) -> Option<&str> {
+        self.test_source_error
+            .as_deref()
+            .or(self.world_problem.as_deref())
+            .or_else(|| {
+                self.issues
+                    .iter()
+                    .find(|issue| !self.scenario_test || !issue.warning_in_scenario())
+                    .map(|issue| issue.message.as_str())
+            })
     }
 
     pub(super) fn show(
@@ -213,7 +236,7 @@ impl Setup {
         }
         let label = if self.test_source_error.is_some() {
             "Test source unavailable"
-        } else if self.linux.is_err() && !self.source_blocked() {
+        } else if self.linux.is_err() && self.source_blocker().is_none() {
             "Build unavailable"
         } else {
             "Setup needed"
@@ -229,9 +252,7 @@ impl Setup {
     ) {
         let Self {
             issues,
-            source_issues,
-            mechanical_issues,
-            asset_issues,
+            world_problem,
             scenario_test,
             test_source_error,
             linux,
@@ -245,50 +266,63 @@ impl Setup {
         };
         widgets::submenu::popup_invoked(anchor, invoker, align, |ui| {
             ui.set_width(360_f32.min(ui.ctx().viewport_rect().width() - 32.));
-            egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-                if let Some(error) = &test_source_error {
-                    ui.label(error);
-                    ui.weak("Restore the manifest or choose another one in Configure test.");
-                }
-                if scenario_test && issues.iter().any(Issue::warning_in_scenario) {
-                    ui.weak("Drivers without a Computing Host stay inactive during the test.");
-                }
-                if source_issues + mechanical_issues + asset_issues > 0 {
-                    ui.label(format!(
-                    "{source_issues} source, {mechanical_issues} mechanical and {asset_issues} model issues."
-                ));
-                    let console = ui.button("Open Console");
-                    widgets::submenu::register_item(ui, &console, egui::accesskit::Role::MenuItem);
-                    if console.clicked() {
-                        crate::workbench::open_current_issues(editor);
-                        crate::scenario_ui::cancel_native_task(editor, false);
-                        crate::scenario_ui::dismiss_results(editor);
-                        ui.close();
+            egui::ScrollArea::vertical()
+                .max_height(300.)
+                .show(ui, |ui| {
+                    if let Some(error) = &test_source_error {
+                        ui.label(error);
+                        ui.weak("Restore the manifest or choose another one in Configure test.");
                     }
-                }
-                if issues.iter().any(|issue| matches!(issue.kind, IssueKind::Sampling(..))) {
-                    ui.weak(timing::Context::for_editor(editor).rule());
-                }
-                let mut groups = BTreeMap::<&Scope, Vec<&Issue>>::new();
-                for issue in issues.iter() {
-                    groups.entry(&issue.scope).or_default().push(issue);
-                }
-                for (scope, issues) in groups {
-                    ui.add_space(4.);
-                    ui.strong(integration_ui::scope_name(editor, scope));
-                    for (index, issue) in issues.into_iter().enumerate() {
-                        let row = ui.push_id((scope, index), |ui| issue_row(ui, editor, issue)).inner;
-                        widgets::submenu::register_item(ui, &row, egui::accesskit::Role::MenuItem);
-                        if row.clicked() {
-                            repair = Some(issue.clone());
+                    if scenario_test && issues.iter().any(Issue::warning_in_scenario) {
+                        ui.weak("Drivers without a Computing Host stay inactive during the test.");
+                    }
+                    if let Some(problem) = &world_problem {
+                        ui.add(egui::Label::new(problem).wrap().selectable(true));
+                        let console = ui.button("Open Console");
+                        widgets::submenu::register_item(
+                            ui,
+                            &console,
+                            egui::accesskit::Role::MenuItem,
+                        );
+                        if console.clicked() {
+                            crate::workbench::open_current_issues(editor);
+                            crate::scenario_ui::cancel_native_task(editor, false);
+                            crate::scenario_ui::dismiss_results(editor);
                             ui.close();
                         }
                     }
-                }
-                if let Err(error) = &linux {
-                    ui.label(error);
-                }
-            });
+                    if issues
+                        .iter()
+                        .any(|issue| matches!(issue.kind, IssueKind::Sampling(..)))
+                    {
+                        ui.weak(timing::Context::for_editor(editor).rule());
+                    }
+                    let mut groups = BTreeMap::<&Scope, Vec<&Issue>>::new();
+                    for issue in issues.iter() {
+                        groups.entry(&issue.scope).or_default().push(issue);
+                    }
+                    for (scope, issues) in groups {
+                        ui.add_space(4.);
+                        ui.strong(integration_ui::scope_name(editor, scope));
+                        for (index, issue) in issues.into_iter().enumerate() {
+                            let row = ui
+                                .push_id((scope, index), |ui| issue_row(ui, editor, issue))
+                                .inner;
+                            widgets::submenu::register_item(
+                                ui,
+                                &row,
+                                egui::accesskit::Role::MenuItem,
+                            );
+                            if row.clicked() {
+                                repair = Some(issue.clone());
+                                ui.close();
+                            }
+                        }
+                    }
+                    if let Err(error) = &linux {
+                        ui.label(error);
+                    }
+                });
         });
         if let Some(issue) = repair {
             crate::scenario_ui::review_setup(editor);

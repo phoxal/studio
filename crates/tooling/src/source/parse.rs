@@ -331,14 +331,15 @@ impl<'a> Reader<'a> {
     }
     fn solid_endpoint(&self, i: usize, f: &str) -> Result<Endpoint> {
         let s = self.req(i, f)?;
-        Endpoint::parse(s)
-            .ok_or_else(|| {
-                self.error(
-                    i,
-                    Some(f),
-&alloc::format!("Unsupported endpoint {s:?}. Choose a Solid such as solid:base or motor.solid:shaft."),
-                )
-            })
+        Endpoint::parse(s).ok_or_else(|| {
+            self.error(
+                i,
+                Some(f),
+                &alloc::format!(
+                    "Unsupported endpoint {s:?}. Choose a Solid such as solid:base or motor.solid:shaft."
+                ),
+            )
+        })
     }
     fn anchor(&self, i: usize) -> Result<Anchor> {
         let endpoint = if self.req(i, "endpoint")? == "primary" {
@@ -506,10 +507,15 @@ impl<'a> Reader<'a> {
                 radius: self.positive(i, "radius", None)?,
                 length: self.positive(i, "length", None)?,
             },
-            "cad" | "step" => {
-                let kind = self.req(i, "geometry")?;
+            kind @ ("cad" | "step") => {
                 let id = self.attr(i, "id").unwrap_or("unnamed");
-                return Err(self.error(i,Some("geometry"), &alloc::format!("Unsupported {kind} geometry on {id}. Export a GLB from the original design tool and use it in a copy of the project.")));
+                return Err(self.error(
+                    i,
+                    Some("geometry"),
+                    &alloc::format!(
+                        "Unsupported {kind} geometry on {id}. Export a GLB from the original design tool and use it in a copy of the project."
+                    ),
+                ));
             }
             "glb" => {
                 let asset = self.req(i, "asset")?;
@@ -1130,7 +1136,9 @@ impl<'a> Reader<'a> {
                 self.error(
                     i,
                     Some(attribute),
-&alloc::format!("Unsupported attachment endpoint {text:?}. Choose an included Solid such as motor.solid:shaft."),
+                    &alloc::format!(
+                        "Unsupported attachment endpoint {text:?}. Choose an included Solid such as motor.solid:shaft."
+                    ),
                 )
             })?;
             if endpoint.child().is_none() {
@@ -1448,20 +1456,38 @@ pub(super) fn document(syntax: Syntax) -> core::result::Result<SourceDocument, D
         match super::vocabulary::rule(e.name(), i == 0) {
             None => {
                 let name = e.name();
-                if matches!(name, "cad" | "cad_parameter" | "sketch") {
-                    let owner = r
-                        .attr(i, "id")
-                        .or_else(|| r.attr(i, "name"))
-                        .or_else(|| e.parent().and_then(|p| r.attr(p, "id")))
-                        .unwrap_or("unnamed");
-                    issues.push(r.error(i,None,&alloc::format!("Unsupported <{name}> on {owner}. Export a GLB using the original design tool and work on a copy.")));
-                    continue;
-                }
-                let message = match r.attr(i, "id") {
-                    Some(id) => {
-                        alloc::format!("unsupported source element <{name}> with id {id:?}")
+                let id = r.attr(i, "id");
+                let message = match name {
+                    "mount" | "mount_export" => {
+                        let point = id.unwrap_or("unnamed");
+                        alloc::format!(
+                            "Named mounting point {point:?} is no longer supported. In a copy of the project, connect the solids directly and preserve the original offsets."
+                        )
                     }
-                    None => alloc::format!("unsupported source element <{name}>"),
+                    // The owning Solid already reports the unsupported geometry.
+                    "cad"
+                        if e.parent().is_some_and(|parent| {
+                            syntax.elements()[parent].name() == "solid"
+                                && r.attr(parent, "geometry") == Some("cad")
+                        }) =>
+                    {
+                        continue;
+                    }
+                    "cad" | "cad_parameter" | "sketch" => {
+                        let owner = id
+                            .or_else(|| r.attr(i, "name"))
+                            .or_else(|| e.parent().and_then(|p| r.attr(p, "id")))
+                            .unwrap_or("unnamed");
+                        alloc::format!(
+                            "Unsupported <{name}> on {owner}. Export a GLB using the original design tool and work on a copy."
+                        )
+                    }
+                    _ => match id {
+                        Some(id) => {
+                            alloc::format!("unsupported source element <{name}> with id {id:?}")
+                        }
+                        None => alloc::format!("unsupported source element <{name}>"),
+                    },
                 };
                 issues.push(r.error(i, None, &message));
             }

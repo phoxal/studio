@@ -494,3 +494,30 @@ fn a_failed_build_and_code_navigation_preserve_the_real_paused_run_until_success
     assert_eq!(editor.run.state.mode, Mode::Paused);
     assert!(editor.run.build_failure.is_none());
 }
+
+#[test]
+#[cfg(unix)]
+fn play_identifies_an_obsolete_connection_without_rewriting_the_component() {
+    use crate::app::SimulationTarget;
+    use crate::documents::DocumentSession;
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("component.xml");
+    let source = r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Bench">
+<solid id="case" geometry="box" size="0.1 0.1 0.1"/>
+<primary body="case"/>
+<mount id="left_bracket" body="case"/>
+</component>"#;
+    std::fs::write(&path, source).unwrap();
+    let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
+    editor.switch_tab_simulation(SimulationTarget::Resume);
+    assert!(editor.quick_simulation(), "{:?}", editor.error);
+    let reason = start_scenario_play(&mut editor).unwrap_err();
+    assert!(reason.contains("component.xml:4:1"), "{reason}");
+    assert!(reason.contains("left_bracket"), "{reason}");
+    assert!(reason.contains("connect the solids directly"), "{reason}");
+    assert!(!editor.run.preparing);
+    editor.leave_tab_simulation().unwrap();
+    assert!(!editor.dirty());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+}
