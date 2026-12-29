@@ -1,6 +1,7 @@
 # Phoxal Studio
 
-Design and assemble Systems, connect Rust software, simulate behavior, and run repeatable tests in one desktop application.
+We are redesigning Studio around teaching robots in simulation and checking how well they work independently.
+The instructions below describe the current alpha, where you can assemble Systems, connect Rust software, simulate behavior, and run repeatable tests.
 The included `phoxal-studio` CLI uses the same authored Projects, Scenes, and Scenarios.
 
 ## Open a document
@@ -256,11 +257,13 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 [CI](.github/workflows/ci.yml) installs the pinned Library and Examples and provisions the test inputs needed by the full suite.
 Keep unit tests with their implementation and drive black-box integration tests through the public binary.
-For user-facing changes, exercise the affected workflow in the native app or CLI, including failure and recovery.
-Use Computer Use for the native app and review layouts at normal and minimum window sizes.
+For interface changes, follow the [Studio review criteria](AGENTS.md#review-every-part-of-the-experience) and use Computer Use to exercise the affected workflow in the native app.
+For CLI changes, exercise the commands directly, including failure and recovery.
+Identify [temporary test builds](AGENTS.md#distinguish-testing-from-completion) and describe their limitations when handing them over.
+
 For a batch of interface changes, `cargo test --locked --workspace --no-run --timings` builds the test targets and the desktop executable used by the CLI tests.
-With Cargo's default target directory, reuse `target/debug/phoxal-studio` in the disposable native review bundle for the whole batch.
-Run the workspace tests and the applicable exact CAD checks from that build while reviewing the app.
+With Cargo's default target directory, you can use `target/debug/phoxal-studio` in a disposable native review bundle.
+Run the workspace tests and any applicable exact CAD checks against the build under review.
 Build the native CAD worker when its source changes and keep its matching Frameworks directory beside it.
 Close the review instance after verifying the workflow.
 Record simulation, native interface, and physical evidence against the environment where each ran.
