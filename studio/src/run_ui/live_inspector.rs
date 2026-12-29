@@ -119,6 +119,7 @@ pub(super) fn selection_header(ui: &mut egui::Ui, editor: &mut Editor, prepared:
     }
 }
 
+/// Returns whether the hold control already shows the current light output.
 pub(super) fn show(
     ui: &mut egui::Ui,
     editor: &mut Editor,
@@ -126,7 +127,7 @@ pub(super) fn show(
     observation: &Observation,
     selection: &Selection,
     interactive: bool,
-) {
+) -> bool {
     use Setting::*;
     let (address, fields): (&Address, &[(Setting, &str, &str)]) = match selection {
         Selection::Joint(address) => (
@@ -162,7 +163,7 @@ pub(super) fn show(
                 (LightPower, "Power draw", "W"),
             ],
         ),
-        _ => return,
+        _ => return false,
     };
     let can_control = interactive
         && !editor.run.replay.active()
@@ -177,7 +178,8 @@ pub(super) fn show(
     {
         ui.weak("Program active · Use Devices → Try manually.");
     }
-    if can_control && direct_available && matches!(selection, Selection::Light(_)) {
+    let light_control = can_control && direct_available && matches!(selection, Selection::Light(_));
+    if light_control {
         direct_command(
             ui,
             editor,
@@ -333,6 +335,7 @@ pub(super) fn show(
             ui.separator();
         }
     }
+    light_control
 }
 
 fn direct_command(

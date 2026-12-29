@@ -605,11 +605,19 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
             {
                 frame_from_parent(editor, constraint, &observation);
             }
-            super::live_inspector::show(ui, editor, &prepared, &observation, selection, !scripted);
+            let light_status_visible = super::live_inspector::show(
+                ui,
+                editor,
+                &prepared,
+                &observation,
+                selection,
+                !scripted,
+            );
             let device_readings = matches!(
                 selection,
                 Selection::Actuation(_) | Selection::Brake(_) | Selection::Encoder(_)
-            );
+            ) || (matches!(selection, Selection::Light(_))
+                && !light_status_visible);
             if device_readings {
                 readings(ui, editor, &prepared, &observation, selection, mode);
             }
@@ -625,7 +633,7 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
                 return;
             }
             super::charts::add_to_plot(ui, editor, &prepared, &observation, selection);
-            if !scripted && matches!(selection, Selection::Light(_)) {
+            if light_status_visible {
                 ui.collapsing("Light details", |ui| {
                     readings(ui, editor, &prepared, &observation, selection, mode);
                 });

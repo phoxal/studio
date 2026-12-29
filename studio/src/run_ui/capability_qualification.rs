@@ -286,3 +286,26 @@ fn capability_frames_and_highlights_follow_the_capture_not_authored_edits() {
         );
     }
 }
+
+#[test]
+fn stopped_light_shows_the_recorded_output_without_an_inactive_control() {
+    let (_folder, prepared) = fixture(true, false);
+    let mut editor = editor(prepared);
+    step_editor(&mut editor);
+    editor.run.stop().unwrap();
+    sync_editor(&mut editor);
+    editor.run.inspector.open = true;
+    editor.run.inspector.selection = Some(Selection::Light(address("led")));
+    let ctx = context();
+    let size = egui::vec2(1024., 720.);
+    frame_size(&ctx, &mut editor, vec![], size);
+    let labels = frame_size(&ctx, &mut editor, vec![], size);
+    assert!(
+        labels.contains_key("Captured run · Read only"),
+        "{labels:?}"
+    );
+    assert!(labels.contains_key("Current output"), "{labels:?}");
+    assert!(labels.contains_key("Off"));
+    assert!(!labels.contains_key("Hold to illuminate"));
+    assert!(!labels.contains_key("Light details"));
+}
