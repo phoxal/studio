@@ -343,10 +343,8 @@ pub fn attachment_reviews(
             reviews.insert(
                 constraint.address.clone(),
                 format!(
-                    "{}. The saved attachment between {} and {} remains active. Attachment fit measures the current fit. To record the endpoint geometry, review this attachment in its owning assembly and choose Apply.",
+                    "{}. The attachment remains active. Check the fit, then choose Apply in the assembly.",
                     endpoints.join(". "),
-                    graph.names[&constraint.a],
-                    graph.names[&constraint.b],
                 ),
             );
         }
@@ -460,6 +458,11 @@ mod qualification {
         assert_eq!(prepared.graph.constraints.len(), 1);
         assert_eq!(prepared.setup_warnings.len(), 1);
         assert!(prepared.setup_warnings[0].contains("geometry has not been reviewed"));
+        let message = &prepared.setup_warnings[0];
+        let mesh = &prepared.graph.constraints[0].b;
+        let name = &prepared.graph.names[mesh];
+        assert_eq!(message.matches(name.as_str()).count(), 1, "{message}");
+        assert!(message.contains("active") && message.contains("Apply"));
 
         std::fs::write(temp.path().join("shape.glb"), b"invalid geometry").unwrap();
         let error = crate::run::Prepared::capture(&scene, &cancel)
