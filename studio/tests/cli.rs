@@ -148,6 +148,29 @@ fn copy_fixture(source: &Path, destination: &Path, files: &[&str]) {
     }
 }
 
+fn copy_fixture_tree(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            if !matches!(name.to_str(), Some("target" | ".phoxal" | ".git")) {
+                copy_fixture_tree(&entry.path(), &destination.join(name));
+            }
+        } else if kind.is_file() {
+            fs::copy(entry.path(), destination.join(name)).unwrap();
+        }
+    }
+}
+
+fn stage_example(directory: &Path, example: &str) -> PathBuf {
+    let source = crate::test_data::path("examples").join(example);
+    let project = directory.join("project");
+    copy_fixture_tree(&source, &project);
+    project
+}
+
 fn write_behavior(directory: &Path, name: &str, entry: &str) {
     let uid = phoxal::model::identity::DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes())
         .unwrap();
@@ -3147,45 +3170,7 @@ fn mixed_motor_component_preserves_command_lifetimes_and_provider_authority() {
 #[ignore = "requires the managed Linux builder"]
 fn declarative_controller_routes_the_drivetrain_command_and_telemetry() {
     let directory = tempfile::tempdir().unwrap();
-    let repository = crate::test_data::path("");
-    let example = "examples/robotics/differential-drive";
-    let behavior = "library/behaviors/differential-drive";
-    let example_copy = directory.path().join(example);
-    copy_fixture(
-        &repository.join(example),
-        &example_copy,
-        &[
-            "system.xml",
-            "scene.xml",
-            "environment.scene.xml",
-            "scenario.xml",
-            "component.xml",
-            "barrier/component.xml",
-            "barrier/geometry/component.xml",
-            "electronics/component.xml",
-            "wheel/component.xml",
-            "wheel/driver/Cargo.toml",
-            "wheel/driver/src/lib.rs",
-            "wheel/driver/hardware/Cargo.toml",
-            "wheel/driver/hardware/src/lib.rs",
-            "tests/drive/Cargo.toml",
-            "tests/drive/src/lib.rs",
-        ],
-    );
-    copy_fixture(
-        &repository.join(behavior),
-        &directory.path().join(behavior),
-        &[
-            "drive-api/Cargo.toml",
-            "drive-api/src/lib.rs",
-            "motion/behavior.xml",
-            "motion/Cargo.toml",
-            "motion/src/lib.rs",
-            "odometry/behavior.xml",
-            "odometry/Cargo.toml",
-            "odometry/src/lib.rs",
-        ],
-    );
+    let example_copy = stage_example(directory.path(), "robotics/differential-drive");
     let studio = || {
         let mut command = cli();
         command
@@ -3195,13 +3180,7 @@ fn declarative_controller_routes_the_drivetrain_command_and_telemetry() {
         command
     };
     let system = example_copy.join("system.xml");
-    let output = cli()
-        .arg("check")
-        .arg(&system)
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("PHOXAL_BUILD_CACHE", directory.path().join("cache"))
-        .output()
-        .unwrap();
+    let output = studio().arg("check").arg(&system).output().unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -4281,50 +4260,11 @@ fn linux_vm_independent_camera_systems_drive_their_own_indicators() {
     check_independent_camera_systems();
 }
 
-fn copy_native_camera_fixture(directory: &Path) -> PathBuf {
-    let repo = crate::test_data::path("");
-    let example = "examples/perception/native-camera";
-    let destination = directory.join(example);
-    copy_fixture(
-        &repo.join(example),
-        &destination,
-        &[
-            "scene.xml",
-            "environment.scene.xml",
-            "scenario.xml",
-            "system.xml",
-            "panel/component.xml",
-            "panel/geometry/component.xml",
-            "camera/component.xml",
-            "camera/driver/Cargo.toml",
-            "camera/driver/src/lib.rs",
-            "camera/driver/hardware/Cargo.toml",
-            "camera/driver/hardware/src/lib.rs",
-            "behaviors/detector/behavior.xml",
-            "behaviors/detector/Cargo.toml",
-            "behaviors/detector/src/lib.rs",
-            "tests/detect/Cargo.toml",
-            "tests/detect/src/lib.rs",
-        ],
-    );
-    for package in [
-        "library/behaviors/battery-reserve",
-        "library/behaviors/depth-obstacle",
-    ] {
-        copy_fixture(
-            &repo.join(package),
-            &directory.join(package),
-            &["behavior.xml", "Cargo.toml", "src/lib.rs"],
-        );
-    }
-    destination
-}
-
 #[test]
 #[ignore = "requires a provisioned managed build and runtime environment"]
 fn derived_depth_state_preserves_capture_time_and_expires_with_its_frame() {
     let directory = tempfile::tempdir().unwrap();
-    let root = copy_native_camera_fixture(directory.path());
+    let root = stage_example(directory.path(), "perception/native-camera");
     let component = root.join("camera/component.xml");
     let xml = fs::read_to_string(&component).unwrap();
     fs::write(
@@ -4417,7 +4357,7 @@ async fn detect(ctx: ScenarioContext) -> Result<(), Error> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn check_independent_camera_systems() {
     let directory = tempfile::tempdir().unwrap();
-    let root = copy_native_camera_fixture(directory.path());
+    let root = stage_example(directory.path(), "perception/native-camera");
     let scene = root.join("scene.xml");
     let authored = fs::read_to_string(&scene).unwrap();
     fs::write(
@@ -4492,7 +4432,7 @@ fn check_independent_camera_systems() {
 #[ignore = "requires a provisioned managed build and runtime environment"]
 fn mapped_camera_and_inherited_battery_work_at_small_resolution() {
     let directory = tempfile::tempdir().unwrap();
-    let root = copy_native_camera_fixture(directory.path());
+    let root = stage_example(directory.path(), "perception/native-camera");
     let component = root.join("camera/component.xml");
     let system = root.join("system.xml");
     let xml = fs::read_to_string(&component).unwrap();
@@ -4519,6 +4459,17 @@ fn mapped_camera_and_inherited_battery_work_at_small_resolution() {
   <primary body="case"/>
   <battery id="cell" body="case" voltage="5" max_w="10" capacity_j="100" initial_j="100"/>
 </component>"#,
+    )
+    .unwrap();
+    let project = root.join("project.xml");
+    let manifest = fs::read_to_string(&project).unwrap();
+    fs::write(
+        project,
+        manifest.replace(
+            "</project>",
+            r#"  <definition path="power.xml"/>
+</project>"#,
+        ),
     )
     .unwrap();
     fs::write(

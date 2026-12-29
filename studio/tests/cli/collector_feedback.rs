@@ -1,4 +1,4 @@
-use super::{cli, copy_fixture};
+use super::{cli, copy_fixture, copy_fixture_tree};
 use serde_json::Value;
 use std::{fs, path::Path};
 
@@ -7,7 +7,7 @@ use std::{fs, path::Path};
 fn collector_distinguishes_feedback_outage_from_grip_loss() {
     let staging = tempfile::tempdir().unwrap();
     let library = staging.path().join("library");
-    copy_library(&crate::test_data::path("library"), &library);
+    copy_fixture_tree(&crate::test_data::path("library"), &library);
     let project = library.join("systems/robots/mobile-collector");
     copy_fixture(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -89,20 +89,4 @@ fn install_feedback_interruption(project: &Path) {
         ),
     )
     .unwrap();
-}
-
-fn copy_library(source: &Path, destination: &Path) {
-    fs::create_dir_all(destination).unwrap();
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        let kind = entry.file_type().unwrap();
-        if kind.is_dir() {
-            if !matches!(name.to_str(), Some("target" | ".phoxal" | ".git")) {
-                copy_library(&entry.path(), &destination.join(name));
-            }
-        } else if kind.is_file() {
-            fs::copy(entry.path(), destination.join(name)).unwrap();
-        }
-    }
 }
