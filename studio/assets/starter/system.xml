@@ -1,0 +1,15 @@
+<system schema="1" uid="uid://jc27br37x5bhvx555zbekpotmm" version="0.1.0" name="Rover">
+  <include id="frame" label="Frame" ownership="owned" path="components/chassis/component.xml"/>
+  <primary child="frame"/>
+  <host component="computer" computing="host"/>
+  <include ownership="library" dependency="jetson-orin-nano" id="computer" label="Computing" position="0.095 0 0.0455"/>
+  <include ownership="library" dependency="makita-bl1860b" id="battery" label="Battery" position="-0.105 0 0.0695"/>
+  <include ownership="library" dependency="ddsm115" id="left" label="Left hub motor" position="0 0.18 -0.02165" rotation="-0.7071067811865475 0 0 0.7071067811865476"/>
+  <include ownership="library" dependency="ddsm115" id="right" label="Right hub motor" position="0 -0.18 -0.02165" rotation="0.7071067811865475 0 0 0.7071067811865476"/>
+  <include ownership="library" dependency="realsense-d435" id="camera" label="Front camera" position="0.285 0 0.0525"/>
+  <attachment id="fit_computer" label="Computer" a="frame.solid:chassis" b="computer.solid:housing" frame_a="0.095 0 0.0455" collide="false" geometry_b="d7b88f8312c9ab8a963256db23dcf5bb26b5579788bcc9f01863320cc3753088"/>
+  <attachment id="fit_battery" label="Battery" a="frame.solid:chassis" b="battery.solid:housing" frame_a="-0.105 0 0.0695" collide="false" geometry_b="f82e0e71c44485222cc296f824708dd94a89698e808e225b00e3240dac720d63"/>
+  <attachment id="fit_left" label="Left motor housing" a="frame.solid:chassis" b="left.solid:stator" frame_a="0 0.18 -0.02165" rotation_a="-0.7071067811865475 0 0 0.7071067811865476" collide="false" geometry_b="24c39d921914b99eea0dd413c3221f86bf9a602067ed2ce12aa7a29de5055086"/>
+  <attachment id="fit_right" label="Right motor housing" a="frame.solid:chassis" b="right.solid:stator" frame_a="0 -0.18 -0.02165" rotation_a="0.7071067811865475 0 0 0.7071067811865476" collide="false" geometry_b="24c39d921914b99eea0dd413c3221f86bf9a602067ed2ce12aa7a29de5055086"/>
+  <attachment id="fit_camera" label="Front camera" a="frame.solid:chassis" b="camera.hardware.solid:housing" frame_a="0.285 0 0.0525" rotation_a="0 0 0 1" frame_b="0 0 0" rotation_b="0 0 0 1" collide="false" geometry_b="aeea2b7b852fe145a010bbd9d588a4e3278e54d1aa1c8eb8b54f2ea0047ecdca"/>
+</system>

@@ -1,5 +1,6 @@
 //! Viewport authoring tools. Only existing owner transactions mutate source, once per gesture.
 mod align;
+pub(super) mod pointer;
 mod precision;
 pub(crate) use align::{
     SurfaceWitness, active as alignment_active, align_component_origins, align_surface_points,
@@ -33,11 +34,20 @@ enum Motion {
     Move,
     Rotate,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tool {
+    #[default]
+    Direct,
+    Inspect,
+    Handles,
+}
+
 #[derive(Default)]
 pub struct State {
     pub preview: Option<Graph>,
     pub(super) local: bool,
-    pub(super) transform_enabled: bool,
+    pub(super) snap: bool,
+    pub(super) tool: Tool,
     drag: Option<Drag>,
     precision: Option<precision::Draft>,
     numeric: Option<Numeric>,
@@ -72,11 +82,10 @@ struct Drag {
     target: Arc<Target>,
     pivot: DVec3,
     axis: usize,
-    last_parameter: f64,
-    last_direction: DVec3,
+    track: pointer::Track,
+    frame: DQuat,
     amount: f64,
     translation: DVec3,
-    last_point: DVec3,
     delta: Pose,
     edits: Vec<Edit>,
 }
@@ -131,11 +140,9 @@ fn stamp(editor: &Editor) -> Result<Stamp, String> {
         return Err("Open the linked source as a root to transform it".into());
     }
     if editor.document().is_some_and(|doc| doc.kind().is_world())
-        && (editor.run.state.mode != crate::run::Mode::Stopped
-            || editor.run.preparing
-            || !super::scene::authoring_setup(editor))
+        && !crate::scene_ui::can_edit_placement(editor)
     {
-        return Err("Stop playback to edit starting placements.".into());
+        return Err("Choose Edit start to move objects in this room.".into());
     }
     let (selection, additional) = if tentative {
         let child = crate::assembly_ui::placement_child(editor)
@@ -250,7 +257,7 @@ fn target(editor: &Editor, stamp: Stamp) -> Result<Target, String> {
     for id in std::iter::once(&stamp.selection).chain(&stamp.additional) {
         let pose = if doc.kind().is_world() {
             let participant =
-                crate::scene_ui::participant(editor, id).ok_or("Select a Scene participant.")?;
+                crate::scene_ui::participant(editor, id).ok_or("Select an object in the room.")?;
             let (_, child) = participant
                 .declaration
                 .as_ref()
@@ -632,7 +639,7 @@ pub(super) fn placing(editor: &Editor) -> bool {
 }
 
 pub(crate) fn placement_task_active(editor: &Editor) -> bool {
-    super::activity::design_active(editor) && placing(editor)
+    super::activity::authoring_active(editor) && placing(editor)
 }
 
 pub(crate) fn placement_task(root: &mut egui::Ui, editor: &mut Editor) {
@@ -704,10 +711,11 @@ pub fn highlighted(editor: &Editor, address: &Address) -> bool {
     target.is_some_and(|target| match &target.owner {
         Owner::Assembly(nodes) => nodes.contains(address),
         Owner::Placements(placements) => placements.iter().any(|(id, _)| {
-            address.scope.starts_with(&crate::assembly::child_scope(
-                &target.stamp.scope,
-                &InstanceId::new(id.as_str()).unwrap(),
-            ))
+            address
+                .scope
+                .strip_prefix(target.stamp.scope.as_slice())
+                .and_then(|path| path.first())
+                .is_some_and(|child| child.as_str() == id.as_str())
         }),
         Owner::Tentative(_) => false,
     })
@@ -727,11 +735,10 @@ pub fn cancel(editor: &mut Editor) -> bool {
             &form.target.stamp.selection,
         );
     }
-    let local = editor.spatial.local;
-    let transform_enabled = editor.spatial.transform_enabled;
     editor.spatial = State {
-        local,
-        transform_enabled,
+        local: editor.spatial.local,
+        tool: editor.spatial.tool,
+        snap: editor.spatial.snap,
         ..Default::default()
     };
     if changed {
@@ -745,14 +752,22 @@ pub fn transform_available(editor: &Editor) -> bool {
 }
 
 pub(crate) fn select_only(editor: &mut Editor) {
-    if editor.spatial.transform_enabled && super::activity::design_active(editor) {
+    if editor.spatial.tool == Tool::Handles && super::activity::design_active(editor) {
         super::object_editor::selection_clicked(editor);
     }
     cancel(editor);
     if connecting(editor) {
         crate::construction::cancel(editor);
     }
-    editor.spatial.transform_enabled = false;
+    if editor.spatial.tool == Tool::Handles {
+        editor.spatial.tool = Tool::Direct;
+    }
+}
+pub(super) fn toggle_inspect(editor: &mut Editor) {
+    let locked = editor.spatial.tool == Tool::Inspect;
+    editor.cancel_viewport_command();
+    select_only(editor);
+    editor.spatial.tool = if locked { Tool::Direct } else { Tool::Inspect };
 }
 pub fn connecting(editor: &Editor) -> bool {
     editor.construction.connect_pick.is_some()
@@ -796,7 +811,7 @@ pub(super) fn connect_targets_available(editor: &Editor) -> bool {
             >= 2
     })
 }
-fn snap_key() -> &'static str {
+pub(super) fn snap_key() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘"
     } else {
@@ -812,7 +827,7 @@ pub fn transform_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         "Edit Position & Rotation…",
         "",
         transform_available(editor),
-        "Enter exact placement values in an isolated draft. Select an editable physical object first; Apply commits one owner transaction.",
+        "Set the position and rotation of the selected object. Apply saves both in one step.",
     ) {
         open_exact(editor);
     }
@@ -885,10 +900,7 @@ pub(crate) fn alignment_task(root: &mut egui::Ui, editor: &mut Editor) {
 }
 
 fn transform_settings_menu(ui: &mut egui::Ui, editor: &mut Editor) {
-    use crate::ui::{
-        icons::Icon,
-        widgets::{self, submenu as menu},
-    };
+    use crate::ui::{icons::Icon, widgets::submenu as menu};
     menu::branch(
         ui,
         Icon::Transform,
@@ -925,34 +937,45 @@ fn transform_settings_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         Icon::Settings,
         "Snap increments",
         "",
-        "Set translation and rotation increments. The snap modifier activates them only during a drag.",
-        |ui| {
-            ui.weak(format!(
-                "Hold {} while dragging to snap.\nShift gives fine movement.",
-                snap_key()
-            ));
-            let (unit, factor) = crate::construction::length_display(editor);
-            menu::section(ui, "Translation");
-            let mut distance = editor.preferences.translation_snap / factor;
-            if ui
-                .add(
-                    widgets::Quantity::new(&mut distance)
-                        .label("Translation snap")
-                        .unit(unit)
-                        .range(1e-6..=1e6),
-                )
-                .changed()
-            {
-                editor.preferences.translation_snap = distance * factor;
-            }
-            menu::section(ui, "Rotation");
-            ui.add(
-                widgets::Quantity::new(&mut editor.preferences.angular_snap)
-                    .label("Rotation snap")
-                    .unit("°")
-                    .range(0.001..=180.),
-            );
-        },
+        "Set distance and angle steps for dragging.",
+        |ui| snap_settings(ui, editor),
+    );
+}
+
+pub(super) fn snap_values(ctx: &egui::Context, editor: &Editor) -> String {
+    let (unit, factor) = crate::ui::quantity::preferred(ctx, "deg", 1.);
+    let distance = crate::ui::quantity::display_length(ctx, editor.preferences.translation_snap);
+    let angle = crate::ui::quantity::compact_trimmed(editor.preferences.angular_snap / factor, 4);
+    format!("{distance} · {angle}{}", crate::ui::quantity::symbol(unit))
+}
+
+pub(super) fn snap_settings(ui: &mut egui::Ui, editor: &mut Editor) {
+    use crate::ui::widgets::{self, submenu as menu};
+    ui.checkbox(&mut editor.spatial.snap, "Snap while dragging");
+    ui.weak(format!(
+        "Hold {} to switch snapping temporarily.",
+        snap_key()
+    ));
+    let (unit, factor) = crate::construction::length_display(editor);
+    menu::section(ui, "Translation");
+    let mut distance = editor.preferences.translation_snap / factor;
+    if ui
+        .add(
+            widgets::Quantity::new(&mut distance)
+                .label("Translation snap")
+                .unit(unit)
+                .range(1e-6..=1e6),
+        )
+        .changed()
+    {
+        editor.preferences.translation_snap = distance * factor;
+    }
+    menu::section(ui, "Rotation");
+    ui.add(
+        widgets::Quantity::new(&mut editor.preferences.angular_snap)
+            .label("Rotation snap")
+            .unit("°")
+            .range(0.001..=180.),
     );
 }
 pub fn has_draft(editor: &Editor) -> bool {
@@ -978,6 +1001,10 @@ pub fn draft_status(editor: &Editor) -> Option<&'static str> {
     }
     if editor.spatial.precision.is_some() {
         return Some("Transform preview · source unchanged");
+    }
+    if room_move(editor) {
+        // The Move column already shows the instructions and field errors.
+        return None;
     }
     editor.spatial.numeric.as_ref().map(|f| {
         if !f.fields.all_valid() {
@@ -1126,7 +1153,7 @@ fn exact_current(editor: &Editor, form: &Numeric) -> bool {
         && editor
             .authoring_digest()
             .is_ok_and(|digest| digest == form.target.stamp.revision)
-        && (!super::scene::active(editor) || editor.run.state.mode == crate::run::Mode::Stopped)
+        && (!super::scene::active(editor) || super::scene::authoring_setup(editor))
 }
 /// Absolute pose fields are one deliberate native task, with the existing grouped source owner.
 pub(super) fn editing_exact(editor: &Editor) -> bool {
@@ -1139,7 +1166,12 @@ pub(super) fn editing_exact(editor: &Editor) -> bool {
 }
 
 pub(crate) fn move_task_active(editor: &Editor) -> bool {
-    super::activity::design_active(editor) && editor.spatial.numeric.is_some()
+    super::activity::authoring_active(editor) && editor.spatial.numeric.is_some()
+}
+
+/// The room already reserves a column for the selected participant.
+pub(crate) fn room_move(editor: &Editor) -> bool {
+    move_task_active(editor) && super::scene::active(editor)
 }
 
 pub(crate) fn move_task(root: &mut egui::Ui, editor: &mut Editor) {
@@ -1163,7 +1195,7 @@ pub fn exact_window(ctx: &egui::Context, editor: &mut Editor) {
     }
 }
 
-fn numeric_editor(ctx: &egui::Context, root: Option<&mut egui::Ui>, editor: &mut Editor) {
+fn numeric_editor(ctx: &egui::Context, mut root: Option<&mut egui::Ui>, editor: &mut Editor) {
     use crate::{construction::tool_panel, ui::widgets};
 
     let Some(mut form) = editor.spatial.numeric.take() else {
@@ -1238,7 +1270,24 @@ fn numeric_editor(ctx: &egui::Context, root: Option<&mut egui::Ui>, editor: &mut
         let enabled = current && changed && valid && form.preview_error.is_none();
         (label, enabled, changed)
     };
-    let (apply, canceled) = if let Some(root) = root {
+    let (apply, canceled) = if let Some(ui) =
+        root.as_deref_mut().filter(|_| super::scene::active(editor))
+    {
+        widgets::panel_header::section(ui, "Move", |_| {});
+        let mut actions = tool_panel::Actions::default();
+        egui::ScrollArea::vertical()
+            .id_salt("move-participant")
+            .show(ui, |ui| {
+                ui.strong(&names);
+                ui.add_space(4.);
+                ui.weak("Drag a handle in the room or enter the starting position here.");
+                ui.add_space(8.);
+                fields(ui, &mut form);
+                let (label, enabled, _) = action_state(&form);
+                actions = tool_panel::actions(ui, label, enabled);
+            });
+        (actions.accept, actions.cancel)
+    } else if let Some(root) = root {
         let feedback = crate::construction::move_pick_feedback(editor);
         let picking = feedback.is_some();
         let mut pick = false;
@@ -1530,11 +1579,20 @@ fn handle_points(
         .filter_map(|offset| gizmo_project(editor, pivot, offset, radius))
         .collect()
 }
+fn translation_step(editor: &Editor) -> f64 {
+    editor.preferences.translation_snap.clamp(1e-9, 1e6)
+}
+
+pub(crate) fn placement_step(editor: &Editor, mods: egui::Modifiers) -> Option<f64> {
+    (editor.spatial.snap != mods.command)
+        .then(|| translation_step(editor) * if mods.shift { 0.1 } else { 1. })
+}
+
 fn snapped_translation(editor: &Editor, drag: &Drag, frame: DQuat, snapping: bool) -> DVec3 {
     if !snapping {
         return drag.translation;
     }
-    let step = editor.preferences.translation_snap.clamp(1e-9, 1e6);
+    let step = translation_step(editor);
     frame * ((frame.inverse() * drag.translation / step).round() * step)
 }
 fn snapped_angle(editor: &Editor, angle: f64, snapping: bool) -> f64 {
@@ -1590,7 +1648,8 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
             .is_some_and(|form| !exact_current(editor, form) || !form.fields.all_valid())
         || state.alignment.is_some()
         || (tentative && crate::assembly_ui::tentative_tool(editor).is_none())
-        || (!state.transform_enabled
+        || (state.tool != Tool::Handles
+            && state.drag.is_none()
             && !tentative
             && state.placement.is_none()
             && state.numeric.is_none())
@@ -1608,8 +1667,14 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
     }) || editor.pending.is_some()
         || editor.error.is_some()
         || editor.recovery.is_some();
+    let outside = state.drag.as_ref().is_some_and(Drag::direct)
+        && ui.input(|i| {
+            !i.pointer
+                .interact_pos()
+                .is_some_and(|p| editor.canvas.contains(p))
+        });
     if state.precision.is_none()
-        && (interrupted || !input_allowed)
+        && (interrupted || outside || !input_allowed)
         && (state.drag.take().is_some() || (state.numeric.is_none() && state.preview.is_some()))
     {
         state.preview = None;
@@ -1702,14 +1767,17 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
         })
         .unwrap_or_default();
     let base_pivot = DVec3::from_array(mechanics::point(staged, target.pivot.to_array()));
-    let frame = if let Some(draft) = &state.precision {
+    let direct = state.drag.as_ref().is_some_and(Drag::direct);
+    let frame = if let Some(drag) = state.drag.as_ref() {
+        drag.frame
+    } else if let Some(draft) = &state.precision {
         draft.frame()
     } else if state.local {
         DQuat::from_array(staged.rotation) * target.orientation
     } else {
         DQuat::IDENTITY
     };
-    let snapping = ui.ctx().input(|i| i.modifiers.command);
+    let snapping = state.snap != ui.ctx().input(|i| i.modifiers.command);
     let pivot = state.precision.as_ref().map_or_else(
         || {
             state
@@ -1725,11 +1793,12 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
     let radius = gizmo_radius(editor, base_pivot);
     let placement_tool = crate::assembly_ui::tentative_tool(editor);
     let visible_handles = match placement_tool {
+        _ if direct => 0..0,
         Some(PlacementTool::Move) => 0..6,
         Some(PlacementTool::Rotate) => 6..9,
         None => 0..9,
     };
-    let handles = (0..9)
+    let handles = (0..visible_handles.end)
         .map(|index| {
             if visible_handles.contains(&index) {
                 handle_points(editor, frame, pivot, radius, index)
@@ -1784,33 +1853,35 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
         .map(Drag::motion)
         .or_else(|| state.precision.as_ref().map(precision::Draft::motion))
         .or_else(|| hovered.map(|i| if i >= 6 { Motion::Rotate } else { Motion::Move }));
-    let scope = scope_label(
-        editor,
-        &target,
-        motion.or(placement_tool.map(|tool| match tool {
-            PlacementTool::Move => Motion::Move,
-            PlacementTool::Rotate => Motion::Rotate,
-        })),
-    );
-    let caption_area = editor.canvas;
-    let mut job = egui::text::LayoutJob::simple(
-        scope,
-        egui::FontId::proportional(13.),
-        theme::TEXT.color(),
-        (caption_area.width() - 160.).clamp(120., 440.),
-    );
-    job.wrap.max_rows = 2;
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    let at = caption_area.left_top()
-        + egui::vec2(
-            16.,
-            (crate::ui::annotations::TOP_CAPTION_HEIGHT - galley.size().y) * 0.5,
+    if (!super::scene::active(editor) && placement_tool.is_none()) || state.drag.is_some() {
+        let scope = scope_label(
+            editor,
+            &target,
+            motion.or(placement_tool.map(|tool| match tool {
+                PlacementTool::Move => Motion::Move,
+                PlacementTool::Rotate => Motion::Rotate,
+            })),
         );
-    let rect = egui::Rect::from_min_size(at, galley.size()).expand(6.);
-    crate::ui::annotations::paint(ui.painter(), rect, || {
-        ui.painter().rect_filled(rect, 4., theme::SURFACE.color());
-        ui.painter().galley(at, galley, theme::TEXT.color());
-    });
+        let caption_area = editor.canvas;
+        let mut job = egui::text::LayoutJob::simple(
+            scope,
+            egui::FontId::proportional(13.),
+            theme::TEXT.color(),
+            (caption_area.width() - 160.).clamp(120., 440.),
+        );
+        job.wrap.max_rows = 2;
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let at = caption_area.left_top()
+            + egui::vec2(
+                16.,
+                (crate::ui::annotations::TOP_CAPTION_HEIGHT - galley.size().y) * 0.5,
+            );
+        let rect = egui::Rect::from_min_size(at, galley.size()).expand(6.);
+        crate::ui::annotations::paint(ui.painter(), rect, || {
+            ui.painter().rect_filled(rect, 4., theme::SURFACE.color());
+            ui.painter().galley(at, galley, theme::TEXT.color());
+        });
+    }
     if visible_handles.contains(&6)
         && let Some(center) = project(editor, pivot)
     {
@@ -1881,7 +1952,8 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
         state.preview = graph;
         return true;
     }
-    let exact = state.numeric.is_none()
+    let exact = !direct
+        && state.numeric.is_none()
         && !placing
         && !tentative
         && interactive
@@ -1895,58 +1967,26 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
         && state.drag.is_none()
         && !ui.ctx().text_edit_focused()
         && let (Some(index), Some(position)) = (hovered, press)
+        && let Some(drag) = Drag::handle(
+            editor,
+            target.clone(),
+            base_pivot,
+            index,
+            frame,
+            position,
+            staged,
+        )
     {
-        let (origin, direction) = ray(editor, position);
-        let normal = frame * axis(index % 3);
-        let scalar = parameter(origin, direction, base_pivot, normal);
-        let circle = rotation_direction(editor, position, base_pivot, normal, radius);
-        let point = plane_point(origin, direction, base_pivot, normal);
-        if (index < 3 && scalar.is_some())
-            || ((3..6).contains(&index) && point.is_some())
-            || (index >= 6 && circle.is_some())
-        {
-            state.drag = Some(Drag {
-                target: target.clone(),
-                pivot: base_pivot,
-                axis: index,
-                last_parameter: scalar.unwrap_or(0.),
-                last_direction: circle.unwrap_or(DVec3::ZERO),
-                amount: 0.,
-                translation: DVec3::ZERO,
-                last_point: point.unwrap_or(DVec3::ZERO),
-                delta: staged,
-                edits: Vec::new(),
-            });
-            state.message = None;
-            consumed = true;
-        }
+        state.drag = Some(drag);
+        state.message = None;
+        consumed = true;
     }
     if let Some(mut drag) = state.drag.take() {
         consumed = true;
         if let Some(position) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-            let (origin, direction) = ray(editor, position);
             let normal = frame * axis(drag.axis % 3);
             let fine = ui.ctx().input(|i| if i.modifiers.shift { 0.1 } else { 1. });
-            if (3..6).contains(&drag.axis) {
-                if let Some(value) = plane_point(origin, direction, drag.pivot, normal) {
-                    drag.translation += (value - drag.last_point) * fine;
-                    drag.last_point = value;
-                }
-            } else if drag.motion() == Motion::Move {
-                if let Some(value) = parameter(origin, direction, drag.pivot, normal) {
-                    drag.amount += (value - drag.last_parameter) * fine;
-                    drag.last_parameter = value;
-                    drag.translation = normal * drag.amount;
-                }
-            } else if let Some(value) =
-                rotation_direction(editor, position, drag.pivot, normal, radius)
-            {
-                drag.amount += normal
-                    .dot(drag.last_direction.cross(value))
-                    .atan2(drag.last_direction.dot(value))
-                    * fine;
-                drag.last_direction = value;
-            }
+            drag.advance(editor, position, normal, fine);
             let angle = snapped_angle(editor, drag.amount, snapping);
             let rotation = if drag.motion() == Motion::Rotate {
                 DQuat::from_axis_angle(normal, angle)
@@ -1963,50 +2003,50 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
                 rotation: rotation.to_array(),
             };
             let delta = mechanics::compose(delta, staged);
-            let release = if placing || tentative || state.numeric.is_some() {
-                "release stages"
-            } else {
-                "release applies"
-            };
-            let stage = match drag.target.owner {
-                Owner::Tentative(start) => {
-                    let pose = mechanics::compose(delta, start);
-                    crate::assembly_ui::preview_tentative_pose(editor, pose)
-                        .map(|graph| (Vec::new(), graph))
+            if state.preview.is_none() || delta != drag.delta {
+                let release = if placing || tentative || state.numeric.is_some() {
+                    "Release to preview"
+                } else {
+                    "Release to apply"
+                };
+                let stage = match drag.target.owner {
+                    Owner::Tentative(start) => {
+                        let pose = mechanics::compose(delta, start);
+                        crate::assembly_ui::preview_tentative_pose(editor, pose)
+                            .map(|graph| (Vec::new(), graph))
+                    }
+                    _ => edits(editor, &drag.target, delta)
+                        .and_then(|edits| preview(editor, &edits).map(|graph| (edits, graph))),
+                };
+                match stage {
+                    Ok((edits, graph)) => {
+                        drag.edits = edits;
+                        drag.delta = delta;
+                        state.preview = Some(graph);
+                        use crate::ui::quantity;
+                        let movement = if drag.motion() == Motion::Move {
+                            let (unit, factor) = crate::construction::length_display(editor);
+                            let decimals = quantity::geometry_decimals(ui.ctx(), unit).unwrap_or(3);
+                            let [x, y, z] = translation
+                                .to_array()
+                                .map(|value| quantity::coordinate(value / factor, decimals));
+                            format!("X {x}   Y {y}   Z {z} {unit}")
+                        } else {
+                            let (unit, factor) = quantity::preferred(ui.ctx(), "rad", 1.);
+                            let decimals = quantity::geometry_decimals(ui.ctx(), unit).unwrap_or(3);
+                            let angle = quantity::coordinate(angle / factor, decimals);
+                            format!("{angle} {}", quantity::symbol(unit))
+                        };
+                        state.message = Some(format!("{movement} · {release}"));
+                    }
+                    Err(error) => {
+                        drag.edits.clear();
+                        state.preview = None;
+                        state.message = Some(error);
+                    }
                 }
-                _ => edits(editor, &drag.target, delta)
-                    .and_then(|edits| preview(editor, &edits).map(|graph| (edits, graph))),
-            };
-            match stage {
-                Ok((edits, graph)) => {
-                    drag.edits = edits;
-                    drag.delta = delta;
-                    state.preview = Some(graph);
-                    use crate::ui::quantity;
-                    let movement = if drag.motion() == Motion::Move {
-                        let (unit, factor) = crate::construction::length_display(editor);
-                        let decimals = quantity::geometry_decimals(ui.ctx(), unit).unwrap_or(3);
-                        let [x, y, z] = translation
-                            .to_array()
-                            .map(|value| quantity::coordinate(value / factor, decimals));
-                        format!("[{x}, {y}, {z}] {unit}")
-                    } else {
-                        let (unit, factor) = quantity::preferred(ui.ctx(), "rad", 1.);
-                        let decimals = quantity::geometry_decimals(ui.ctx(), unit).unwrap_or(3);
-                        let angle = quantity::coordinate(angle / factor, decimals);
-                        format!("{angle} {}", quantity::symbol(unit))
-                    };
-                    state.message = Some(format!(
-                        "Δ {movement} · {release} · Shift: fine · Escape: cancel"
-                    ));
-                }
-                Err(error) => {
-                    drag.edits.clear();
-                    state.preview = None;
-                    state.message = Some(error);
-                }
+                editor.revision = editor.revision.wrapping_add(1);
             }
-            editor.revision = editor.revision.wrapping_add(1);
         }
         if exact {
             let translation = snapped_translation(editor, &drag, frame, snapping);
@@ -2023,7 +2063,7 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
             ));
             state.message = None;
         } else if ui.ctx().input(|i| i.pointer.primary_released()) {
-            let moved = drag.amount != 0. || drag.translation.length_squared() > 0.;
+            let moved = drag.delta != staged;
             if moved && let Owner::Tentative(start) = drag.target.owner {
                 if state.preview.is_some() {
                     let pose = mechanics::compose(drag.delta, start);
@@ -2060,7 +2100,7 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
                     {
                         Ok(()) => {
                             crate::construction::refresh_clean(editor);
-                            state.message = Some("Transform saved · one Undo".into());
+                            state.message = Some("Applied · Undo to restore".into());
                         }
                         Err(error) => state.message = Some(error),
                     }
@@ -2092,20 +2132,22 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
     }
     if let Some(drag) = &state.drag {
         let snap = if snapping {
-            let (unit, factor) = crate::ui::quantity::preferred(ui.ctx(), "deg", 1.);
-            format!(
-                "Snapping: {} m · {} {}",
-                crate::ui::quantity::compact(editor.preferences.translation_snap, 6),
-                crate::ui::quantity::compact(editor.preferences.angular_snap / factor, 2),
-                crate::ui::quantity::symbol(unit)
-            )
+            format!("Snap · {} · Esc to cancel", snap_values(ui.ctx(), editor))
         } else {
             let exact = if placing || tentative || state.numeric.is_some() {
                 ""
             } else {
-                " · Tab for exact entry"
+                " · Tab for values"
             };
-            format!("Hold {} to snap · Shift: fine{exact}", snap_key())
+            format!(
+                "{} to {} · Shift for fine moves{exact} · Esc to cancel",
+                snap_key(),
+                if state.snap {
+                    "resume snapping"
+                } else {
+                    "snap"
+                }
+            )
         };
         if let (Some(a), Some(b)) = (project(editor, drag.pivot), project(editor, pivot)) {
             ui.painter()
@@ -2113,22 +2155,30 @@ fn show(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, input_allowed
             ui.painter()
                 .line_segment([a, b], egui::Stroke::new(1., theme::SECONDARY.color()));
         }
-        ui.painter().text(
-            editor.canvas.left_bottom() + egui::vec2(16., -38.),
-            egui::Align2::LEFT_BOTTOM,
-            snap,
-            egui::FontId::proportional(12.),
-            theme::ACCENT.color(),
-        );
-    }
-    if let Some(message) = &state.message {
-        ui.painter().text(
-            editor.canvas.left_bottom() + egui::vec2(16., -16.),
-            egui::Align2::LEFT_BOTTOM,
-            message,
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if let Some(position) = ui.input(|i| i.pointer.interact_pos()) {
+            crate::ui::annotations::feedback(
+                ui,
+                editor.canvas,
+                position,
+                state.message.as_deref().unwrap_or("Placement"),
+                &snap,
+            );
+        }
+    } else if let Some(message) = &state.message {
+        let painter = ui.painter().with_clip_rect(editor.canvas);
+        let at = editor.canvas.center_bottom() - egui::vec2(0., 68.);
+        let galley = painter.layout(
+            message.clone(),
             egui::FontId::proportional(12.),
             theme::TEXT.color(),
+            (editor.canvas.width() - 40.).max(40.),
         );
+        let rect = egui::Rect::from_center_size(at, galley.size() + egui::vec2(16., 10.));
+        crate::ui::annotations::paint(&painter, rect, || {
+            painter.rect_filled(rect, 6, theme::VIEWPORT_SURFACE.color());
+            painter.galley(at - galley.size() * 0.5, galley, theme::TEXT.color());
+        });
     }
     consumed
 }
@@ -2200,7 +2250,7 @@ mod tests {
 
     fn transform_editor() -> (tempfile::TempDir, Editor) {
         let (directory, mut editor) = editor();
-        editor.spatial.transform_enabled = true;
+        editor.spatial.tool = Tool::Handles;
         (directory, editor)
     }
 
@@ -2224,7 +2274,6 @@ mod tests {
         let folder = crate::scenario::qualification::fixture();
         let path = folder.path().join("scenario.xml");
         let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
-        crate::workbench::activity::show_design(&mut editor);
         let id = ObjectId::new("cube").unwrap();
         editor.select(id.clone());
         let ctx = context();
@@ -2270,8 +2319,8 @@ mod tests {
         assert!(crate::viewport::measurement::active(&editor));
         click(&ctx, &mut editor, "Move");
         assert!(move_task_active(&editor));
-        click(&ctx, &mut editor, "Home");
-        assert!(editor.session.is_none());
+        click(&ctx, &mut editor, "Start empty");
+        assert_ne!(editor.active.as_ref(), Some(&path));
         editor.request(crate::app::Intent::Open(path));
         assert_eq!(editor.document().unwrap().digest(), applied);
         assert!(!editor.viewport_command_active());
@@ -2632,7 +2681,7 @@ mod tests {
                 .all(|at| overlay.contains(at))
         );
         click(&mut editor, select);
-        assert!(!editor.spatial.transform_enabled);
+        assert!(editor.spatial.tool == Tool::Inspect);
         assert!(editor.spatial.cached.is_none());
         draw(
             &mut editor,
@@ -2685,7 +2734,7 @@ mod tests {
         assert!(crate::construction::editing(&editor).is_some());
         let transform = center(&mut editor, "Transform objects");
         click(&mut editor, transform);
-        assert!(editor.spatial.transform_enabled);
+        assert!(editor.spatial.tool == Tool::Handles);
         draw(&mut editor, vec![]);
         assert!(editor.spatial.cached.is_some());
         assert!(crate::construction::editing(&editor).is_none());
@@ -2751,7 +2800,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(
-            labels.iter().any(|l| l.starts_with("Snapping: 0.025000 m")),
+            labels
+                .iter()
+                .any(|l| l.starts_with("Snap · 25 mm") || l.starts_with("Snap · 0.025 m")),
             "{labels:?}; modifiers {:?}; drag {}",
             ctx.input(|i| i.modifiers),
             dragging(&editor)
@@ -2769,11 +2820,13 @@ mod tests {
                 .abs()
                 < 1e-6
         );
-        assert!(
-            crate::viewport::bodies(&editor)
-                .iter()
-                .all(|b| b.color[3] == 0.65)
-        );
+        let visible = crate::viewport::bodies(&editor);
+        let source = editor.graph.as_ref().unwrap();
+        assert_eq!(visible.len(), source.bodies.len());
+        for body in visible {
+            assert_eq!(body.color, source.bodies[&body.address].surface_color());
+            assert!(highlighted(&editor, &body.address));
+        }
         draw(&mut editor, egui::Modifiers::NONE, vec![]).drop_without_applying_deltas();
         assert!(
             (editor.spatial.preview.as_ref().unwrap().bodies[&a]
@@ -3580,7 +3633,6 @@ mod tests {
         let original = editor.document().unwrap().digest();
         let ctx = crate::ui_qualification::context();
 
-        click_workbench_label(&ctx, &mut editor, "Modify");
         click_workbench_label(&ctx, &mut editor, "Move");
         assert!(crate::construction::picking_placement_target(&editor));
         let position = project(&editor, DVec3::new(0.2, 0., 0.)).unwrap();
@@ -3639,7 +3691,6 @@ mod tests {
         let a = ObjectId::new("a").unwrap();
         let b = ObjectId::new("b").unwrap();
 
-        click_workbench_label(&ctx, &mut editor, "Modify");
         click_workbench_label(&ctx, &mut editor, "Move");
         let labels = ui::frame_size(&ctx, &mut editor, vec![], size);
         click(&mut editor, labels["Position Z mm"]);

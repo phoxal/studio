@@ -402,7 +402,7 @@ impl BuildCommand {
     fn for_target(editor: &Editor, target: SimulationTarget) -> Self {
         let blocked = if !linux_setup::supported() {
             Some("This target requires an Apple silicon Mac.")
-        } else if !editor.editable() || crate::try_system::active(editor) {
+        } else if !editor.editable() {
             Some("Open the editable System to build its application.")
         } else if editor.edit_in_progress() {
             Some("Apply or cancel the current edit before building.")
@@ -518,7 +518,7 @@ pub(crate) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     if matches!(attempt, AttemptStatus::Building(_))
         && widgets::submenu::command(
             ui,
-            Icon::Stop,
+            Icon::Close,
             "Cancel Build",
             "",
             true,
@@ -755,7 +755,7 @@ mod diagnostic_qualification {
         assert_eq!(code.label, "Behavior · Indicator");
 
         let ctx = crate::ui_qualification::context();
-        crate::ui_qualification::click(&ctx, &mut editor, "Devices");
+        crate::ui_qualification::click(&ctx, &mut editor, "Wiring");
         open_output(&mut editor);
         let window = egui::vec2(1024., 640.);
         crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], window);

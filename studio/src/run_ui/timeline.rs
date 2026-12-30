@@ -1,4 +1,4 @@
-//! One time cursor for every view of the free simulation.
+//! One time cursor for every view of the run.
 use super::*;
 use widgets::button::toolbar_icon;
 
@@ -49,8 +49,12 @@ pub(super) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
     }
     events.sort_by_key(|e| e.0);
     let seconds = |t: u64| format!("{:.2} s", t as f64 / 1e9);
+    let mut return_live = false;
     widgets::transport::panel(root, "recording", |ui| {
-        let wide = ui.available_width() > 550.;
+        let wide = ui.available_width() > 640.;
+        if active {
+            ui.colored_label(theme::WARNING.color(), "Replay · Read only");
+        }
         if toolbar_icon(
             ui,
             Icon::Back,
@@ -168,23 +172,13 @@ pub(super) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
                     });
             });
         }
-        let running = editor.run.state.mode == Mode::Running;
-        let label = if active && wide {
-            if running {
-                "Back to live"
-            } else {
-                "Go to latest"
-            }
-        } else if running {
-            "Live"
-        } else {
-            "Latest"
-        };
-        if ui.add_enabled(active, egui::Button::new(label)).clicked() {
-            seek = Some((end, false));
+        if active && widgets::action(ui, "Back to live", widgets::Action::Primary, true).clicked() {
+            return_live = true;
         }
     });
-    if let Some((target, play)) = seek
+    if return_live {
+        super::Control::BackToLive.invoke(editor);
+    } else if let Some((target, play)) = seek
         && let Err(e) = editor.run.review(target, play)
     {
         editor.fail(e);

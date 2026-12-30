@@ -2,6 +2,7 @@
 pub(crate) mod handles;
 
 mod geometry_import;
+pub(crate) use geometry_import::{file_drop, mass as mesh};
 pub(crate) mod group;
 mod shaping;
 pub(crate) mod tool_panel;
@@ -31,19 +32,26 @@ use std::{
 };
 
 struct ImportedFile {
-    collider: Collider,
     label: String,
-    geometry: Geometry,
+    solid: Solid,
+    physics: Result<Box<mesh::Preview>, String>,
     asset: Arc<crate::imported::Asset>,
+    anchor: Option<[f64; 2]>,
 }
 
 impl ImportedFile {
     fn mesh(label: String, asset: Arc<crate::imported::Asset>) -> Self {
+        let solid = Solid::new(
+            id("solid"),
+            crate::assets::imported_geometry(&asset),
+            imported_collider(&asset),
+        );
         Self {
             label,
-            geometry: crate::assets::imported_geometry(&asset),
-            collider: imported_collider(&asset),
+            physics: mesh::Preview::prepare(&solid, &asset).map(Box::new),
+            solid,
             asset,
+            anchor: None,
         }
     }
 }
@@ -53,6 +61,9 @@ struct PreparedGeometry {
     revision: SourceDigest,
     key: crate::assets::Key,
     import_label: String,
+    framing: Option<crate::camera::AutoFrame>,
+    physics: Result<Box<mesh::Preview>, String>,
+    anchored: bool,
     asset: Arc<crate::imported::Asset>,
 }
 
@@ -60,6 +71,7 @@ struct PreparedGeometry {
 pub struct State {
     pub graph: Option<crate::assembly::Graph>,
     pub placing: Option<Solid>,
+    pub(crate) room_part: Option<crate::scene_ui::RoomPlacement>,
     primitive: Option<primitive::Task>,
     shaping: Option<shaping::Task>,
     duplicate: Option<primitive::Duplicate>,
@@ -92,6 +104,7 @@ impl State {
     }
 
     pub(crate) fn place_solid(&mut self, solid: Solid) {
+        self.room_part = None;
         self.primitive = None;
         self.duplicate = None;
         self.prepared_geometry = None;
@@ -118,10 +131,15 @@ impl State {
         Some((&prepared.key, &prepared.asset))
     }
 
-    fn cancel_placement(&mut self) -> bool {
+    fn cancel_placement(&mut self, view: &mut crate::camera::View) -> bool {
         self.primitive = None;
         self.duplicate = None;
-        self.prepared_geometry = None;
+        if let Some(preview) = self.prepared_geometry.take()
+            && let Some(framing) = preview.framing
+        {
+            framing.restore(view);
+        }
+        self.room_part = None;
         self.placing.take().is_some()
     }
 }
@@ -674,6 +692,24 @@ impl Fields {
         self.baselines.remove(&field);
         self.dirty.insert(field);
     }
+    /// Honour the user's display precision without rounding the authored pose.
+    pub(crate) fn placement(&mut self, ui: &mut egui::Ui, length: (&str, f64), pose: &mut Pose) {
+        pose.position = self.vector(ui, "position", "Position", pose.position, length, false);
+        let (x, y, z) = DQuat::from_array(pose.rotation).to_euler(EulerRot::XYZ);
+        let angles = self.vector(
+            ui,
+            "rotation",
+            "Rotation XYZ",
+            [x, y, z],
+            ("deg", std::f64::consts::PI / 180.),
+            false,
+        );
+        if angles != [x, y, z] {
+            pose.rotation =
+                DQuat::from_euler(EulerRot::XYZ, angles[0], angles[1], angles[2]).to_array();
+        }
+    }
+
     pub fn vector(
         &mut self,
         ui: &mut egui::Ui,
@@ -1075,6 +1111,10 @@ pub(crate) fn imported_collider(asset: &crate::imported::Asset) -> Collider {
 }
 
 pub(crate) fn add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
+    add_at(ui, editor, None);
+}
+
+pub(crate) fn add_at(ui: &mut egui::Ui, editor: &mut Editor, xy: Option<[f64; 2]>) {
     if !editor.document().is_some_and(|document| {
         document.kind() == crate::source::Kind::Component && !document.is_composite_component()
     }) {
@@ -1087,7 +1127,7 @@ pub(crate) fn add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         ui.weak("Apply or cancel the current draft first");
         return;
     }
-    primitive_menu(ui, editor);
+    primitive_choices(ui, editor, xy);
     widgets::submenu::separator(ui);
     if widgets::submenu::command(
         ui,
@@ -1103,6 +1143,10 @@ pub(crate) fn add_menu(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 pub(crate) fn primitive_menu(ui: &mut egui::Ui, editor: &mut Editor) {
+    primitive_choices(ui, editor, None);
+}
+
+fn primitive_choices(ui: &mut egui::Ui, editor: &mut Editor, xy: Option<[f64; 2]>) {
     let size = primitive::initial_extent(editor);
     for (label, icon, geometry) in [
         (
@@ -1142,9 +1186,12 @@ pub(crate) fn primitive_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         ) {
             cancel(editor);
             crate::workbench::spatial::cancel(editor);
-            let task = primitive::Task::new(&geometry);
+            let mut task = primitive::Task::new(&geometry);
             let mut solid = new_solid(geometry);
             solid.pose.position[2] = size / 2.;
+            if let Some((task, xy)) = task.as_mut().zip(xy) {
+                task.start_at(editor, &mut solid, xy);
+            }
             editor.construction.place_solid(solid);
             editor.construction.primitive = task;
             editor.revision += 1;
@@ -1154,7 +1201,11 @@ pub(crate) fn primitive_menu(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 pub(crate) fn begin_import(editor: &mut Editor) {
-    geometry_import::begin(editor);
+    geometry_import::begin(editor, None);
+}
+
+pub(crate) fn begin_import_at(editor: &mut Editor, point: Option<[f64; 2]>) {
+    geometry_import::begin(editor, point);
 }
 
 pub(crate) fn import_active(editor: &Editor) -> bool {
@@ -1174,7 +1225,7 @@ pub(crate) fn pending_import_label(editor: &Editor) -> Option<&str> {
 }
 
 pub(crate) fn cancel_placement(editor: &mut Editor) {
-    editor.construction.cancel_placement();
+    editor.construction.cancel_placement(&mut editor.view);
     editor.revision = editor.revision.wrapping_add(1);
 }
 pub(crate) fn begin_connect(editor: &mut Editor) {
@@ -1693,12 +1744,16 @@ fn next_solid_label(
 }
 
 pub(crate) fn accept_placement(editor: &mut Editor) {
+    if !mesh::ready(editor) {
+        return;
+    }
     editor.construction.primitive = None;
     let duplicate = editor.construction.duplicate.take();
     let Some(solid) = editor.construction.placing.take() else {
         return;
     };
     editor.revision = editor.revision.wrapping_add(1);
+    let room_part = editor.construction.room_part.take();
     let prepared = editor.construction.prepared_geometry.take();
     if prepared.as_ref().is_some_and(|preview| {
         editor.active.as_ref() != Some(&preview.owner)
@@ -1707,14 +1762,18 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
                 .document()
                 .is_none_or(|doc| doc.digest() != preview.revision)
     }) {
-        editor.fail("The Component source changed. Start the Solid placement again.".into());
+        editor.fail(
+            "The source changed. Import the mesh again in the intended room or component.".into(),
+        );
         return;
     }
-    if editor
-        .document()
-        .is_some_and(|doc| doc.definition().world().is_some())
-    {
-        if let Err(error) = crate::scene_ui::cube_at(editor, solid.pose) {
+    if let Some(part) = room_part {
+        let asset = prepared
+            .as_ref()
+            .map(|p| (p.import_label.as_str(), &p.asset));
+        if let Err(error) = part.place(editor, solid.clone(), asset) {
+            editor.construction.prepared_geometry = prepared;
+            editor.construction.room_part = Some(part);
             editor.construction.placing = Some(solid);
             editor.fail(error);
         }
@@ -1729,12 +1788,7 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
         return;
     };
     if let Some(preview) = &prepared
-        && let Err(error) = publish_asset(
-            editor,
-            &preview.owner,
-            &preview.key.path,
-            &preview.asset.source,
-        )
+        && let Err(error) = publish_asset(editor, &preview.owner, &preview.key, &preview.asset)
     {
         editor.construction.placing = Some(solid);
         editor.construction.prepared_geometry = prepared;
@@ -1755,11 +1809,6 @@ pub(crate) fn accept_placement(editor: &mut Editor) {
         Ok(()) => {
             if prepared.is_some() {
                 crate::workbench::spatial::select_only(editor);
-            }
-            if let Some(preview) = prepared
-                && let Some(key) = crate::assets::key(&preview.owner, &solid.geometry)
-            {
-                editor.assets.ready.insert(key, preview.asset);
             }
             editor.select(solid.id.clone());
             if let Some(Definition::Assembly(c)) =
@@ -1898,57 +1947,88 @@ pub(crate) fn local_joint_pair(
     Some((solid(first.id())?, solid(&second.id)?))
 }
 
+/// Intersection with a horizontal work plane. The view and context menu use
+/// the same grid and reject rays facing away from the floor or along it.
+pub(crate) fn point_on_grid(
+    editor: &Editor,
+    pos: egui::Pos2,
+    height: f64,
+    mods: egui::Modifiers,
+) -> Option<[f64; 2]> {
+    let (o, d) = editor.view.ray(editor.canvas, pos);
+    let o = DVec3::from_array(crate::camera::canonical(o));
+    let d = DVec3::from_array(crate::camera::canonical(d));
+    if d.z.abs() < 1e-6 {
+        return None;
+    }
+    let t = (height - o.z) / d.z;
+    if t <= 0. || !t.is_finite() {
+        return None;
+    }
+    let p = o + d * t;
+    let xy = [p.x, p.y];
+    Some(
+        match crate::workbench::spatial::placement_step(editor, mods) {
+            Some(step) => xy.map(|v| (v / step).round() * step),
+            None => xy,
+        },
+    )
+}
+
+fn placement_point(editor: &Editor, pos: egui::Pos2, mods: egui::Modifiers) -> Option<[f64; 3]> {
+    let solid = editor.construction.placing.as_ref()?;
+    // The preview stays under the cursor at the intended drop height or wheel clearance.
+    if let Some(part) = editor.construction.room_part {
+        let [x, y] = point_on_grid(editor, pos, part.position(solid)[2], mods)?;
+        return Some([
+            x - part.center[0],
+            y - part.center[1],
+            solid.pose.position[2],
+        ]);
+    }
+    let [x, y] = point_on_grid(editor, pos, 0., mods)?;
+    let height = match &solid.geometry {
+        Geometry::Imported { .. } => {
+            let asset = editor
+                .construction
+                .prepared_preview()
+                .map(|(_, a)| a)
+                .or_else(|| {
+                    let key = crate::assets::key(editor.active.as_ref()?, &solid.geometry)?;
+                    editor.assets.ready.get(&key)
+                })?;
+            // Decoding already applies node transforms, source axes and scale.
+            -asset.bounds.0[2]
+        }
+        _ => crate::viewport::extent(&solid.geometry)[2] * 0.5,
+    };
+    Some([x, y, height])
+}
+
 pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Context) -> bool {
     if editor.construction.placing.is_some() {
+        if response.secondary_clicked() {
+            cancel_placement(editor);
+            return true;
+        }
+        let anchored = editor
+            .construction
+            .prepared_geometry
+            .as_ref()
+            .is_some_and(|p| p.anchored);
         if response.hovered()
+            && (!anchored || response.clicked())
+            && mesh::ready(editor)
             && let Some(pos) = ctx.pointer_hover_pos()
+            && let Some(next) = placement_point(editor, pos, ctx.input(|i| i.modifiers))
         {
-            let (o, d) = editor.view.ray(editor.canvas, pos);
-            let o = DVec3::from_array(crate::camera::canonical(o));
-            let d = DVec3::from_array(crate::camera::canonical(d));
-            if d.z.abs() > 1e-10 {
-                let t = -o.z / d.z;
-                if t > 0. {
-                    let p = o + d * t;
-                    let snap = if ctx.input(|i| i.modifiers.shift) {
-                        0.001
-                    } else {
-                        0.01
-                    };
-                    let s = editor.construction.placing.as_ref().unwrap();
-                    let bottom = match &s.geometry {
-                        Geometry::Imported { .. } => {
-                            let Some(asset) = editor
-                                .construction
-                                .prepared_preview()
-                                .map(|(_, asset)| asset)
-                                .or_else(|| {
-                                    let key =
-                                        crate::assets::key(editor.active.as_ref()?, &s.geometry)?;
-                                    editor.assets.ready.get(&key)
-                                })
-                            else {
-                                return true;
-                            };
-                            // Decoding already applies node transforms, source axes and scale.
-                            asset.bounds.0[2]
-                        }
-                        _ => -crate::viewport::extent(&s.geometry)[2] * 0.5,
-                    };
-                    let next = [
-                        (p.x / snap).round() * snap,
-                        (p.y / snap).round() * snap,
-                        -bottom,
-                    ];
-                    let s = editor.construction.placing.as_mut().unwrap();
-                    if s.pose.position != next {
-                        s.pose.position = next;
-                        editor.revision += 1;
-                    }
-                    if response.clicked() && !ctx.input(|i| i.modifiers.alt) {
-                        accept_placement(editor);
-                    }
-                }
+            let solid = editor.construction.placing.as_mut().unwrap();
+            if solid.pose.position != next {
+                solid.pose.position = next;
+                editor.revision += 1;
+            }
+            if response.clicked() && !ctx.input(|i| i.modifiers.alt) {
+                accept_placement(editor);
             }
         }
         return true;
@@ -2061,7 +2141,9 @@ fn show_viewport_task(root: &mut egui::Ui, editor: &mut Editor) {
         return;
     }
     if crate::workbench::spatial::move_task_active(editor) {
-        crate::workbench::spatial::move_task(root, editor);
+        if !crate::workbench::spatial::room_move(editor) {
+            crate::workbench::spatial::move_task(root, editor);
+        }
         return;
     }
     if crate::workbench::spatial::placement_task_active(editor) {
@@ -2155,7 +2237,7 @@ pub fn cancel(editor: &mut Editor) -> bool {
         changed = true;
     }
     changed |= editor.construction.joint.take().is_some();
-    changed |= editor.construction.cancel_placement();
+    changed |= editor.construction.cancel_placement(&mut editor.view);
     if editor.construction.connect_pick.take().is_some() {
         changed = true;
     }
@@ -2283,32 +2365,8 @@ fn solid_geometry(
         egui::Id::new("solid-pose"),
         false,
         |ui| {
-            form.solid.pose.position = form.fields.vector(
-                ui,
-                "position",
-                "Position",
-                form.solid.pose.position,
-                (unit, factor),
-                false,
-            );
-            let (x, y, z) = DQuat::from_array(form.solid.pose.rotation).to_euler(EulerRot::XYZ);
-            let angles = form.fields.vector(
-                ui,
-                "rotation",
-                "Rotation XYZ",
-                [x.to_degrees(), y.to_degrees(), z.to_degrees()],
-                ("deg", 1.),
-                false,
-            );
-            if angles != [x.to_degrees(), y.to_degrees(), z.to_degrees()] {
-                form.solid.pose.rotation = DQuat::from_euler(
-                    EulerRot::XYZ,
-                    angles[0].to_radians(),
-                    angles[1].to_radians(),
-                    angles[2].to_radians(),
-                )
-                .to_array();
-            }
+            form.fields
+                .placement(ui, (unit, factor), &mut form.solid.pose);
         },
     );
     if pose.header_response.clicked() && pose.body_response.is_some() {
@@ -3381,21 +3439,32 @@ fn stage_import(editor: &mut Editor, owner: PathBuf, imported: ImportedFile) -> 
             "Import owner changed. Choose the file again in the intended Component.".into(),
         );
     }
-    if editor.edit_in_progress() {
+    if editor.edit_in_progress_except_occurrence_inspection() {
         return Err("Apply or cancel the current edit, then import the mesh again.".into());
     }
     let document = editor.document().ok_or("No import source")?;
+    let room = document.kind().is_world();
+    if room && !crate::scene_ui::can_add_part(editor) {
+        return Err("Choose Edit start or stop playback before importing a mesh.".into());
+    }
     let revision = document.digest();
     let first_solid = matches!(document.definition(), Definition::Assembly(component) if component.solids.is_empty())
         && editor.design_draft.is_none();
     let ImportedFile {
-        collider,
         label,
-        geometry,
+        solid,
         asset,
+        physics,
+        anchor,
     } = imported;
-    let key = crate::assets::source_key(&owner, &geometry).ok_or("Invalid asset path")?;
-    let solid = Solid::new(id("solid"), geometry, collider);
+    if room && let Err(error) = &physics {
+        return Err(format!("{label} cannot simulate as a free object. {error}"));
+    }
+    let key = crate::assets::source_key(&owner, &solid.geometry).ok_or("Invalid asset path")?;
+    let mesh = room.then(|| crate::scene_ui::RoomPlacement::mesh(asset.bounds));
+    if room {
+        crate::assembly_ui::dismiss_clean_occurrence(editor);
+    }
     // The picker may have been open while another edit started. Close only
     // an unchanged inspector, after checking the destination and current work.
     cancel(editor);
@@ -3406,11 +3475,25 @@ fn stage_import(editor: &mut Editor, owner: PathBuf, imported: ImportedFile) -> 
             revision,
             key,
             import_label: label,
+            framing: None,
+            physics,
+            anchored: anchor.is_some(),
             asset,
         },
     );
-    if first_solid {
+    if let Some(part) = mesh {
+        editor.construction.room_part = Some(part);
+        if let Some(solid) = editor.construction.placing.as_mut() {
+            let [x, y] = anchor.unwrap_or_default();
+            solid.pose.position = [x - part.center[0], y - part.center[1], part.base() + 0.07];
+        }
+    }
+    if first_solid || room && document.definition().children().is_empty() {
+        let before = editor.view.clone();
         crate::viewport::fit_all(editor);
+        if let Some(preview) = &mut editor.construction.prepared_geometry {
+            preview.framing = crate::camera::AutoFrame::changed(before, &editor.view);
+        }
     }
     editor.revision = editor.revision.wrapping_add(1);
     Ok(())
@@ -3419,24 +3502,29 @@ fn stage_import(editor: &mut Editor, owner: PathBuf, imported: ImportedFile) -> 
 fn publish_asset(
     editor: &mut Editor,
     source: &Path,
-    input: &Path,
-    bytes: &[u8],
+    key: &crate::assets::Key,
+    asset: &Arc<crate::imported::Asset>,
 ) -> Result<(), String> {
     editor.verify_write_owner()?;
     let package = &editor.session.as_ref().ok_or("No import package")?.package;
-
-    if let Some(draft) = &mut editor.design_draft {
-        return draft.assets.publish(source, package, input, bytes);
-    }
-    let owner = source.parent().ok_or("Invalid asset owner")?;
-    let relative = input
-        .strip_prefix(owner)
-        .ok()
-        .and_then(Path::to_str)
-        .ok_or("Invalid package asset path")?;
-    if let Some(path) = crate::assets::asset_destination(source, package, relative, bytes)? {
-        crate::assets::publish_immutable(&path, bytes)?;
-    }
+    let input = &key.path;
+    let bytes = &asset.source;
+    let stamp = if let Some(draft) = &mut editor.design_draft {
+        draft.assets.publish(source, package, input, bytes)?
+    } else {
+        let owner = source.parent().ok_or("Invalid asset owner")?;
+        let relative = input
+            .strip_prefix(owner)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or("Invalid package asset path")?;
+        if let Some(path) = crate::assets::asset_destination(source, package, relative, bytes)? {
+            crate::assets::publish_immutable(&path, bytes)?;
+        }
+        crate::file_io::FileStamp::read(input)
+            .ok_or("The imported file changed during placement.")?
+    };
+    editor.assets.reuse_verified([(key, &stamp, asset)]);
     Ok(())
 }
 
@@ -3471,7 +3559,7 @@ mod qualification {
         );
         assert!(asset.surface().is_err());
         let imported = ImportedFile::mesh("Open cube".into(), asset);
-        assert_eq!(imported.collider, Collider::Convex);
+        assert_eq!(imported.solid.collider, Collider::Convex);
         stage_import(&mut editor, owner, imported).unwrap();
         accept_placement(&mut editor);
         let before = editor.document().unwrap().digest();
@@ -3578,6 +3666,10 @@ mod qualification {
         std::fs::remove_file(&path).unwrap();
         accept_placement(&mut editor);
         assert!(editor.construction.prepared_preview().is_none());
+        assert!(
+            !editor.assets.is_loading(),
+            "the import worker prepared the component asset"
+        );
         assert_eq!(std::fs::read(&path).unwrap().as_slice(), bytes.as_ref());
         let Definition::Assembly(system) = editor.document().unwrap().definition().clone() else {
             panic!("Expected a System")
@@ -3643,6 +3735,10 @@ mod qualification {
             accept_placement(editor);
             assert!(editor.error.is_none(), "{:?}", editor.error);
             assert!(!owner.exists());
+            assert!(
+                !editor.assets.is_loading(),
+                "the import worker prepared the component asset"
+            );
             assert_eq!(std::fs::read(&path).unwrap().as_slice(), bytes.as_ref());
             assert_eq!(std::fs::read(&file).unwrap(), original);
             (owner, path)
@@ -3655,6 +3751,10 @@ mod qualification {
         let (owner, path) = place(&mut editor, "Finished");
         crate::assembly_ui::design::finish(&mut editor).unwrap();
         assert!(!owner.exists());
+        assert!(
+            !editor.assets.is_loading(),
+            "the import worker prepared the component asset"
+        );
         assert_eq!(std::fs::read(&path).unwrap().as_slice(), bytes.as_ref());
         editor.save().unwrap();
         assert!(owner.is_file());

@@ -179,6 +179,7 @@ mod tests {
         let (reply, mut receipt) = tokio::sync::oneshot::channel();
         run.queue_public_port(
             identity.clone(),
+            crate::powered::live::Source::Desktop,
             crate::powered::live::Call {
                 target: "example".into(),
                 action: crate::powered::live::Operation::Send {

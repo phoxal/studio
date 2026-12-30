@@ -9,6 +9,9 @@ pub struct Inspection {
     pub logs: bool,
     execution: bool,
     pub(crate) manual: super::manual::Panel,
+    pub(super) controls: super::drive::Catalog,
+    pub(crate) lens: Option<std::sync::Arc<crate::viewport::optics::Lens>>,
+    pub(crate) plot: super::charts::Plot,
     pub selection: Option<Selection>,
 }
 
@@ -22,6 +25,8 @@ pub(super) fn capture(editor: &Editor) -> Option<(&Prepared, &Observation)> {
 pub(crate) fn dock_visible(ctx: &egui::Context, editor: &Editor) -> bool {
     let detached = crate::ui::panels::layout(ctx, crate::analysis_ui::PANEL_ROUTE).detached;
     inspector(editor).open
+        && (detached || !editor.run.grab_tool || crate::scenario_ui::visual_active(editor))
+        && (!editor.run.editing_start || crate::scenario_ui::visual_active(editor))
         && (!crate::workbench::work_area_maximized(editor) || detached)
         && (crate::scenario_ui::visual_active(editor) || scene_visible(editor))
 }
@@ -57,7 +62,7 @@ pub(super) fn capture_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         "View run data",
         "",
         capture(editor).is_some(),
-        "Review signals, execution and Driver logs for this run.",
+        "Inspect measurements from this run.",
     ) {
         open_inspection(editor);
     }
@@ -111,6 +116,7 @@ pub(crate) fn capture_structure(
         inspector_mut(editor).selection = None;
         editor.revision = editor.revision.wrapping_add(1);
     }
+    let query = crate::workbench::structure_heading(ui, editor, !scripted && retained);
     let mut selection = inspector(editor).selection.clone();
     let saved = (identity, selection.clone());
     let reveal = reveal_current
@@ -118,27 +124,26 @@ pub(crate) fn capture_structure(
             .data(|data| data.get_temp::<(ExecutionIdentity, Option<Selection>)>(selection_key))
             .as_ref()
             != Some(&saved);
-    let query = crate::workbench::structure_heading(ui, editor, !scripted && retained);
-    let setup = editor
-        .try_system
-        .as_ref()
-        .filter(|_| crate::try_system::free_simulation(editor));
-    let subject = setup
-        .map(|setup| setup.subject.clone())
-        .or_else(|| prepared.root.scenario_subject().cloned());
-    let environment_name = setup.and_then(|setup| setup.environment.clone());
-    let primary = prepared
-        .root
-        .world
-        .as_ref()
-        .and_then(|world| world.primary.as_ref())
-        .or(subject.as_ref());
-    let scene_name = environment_name.as_deref().unwrap_or_else(|| {
+    let manual = prepared.purpose == crate::run::Purpose::Manual;
+    let subject = if manual {
+        editor.run.subject.clone()
+    } else {
+        prepared.root.scenario_subject().cloned()
+    };
+    let primary = if manual {
+        subject.as_ref()
+    } else {
         prepared
             .root
-            .scene_document()
-            .map_or("", |scene| scene.header().name.as_str())
-    });
+            .world
+            .as_ref()
+            .and_then(|world| world.primary.as_ref())
+            .or(subject.as_ref())
+    };
+    let scene_name = prepared
+        .root
+        .scene_document()
+        .map_or("Environment", |scene| scene.header().name.as_str());
     let top = prepared
         .root
         .occurrences
@@ -242,9 +247,6 @@ pub(crate) fn capture_structure(
     } else {
         widgets::tree::scroll(ui, ("captured-structure", scripted), |ui| {
             super::live_controls::browser(ui, editor, &query);
-            if prepared.devices_only && !retained && !scripted {
-                super::manual::show(ui, editor, &prepared, &observation, &mut selection);
-            }
             let environment = widgets::tree::TreeRow {
                 label: "Environment",
                 icon: Icon::Scene,
@@ -271,12 +273,18 @@ pub(crate) fn capture_structure(
                 .chain(top.filter(|occurrence| primary != occurrence.path.instances.first()))
                 .enumerate()
             {
-                if index == 1 && primary.is_some() {
+                if index == 1 && primary.is_some() && !manual {
                     ui.add_space(6.);
                     ui.weak("Scene participants");
                 }
                 let detail = if primary == occurrence.path.instances.first() {
-                    if subject.as_ref() == occurrence.path.instances.first() {
+                    if manual {
+                        if prepared.subjects.len() > 1 {
+                            "Manual control"
+                        } else {
+                            ""
+                        }
+                    } else if scripted && subject.as_ref() == primary {
                         "Under test"
                     } else {
                         "Primary"
@@ -326,9 +334,7 @@ pub(crate) fn capture_structure(
             }
             if scripted {
                 crate::scenario_ui::capture_progress(ui, editor);
-            } else if matches!(prepared.root.root().definition(), Definition::Scenario(_))
-                && !crate::try_system::active(editor)
-            {
+            } else if matches!(prepared.root.root().definition(), Definition::Scenario(_)) {
                 ui.separator();
                 crate::scenario_ui::structure(ui, editor);
             }
@@ -338,20 +344,37 @@ pub(crate) fn capture_structure(
     if selection != inspector(editor).selection {
         if !scripted
             && !retained
-            && let Some(Selection::Occurrence(scope)) = &selection
-            && let [owner] = scope.as_slice()
-            && let Ok(id) = phoxal::model::identity::ObjectId::new(owner.as_str())
+            && let Some(target @ Selection::Occurrence(scope)) = &selection
+            && scope.len() == 1
+            && let Some(id) = starting_participant(editor, target)
         {
             editor.select(id);
         }
-        if scripted || !matches!(&selection, Some(Selection::Occurrence(scope)) if scope.len() == 1)
-        {
-            open_inspection(editor);
-        }
+        open_inspection(editor);
         inspector_mut(editor).selection = selection;
         editor.revision = editor.revision.wrapping_add(1);
     }
     true
+}
+
+/// A pick on a body belongs to its whole participant when editing the start.
+/// A reused ID from a replaced definition must not redirect either action.
+pub(super) fn starting_participant(editor: &Editor, selection: &Selection) -> Option<ObjectId> {
+    let capture = editor.run.state.prepared.as_ref()?;
+    let owner = selection.scope().first()?;
+    let current = editor.resolved.as_ref()?;
+    let occurrence =
+        capture.root.occurrences.iter().find(|occurrence| {
+            occurrence.path.instances.as_slice() == std::slice::from_ref(owner)
+        })?;
+    if !crate::workbench::activity::captured_occurrence_is_current(
+        current,
+        &capture.root.entry,
+        occurrence,
+    ) {
+        return None;
+    }
+    ObjectId::new(owner.as_str()).ok()
 }
 
 fn authored_object(selection: &Selection) -> Option<&ObjectId> {
@@ -380,7 +403,7 @@ pub(super) fn open_occurrence_in_design(
     object: Option<&ObjectId>,
 ) -> bool {
     use crate::workbench::activity;
-    if crate::try_system::active(editor) || crate::scenario_ui::visual_active(editor) {
+    if crate::scenario_ui::visual_active(editor) {
         return false;
     }
     let current = editor.resolved.as_ref().is_some_and(|root| {
@@ -412,20 +435,31 @@ pub(super) fn open_occurrence_in_design(
         )
     };
     if action.clicked() {
-        if let Err(error) =
-            activity::open_captured_occurrence_in_design(editor, &prepared.root.entry, occurrence)
-        {
-            editor.fail(error);
-        } else if let Some(object) = object.filter(|object| {
-            editor
-                .document()
-                .is_some_and(|doc| doc.object_element(object.as_str()).is_some())
-        }) {
-            editor.select(object.clone());
-        }
+        open_design(editor, prepared, occurrence, object);
         return true;
     }
     false
+}
+
+fn open_design(
+    editor: &mut Editor,
+    prepared: &Prepared,
+    occurrence: &crate::resolution::Occurrence,
+    object: Option<&ObjectId>,
+) {
+    if let Err(error) = crate::workbench::activity::open_captured_occurrence_in_design(
+        editor,
+        &prepared.root.entry,
+        occurrence,
+    ) {
+        editor.fail(error);
+    } else if let Some(object) = object.filter(|object| {
+        editor
+            .document()
+            .is_some_and(|doc| doc.object_element(object.as_str()).is_some())
+    }) {
+        editor.select(object.clone());
+    }
 }
 
 pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached: bool) {
@@ -456,53 +490,66 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
     let mut authored = None;
     ui.spacing_mut().item_spacing.y = 6.;
     ui.spacing_mut().scroll = crate::ui::theme::solid_scroll_style();
-    ui.horizontal_wrapped(|ui| {
-        for (label, selected, logs, execution) in [
-            (
-                "Signals",
-                !inspector(editor).logs && !inspector(editor).execution,
-                false,
-                false,
-            ),
-            ("Execution", inspector(editor).execution, false, true),
-            ("Driver logs", inspector(editor).logs, true, false),
-        ] {
-            if widgets::tabs::button(ui, selected, label).clicked() {
-                inspector_mut(editor).logs = logs;
-                inspector_mut(editor).execution = execution;
-            }
-        }
-        if !inspector(editor).logs {
-            let execution = &prepared.powered.plan.execution;
-            let related = match inspector(editor).selection.as_ref() {
-                Some(Selection::Driver(scope)) => {
-                    execution.get(scope).cloned().map(Selection::Host)
-                }
-                Some(Selection::Actuation(id) | Selection::Encoder(id) | Selection::Joint(id))
-                    if execution.contains_key(&id.scope) =>
-                {
-                    Some(Selection::Driver(id.scope.clone()))
-                }
-                _ => None,
-            };
-            if let Some(target) = related {
-                let (icon, label) = if matches!(target, Selection::Host(_)) {
-                    (Icon::Host, "Inspect Host")
-                } else {
-                    (Icon::Driver, "Inspect Driver")
-                };
-                let response = if ui.available_width() > 260. && (scripted || detached) {
-                    widgets::button::icon_action(ui, icon, label, widgets::Action::Ordinary, true)
-                } else {
-                    widgets::button::toolbar_icon(ui, icon, label, label, None, true)
-                };
-                if response.clicked() {
-                    inspector_mut(editor).selection = Some(target);
-                    editor.revision = editor.revision.wrapping_add(1);
+    let manual = prepared.purpose == crate::run::Purpose::Manual;
+    if manual {
+        let inspection = inspector_mut(editor);
+        inspection.logs = false;
+        inspection.execution = false;
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            for (label, selected, logs, execution) in [
+                (
+                    "Signals",
+                    !inspector(editor).logs && !inspector(editor).execution,
+                    false,
+                    false,
+                ),
+                ("Execution", inspector(editor).execution, false, true),
+                ("Driver logs", inspector(editor).logs, true, false),
+            ] {
+                if widgets::tabs::button(ui, selected, label).clicked() {
+                    inspector_mut(editor).logs = logs;
+                    inspector_mut(editor).execution = execution;
                 }
             }
-        }
-    });
+            if !inspector(editor).logs {
+                let execution = &prepared.powered.plan.execution;
+                let related = match inspector(editor).selection.as_ref() {
+                    Some(Selection::Driver(scope)) => {
+                        execution.get(scope).cloned().map(Selection::Host)
+                    }
+                    Some(
+                        Selection::Actuation(id) | Selection::Encoder(id) | Selection::Joint(id),
+                    ) if execution.contains_key(&id.scope) => {
+                        Some(Selection::Driver(id.scope.clone()))
+                    }
+                    _ => None,
+                };
+                if let Some(target) = related {
+                    let (icon, label) = if matches!(target, Selection::Host(_)) {
+                        (Icon::Host, "Inspect Host")
+                    } else {
+                        (Icon::Driver, "Inspect Driver")
+                    };
+                    let response = if ui.available_width() > 260. && (scripted || detached) {
+                        widgets::button::icon_action(
+                            ui,
+                            icon,
+                            label,
+                            widgets::Action::Ordinary,
+                            true,
+                        )
+                    } else {
+                        widgets::button::toolbar_icon(ui, icon, label, label, None, true)
+                    };
+                    if response.clicked() {
+                        inspector_mut(editor).selection = Some(target);
+                        editor.revision = editor.revision.wrapping_add(1);
+                    }
+                }
+            }
+        });
+    }
     let previous_setup = !scripted && source_changed(editor);
     if mode == Mode::Faulted {
         ui.colored_label(theme::WARNING.color(), "Faulted run");
@@ -515,7 +562,9 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
     } else if !scripted && mode == Mode::Stopped {
         ui.weak("Captured run · Read only");
     }
-    ui.separator();
+    if !manual || previous_setup || matches!(mode, Mode::Stopped | Mode::Faulted) {
+        ui.separator();
+    }
     if !inspector(editor).logs && !inspector(editor).execution {
         super::live_inspector::selection_header(ui, editor, &prepared);
     }
@@ -542,7 +591,7 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
         scroll = scroll.vertical_scroll_offset(0.);
     }
     let Some(selection) = selection.as_ref() else {
-        ui.weak("Select a captured object in the Scene Browser or in the viewport.");
+        ui.weak("Select a captured object in the sidebar or viewport.");
         return;
     };
     if inspector(editor).execution {
@@ -640,7 +689,7 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
             } else if !device_readings {
                 readings(ui, editor, &prepared, &observation, selection, mode);
             }
-            if (scripted || crate::try_system::active(editor))
+            if scripted
                 && let Some(occurrence) = prepared.root.occurrences.iter().find(|occurrence| {
                     occurrence.path.instances == selection.scope() && !selection.scope().is_empty()
                 })
@@ -654,10 +703,7 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
                 .on_disabled_hover_text("Stop the run or let the test finish before opening setup.")
                 .clicked()
             {
-                authored = Some(crate::app::Intent::OpenAuthoredObject {
-                    path: occurrence.source.clone(),
-                    object: authored_object(selection).cloned(),
-                });
+                authored = Some((occurrence, authored_object(selection).cloned()));
             }
             if detached
                 && observation.trace.is_some()
@@ -694,11 +740,9 @@ pub(crate) fn analysis_content(ui: &mut egui::Ui, editor: &mut Editor, detached:
             });
         });
     }
-    if let Some(intent) = authored {
-        if scripted {
-            crate::scenario_ui::return_to_scene(editor);
-        }
-        editor.request(intent);
+    if let Some((occurrence, object)) = authored {
+        crate::scenario_ui::return_to_scene(editor);
+        open_design(editor, &prepared, occurrence, object.as_ref());
     }
 }
 
@@ -743,7 +787,7 @@ fn faults(ui: &mut egui::Ui, prepared: &Prepared, obs: &Observation, selection: 
                 prepared.graph.scope_name(driver)
             ),
         );
-        ui.weak("Reset simulation or Restart with changes recovers this Driver; restoring charge alone does not reactivate commands.");
+        ui.weak("Use Reset run or Play changes to restart this driver after power loss.");
     }
     for (host, error) in &obs.powered.host_faults {
         let assigned = prepared
@@ -761,7 +805,7 @@ fn faults(ui: &mut egui::Ui, prepared: &Prepared, obs: &Observation, selection: 
         };
         if selected_host || assigned {
             ui.colored_label(theme::WARNING.color(),format!("Host stopped · {}: {}",prepared.graph.scope_name(&host.scope), error.message))
-                            .on_hover_text(format!("Computing {host}. Reset simulation reruns captured code. Restart with changes uses current source."));
+                            .on_hover_text(format!("Computing {host}. Reset run reruns the captured code. Play changes uses current source."));
         }
     }
 }
@@ -776,8 +820,11 @@ fn readings(
 ) {
     match selection {
         Selection::Environment => environment_details(ui, prepared, obs),
-        Selection::Occurrence(scope) => occurrence_details(ui, prepared, obs, scope),
-        Selection::Solid(id) => solid_details(ui, prepared, obs, id),
+        Selection::Occurrence(scope) => occurrence_details(ui, prepared, obs, scope, mode),
+        Selection::Solid(id) => {
+            crate::device_model::details(ui, &prepared.root, &id.scope);
+            solid_details(ui, prepared, obs, id);
+        }
         Selection::Encoder(id) => encoder_details(ui, prepared, obs, id),
         Selection::Actuation(id) => joint_features::actuation(ui, prepared, obs, id, mode),
         Selection::Brake(id) => joint_features::brake(ui, prepared, obs, id, mode),
@@ -1106,8 +1153,59 @@ fn occurrence_details(
     prepared: &Prepared,
     obs: &Observation,
     scope: &[InstanceId],
+    mode: Mode,
 ) {
     ui.strong(prepared.graph.scope_name(scope));
+    let plan = &prepared.powered.plan;
+    let unpowered = plan
+        .power
+        .iter()
+        .filter_map(|(consumer, supply)| {
+            use crate::resources::Consumer;
+            let path = match consumer {
+                Consumer::Physical(path) | Consumer::Driver(path) => path,
+                Consumer::Computing(origin) | Consumer::ChargingStorage(origin) => &origin.scope,
+            };
+            path.starts_with(scope).then_some(supply)
+        })
+        .chain(
+            plan.charging_storage
+                .iter()
+                .filter_map(|(port, supply)| port.scope.starts_with(scope).then_some(supply)),
+        )
+        .any(|supply| {
+            !obs.powered
+                .batteries
+                .get(supply)
+                .is_some_and(|energy| *energy > 0.)
+        });
+    if unpowered {
+        ui.colored_label(theme::WARNING.color(), "Power unavailable");
+    }
+    if plan
+        .drivers
+        .iter()
+        .any(|driver| driver.scope.starts_with(scope))
+    {
+        let offline = unpowered
+            || mode == Mode::Faulted
+            || obs
+                .powered
+                .power_retired_drivers
+                .iter()
+                .any(|driver| driver.starts_with(scope))
+            || plan.execution.iter().any(|(driver, host)| {
+                driver.starts_with(scope) && obs.powered.host_faults.contains_key(host)
+            });
+        if mode == Mode::Stopped {
+            ui.weak("Program execution ended");
+        } else if offline {
+            ui.colored_label(theme::WARNING.color(), "Program execution unavailable");
+        } else {
+            ui.weak("Program execution ready");
+        }
+    }
+    crate::device_model::details(ui, &prepared.root, scope);
     let bodies = obs
         .bodies
         .iter()
@@ -1131,7 +1229,6 @@ fn occurrence_details(
         .root
         .system_owner(scope)
         .is_some_and(|owner| owner.path.instances.as_slice() == scope);
-    let plan = &prepared.powered.plan;
     let supply = plan.system_power.get(scope);
     let external = plan.external_power.contains(scope);
     if system || supply.is_some() || external {
@@ -1151,8 +1248,6 @@ fn occurrence_details(
             );
         } else if external {
             readout(ui, "Supply", "External simulation power", "");
-        } else if system && plan.has_modeled_power(scope) {
-            readout(ui, "Supply", "Modeled Battery", "");
         }
         if system {
             system_consumption(ui, obs, scope);

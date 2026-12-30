@@ -5,6 +5,31 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+pub(crate) fn starter() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/starter");
+    copy(&path, dir.path(), Path::new("."));
+    let entry = dir.path().join("scenario.xml");
+    (dir, entry)
+}
+
+pub(crate) fn two_rovers() -> (tempfile::TempDir, PathBuf) {
+    let (dir, entry) = starter();
+    let xml = std::fs::read_to_string(&entry).unwrap();
+    let second = xml
+        .lines()
+        .find(|line| line.contains("id=\"rover\""))
+        .unwrap()
+        .replace("id=\"rover\"", "id=\"second\"")
+        .replace("-0.52 0", "-0.52 1.5");
+    std::fs::write(
+        &entry,
+        xml.replace("</scenario>", &format!("{second}\n</scenario>")),
+    )
+    .unwrap();
+    (dir, entry)
+}
+
 pub(crate) fn copy(from: &Path, to: &Path, sdk: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {

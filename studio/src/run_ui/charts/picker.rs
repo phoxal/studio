@@ -1,5 +1,5 @@
 //! The Signals inspector offers only series registered in the displayed trace.
-use super::{captured_address, exact_entity, lane};
+use super::{captured_address, exact_entity, inspector_mut};
 use crate::{
     analysis_ui::{MAX_PLOT_PINS, Pin, SignalKey},
     app::Editor,
@@ -27,16 +27,17 @@ pub(in crate::run_ui) fn show(
         "Add to Plot…",
         "Keep an observation in Charts while you inspect other objects.",
     );
-    let lane = lane(editor);
+    let pins = &mut inspector_mut(editor)
+        .plot
+        .for_capture(&observation.identity)
+        .pins;
     let mut chosen = None;
     widgets::submenu::popup(&button, |ui| {
         let current_frame = trace
             .recent
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .frames
-            .back()
-            .cloned();
+            .signals_at(observation.time_ns);
         let keys: BTreeSet<_> = current_frame
             .iter()
             .flat_map(|frame| &frame.signals)
@@ -48,10 +49,7 @@ pub(in crate::run_ui) fn show(
             ui.weak("No samples for this object yet.");
             return;
         }
-        let pins = editor
-            .analysis
-            .plot_pins(lane, &observation.identity)
-            .items();
+        let pins = pins.items();
         let full = pins.len() == MAX_PLOT_PINS;
         if full {
             ui.weak("Remove a pinned observation to make room for another.");
@@ -92,13 +90,8 @@ pub(in crate::run_ui) fn show(
             _ => captured_address(selection)
                 .map_or_else(|| entity.clone(), |address| prepared.object_name(address)),
         };
-        if editor
-            .analysis
-            .plot_pins(lane, &observation.identity)
-            .add(Pin { key, title })
-            .is_ok_and(|added| added)
-        {
-            crate::workbench::show_test_charts(editor);
+        if pins.add(Pin { key, title }).is_ok_and(|added| added) {
+            crate::workbench::show_charts(editor);
         }
     }
 }

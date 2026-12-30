@@ -207,7 +207,7 @@ pub fn reserves_keyboard(editor: &Editor) -> bool {
 pub fn escape(editor: &mut Editor) {
     if editor.scenarios.form.take().is_some() {
         // Discard this source draft before considering the independent test view.
-    } else if crate::workbench::collapse_test_auxiliary(editor) {
+    } else if crate::workbench::collapse_auxiliary(editor) {
     } else if results_expanded(editor) {
         collapse_results(editor);
     } else if editor.scenarios.inspector.open {
@@ -454,55 +454,71 @@ pub(super) fn open_program(editor: &mut Editor, id: ObjectId) {
     }
 }
 
-pub(crate) fn setup_runner_action(ui: &mut egui::Ui, editor: &mut Editor) {
-    let Ok((_, document)) = owner(editor) else {
-        return;
+pub(crate) fn setup_program(editor: &Editor) -> Option<ObjectId> {
+    let (_, document) = owner(editor).ok()?;
+    let Definition::Scenario(setup) = document.definition() else {
+        return None;
     };
-    let Definition::Scenario(scenario) = document.definition() else {
-        return;
-    };
-    let Some(program) = &scenario.program else {
-        return;
-    };
-    let ready = can_run(editor) && !editor.edit_in_progress();
-    let results = owned_snapshot(editor).and_then(|snapshot| snapshot.results.clone());
-    if let Some(report) = &results {
-        let passed = report
-            .results
-            .iter()
-            .filter(|case| case.status == crate::scenario::Status::Passed)
-            .count();
-        let summary = format!("{passed}/{} passed", report.results.len());
-        let color = if report.passed() {
-            theme::SUCCESS
-        } else {
-            theme::WARNING
-        }
-        .color();
-        let label = ui.colored_label(color, summary);
-        if let Some(failed) = report
-            .results
-            .iter()
-            .find(|case| case.status != crate::scenario::Status::Passed)
-        {
-            label.on_hover_text(&failed.detail);
-        }
-    }
-    let label = if results.is_some() {
-        "Run again…"
-    } else {
-        "Run Test…"
-    };
-    if widgets::action(ui, label, widgets::Action::Ordinary, ready)
-        .on_hover_text("Run the Scenario's automated assertions in the viewport or background.")
-        .on_disabled_hover_text("Finish the active test or edit first.")
-        .clicked()
-    {
-        open_program(editor, program.id.clone());
+    Some(setup.program.as_ref()?.id.clone())
+}
+
+fn ready_for_test(editor: &Editor) -> bool {
+    can_run(editor) && !editor.edit_in_progress_except_occurrence_inspection()
+}
+
+pub(crate) fn available_test(editor: &Editor) -> Option<ObjectId> {
+    setup_program(editor).filter(|_| ready_for_test(editor))
+}
+
+pub(crate) fn task_status(state: &State) -> Option<&'static str> {
+    let task = state.replacement.as_ref().or(state.task.as_ref())?;
+    match task.phase() {
+        Phase::Finished => None,
+        _ if task.cancelling() => Some("Cancelling test"),
+        Phase::Preparing => Some("Preparing test"),
+        Phase::Running => Some("Running test"),
+        Phase::Paused => Some("Test paused"),
     }
 }
 
-fn new_form(editor: &mut Editor, create: bool) {
+pub(crate) fn setup_runner_action(ui: &mut egui::Ui, editor: &mut Editor) {
+    if owned_snapshot(editor).is_some()
+        && !visual_active(editor)
+        && let Some(task) = editor.scenarios.task.as_ref()
+        && let Some(status) = task_status(&editor.scenarios)
+    {
+        ui.spinner();
+        let label = ui.label(status);
+        if task.phase() == Phase::Preparing && !task.cancelling() {
+            label.on_hover_text(task.preparation_status().as_ref());
+        }
+        if widgets::action(
+            ui,
+            "Cancel test",
+            widgets::Action::Ordinary,
+            !task.cancelling(),
+        )
+        .on_hover_text("Stop this test and keep the results collected so far.")
+        .clicked()
+        {
+            task.cancel();
+        }
+        return;
+    }
+    let Some(program) = setup_program(editor) else {
+        return;
+    };
+    let ready = ready_for_test(editor);
+    if widgets::action(ui, "Run Test…", widgets::Action::Ordinary, ready)
+        .on_hover_text("Run this room’s test in the viewport or in the background.")
+        .on_disabled_hover_text("Finish the active test or edit first.")
+        .clicked()
+    {
+        open_program(editor, program);
+    }
+}
+
+pub(crate) fn new_form(editor: &mut Editor, create: bool) {
     if crate::scene_ui::has_draft(editor) || !editor.editable() {
         editor.fail("Finish the current source task before adding a test".into());
         return;
@@ -510,6 +526,10 @@ fn new_form(editor: &mut Editor, create: bool) {
     let Ok((source, document)) = owner(editor) else {
         return;
     };
+    if editor.untitled() {
+        editor.begin_first_save(Some(crate::app::FirstSaveAction::AddTest { create }));
+        return;
+    }
     let mut id = "test".to_owned();
     let mut number = 1;
     while document.object_element(&id).is_some() {
@@ -625,7 +645,7 @@ pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
                 open_program(editor, program.id.clone());
             }
         }
-        if setup && !crate::workbench::activity::test_active(editor) {
+        if setup && !crate::workbench::activity::setup_active(editor) {
             setup_runner_action(ui, editor);
         }
     } else if crate::workbench::scene_authoring_setup(editor) && editor.editable() {
@@ -806,7 +826,7 @@ fn parse_seeds(text: &str) -> Result<Vec<u64>, &'static str> {
                 if *error.kind() == std::num::IntErrorKind::PosOverflow {
                     "A seed is too large. Use a smaller whole number."
                 } else {
-                    "Enter non-negative whole numbers separated by commas."
+                    "Use whole numbers starting at 0, separated by commas. For example, 4, 7."
                 }
             })
         })
@@ -824,7 +844,7 @@ fn start(editor: &mut Editor, selected: Option<String>, visual: bool) -> Result<
                 if scenario.program.as_ref().is_some_and(|program| program.id.as_str() == selected))
     {
         return Err(
-            "The test program changed. Select the current program in the Scene Browser.".into(),
+            "The test program changed. Open Run Test again to review the current program.".into(),
         );
     }
     editor.save()?;
@@ -836,9 +856,6 @@ fn start(editor: &mut Editor, selected: Option<String>, visual: bool) -> Result<
         )?;
         Target::Folder { paths, seeds }
     };
-    if visual && crate::workbench::scene_authoring_setup(editor) {
-        crate::workbench::activity::show_test(editor);
-    }
     let task = Task::spawn(source.clone(), target, visual);
     editor.scenarios.snapshot = Some(task.snapshot());
     editor.scenarios.task = Some(task);
@@ -850,7 +867,7 @@ fn start(editor: &mut Editor, selected: Option<String>, visual: bool) -> Result<
     editor.scenarios.results.reset();
     editor.scenarios.inspector = Default::default();
     if visual {
-        if crate::workbench::activity::test_active(editor) {
+        if crate::workbench::activity::setup_active(editor) {
             editor.scenarios.view = Some(editor.view.clone());
             editor.scenarios.visual = true;
         } else {
@@ -859,8 +876,8 @@ fn start(editor: &mut Editor, selected: Option<String>, visual: bool) -> Result<
                 camera: editor.view.clone(),
             });
         }
-        editor.scenarios.open = false;
     }
+    editor.scenarios.open = false;
     editor.revision = editor.revision.wrapping_add(1);
     Ok(())
 }
@@ -1010,129 +1027,191 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         crate::run_ui::motion_speed(ctx, editor);
         return;
     }
-    if !editor.scenarios.open || owner(editor).is_err() {
+    if !editor.scenarios.open {
         return;
     }
+    let Ok((source, document)) = owner(editor) else {
+        return;
+    };
     let mut open = true;
-    let mut close_session = false;
-    widgets::dialog::task_window(ctx, "Scenario tests").route(TEST_RUNNER_ROUTE).open(&mut open).show(ctx, |ui| {
-        let scene = editor.document().map(|doc| doc.header().name.clone()).unwrap_or_default();
-        if editor.scenarios.selected.is_some() {
-            widgets::dialog::header(ui, Icon::FileCode, &scene, "Rust test program");
-        } else {
-            widgets::dialog::header(ui, Icon::FileCode, "Run Scenarios", &scene);
-        }
-        let selected = editor.scenarios.selected.as_ref().and_then(|(path, id)| {
-            let (source, document) = owner(editor).ok().filter(|(source, _)| source == path)?;
-            let Definition::Scenario(scenario) = document.definition() else { return None };
-            let case = scenario.program.as_ref().filter(|case| &case.id == id)?.clone();
-            Some((source, case))
+    let mut dismissed = false;
+    let title = if editor.scenarios.selected.is_some() {
+        "Run Test"
+    } else {
+        "Run Folder Tests"
+    };
+    widgets::dialog::task_window(ctx, title)
+        .route(TEST_RUNNER_ROUTE)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            dismissed = run_dialog(ui, editor, &source, &document)
         });
-        let setup = editor.scenarios.selected.as_ref().and_then(|_| crate::run_ui::readiness::inspect_test(ui.ctx(), editor));
-        let can_configure = editor.editable() && !crate::scene_ui::has_draft(editor);
-        let source_error = setup.as_ref().and_then(crate::run_ui::readiness::Setup::test_source_error);
-        if widgets::dialog::is_native(ui.ctx()) {
-            let key = ui.id().with("scenario-source-unavailable");
-            let unavailable = source_error.is_some();
-            let changed = ui.data_mut(|data| {
-                let previous = data.get_temp::<bool>(key);
-                data.insert_temp(key, unavailable);
-                previous.is_some_and(|previous| previous != unavailable)
-            });
-            if changed {
-                widgets::dialog::refit(ui.ctx());
-            }
-        }
-        if let Some(error) = source_error
-            && let Some((_, case)) = &selected
-        {
-            widgets::dialog::body_with_footer(ui, "scenario-source-problem", 48., |ui| {
-                session_details(ui, editor);
-                widgets::dialog::notice(ui, widgets::dialog::Tone::Warning, "Test source unavailable", error);
-            });
-            let actions = widgets::dialog::Footer {
-                accept: "Configure test…",
-                enabled: can_configure,
-                dismiss: "Close",
-                remove: None,
-            }.show(ui);
-            if actions.accept {
-                configure_test(editor, case);
-            }
-            close_session = actions.dismiss;
-            return;
-        }
-        let mut run_case = None;
-        let mut suite = false;
-        let mut seeds_valid = true;
-        let mut setup_anchor = None;
-        let reserve = if ui.available_width() < 420. { 104. } else { 48. };
-        let run_settings = |ui: &mut egui::Ui| {
-        session_details(ui, editor);
-        let snapshot = owned_snapshot(editor);
-        if let Some(setup) = &setup
-            && snapshot.is_none_or(|snapshot| snapshot.phase == Phase::Finished)
-        {
-            let show_ready = snapshot.is_none_or(|snapshot| snapshot.results.as_ref().is_some_and(|report|
-                report.outcome() != Some(crate::scenario::Status::PreparationFailed)));
-            setup_anchor = setup.status(ui, show_ready.then_some("Ready to test"));
-        }
-        if let Some((source, case)) = selected {
-            widgets::dialog::section(ui, "Run settings");
-            ui.weak(format!("Deadline · {} s of simulation time", crate::ui::quantity::compact(case.timeout_ns as f64 / 1e9, 3)));
-            seeds_valid = seed_field(ui, &mut editor.scenarios.seed);
-            run_case = Some(case.id.to_string());
-            widgets::dialog::section(ui, "Test source");
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Open Code…").clicked() {
-                    let path = source.parent().unwrap().join(&case.manifest);
-                    if let Err(error) = crate::code_editor::open(editor, &source, &path) {
-                        editor.scenarios.error = Some(error);
-                    }
-                }
-                if widgets::button::action(ui, "Configure test…", widgets::Action::Ordinary, can_configure).clicked() {
-                    configure_test(editor, &case);
-                }
-            });
-        } else if editor.scenarios.selected.is_some() {
-            ui.colored_label(theme::WARNING.color(), "The Scenario test program changed. Select the current program in the Scene Browser.");
-        }
-        if editor.scenarios.selected.is_none() {
-            ui.label("Run all Scenario packages in this folder and its subfolders.");
-            seeds_valid = seed_field(ui, &mut editor.scenarios.seed);
-            suite = true;
-        }
-        if let Some(error) = &editor.scenarios.error {
-            widgets::dialog::notice(ui, widgets::dialog::Tone::Error, "Test task could not continue", error);
-        }
+    if !visual_active(editor) {
+        editor.scenarios.open &= open && !dismissed;
+    }
+}
+
+fn run_dialog(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    source: &Path,
+    document: &crate::source::SourceDocument,
+) -> bool {
+    let Definition::Scenario(room) = document.definition() else {
+        return true;
+    };
+    let name = &document.header().name;
+    let case = if let Some((path, id)) = &editor.scenarios.selected {
+        widgets::dialog::header(ui, Icon::FileCode, name, &format!("Test program · {id}"));
+        let Some(case) = room
+            .program
+            .as_ref()
+            .filter(|case| path == source && &case.id == id)
+        else {
+            ui.colored_label(
+                theme::WARNING.color(),
+                "The test program changed. Open Run Test again to review the current program.",
+            );
+            return ui.button("Close").clicked();
         };
-        widgets::dialog::body_with_footer(ui, "scenario-session-content", reserve, run_settings);
-        let can_run = seeds_valid && (run_case.is_some() || suite) && can_run(editor);
+        Some(case)
+    } else {
+        let folder = source
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|part| part.to_str())
+            .unwrap_or(name);
+        widgets::dialog::header(ui, Icon::Folder, folder, "This folder and its subfolders");
+        None
+    };
+    let setup = case.and_then(|_| crate::run_ui::readiness::inspect_test(ui.ctx(), editor));
+    let can_configure = editor.editable() && !crate::scene_ui::has_draft(editor);
+    let source_error = setup
+        .as_ref()
+        .and_then(crate::run_ui::readiness::Setup::test_source_error);
+    if widgets::dialog::is_native(ui.ctx()) {
+        let key = ui.id().with("scenario-source-unavailable");
+        let unavailable = source_error.is_some();
+        let changed = ui.data_mut(|data| {
+            let previous = data.get_temp::<bool>(key);
+            data.insert_temp(key, unavailable);
+            previous.is_some_and(|previous| previous != unavailable)
+        });
+        if changed {
+            widgets::dialog::refit(ui.ctx());
+        }
+    }
+    if let (Some(error), Some(case)) = (source_error, case) {
+        widgets::dialog::body(ui, "scenario-source-problem", |ui| {
+            session_details(ui, editor);
+            widgets::dialog::notice(
+                ui,
+                widgets::dialog::Tone::Warning,
+                "Test source unavailable",
+                error,
+            );
+        });
         let actions = widgets::dialog::Footer {
-            accept: if run_case.is_some() { "Run in Viewport" } else if suite { "Run Folder Tests" } else { "" },
-            enabled: can_run,
+            accept: "Configure test…",
+            enabled: can_configure,
             dismiss: "Close",
             remove: None,
-        }.show_with_secondary(ui, run_case.as_ref().map(|_| widgets::dialog::Secondary {
-            label: "Run in Background",
-            enabled: can_run,
-        }));
-        let review = actions.trigger.filter(|_| {
-            setup_anchor.is_some() && setup.as_ref().is_some_and(|setup| setup.blocked())
-        });
-        if let (Some(setup), Some(anchor)) = (setup, setup_anchor) {
-            setup.repair_menu(&anchor, editor, review);
         }
-        if review.is_none() && (actions.accept || actions.secondary)
-            && let Err(error) = start(editor, run_case, actions.accept && !suite)
-        {
-            editor.scenarios.error = Some(error);
+        .show(ui);
+        if actions.accept {
+            configure_test(editor, case);
         }
-        close_session = actions.dismiss;
-    });
-    if !visual_active(editor) {
-        editor.scenarios.open &= open && !close_session;
+        return actions.dismiss;
     }
+
+    let reserve = if ui.available_width() < 420. {
+        104.
+    } else {
+        48.
+    };
+    let (seeds_valid, anchor) =
+        widgets::dialog::body_with_footer(ui, "scenario-session-content", reserve, |ui| {
+            session_details(ui, editor);
+            let anchor = setup
+                .as_ref()
+                .filter(|_| {
+                    owned_snapshot(editor).is_none_or(|snapshot| snapshot.phase == Phase::Finished)
+                })
+                .and_then(|setup| setup.status(ui));
+            if editor.source_dirty() {
+                ui.label("Running a test saves the changes in this room.");
+            }
+            if let Some(case) = case {
+                let deadline = crate::ui::quantity::compact(case.timeout_ns as f64 / 1e9, 3);
+                ui.weak(format!("Time limit · {deadline} s of simulation time"));
+            }
+            let valid = seed_field(ui, &mut editor.scenarios.seed);
+            if let Some(case) = case {
+                widgets::dialog::section(ui, "Test source");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Open Code…").clicked() {
+                        let path = source.with_file_name(&case.manifest);
+                        if let Err(error) = crate::code_editor::open(editor, source, &path) {
+                            editor.scenarios.error = Some(error);
+                        }
+                    }
+                    if widgets::button::action(
+                        ui,
+                        "Configure test…",
+                        widgets::Action::Ordinary,
+                        can_configure,
+                    )
+                    .clicked()
+                    {
+                        configure_test(editor, case);
+                    }
+                });
+            }
+            if let Some(error) = &editor.scenarios.error {
+                widgets::dialog::notice(
+                    ui,
+                    widgets::dialog::Tone::Error,
+                    "Test task could not continue",
+                    error,
+                );
+            }
+            (valid, anchor)
+        });
+    let enabled = seeds_valid && can_run(editor);
+    let actions = widgets::dialog::Footer {
+        accept: if case.is_some() {
+            "Run in Viewport"
+        } else {
+            "Run Folder Tests"
+        },
+        enabled,
+        dismiss: "Close",
+        remove: None,
+    }
+    .show_with_secondary(
+        ui,
+        case.map(|_| widgets::dialog::Secondary {
+            label: "Run in Background",
+            enabled,
+        }),
+    );
+    let review = actions
+        .trigger
+        .filter(|_| anchor.is_some() && setup.as_ref().is_some_and(|setup| setup.blocked()));
+    if let (Some(setup), Some(anchor)) = (setup, anchor) {
+        setup.repair_menu(&anchor, editor, review);
+    }
+    if review.is_none()
+        && (actions.accept || actions.secondary)
+        && let Err(error) = start(
+            editor,
+            case.map(|case| case.id.to_string()),
+            actions.accept && case.is_some(),
+        )
+    {
+        editor.scenarios.error = Some(error);
+    }
+    actions.dismiss
 }
 
 fn configure_test(editor: &mut Editor, case: &crate::source::TestProgram) {
@@ -1153,11 +1232,10 @@ fn configure_test(editor: &mut Editor, case: &crate::source::TestProgram) {
 
 fn seed_field(ui: &mut egui::Ui, seed: &mut String) -> bool {
     widgets::text_field::labeled(ui, "Random seeds (optional)", seed);
-    ui.weak("Enter whole numbers separated by commas, for example 7 or 4, 7.");
     match parse_seeds(seed) {
         Ok(seeds) => {
             let summary = match seeds.as_slice() {
-                [] => "1 run per test · Scenario world seed".into(),
+                [] => "Use the saved seed for each test, or enter a list such as 4, 7.".into(),
                 [seed] => format!("1 run per test · Seed {seed}"),
                 seeds => format!("{} runs per test · One per seed", seeds.len()),
             };
@@ -1175,8 +1253,9 @@ fn session_details(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some(snapshot) = owned_snapshot(editor).cloned() else {
         return;
     };
+    let folder = matches!(snapshot.target.as_ref(), Target::Folder { .. });
     if editor.scenarios.selected.is_some()
-        && matches!(snapshot.target.as_ref(), Target::Folder { .. })
+        && folder
         && let Some(report) = &snapshot.results
     {
         ui.horizontal_wrapped(|ui| {
@@ -1199,12 +1278,16 @@ fn session_details(ui: &mut egui::Ui, editor: &mut Editor) {
     use widgets::dialog::Tone;
     if let Some(report) = &snapshot.results {
         let (outcome, tone) = test_outcome(report);
-        let title = format!("Test run · {outcome}");
-        let passed = report
-            .results
-            .iter()
-            .filter(|case| case.status == crate::scenario::Status::Passed)
-            .count();
+        if editor.scenarios.selected.is_none() != folder
+            || matches!(snapshot.target.as_ref(), Target::Case { source, .. } if source != &snapshot.owner)
+        {
+            return;
+        }
+        let title = if folder {
+            format!("Previous folder run · {outcome}")
+        } else {
+            format!("Previous test · {outcome}")
+        };
         let detail = if report.preparation_error.is_some() {
             "Open Results to review what blocked the test run.".into()
         } else if let [case] = report.results.as_slice() {
@@ -1228,10 +1311,7 @@ fn session_details(ui: &mut egui::Ui, editor: &mut Editor) {
                 )
             }
         } else {
-            format!(
-                "{passed} of {} cases passed",
-                report.results.len() + report.not_run.len()
-            )
+            results::case_summary(report)
         };
         widgets::dialog::notice(ui, tone, &title, &detail);
     } else if snapshot.phase == Phase::Preparing
@@ -1368,7 +1448,7 @@ pub fn header(ui: &mut egui::Ui, editor: &mut Editor) {
                 ui.add(egui::Label::new(egui::RichText::new(title).strong()).truncate())
                     .on_hover_text(&name);
             });
-            crate::workbench::simulation_context(ui, context, None, work_name, &name);
+            crate::workbench::simulation_context(ui, context, work_name, &name);
         },
     );
 }
@@ -1687,31 +1767,28 @@ pub(crate) fn review_setup(editor: &mut Editor) {
     cancel_native_task(editor, false);
 }
 
-pub(crate) fn setup_review_origin(editor: &Editor) -> Option<&Path> {
-    if !editor.scenarios.reviewing_setup {
+pub(crate) fn setup_review_origin(state: &State) -> Option<&Path> {
+    if !state.reviewing_setup {
         return None;
     }
-    editor
-        .scenarios
-        .selected
-        .as_ref()
-        .map(|(path, _)| path.as_path())
+    state.selected.as_ref().map(|(path, _)| path.as_path())
 }
 
 pub(crate) fn resume_test_after_review(editor: &mut Editor) -> Result<(), String> {
     editor.scenarios.reviewing_setup = false;
     let (path, document) = owner(editor)?;
     let Some((source, id)) = &editor.scenarios.selected else {
-        return Err("Select the current test program in the Scene Browser.".into());
+        return Err("Open Run Test to choose the current program.".into());
     };
     if &path != source
         || !matches!(document.definition(), Definition::Scenario(scenario)
             if scenario.program.as_ref().is_some_and(|program| &program.id == id))
     {
         return Err(
-            "The test program changed. Select the current program in the Scene Browser.".into(),
+            "The test program changed. Open Run Test again to review the current program.".into(),
         );
     }
+    editor.select(id.clone());
     editor.scenarios.open = true;
     Ok(())
 }
@@ -1752,7 +1829,7 @@ pub(crate) fn library_template_destination(
         || editor.run.preparing
         || visual_active(editor)
     {
-        return Err("Return to Scenario setup and finish the current editor draft first.".into());
+        return Err("Return to the room and apply or cancel the current edit first.".into());
     }
     Ok((path, document.digest()))
 }

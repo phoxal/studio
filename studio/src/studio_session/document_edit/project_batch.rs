@@ -833,7 +833,7 @@ impl Inspect {
         let project = self.target.current_project()?;
         let session = editor
             .live_authoring_session()
-            .filter(|_| !editor.quit && !crate::try_system::owns_session(editor))
+            .filter(|_| !editor.quit)
             .ok_or("Studio no longer has the Project open.")?;
         let mut report = self.inspect(&project, session, Source::Live)?;
         report.save = project_save::State::capture(editor, id, &project);
@@ -1112,7 +1112,6 @@ pub(in crate::studio_session) fn live_session(editor: &Editor) -> Result<&Docume
         || editor.has_editor_draft()
         || editor.recovery.is_some()
         || crate::scenario_ui::visual_active(editor)
-        || crate::try_system::owns_session(editor)
     {
         return Err("Finish the current Studio task or return to source editing.".into());
     }

@@ -351,13 +351,13 @@ impl Simulation {
     }
 }
 
-fn camera_ray([fx, fy, cx, cy]: [f64; 4], x: u16, y: u16) -> Vector {
-    Vector::new(
-        (cx - f64::from(x) - 0.5) / fx,
-        (cy - f64::from(y) - 0.5) / fy,
-        1.,
-    )
-    .normalize()
+fn camera_ray(intrinsics: [f64; 4], x: u16, y: u16) -> Vector {
+    camera_plane(intrinsics, [f64::from(x) + 0.5, f64::from(y) + 0.5]).normalize()
+}
+
+/// Pixel corners are integral. The simulated sensor samples the centers.
+pub(crate) fn camera_plane([fx, fy, cx, cy]: [f64; 4], [x, y]: [f64; 2]) -> Vector {
+    Vector::new((cx - x) / fx, (cy - y) / fy, 1.)
 }
 
 fn camera_pixels<P: Copy + Default + Send>(

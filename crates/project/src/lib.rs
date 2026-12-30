@@ -20,7 +20,7 @@ pub use catalog::{
 pub use definition::{create_owned_component, create_owned_scene};
 pub use general::save_project_general;
 pub use library_fetch::{fetch_library, fetch_project_library};
-pub use library_pin::ensure_library_pin;
+pub use library_pin::{LibraryAddition, ensure_library_pin, plan_library_pin};
 pub use library_update::{LibraryUpdate, LibraryUpdateDependency, plan_library_update};
 pub use reuse::{
     CopyPlan, PublishedCopy, ScenarioPackage, copy_installed_component, ensure_builtin_behavior,

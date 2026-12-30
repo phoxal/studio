@@ -1,0 +1,9 @@
+<component schema="1" version="0.1.0" uid="uid://swdyfbvz3r5w62mmdq3h7dg2qu" name="Orange crate">
+  <physical_material id="shell" name="Lightweight crate" density="35" friction="0.5" restitution="0.05"/>
+  <solid id="box" label="Crate" geometry="box" size="0.3 0.36 0.3" color="0.97 0.36 0.055 1" physical_material="shell"/>
+  <solid id="lid" label="Lid" geometry="box" size="0.31 0.37 0.024" position="0 0 0.162" color="1 0.51 0.095 1" physical_material="shell"/>
+  <solid id="mark" label="Front label" geometry="box" size="0.004 0.128 0.116" position="-0.152 0 0" color="1 0.94 0.78 1" physical_material="shell"/>
+  <joint id="seal" kind="fixed" a="box" b="lid" frame_a="0 0 0.15" frame_b="0 0 -0.012" collide="false"/>
+  <joint id="label" kind="fixed" a="box" b="mark" frame_a="-0.15 0 0" frame_b="0.002 0 0" collide="false"/>
+  <primary body="box"/>
+</component>

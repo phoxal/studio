@@ -5,7 +5,7 @@ use super::*;
 pub enum Surface {
     /// Unframed application background.
     Canvas,
-    /// Bounded content group, shared by welcome, task and setup surfaces.
+    /// Bounded content group, shared by recent files, task and setup surfaces.
     Card,
     Chrome,
     Structure,
@@ -16,8 +16,6 @@ pub enum Surface {
     Floating,
     /// A single translucent surface over the model, without a nested inner frame.
     Viewport,
-    /// Dismissible viewport introduction, with a separately blurred live backdrop.
-    Frosted,
     /// Requested input, visually separate from reported values.
     Inset,
 }
@@ -39,20 +37,6 @@ impl Surface {
                 .fill(theme::INPUT.color())
                 .corner_radius(theme::BUTTON_RADIUS)
                 .inner_margin(10.),
-            Self::Frosted => egui::Frame::new()
-                .fill(theme::VIEWPORT_SURFACE.color())
-                .stroke(egui::Stroke::new(
-                    1.,
-                    theme::BORDER.color().gamma_multiply(0.5),
-                ))
-                .corner_radius(theme::CARD_RADIUS)
-                .inner_margin(24.)
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 8],
-                    blur: 32,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(56),
-                }),
             Self::Viewport => egui::Frame::new()
                 .fill(theme::VIEWPORT_SURFACE.color())
                 .stroke(egui::Stroke::new(1., theme::VIEWPORT_EDGE.color()))

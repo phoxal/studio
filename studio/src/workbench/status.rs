@@ -157,11 +157,9 @@ fn severity_badge(ui: &mut egui::Ui, severity: console::Severity, count: usize) 
 
 #[derive(Clone, Copy)]
 enum Action {
-    OpenProblems,
-    OpenBuildOutput,
-    OpenSimulationBuildOutput,
-    #[cfg(target_os = "macos")]
-    RevealScenario,
+    Problems,
+    BuildOutput,
+    SimulationBuildOutput,
 }
 
 type Item = (egui::RichText, Option<Action>);
@@ -226,20 +224,9 @@ fn show_item(ui: &mut egui::Ui, editor: &mut Editor, item: &Item, in_menu: bool)
     theme::focus(ui, &response);
     if response.clicked() {
         match action {
-            Action::OpenProblems => open_current_issues(editor),
-            Action::OpenBuildOutput => crate::run_ui::open_build_output(editor),
-            Action::OpenSimulationBuildOutput => crate::software_check::build::open_output(editor),
-            #[cfg(target_os = "macos")]
-            Action::RevealScenario => {
-                if let Some(path) = editor.session.as_ref().map(|session| &session.entry)
-                    && let Err(error) = std::process::Command::new("/usr/bin/open")
-                        .arg("-R")
-                        .arg(path)
-                        .spawn()
-                {
-                    editor.fail(format!("Cannot reveal the saved Scenario: {error}"));
-                }
-            }
+            Action::Problems => open_current_issues(editor),
+            Action::BuildOutput => crate::run_ui::open_build_output(editor),
+            Action::SimulationBuildOutput => crate::software_check::build::open_output(editor),
         }
         if in_menu {
             ui.close();
@@ -249,75 +236,75 @@ fn show_item(ui: &mut egui::Ui, editor: &mut Editor, item: &Item, in_menu: bool)
 
 fn items(ctx: &egui::Context, editor: &mut Editor) -> Vec<Item> {
     let Some(root) = &editor.resolved else {
-        return vec![(egui::RichText::new("Open a System or Scene").weak(), None)];
+        return vec![(egui::RichText::new("Open a room or robot").weak(), None)];
     };
+    let room_design = editor.editing_in_room() && super::activity::design_active(editor);
+    let room =
+        room_design || (super::scene::active(editor) && !crate::scenario_ui::visual_active(editor));
     let count = root.diagnostics.len();
     let mut items = Vec::new();
-    if count > 0 {
-        items.push(issue(count, "source issue", "source issues"));
-    } else if let Some(status) = crate::construction::draft_status(editor)
+    let draft = crate::construction::draft_status(editor)
         .or_else(|| crate::mechanism_edit::draft_status(editor))
         .or_else(|| crate::assembly_ui::draft_status(editor))
-        .or_else(|| crate::scene_ui::draft_status(editor))
-    {
-        items.push((egui::RichText::new("Authored source valid").weak(), None));
+        .or_else(|| crate::scene_ui::draft_status(editor));
+    if count > 0 {
+        items.push(issue(count, "source issue", "source issues"));
+    } else if let Some(status) = draft {
+        if !room {
+            items.push((egui::RichText::new("Authored source valid").weak(), None));
+        }
         items.push((
             egui::RichText::new(status).color(theme::WARNING.color()),
             None,
         ));
-    } else {
-        let saved_scenario = editor.reuse.saved_scenario && !editor.dirty();
-        let text = if saved_scenario {
-            "Scenario saved"
-        } else {
-            "Source valid"
-        };
+    } else if !room {
+        let text = "Source valid";
         items.push((
             egui::RichText::new(text).color(theme::SUCCESS.color()),
             None,
         ));
-        #[cfg(target_os = "macos")]
-        if saved_scenario {
-            items.push((
-                egui::RichText::new("Reveal in Finder"),
-                Some(Action::RevealScenario),
-            ));
-        }
     }
     if let Some((label, color)) = super::header::execution_status(editor) {
         items.push((egui::RichText::new(label).color(color), None));
     }
-    if editor.has_unapplied_editor_draft() {
+    if (!room || draft.is_none()) && editor.has_unapplied_editor_draft() {
         items.push((egui::RichText::new("Draft edits").weak(), None));
     }
-    if crate::try_system::active(editor) {
-        items.push((
-            egui::RichText::new(if crate::try_system::devices_only(editor) {
-                "Manual simulation · programs off"
-            } else {
-                "Simulation preview · changes affect this setup"
-            })
-            .weak(),
-            None,
-        ));
-    } else if !editor.editable() && !crate::scenario_ui::visual_active(editor) {
+    if !editor.editable() && !crate::scenario_ui::visual_active(editor) {
         items.push((egui::RichText::new("Read-only definition").weak(), None));
     }
     if !editor.occurrence.is_empty()
         && let Some(document) = editor.document()
     {
-        items.push((
-            egui::RichText::new(format!(
-                "{} · {}",
-                document.kind().label(),
-                document.header().name
-            ))
-            .weak(),
-            None,
-        ));
-        if editor.editable() {
+        let already_named = room_design
+            && editor
+                .graph
+                .as_ref()
+                .and_then(|graph| graph.named_scope(&editor.occurrence))
+                == Some(&document.header().name);
+        if !already_named {
             items.push((
-                egui::RichText::new("Definition · edits affect every reference").weak(),
+                egui::RichText::new(format!(
+                    "{} · {}",
+                    document.kind().label(),
+                    document.header().name
+                ))
+                .weak(),
+                None,
+            ));
+        }
+        let single_in_room = editor.editing_in_room()
+            && editor.resolved.as_ref().is_some_and(|root| {
+                root.occurrences
+                    .iter()
+                    .filter(|o| Some(&o.source) == editor.active.as_ref())
+                    .take(2)
+                    .count()
+                    == 1
+            });
+        if editor.editable() && !single_in_room {
+            items.push((
+                egui::RichText::new("Edits affect all uses of this definition").weak(),
                 None,
             ));
         }
@@ -349,19 +336,19 @@ fn items(ctx: &egui::Context, editor: &mut Editor) -> Vec<Item> {
             ));
         }
     }
-    if activity::Activity::current(editor) == activity::Activity::Test
+    if activity::Activity::current(editor) == activity::Activity::Setup
         && crate::run_ui::build_output_available(editor)
     {
         items.push((
             egui::RichText::new("Build Output"),
-            Some(Action::OpenBuildOutput),
+            Some(Action::BuildOutput),
         ));
     }
     let show_idle = devices::software_active(editor);
     if let Some(status) = crate::software_check::build::status(ctx, editor, show_idle) {
         items.push((
             egui::RichText::new(status),
-            Some(Action::OpenSimulationBuildOutput),
+            Some(Action::SimulationBuildOutput),
         ));
     }
     items
@@ -371,7 +358,7 @@ fn issue(count: usize, singular: &str, plural: &str) -> Item {
     let noun = if count == 1 { singular } else { plural };
     (
         egui::RichText::new(format!("{count} {noun}")).color(theme::WARNING.color()),
-        Some(Action::OpenProblems),
+        Some(Action::Problems),
     )
 }
 

@@ -55,7 +55,7 @@ impl Mode {
             .find_map(|length| root.system_host(&occurrence[..length]))
             .and_then(|host| hardware::host_computing(root, host).ok())
             .and_then(|computing| computing.target.as_ref())
-            .ok_or("Choose a physical target for the System’s Host in Devices → Hardware, then open Driver settings again.")?;
+            .ok_or("Choose a physical target for the System’s Host under Hardware in Wiring, then open Driver settings again.")?;
         Ok(Self(Selection::Hardware(Profile::select(Some(target))?)))
     }
 

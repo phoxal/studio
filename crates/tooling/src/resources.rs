@@ -338,14 +338,37 @@ fn standalone_battery(
     }))
 }
 
-fn resolve_power(root: &ResolvedRoot, resolver: &Resolver<'_>, plan: &mut Plan) {
+// Manual rooms can contain a robot built directly from Components. Use the
+// participant as its own electrical boundary, including any modeled battery.
+// This grants no program, driver or hardware authority.
+fn power_owner<'a>(
+    root: &'a ResolvedRoot,
+    resolver: &'a Resolver<'_>,
+    scope: &Scope,
+    programs: bool,
+) -> Option<&'a Scope> {
+    if !programs && root.root().kind().is_world() {
+        return resolver
+            .definitions
+            .get_key_value(scope.get(..1)?)
+            .map(|(owner, _)| owner);
+    }
+    root.system_owner(scope).map(|owner| &owner.path.instances)
+}
+
+fn resolve_power(root: &ResolvedRoot, resolver: &Resolver<'_>, plan: &mut Plan, programs: bool) {
+    // A standalone part can carry an explicit local battery choice. Only
+    // assemblies pool their children's batteries into a shared supply.
+    let shared_supply = |scope: &Scope| {
+        power_owner(root, resolver, scope, programs).filter(|owner| {
+            !matches!(resolver.definitions.get(*owner), Some(Definition::Assembly(part))
+            if part.kind() == Kind::Component && part.integration.children.is_empty())
+        })
+    };
     let mut systems = BTreeMap::<&Scope, Vec<&Origin>>::new();
     for origin in plan.batteries.keys() {
-        if let Some(system) = root.system_owner(&origin.scope) {
-            systems
-                .entry(&system.path.instances)
-                .or_default()
-                .push(origin);
+        if let Some(owner) = shared_supply(&origin.scope) {
+            systems.entry(owner).or_default().push(origin);
         }
     }
     for (scope, batteries) in &systems {
@@ -353,7 +376,7 @@ fn resolve_power(root: &ResolvedRoot, resolver: &Resolver<'_>, plan: &mut Plan) 
             plan.issues.push(Issue {
                 kind: IssueKind::PowerSelection,
                 ..resolver.issue(scope, format!(
-                    "A System can use only one modeled Battery. Found {} Battery capabilities. Remove the extra Battery capabilities or place them in separate Systems.",
+                    "One robot can use only one modeled Battery. Found {} batteries. Remove the extra batteries or place them on separate robots.",
                     batteries.len()
                 ))
             });
@@ -364,8 +387,8 @@ fn resolve_power(root: &ResolvedRoot, resolver: &Resolver<'_>, plan: &mut Plan) 
         let Definition::Assembly(component) = definition else {
             continue;
         };
-        let supply = if let Some(system) = root.system_owner(scope) {
-            match systems.get(&system.path.instances).map(Vec::as_slice) {
+        let supply = if let Some(owner) = shared_supply(scope) {
+            match systems.get(owner).map(Vec::as_slice) {
                 Some([battery]) => Some((*battery).clone()),
                 _ => None,
             }
@@ -436,8 +459,13 @@ fn resolve_power(root: &ResolvedRoot, resolver: &Resolver<'_>, plan: &mut Plan) 
     }
 }
 
-fn resolve_external_power(root: &ResolvedRoot, resolver: &Resolver<'_>, plan: &mut Plan) {
-    let owner_scope = |scope: &Scope| root.system_owner(scope).map(|owner| &owner.path.instances);
+fn resolve_external_power(
+    root: &ResolvedRoot,
+    resolver: &Resolver<'_>,
+    plan: &mut Plan,
+    programs: bool,
+) {
+    let owner_scope = |scope: &Scope| power_owner(root, resolver, scope, programs);
     let invalid_sources = root
         .diagnostics
         .iter()
@@ -722,8 +750,8 @@ impl Plan {
             definitions,
             paths: &paths,
         };
-        resolve_power(root, &resolver, &mut plan);
-        resolve_external_power(root, &resolver, &mut plan);
+        resolve_power(root, &resolver, &mut plan, programs);
+        resolve_external_power(root, &resolver, &mut plan, programs);
         let system_host = |scope: &[InstanceId]| {
             root.system_host(scope).filter(|origin| {
                 plan.computing

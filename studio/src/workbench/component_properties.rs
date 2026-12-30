@@ -252,6 +252,9 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor) {
         .open(&mut open)
         .show(ctx, |ui| {
             crate::ui::panels::fitted_body(ui, "component-physics", 0., |ui| {
+                if let Some(root) = &editor.resolved {
+                    crate::device_model::details(ui, root, &editor.occurrence);
+                }
                 super::system::collision_policy(ui, editor, component.self_collision);
                 ui.separator();
                 ui.strong("Mass properties");
@@ -405,7 +408,7 @@ mod tests {
         let at = controls["Component properties"];
         let browser = crate::ui_qualification::structure_rect(&ctx);
         assert!(browser.contains(at));
-        assert!(controls["Physical"].x > browser.right());
+        assert!(controls["Capability"].x > browser.right());
         assert!(!controls.contains_key("Self-collision"));
         for pressed in [true, false] {
             frame_size(

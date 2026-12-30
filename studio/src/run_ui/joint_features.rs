@@ -22,6 +22,28 @@ fn interval(ui: &mut egui::Ui, start: u64, duration: u64, mode: Mode) {
     );
 }
 
+fn signal_details(
+    ui: &mut egui::Ui,
+    prepared: &crate::run::Prepared,
+    id: &Address,
+    feature: &str,
+    period: Option<(u64, u64)>,
+    mode: Mode,
+) {
+    let details = |ui: &mut egui::Ui| {
+        caption(ui, id.to_string());
+        if let Some((start, duration)) = period {
+            interval(ui, start, duration, mode);
+        }
+    };
+    if prepared.allows_direct() && mode != Mode::Faulted {
+        ui.collapsing("Signal details", details);
+    } else {
+        ui.strong(format!("{} · {feature}", object_name(prepared, id)));
+        details(ui);
+    }
+}
+
 pub(super) fn actuation(
     ui: &mut egui::Ui,
     prepared: &crate::run::Prepared,
@@ -29,8 +51,16 @@ pub(super) fn actuation(
     id: &Address,
     mode: Mode,
 ) {
-    ui.strong(format!("{} · Actuation", object_name(prepared, id)));
-    caption(ui, id.to_string());
+    signal_details(
+        ui,
+        prepared,
+        id,
+        "Actuation",
+        obs.actuation
+            .get(id)
+            .map(|step| (step.started_at_ns, step.duration_ns)),
+        mode,
+    );
     let Some(joint) = prepared
         .graph
         .constraints
@@ -58,7 +88,6 @@ pub(super) fn actuation(
     if let Some(step) = obs.actuation.get(id) {
         use crate::run::ActuationLimit;
         use phoxal::driver::MotorMode;
-        interval(ui, step.started_at_ns, step.duration_ns, mode);
         match step.target {
             Some((MotorMode::Velocity, target)) => {
                 numeric_readout(ui, "Velocity target", target, speed);
@@ -181,8 +210,16 @@ pub(super) fn brake(
     id: &Address,
     mode: Mode,
 ) {
-    ui.strong(format!("{} · Brake", object_name(prepared, id)));
-    caption(ui, id.to_string());
+    signal_details(
+        ui,
+        prepared,
+        id,
+        "Brake",
+        obs.brakes
+            .get(id)
+            .map(|step| (step.started_at_ns, step.duration_ns)),
+        mode,
+    );
     let Some(joint) = prepared
         .graph
         .constraints
@@ -206,7 +243,6 @@ pub(super) fn brake(
     };
     readout(ui, "Operating mode", "Passive · independent of power", "");
     if let Some(step) = obs.brakes.get(id) {
-        interval(ui, step.started_at_ns, step.duration_ns, mode);
         numeric_readout(ui, "Applied resistance", step.applied_effort, effort);
         numeric_readout(ui, "Dissipated work", step.dissipated_j, "J");
     } else {

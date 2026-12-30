@@ -97,6 +97,7 @@ fn scene_box() -> (tempfile::TempDir, Editor, egui::Context, PathBuf, ObjectId) 
     .unwrap();
     let mut editor = Editor::testing(crate::documents::DocumentSession::open(&scene).unwrap());
     crate::scene_ui::cube(&mut editor).unwrap();
+    editor.save().unwrap();
     let occurrence = InstanceId::new(editor.selected().unwrap().as_str()).unwrap();
     editor.enter(&occurrence).unwrap();
     let Definition::Assembly(system) = editor.document().unwrap().definition().clone() else {
@@ -143,7 +144,11 @@ fn undoing_scene_placement_while_removal_is_open_returns_to_scene() {
     assert!(editor.occurrence.is_empty());
     assert!(editor.object_editor.removal.is_none());
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.iter().any(|node| node.label() == Some("Add")));
+    assert!(
+        labels
+            .iter()
+            .any(|node| node.label() == Some("Place a box"))
+    );
     assert!(editor.error.is_none());
 }
 #[test]

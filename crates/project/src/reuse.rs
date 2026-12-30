@@ -10,8 +10,8 @@ use phoxal_tooling::model::identity::{DefinitionUid, InstanceId, SourceDigest};
 use phoxal_tooling::project::{LibraryPin, MANIFEST, Project};
 use phoxal_tooling::resolution::{self, ResolvedRoot};
 use phoxal_tooling::source::{
-    AnchorTarget, Definition, DefinitionOrigin, Edit, Endpoint, Include, Kind, Placement, Primary,
-    Reference, SceneReference, SourceDocument, SourceLink,
+    Definition, DefinitionOrigin, Edit, Include, Kind, Placement, Reference, SceneReference,
+    SourceDocument, SourceLink,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,10 +39,6 @@ enum CopyIdentity {
         uid: DefinitionUid,
         name: Option<String>,
     },
-    ProjectScenarioScene {
-        uid: DefinitionUid,
-        name: String,
-    },
     ScenarioSubject {
         uid: DefinitionUid,
         existing: bool,
@@ -53,7 +49,7 @@ enum CopyIdentity {
         existing: bool,
         git: bool,
     },
-    SimulationSnapshot,
+    SetupDesign,
     PublishedSystem {
         uid: DefinitionUid,
         project: Box<PublishedSystem>,
@@ -77,11 +73,11 @@ pub struct CopyPlan {
     external_references: Vec<PathBuf>,
     source_revisions: BTreeMap<PathBuf, SourceDigest>,
     inputs: BTreeMap<PathBuf, SourceDigest>,
+    absent_inputs: Vec<PathBuf>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     executable_files: BTreeSet<PathBuf>,
     retarget: Option<(PathBuf, InstanceId)>,
     project_manifest: Option<PathBuf>,
-    scenario_project: Option<Project>,
 }
 
 /// Identity and initial simulation step for an independent Scenario package.
@@ -514,7 +510,7 @@ struct Builder<'a> {
     first_save_drafts: Option<&'a BTreeMap<PathBuf, crate::RecoveredSource>>,
     root: &'a ResolvedRoot,
     preserve_identity: bool,
-    simulation_snapshot: bool,
+    relocating: Option<Project>,
     root_name: Option<String>,
     plan: CopyPlan,
     mapping: BTreeMap<PathBuf, PathBuf>,
@@ -1276,10 +1272,10 @@ impl Builder<'_> {
                     include.reference = Reference::Library(project.dependency(&old, dependency)?);
                     include.expected_uid = None;
                     include.package_entry = None;
-                } else if let Reference::Library(alias) = &child.reference
-                    && !self.simulation_snapshot
-                {
-                    if library_pin(&source, alias)? != library_pin(&target, alias)? {
+                } else if let Reference::Library(alias) = &child.reference {
+                    if self.relocating.is_none()
+                        && library_pin(&source, alias)? != library_pin(&target, alias)?
+                    {
                         return Err(format!(
                             "The destination Project must declare the same Library dependency {alias}."
                         ));
@@ -1328,8 +1324,10 @@ impl Builder<'_> {
                     match &program.code {
                         phoxal_tooling::source::ProgramCode::Behavior(Reference::Library(
                             alias,
-                        )) if !self.simulation_snapshot => {
-                            if library_pin(&source, alias)? != library_pin(&target, alias)? {
+                        )) => {
+                            if self.relocating.is_none()
+                                && library_pin(&source, alias)? != library_pin(&target, alias)?
+                            {
                                 return Err(format!(
                                     "The destination Project must declare the same Library dependency {alias}."
                                 ));
@@ -1413,7 +1411,9 @@ impl Builder<'_> {
                                 .map_err(|error| error.to_string())?;
                         }
                         SceneReference::Library(alias) => {
-                            if library_pin(&source, alias)? != library_pin(&target, alias)? {
+                            if self.relocating.is_none()
+                                && library_pin(&source, alias)? != library_pin(&target, alias)?
+                            {
                                 return Err(format!(
                                     "The destination Project must declare the same Library Scene dependency {alias}."
                                 ));
@@ -1495,6 +1495,23 @@ impl Builder<'_> {
             self.add(manifest.clone(), bytes)?;
             self.plan.project_manifest = Some(manifest);
         }
+        if let Some(project) = &self.relocating {
+            let path = self.plan.destination.join(MANIFEST);
+            let name = self.root_name.as_deref().unwrap_or(&project.name);
+            let text = phoxal_tooling::project::manifest_source(
+                &project.uid,
+                name,
+                &self.plan.entry,
+                self.mapping.keys(),
+                Some(project),
+            )?;
+            self.plan.inputs.insert(
+                project.manifest.clone(),
+                phoxal_tooling::project::revision(&project.manifest)?,
+            );
+            self.add(path.clone(), text.into_bytes())?;
+            self.plan.project_manifest = Some(path);
+        }
         self.plan.definitions = self.mapping.len();
         self.plan.file_count = self.plan.files.len();
         self.plan.external_references.sort();
@@ -1512,6 +1529,33 @@ impl DocumentSession {
         retarget: Option<(PathBuf, InstanceId)>,
         selected_route: Option<Vec<InstanceId>>,
     ) -> Result<CopyPlan, String> {
+        let first_save = matches!(&identity, CopyIdentity::FirstSave { .. });
+        let preserve_identity = first_save || matches!(&identity, CopyIdentity::SetupDesign);
+        // Resolving refreshes clean files from disk. Refuse an unseen revision
+        // before it could replace the one the user arranged in the room.
+        let mut inputs = BTreeMap::new();
+        let mut absent_inputs = Vec::new();
+        if preserve_identity {
+            for (path, state) in self.files() {
+                if let Some(baseline) = state.baseline_source() {
+                    if !fs::read(path).is_ok_and(|bytes| bytes == baseline.as_bytes()) {
+                        return Err(format!(
+                            "{} changed on disk. Reload the file or resolve the change before saving.",
+                            path.display()
+                        ));
+                    }
+                    inputs.insert(path.clone(), SourceDigest::capture(baseline.as_bytes()));
+                } else {
+                    if path.symlink_metadata().is_ok() {
+                        return Err(format!(
+                            "Another file now exists at {}. Resolve the conflict before saving.",
+                            path.display()
+                        ));
+                    }
+                    absent_inputs.push(path.clone());
+                }
+            }
+        }
         let mut root = self.resolve()?;
         root.require_valid()?;
         if self
@@ -1521,10 +1565,13 @@ impl DocumentSession {
         {
             return Err("finish field drafts and resolve source conflicts before copying".into());
         }
-        let first_save = matches!(&identity, CopyIdentity::FirstSave { .. });
-        let simulation_snapshot = matches!(&identity, CopyIdentity::SimulationSnapshot);
-        let preserve_identity =
-            simulation_snapshot || matches!(&identity, CopyIdentity::FirstSave { .. });
+        let relocating = if preserve_identity {
+            phoxal_tooling::project::directory(source)
+                .map(Project::open)
+                .transpose()?
+        } else {
+            None
+        };
         let (root_name, existing, git) = match &identity {
             CopyIdentity::FirstSave {
                 name,
@@ -1532,19 +1579,12 @@ impl DocumentSession {
                 git,
             } => (Some(name.clone()), *existing, *git),
             CopyIdentity::Independent { name, .. } => (name.clone(), false, false),
-            CopyIdentity::ProjectScenarioScene { name, .. } => (Some(name.clone()), false, false),
             CopyIdentity::ScenarioSubject { existing, git, .. } => (None, *existing, *git),
             CopyIdentity::PublishedSystem { .. } => (None, false, false),
-            CopyIdentity::SimulationSnapshot => (None, false, false),
+            CopyIdentity::SetupDesign => (None, false, false),
         };
-        let project_scenario = matches!(&identity, CopyIdentity::ProjectScenarioScene { .. });
         let published_project = matches!(&identity, CopyIdentity::PublishedSystem { .. });
-        let destination = if project_scenario {
-            // Project Scenario review admits its destination even before the scenarios directory exists.
-            destination_path.to_path_buf()
-        } else {
-            destination(destination_path, existing, published_project)?
-        };
+        let destination = destination(destination_path, existing, published_project)?;
         if preserve_identity && destination.starts_with(&self.package) {
             return Err("Choose a location outside the untitled package.".into());
         }
@@ -1558,10 +1598,10 @@ impl DocumentSession {
             .document;
         let entry = destination.join(doc.kind().entry());
         let (uid, published) = match identity {
-            CopyIdentity::Independent { uid, .. }
-            | CopyIdentity::ProjectScenarioScene { uid, .. }
-            | CopyIdentity::ScenarioSubject { uid, .. } => (uid, None),
-            CopyIdentity::FirstSave { .. } | CopyIdentity::SimulationSnapshot => (
+            CopyIdentity::Independent { uid, .. } | CopyIdentity::ScenarioSubject { uid, .. } => {
+                (uid, None)
+            }
+            CopyIdentity::FirstSave { .. } | CopyIdentity::SetupDesign => (
                 doc.header()
                     .uid
                     .clone()
@@ -1575,30 +1615,20 @@ impl DocumentSession {
             .map(|project| project.scenarios(&mut root))
             .transpose()?
             .unwrap_or_default();
-        let inputs = if published.is_some() || project_scenario {
-            root.definitions
-                .iter()
-                .filter_map(|(path, source)| {
-                    // The copy uses the applied preview. Check its live revision separately
-                    // from the saved bytes that guard the publication against external edits.
-                    let digest = if project_scenario
-                        && let Some(state) = self.files().get(path).filter(|state| state.editable)
-                    {
-                        SourceDigest::capture(state.baseline_source()?.as_bytes())
-                    } else {
-                        source.document.digest()
-                    };
-                    Some((path.clone(), digest))
-                })
-                .chain(
-                    root.project_manifests
-                        .iter()
-                        .map(|(path, digest)| (path.clone(), *digest)),
-                )
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
+        if published.is_some() || preserve_identity {
+            for (path, source) in &root.definitions {
+                if !absent_inputs.contains(path) {
+                    inputs
+                        .entry(path.clone())
+                        .or_insert_with(|| source.document.digest());
+                }
+            }
+            inputs.extend(
+                root.project_manifests
+                    .iter()
+                    .map(|(path, digest)| (path.clone(), *digest)),
+            );
+        }
         let plan = CopyPlan {
             destination,
             existing,
@@ -1618,17 +1648,17 @@ impl DocumentSession {
                 .map(|(p, s)| (p.clone(), s.document.digest()))
                 .collect(),
             inputs,
+            absent_inputs,
             files: BTreeMap::new(),
             executable_files: BTreeSet::new(),
             retarget,
             project_manifest: None,
-            scenario_project: None,
         };
         let mut builder = Builder {
             first_save_drafts: first_save.then_some(self.recovered_sources()),
             root: &root,
             preserve_identity,
-            simulation_snapshot,
+            relocating,
             root_name,
             plan,
             mapping: BTreeMap::new(),
@@ -1660,189 +1690,6 @@ impl DocumentSession {
         uid: DefinitionUid,
     ) -> Result<CopyPlan, String> {
         self.plan_independent_copy(source, destination, uid, None)
-    }
-
-    /// Publish a tested placement and an independent copy of its Scene as a Scenario package.
-    pub fn plan_scenario_from_scene(
-        &mut self,
-        destination: &Path,
-        uid: DefinitionUid,
-        scene_uid: DefinitionUid,
-        name: String,
-        primary: InstanceId,
-    ) -> Result<CopyPlan, String> {
-        if self.root().kind() != Kind::Scene || uid == scene_uid {
-            return Err("A Scenario needs a distinct authored Scene.".into());
-        }
-        let root = self.resolve()?;
-        let placement = root
-            .occurrences
-            .iter()
-            .find(|occurrence| {
-                occurrence.path.instances.as_slice() == std::slice::from_ref(&primary)
-            })
-            .ok_or("Keep the selected System in the Scene before saving its Scenario.")?;
-        let source = &root.definitions[&placement.source].document;
-        let component = match source.kind() {
-            Kind::Component => Some(source),
-            Kind::System => None,
-            _ => return Err("Choose a Component or System placement for the Scenario.".into()),
-        };
-        let mut plan = self.copy_plan(
-            &self.entry.clone(),
-            destination,
-            CopyIdentity::Independent {
-                uid: scene_uid.clone(),
-                name: Some(format!("{name} world")),
-            },
-            Vec::new(),
-            None,
-            component.is_none().then(|| vec![primary.clone()]),
-        )?;
-        let scene_bytes = plan
-            .files
-            .remove(&plan.entry)
-            .ok_or("Missing copied Scene.")?;
-        let scene = SourceDocument::parse(
-            std::str::from_utf8(&scene_bytes).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        let mut subject = scene
-            .definition()
-            .children()
-            .iter()
-            .find(|child| child.id == primary)
-            .cloned()
-            .ok_or("The copy is missing the selected placement.")?;
-        if let Some(component) = component {
-            let uid = copied_uid(&uid, &placement.definition, "component-subject");
-            let member_id = InstanceId::new("component").expect("valid occurrence ID");
-            let member = Include {
-                id: member_id.clone(),
-                pose: Default::default(),
-                placement: Placement::Free,
-                parameters: std::mem::take(&mut subject.parameters),
-                ..subject.clone()
-            };
-            if let Placement::Fixed(anchor) = &mut subject.placement
-                && let AnchorTarget::Body(endpoint) = &mut anchor.endpoint
-            {
-                *endpoint = match endpoint.clone() {
-                    Endpoint::Solid(solid) => Endpoint::Body {
-                        path: vec![member_id.clone()],
-                        solid,
-                    },
-                    Endpoint::Body { mut path, solid } => {
-                        path.insert(0, member_id.clone());
-                        Endpoint::Body { path, solid }
-                    }
-                };
-            }
-            let mut document = crate::scenario::seed(Kind::System, &uid, &component.header().name)
-                .and_then(|doc| doc.apply(&Edit::AddInclude(member)))
-                .map_err(|error| error.to_string())?;
-            if matches!(component.definition(), Definition::Assembly(assembly) if assembly.primary.is_some())
-            {
-                document = document
-                    .apply(&Edit::SetPrimary(Primary::Child(member_id)))
-                    .map_err(|error| error.to_string())?;
-            }
-            let system = plan.destination.join(Kind::System.entry());
-            plan.add_document(system, document)?;
-            plan.definitions += 1;
-            subject.reference = Reference::Owned(Kind::System.entry().into());
-            subject.expected_uid = Some(uid);
-            subject.package_entry = None;
-        } else if !matches!(subject.reference, Reference::Owned(_)) {
-            return Err("The copy does not own the selected System placement.".into());
-        }
-        let id = phoxal_tooling::model::identity::ObjectId::new(primary.as_str())
-            .map_err(|error| error.to_string())?;
-        let scene = scene
-            .apply(&Edit::Remove(id))
-            .map_err(|error| error.to_string())?;
-        plan.byte_count -= scene_bytes.len();
-        plan.add_scenario(&name, &uid, scene_uid, subject, scene, 1)
-    }
-
-    /// Save the temporary Scene and its tested placement beside the existing Project System.
-    pub fn plan_project_scenario_from_scene(
-        &mut self,
-        project: &Project,
-        folder: &str,
-        uid: DefinitionUid,
-        scene_uid: DefinitionUid,
-        name: String,
-        primary: InstanceId,
-    ) -> Result<CopyPlan, String> {
-        if self.root().kind() != Kind::Scene {
-            return Err("Open the preview Scene before saving its Scenario.".into());
-        }
-        let destination = crate::scenario::reviewed_destination(project, folder)?;
-        let root = self.resolve()?;
-        root.require_valid()?;
-        let placed = root
-            .occurrences
-            .iter()
-            .find(|occurrence| {
-                occurrence.path.instances.as_slice() == std::slice::from_ref(&primary)
-                    && occurrence.declaration.as_ref()
-                        == Some(&(self.entry.clone(), primary.clone()))
-            })
-            .ok_or("Keep the Project System in the preview before saving its Scenario.")?;
-        if placed.source != project.require_system()?
-            || root.definitions[&placed.source].document.kind() != Kind::System
-        {
-            return Err("The preview subject must be the saved System from this Project.".into());
-        }
-        let children = root.root().definition().children();
-        let owned_participants = children
-            .iter()
-            .filter(|child| child.id != primary && matches!(child.reference, Reference::Owned(_)))
-            .map(|child| &child.id)
-            .collect::<BTreeSet<_>>();
-        if root.occurrences.iter().any(|occurrence| {
-            matches!(occurrence.path.instances.as_slice(), [child] if owned_participants.contains(child))
-                && root.definitions[&occurrence.source].document.kind() == Kind::System
-        }) {
-            return Err("Place additional Systems as external references before saving a Project Scenario.".into());
-        }
-        crate::scenario::require_fresh_uids(project, &root, &uid, &scene_uid)?;
-        let mut subject = children
-            .iter()
-            .find(|child| child.id == primary && matches!(child.reference, Reference::External(_)))
-            .cloned()
-            .ok_or("The preview System must refer to the saved Project System.")?;
-        subject.reference = Reference::Owned(relative(&destination, &placed.source)?);
-        subject.expected_uid = Some(placed.definition.clone());
-        subject.package_entry = None;
-        let mut plan = self.copy_plan(
-            &self.entry.clone(),
-            &destination,
-            CopyIdentity::ProjectScenarioScene {
-                uid: scene_uid.clone(),
-                name: format!("{name} world"),
-            },
-            Vec::new(),
-            None,
-            None,
-        )?;
-        let scene_bytes = plan
-            .files
-            .remove(&plan.entry)
-            .ok_or("Missing copied Scene.")?;
-        let scene = SourceDocument::parse(
-            std::str::from_utf8(&scene_bytes).map_err(|error| error.to_string())?,
-        )
-        .and_then(|document| {
-            let id = phoxal_tooling::model::identity::ObjectId::new(primary.as_str())
-                .expect("valid occurrence ID");
-            document.apply(&Edit::Remove(id))
-        })
-        .map_err(|error| error.to_string())?;
-        plan.byte_count -= scene_bytes.len();
-        plan.scenario_project = Some(project.clone());
-        plan.add_scenario(&name, &uid, scene_uid, subject, scene, 1)
     }
 
     /// Start a separate Scenario package from an explicitly selected saved System.
@@ -1934,8 +1781,8 @@ impl DocumentSession {
         )
     }
 
-    /// Stage the applied source for simulation under a caller-owned temporary directory.
-    pub fn stage_simulation_snapshot(
+    /// Copy only the applied design and owned parts into a new setup directory.
+    pub fn stage_setup_design(
         &mut self,
         source: &Path,
         destination: &Path,
@@ -1943,7 +1790,7 @@ impl DocumentSession {
         self.copy_plan(
             source,
             destination,
-            CopyIdentity::SimulationSnapshot,
+            CopyIdentity::SetupDesign,
             Vec::new(),
             None,
             None,
@@ -2030,9 +1877,7 @@ impl CopyPlan {
         new_definitions: usize,
     ) -> Result<Self, String> {
         self.entry = self.destination.join(Kind::Scenario.entry());
-        if self.scenario_project.is_none()
-            && phoxal_tooling::project::directory(&self.entry).is_some()
-        {
+        if phoxal_tooling::project::directory(&self.entry).is_some() {
             return Err(
                 "Choose a separate folder outside an existing Project for this Scenario package."
                     .into(),
@@ -2096,11 +1941,12 @@ impl CopyPlan {
     pub fn external_references(&self) -> &[PathBuf] {
         &self.external_references
     }
-    pub fn scenario_project_owner(&self) -> Option<&Path> {
-        self.scenario_project.as_ref()?.manifest.parent()
-    }
     fn validate_session(&self, session: &mut DocumentSession) -> Result<(), String> {
-        session.refresh();
+        // First save and publication already bind the disk revisions, which
+        // publish and apply recheck without changing the open documents.
+        if !self.inputs.contains_key(&session.entry) {
+            session.refresh();
+        }
         if self.source_revisions.iter().any(|(p, d)| {
             session.files().get(p).is_none_or(|s| {
                 s.document.digest() != *d || s.conflict.is_some() || !s.drafts.is_empty()
@@ -2114,10 +1960,19 @@ impl CopyPlan {
         Ok(())
     }
     fn validate_inputs(&self) -> Result<(), String> {
+        for path in &self.absent_inputs {
+            if !matches!(path.symlink_metadata(),Err(error) if error.kind()==std::io::ErrorKind::NotFound)
+            {
+                return Err(format!(
+                    "Another file now exists at {}. Resolve the conflict before saving.",
+                    path.display()
+                ));
+            }
+        }
         for (path, digest) in &self.inputs {
             if !fs::read(path).is_ok_and(|bytes| SourceDigest::capture(&bytes) == *digest) {
                 return Err(format!(
-                    "{} changed after copy preview; review again",
+                    "{} changed on disk. Review the current file before saving again.",
                     path.display()
                 ));
             }
@@ -2131,9 +1986,6 @@ impl CopyPlan {
     }
     /// Publish immutable files without touching the mutable document session.
     pub fn publish(self) -> Result<PublishedCopy, String> {
-        if self.scenario_project.is_some() {
-            return Err("An owned Scenario requires the Project's write owner.".into());
-        }
         self.validate_inputs()?;
         let create_parent = self.project_manifest.is_some();
         if destination(&self.destination, self.existing, create_parent)? != self.destination {
@@ -2233,34 +2085,6 @@ impl CopyPlan {
         fs::remove_dir(&stage).map_err(|e| e.to_string())?;
         Ok(PublishedCopy { plan: self })
     }
-
-    #[cfg(unix)]
-    pub fn publish_project_scenario(
-        mut self,
-        lease: &crate::ownership::WriteLease,
-    ) -> Result<PublishedCopy, String> {
-        let mut project = self
-            .scenario_project
-            .clone()
-            .ok_or("The reviewed Scenario has no Project.")?;
-        if Some(lease.owner()) != self.scenario_project_owner() {
-            return Err("Open the owning Project before saving its Scenario.".into());
-        }
-        lease.verify_current()?;
-        let source = self
-            .files
-            .get(&self.entry)
-            .ok_or("The reviewed Scenario source is missing.")?;
-        let scenario =
-            SourceDocument::parse(std::str::from_utf8(source).map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())?;
-        let files = std::mem::take(&mut self.files);
-        crate::scenario::publish(&mut project, &self.destination, &scenario, files, || {
-            lease.verify_current()?;
-            self.validate_inputs()
-        })?;
-        Ok(PublishedCopy { plan: self })
-    }
 }
 /// Published owned bytes awaiting the session owner's checked reference transaction.
 pub struct PublishedCopy {
@@ -2273,10 +2097,6 @@ impl PublishedCopy {
     /// A stale source or edited copy is retained without changing any reference.
     pub fn apply(self, session: &mut DocumentSession) -> Result<PathBuf, String> {
         let plan = self.plan;
-        if plan.scenario_project.is_some() {
-            // Publication already admitted the source and registered the new Scenario atomically.
-            return Ok(plan.entry);
-        }
         plan.validate_session(session)
             .map_err(|e| format!("{e}; copied root retained at {}", plan.entry.display()))?;
         plan.validate_inputs()
@@ -2450,6 +2270,41 @@ mod tests {
             .plan_first_save(&destination, "Workshop".into(), true, true)
             .unwrap();
         assert_eq!(plan.external_references(), [shared.canonicalize().unwrap()]);
+
+        let source = fs::read_to_string(&shared).unwrap();
+        fs::write(&shared, format!("{source}\n")).unwrap();
+        let conflict = plan.commit(&mut session).unwrap_err();
+        assert!(conflict.contains("changed on disk"), "{conflict}");
+        assert!(!destination.join("scene.xml").exists());
+        assert_eq!(session.root().header().name, "Working name");
+        assert!(
+            session
+                .plan_first_save(&destination, "Workshop".into(), true, true)
+                .is_err()
+        );
+        assert_eq!(
+            session.files()[&shared.canonicalize().unwrap()].baseline_source(),
+            Some(source.as_str())
+        );
+        fs::write(&shared, source).unwrap();
+        let plan = session
+            .plan_first_save(&destination, "Workshop".into(), true, true)
+            .unwrap();
+
+        let asset = owned.join("cube.glb");
+        fs::remove_file(&asset).unwrap();
+        assert!(plan.commit(&mut session).is_err());
+        assert_eq!(session.root().header().name, "Working name");
+        assert!(!destination.join("scene.xml").exists());
+        assert!(
+            session
+                .plan_first_save(&destination, "Workshop".into(), true, true)
+                .is_err()
+        );
+        fs::write(&asset, glb).unwrap();
+        let plan = session
+            .plan_first_save(&destination, "Workshop".into(), true, true)
+            .unwrap();
 
         // A collision after preview must keep both the destination file and the current draft.
         let concurrent = destination.join("owned");

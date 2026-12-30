@@ -984,7 +984,7 @@ fn fixed_triangle_mesh_refuses_a_free_world_placement() {
     .unwrap();
     let error = capture_scene(&scene).err().unwrap();
     assert!(
-        error.contains("only Solid in a fixed world placement"),
+        error.contains("Place it in the room on its own") && error.contains("fixed triangle mesh"),
         "{error}"
     );
 }

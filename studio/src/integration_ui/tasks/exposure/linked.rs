@@ -2,10 +2,6 @@
 use super::*;
 
 #[derive(Clone)]
-pub struct LinkedExposureOpen {
-    back: Box<LinkedExposureReturn>,
-}
-#[derive(Clone)]
 pub struct LinkedExposureReturn {
     entry: PathBuf,
     visit: crate::app::Visit,
@@ -56,34 +52,25 @@ pub(super) fn request_open(
         .cloned()
         .ok_or("This resource source is no longer available")?;
     let session = editor.session.as_ref().ok_or("No source session")?;
-    let open = LinkedExposureOpen {
-        back: Box::new(LinkedExposureReturn {
-            entry: session.entry.clone(),
-            visit: crate::app::Visit {
-                source: form.source.clone(),
-                kind: form.document.kind(),
-                occurrence: editor.occurrence.clone(),
-                view: editor.view.clone(),
-                selection: session.selection.clone(),
-                additional: editor.construction.additional.clone(),
-            },
-            history: editor.history.clone(),
-            assignment: (**assignment).clone(),
-            leaf: leaf.clone(),
-            source,
-            owner_name: form.document.header().name.clone(),
-            requested: None,
-        }),
-    };
-    // The existing request path retains drafts and presents Save/Discard before switching roots.
-    editor.request(crate::app::Intent::OpenResourceExposure(Box::new(open)));
-    Ok(())
-}
-pub(in crate::integration_ui) fn open_linked_root(
-    editor: &mut Editor,
-    open: LinkedExposureOpen,
-) -> Result<(), String> {
-    editor.execute(crate::app::Intent::OpenSource(open.back.source.clone()))?;
+    let back = Box::new(LinkedExposureReturn {
+        entry: session.entry.clone(),
+        visit: crate::app::Visit {
+            source: form.source.clone(),
+            kind: form.document.kind(),
+            occurrence: editor.occurrence.clone(),
+            view: editor.view.clone(),
+            selection: session.selection.clone(),
+            additional: editor.construction.additional.clone(),
+        },
+        history: editor.history.clone(),
+        assignment: (**assignment).clone(),
+        leaf: leaf.clone(),
+        source,
+        owner_name: form.document.header().name.clone(),
+        requested: None,
+    });
+    editor.open_in_tab(crate::app::Intent::Open(back.source.clone()))?;
+    editor.return_to_document_root()?;
     let document = editor
         .document()
         .ok_or("Linked resource source did not open")?;
@@ -92,9 +79,9 @@ pub(in crate::integration_ui) fn open_linked_root(
     }
     let task = Task::Exposure(Box::new(Exposure {
         origin_source:editor.active.clone().unwrap(),origin_scope:Vec::new(),
-        origin_name:document.header().name.clone(),assignment:open.back.assignment.clone(),leaf:None,selected:None,exposed:None,
+        origin_name:document.header().name.clone(),assignment:back.assignment.clone(),leaf:None,selected:None,exposed:None,
         notice:Some("This is the independent source. Its changes may affect other uses. Save availability before returning to the original task.".into()),
-        return_to:Some(open.back),
+        return_to:Some(back),
     }));
     begin(editor, task);
     Ok(())
@@ -103,10 +90,16 @@ pub(in crate::integration_ui) fn return_linked_root(
     editor: &mut Editor,
     back: LinkedExposureReturn,
 ) -> Result<(), String> {
-    // Reopen saved source through the existing retain-Run navigation, then validate the old address.
-    editor.execute(crate::app::Intent::OpenSource(back.entry))?;
-    for child in &back.visit.occurrence {
-        editor.enter(child)?;
+    let task = editor.integration.form.take();
+    if let Err(error) = editor.open_in_tab(crate::app::Intent::Open(back.entry)) {
+        editor.integration.form = task;
+        return Err(error);
+    }
+    if editor.occurrence != back.visit.occurrence {
+        editor.return_to_document_root()?;
+        for child in &back.visit.occurrence {
+            editor.enter(child)?;
+        }
     }
     if editor.active.as_ref() != Some(&back.visit.source) {
         open_current(editor, None, false);

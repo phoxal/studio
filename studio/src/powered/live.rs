@@ -1,4 +1,4 @@
-//! Local Controller requests admitted against an active free Scene capture.
+//! Local Controller requests admitted against an active program simulation.
 use super::{BTreeMap, Origin, Scope, State};
 use crate::run_observation::ports::Endpoint;
 use phoxal::{
@@ -56,7 +56,39 @@ pub(crate) struct Sample {
     pub payload: serde_json::Value,
 }
 
+/// Only the window can refresh its held input. Each attached send is a
+/// bounded, independent transaction on the captured Controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Desktop,
+    Attached,
+}
+
+#[derive(Default)]
+pub(super) struct Authority(Option<(Source, u64)>);
+
+impl Authority {
+    fn check(&self, source: Source, now: u64) -> Result<(), String> {
+        if let Some((owner, until)) = self.0
+            && until > now
+            && (source != owner || source == Source::Attached)
+        {
+            return Err(
+                "Another input still controls this run. Wait for its command to expire.".into(),
+            );
+        }
+        Ok(())
+    }
+    fn admit(&mut self, source: Source, until: u64) {
+        self.0 = Some((
+            source,
+            self.0.map_or(until, |(_, previous)| previous.max(until)),
+        ));
+    }
+}
+
 pub(super) struct Pending {
+    source: Source,
     target: String,
     scope: Scope,
     port: String,
@@ -68,6 +100,7 @@ pub(super) struct Pending {
 impl State {
     pub(crate) fn stage_live(
         &mut self,
+        source: Source,
         call: Call,
         expires: Instant,
         reply: Sender<Result<Receipt, String>>,
@@ -133,6 +166,7 @@ impl State {
         };
         match scope() {
             Ok((scope, port)) => self.live_calls.push_back(Pending {
+                source,
                 target: call.target,
                 scope,
                 port,
@@ -185,6 +219,9 @@ impl State {
         generation: u64,
         budget: &mut BTreeMap<Origin, (u64, usize)>,
     ) -> Result<Receipt, String> {
+        if matches!(pending.action, Operation::Send { .. }) {
+            self.live_authority.check(pending.source, now)?;
+        }
         let action = match &pending.action {
             Operation::Send {
                 payload,
@@ -245,12 +282,12 @@ impl State {
                         || (public(), program()),
                     );
                 }
-                ResultValue::Staged {
-                    valid_until_ns: command
-                        .stamp
-                        .valid_until_ns
-                        .expect("local command lifetime"),
-                }
+                let valid_until_ns = command
+                    .stamp
+                    .valid_until_ns
+                    .expect("local command lifetime");
+                self.live_authority.admit(pending.source, valid_until_ns);
+                ResultValue::Staged { valid_until_ns }
             }
             (Action::PortRead(read), Outcome::PortRead(Ok(sample))) => {
                 let sample = sample
@@ -294,5 +331,28 @@ impl State {
             time_ns: now,
             result,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Authority,
+        Source::{Attached, Desktop},
+    };
+
+    #[test]
+    fn concurrent_public_writers_cannot_take_over_or_shorten_an_existing_lease() {
+        let mut authority = Authority::default();
+        assert!(authority.check(Desktop, 0).is_ok());
+        authority.admit(Desktop, 100);
+        assert!(authority.check(Desktop, 12).is_ok());
+        authority.admit(Desktop, 62);
+        assert!(authority.check(Attached, 99).is_err());
+        assert!(authority.check(Attached, 100).is_ok());
+        authority.admit(Attached, 155);
+        assert!(authority.check(Desktop, 154).is_err());
+        assert!(authority.check(Attached, 154).is_err());
+        assert!(authority.check(Desktop, 155).is_ok());
     }
 }

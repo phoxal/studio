@@ -152,13 +152,13 @@ fn entity_navigation_preserves_scene_drafts_and_closes_the_clean_inspector() {
     }
     toggle(&ctx, &mut editor, size, "Built-in ground");
     let nodes = draw(&ctx, &mut editor, size);
-    assert!(nodes[system].1 && nodes["Design"].1);
-    assert!(activity::test_active(&editor));
+    assert!(nodes[system].1 && !nodes.contains_key("Design"));
+    assert!(activity::setup_active(&editor));
     assert!(crate::scene_ui::has_spatial_draft(&editor));
     click(&ctx, &mut editor, size, "Cancel");
     click(&ctx, &mut editor, size, "Environment");
     click(&ctx, &mut editor, size, "Open Robot in a new tab");
-    click(&ctx, &mut editor, size, "Devices");
+    click(&ctx, &mut editor, size, "Wiring");
     let nodes = draw(&ctx, &mut editor, size);
     assert!(!nodes.contains_key("Gravity Z"));
     assert!(!crate::scene_ui::environment_open(&editor));
@@ -191,7 +191,6 @@ fn console_spans_the_window_in_simulation_and_hardware() {
     let mut editor = Editor::testing(
         crate::documents::DocumentSession::open(project.path().join("system.xml")).unwrap(),
     );
-    crate::workbench::activity::show_test(&mut editor);
     click(&ctx, &mut editor, size, "Console");
     click(&ctx, &mut editor, size, "Hardware Test");
     assert_console(&mut editor);
@@ -232,16 +231,16 @@ fn scene_names_follow_selection_and_the_view_menu_during_playback() {
     assert!(!labels.contains_key(charger));
     for viewport in [egui::vec2(1440., 900.), egui::vec2(1024., 640.)] {
         draw(&ctx, &mut editor, viewport);
-        let bounds = |id| {
-            egui::AreaState::load(&ctx, egui::Id::new(id))
-                .unwrap()
-                .rect()
-        };
         let browser = crate::ui_qualification::structure_rect(&ctx);
-        let quick_view = bounds("run-quick-view");
-        assert!(editor.canvas.contains_rect(quick_view));
-        assert!(quick_view.left() > browser.right());
+        let panel = crate::ui::panels::WorkspacePanel::Simulation.bounds(&ctx, editor.canvas);
+        let labels = draw(&ctx, &mut editor, viewport);
+        assert!(editor.canvas.contains_rect(panel));
+        assert!(panel.left() > browser.right());
+        let (close, disabled) = labels["Close analysis"];
+        assert!(!disabled && panel.contains(egui::pos2(close.x0 as f32, close.y0 as f32)));
     }
+    click(&ctx, &mut editor, size, "Close analysis");
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Close analysis"));
     click(&ctx, &mut editor, size, "View");
     click(&ctx, &mut editor, size, "Show All Names");
     assert!(editor.view.all_scene_names);
@@ -301,15 +300,20 @@ fn scenario_header_distinguishes_scene_and_subject_from_the_project() {
         crate::ui_qualification::frame_size(&ctx, &mut editor, Vec::new(), size);
     }
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, Vec::new(), size);
-    let scenario = "Scenario · Robot V1 · Depth-guided stop";
-    let scene = "Scene · Robot V1 obstacle-stop trial";
-    let subject = "System under test · Phoxal Robot V1";
-    for label in [scenario, scene, subject, "Read-only definition"] {
-        assert!(labels.contains_key(label), "{label} is missing: {labels:?}");
+    let scenario = "Room · Robot V1 · Depth-guided stop";
+    for label in [
+        scenario,
+        "Robot V1 obstacle-stop trial",
+        "Robot V1",
+        "Read-only definition",
+    ] {
+        assert!(
+            labels.contains_key(label),
+            "{label} is missing: {:?}",
+            labels.keys()
+        );
     }
-    assert!(labels[scenario].y < labels[scene].y);
-    assert!(labels[scene].x < labels[subject].x);
-    assert_eq!(labels[scene].y, labels[subject].y);
+    assert!(labels[scenario].y < labels["Robot V1 obstacle-stop trial"].y);
 }
 
 #[test]
@@ -330,7 +334,7 @@ fn scene_box_keyboard_confirmation_and_cancellation_share_one_transaction() {
             .into()
     };
     draw(&ctx, &mut editor, size);
-    click(&ctx, &mut editor, size, "Add to Scene");
+    click(&ctx, &mut editor, size, "Add to room");
     click(&ctx, &mut editor, size, "Box");
     assert!(editor.construction.placing.is_some());
     frame(&ctx, &mut editor, size, key(egui::Key::Escape));
@@ -341,7 +345,7 @@ fn scene_box_keyboard_confirmation_and_cancellation_share_one_transaction() {
         "Cancel does not create a package"
     );
 
-    click(&ctx, &mut editor, size, "Add to Scene");
+    click(&ctx, &mut editor, size, "Add to room");
     click(&ctx, &mut editor, size, "Box");
     frame(&ctx, &mut editor, size, key(egui::Key::Enter));
     assert!(editor.construction.placing.is_none());
@@ -351,7 +355,7 @@ fn scene_box_keyboard_confirmation_and_cancellation_share_one_transaction() {
     let cube = resolved
         .definitions
         .values()
-        .find(|entry| entry.document.header().name == "Cube")
+        .find(|entry| entry.document.header().name == "Box")
         .expect("Box placement must resolve a physical definition");
     assert_eq!(cube.document.kind(), Kind::Component);
     assert!(editor.session.as_mut().unwrap().undo().unwrap());
@@ -384,31 +388,30 @@ fn empty_scene_intro_uses_the_existing_placement_flow() {
             })
             .into()
     };
-    assert!(draw(&ctx, &mut editor, size).contains_key("Add a participant"));
-    click(&ctx, &mut editor, size, "Add a participant");
+    assert!(draw(&ctx, &mut editor, size).contains_key("Place a box"));
+    click(&ctx, &mut editor, size, "Add to room");
     let menu = draw(&ctx, &mut editor, size);
     for label in ["From Library…", "Create Component…", "From File…", "Box"] {
         assert!(!menu[label].1, "{label} should be available");
     }
     click(&ctx, &mut editor, size, "Box");
     assert!(editor.construction.placing.is_some());
-    assert!(!draw(&ctx, &mut editor, size).contains_key("Add a participant"));
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Place a box"));
     frame(&ctx, &mut editor, size, key(egui::Key::Escape));
-    assert!(draw(&ctx, &mut editor, size).contains_key("Add a participant"));
+    assert!(draw(&ctx, &mut editor, size).contains_key("Place a box"));
     assert_eq!(editor.document().unwrap().digest(), before);
     assert!(!directory.path().join("components").exists());
 
-    click(&ctx, &mut editor, size, "Add a participant");
-    click(&ctx, &mut editor, size, "Box");
+    click(&ctx, &mut editor, size, "Place a box");
     frame(&ctx, &mut editor, size, key(egui::Key::Enter));
     assert_eq!(editor.document().unwrap().definition().children().len(), 1);
-    assert!(!draw(&ctx, &mut editor, size).contains_key("Add a participant"));
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Place a box"));
     editor.native_actions.push(UiAction::Undo);
-    assert!(draw(&ctx, &mut editor, size).contains_key("Add a participant"));
+    assert!(draw(&ctx, &mut editor, size).contains_key("Place a box"));
     assert_eq!(editor.document().unwrap().digest(), before);
     click(&ctx, &mut editor, size, "Dismiss getting started");
-    assert!(!draw(&ctx, &mut editor, size).contains_key("Add a participant"));
-    click(&ctx, &mut editor, size, "Add to Scene");
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Place a box"));
+    click(&ctx, &mut editor, size, "Add to room");
     assert!(draw(&ctx, &mut editor, size).contains_key("Box"));
 }
 
@@ -718,7 +721,7 @@ fn escape_closes_the_scene_add_menu_before_cancelling_the_underlying_task() {
     let size = egui::vec2(1280., 720.);
     let source = editor.document().unwrap().digest();
     crate::scene_ui::open_placement(&mut editor, &ObjectId::new("charger").unwrap());
-    click(&ctx, &mut editor, size, "Add to Participants");
+    click(&ctx, &mut editor, size, "Add to room");
     let nodes = draw(&ctx, &mut editor, size);
     assert!(!nodes["Box"].1);
     let escape = || egui::Event::Key {
@@ -892,13 +895,7 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
         egui::vec2(1280., 800.),
         egui::vec2(1024., 640.),
     ] {
-        let mut original = None;
-        for (mode, enabled) in [
-            (Mode::Stopped, [true, false, false, false, true]),
-            (Mode::Running, [false, true, false, true, true]),
-            (Mode::Paused, [true, false, true, true, true]),
-            (Mode::Faulted, [false, false, false, true, true]),
-        ] {
+        for mode in [Mode::Stopped, Mode::Running, Mode::Paused, Mode::Faulted] {
             editor.run.state = retained.clone();
             editor.run.state.mode = mode;
             let ctx = context();
@@ -919,7 +916,7 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
             assert_eq!(nodes.contains_key("Views"), board);
             let workbench_chrome = editor.canvas.top() - top - if board { 67. } else { 0. };
             assert!(
-                (52. ..=56.).contains(&workbench_chrome),
+                (47. ..=50.).contains(&workbench_chrome),
                 "one padded toolbar should sit above the viewport at {size:?}: {workbench_chrome}"
             );
             let transport = panel("scene-playback");
@@ -927,48 +924,34 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
                 egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(transport),
                 "the whole transport must fit in the window at {size:?}: {transport:?}"
             );
-            let bottom = if editor.run.replay.bounds().is_some() {
-                let timeline = panel("recording");
-                assert!((timeline.bottom() - transport.top()).abs() < 1.);
-                assert!(
-                    timeline.height() <= 42.,
-                    "timeline wraps at {size:?}: {timeline:?}"
-                );
-                timeline.top()
-            } else {
-                transport.top()
-            };
-            if board {
-                assert!((editor.canvas.bottom() - bottom).abs() < 1.);
-                assert!(nodes.contains_key("Layout"));
-            } else {
-                let tray = panel("scenario-results");
-                assert!((tray.top() - editor.canvas.bottom()).abs() < 1.);
-                assert!((tray.bottom() - bottom).abs() < 1.);
-            }
+            let bottom = transport.top();
+            assert!(
+                (editor.canvas.bottom() - bottom).abs() < 1.,
+                "{size:?} {mode:?} canvas={:?} transport={transport:?} {:?}",
+                editor.canvas,
+                nodes.keys()
+            );
+            assert_eq!(nodes.contains_key("Layout"), board);
             assert!((transport.left() - editor.canvas.left()).abs() < 1.);
             assert!(
                 transport.right() + 1. >= editor.canvas.right() && editor.canvas.width() > 200.
             );
-            let mut slots = Vec::new();
-            for ((label, allowed), index) in [
-                if mode == Mode::Paused {
-                    "Resume"
-                } else {
-                    "Play"
-                },
-                "Pause",
-                "Step",
-                "Stop",
-                "Run options",
+            for (index, (label, allowed)) in [
+                ("Play", mode == Mode::Stopped),
+                ("Pause", mode == Mode::Running),
+                ("Resume", mode == Mode::Paused),
+                ("Step", mode == Mode::Paused),
+                ("Stop", mode != Mode::Stopped),
+                ("Reset run", mode != Mode::Stopped),
+                ("Run options", true),
             ]
             .into_iter()
-            .zip(enabled)
-            .zip(0..)
+            .enumerate()
             {
-                let (rect, disabled) = nodes
-                    .get(label)
-                    .unwrap_or_else(|| panic!("missing {label}: {:?}", nodes.keys()));
+                let Some((rect, disabled)) = nodes.get(label) else {
+                    assert!(!allowed, "missing {label} in {mode:?}");
+                    continue;
+                };
                 assert_eq!(!disabled, allowed, "{label} in {mode:?}");
                 assert!(
                     rect.y0 >= f64::from(transport.top())
@@ -980,15 +963,6 @@ fn scene_chrome_and_transport_slots_remain_compact_across_lifecycle_states_and_w
                         && rect.x1 <= f64::from(transport.right()),
                     "slot {index} must fit horizontally within the viewport transport at {size:?}: {rect:?}"
                 );
-                slots.push(*rect);
-            }
-            if let Some(expected) = &original {
-                assert_eq!(
-                    &slots, expected,
-                    "buttons must not move between lifecycle states"
-                );
-            } else {
-                original = Some(slots);
             }
             for old in [
                 "Software & resources",
@@ -1045,20 +1019,17 @@ fn recent_signals_survive_pause_and_stop_while_authored_setup_stays_editable() {
     let stale = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
     assert!(stale.contains_key("Capture from previous setup"));
     assert!(!stale.contains_key("Captured run · Read only"));
-    assert!(draw(&ctx, &mut editor, size).contains_key("Transform objects"));
-    click(&ctx, &mut editor, size, "Transform");
-    click(&ctx, &mut editor, size, "Edit Position & Rotation…");
+    click(&ctx, &mut editor, size, "Move");
     let draft = draw(&ctx, &mut editor, size);
-    assert!(draft.contains_key("Done"));
-    let form_labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-    assert!(form_labels.contains_key("Position & Rotation"));
-    assert!(!form_labels.contains_key("Transform Robot"));
+    for label in ["Cancel", "Apply", "Position X mm", "Rotation XYZ X deg"] {
+        assert!(draft.contains_key(label), "{label} {:?}", draft.keys());
+    }
     assert!(draft["Play"].1);
     assert!(crate::workbench::spatial::has_draft(&editor));
     assert_eq!(editor.document().unwrap().digest(), setup);
-    click(&ctx, &mut editor, size, "Done");
+    click(&ctx, &mut editor, size, "Cancel");
     assert!(!draw(&ctx, &mut editor, size)["Play"].1);
-    assert!(draw(&ctx, &mut editor, size).contains_key("Transform objects"));
+    assert_eq!(editor.document().unwrap().digest(), setup);
     assert!(crate::scene_ui::can_edit_placement(&editor));
 }
 
@@ -1085,16 +1056,16 @@ fn scene_design_round_trip_restarts_from_an_unsaved_component() {
         wait(&mut editor, |e| e.run.state.mode == Mode::Running);
         editor.view.yaw = 0.63;
         let captured = editor.run.state.prepared.clone().unwrap();
-        click(&ctx, &mut editor, size, "Design");
+        click(&ctx, &mut editor, size, "Edit start");
         wait(&mut editor, |e| e.run.state.mode == Mode::Paused);
         let design = draw(&ctx, &mut editor, size);
         assert!(design.contains_key("Hide Browser"), "{design:?}");
-        assert!(design.contains_key("Preview Scene"));
+        assert!(design.contains_key("Back to run"));
         assert!(!design.contains_key("Play"));
         assert!(!crate::viewport::runtime(&editor));
 
         editor.view.yaw = 0.94;
-        click(&ctx, &mut editor, size, "Add");
+        click(&ctx, &mut editor, size, "Add to room");
         click(&ctx, &mut editor, size, "Create Component…");
         let source = editor.active.clone().unwrap();
         assert_ne!(source, scene);
@@ -1111,25 +1082,24 @@ fn scene_design_round_trip_restarts_from_an_unsaved_component() {
         assert!(editor.source_dirty());
         assert!(!source.exists());
         let modified = editor.document().unwrap().digest();
-        click(&ctx, &mut editor, size, "Preview Scene");
-        assert!((editor.view.yaw - 0.63).abs() < 1e-6);
+        assert!((editor.view.yaw - 0.94).abs() < 1e-6);
         assert!(std::sync::Arc::ptr_eq(
             &captured,
             editor.run.state.prepared.as_ref().unwrap()
         ));
         assert!(!captured.root.definitions.contains_key(&source));
 
-        click(&ctx, &mut editor, size, "Restart with changes");
+        click(&ctx, &mut editor, size, "Play changes");
         wait(&mut editor, |e| {
             e.run.state.prepared.as_ref().is_some_and(|run| {
                 run.root.root().digest() == modified && run.root.definitions.contains_key(&source)
             })
         });
-        assert_eq!(editor.run.state.mode, Mode::Paused);
+        wait(&mut editor, |e| e.run.state.mode == Mode::Running);
         assert!(editor.source_dirty());
         assert!(!source.exists());
         assert_eq!(std::fs::read(&scene).unwrap(), original);
-        click(&ctx, &mut editor, size, "Design");
+        click(&ctx, &mut editor, size, "Edit start");
         assert!((editor.view.yaw - 0.94).abs() < 1e-6);
         assert!(editor.session.as_ref().unwrap().has_undo());
     }
@@ -1174,10 +1144,7 @@ fn scene_assembly_is_a_design_action_and_recovers_an_unsaved_project_participant
     let ctx = context();
     let size = egui::vec2(1024., 640.);
     editor.select(ObjectId::new("robot").unwrap());
-    assert!(!draw(&ctx, &mut editor, size).contains_key("Create Assembly"));
-
-    click(&ctx, &mut editor, size, "Design");
-    editor.select(ObjectId::new("robot").unwrap());
+    assert!(!draw(&ctx, &mut editor, size).contains_key("Design"));
     assert!(draw(&ctx, &mut editor, size)["Create Assembly"].1);
     editor.select(ObjectId::new("charger").unwrap());
     crate::construction::select(&mut editor, ObjectId::new("adapter").unwrap(), true);
@@ -1186,7 +1153,7 @@ fn scene_assembly_is_a_design_action_and_recovers_an_unsaved_project_participant
     let group = editor.active.clone().unwrap();
     let tools = draw(&ctx, &mut editor, size);
     assert!(tools.contains_key("Design"));
-    assert!(tools.contains_key("Placement"));
+    assert!(tools.contains_key("Move"));
     assert!(tools.contains_key("Connections"));
     assert!(group.ends_with("components/assembly-1/component.xml"));
     assert_eq!(editor.document().unwrap().definition().children().len(), 2);
@@ -1212,7 +1179,7 @@ fn scene_assembly_is_a_design_action_and_recovers_an_unsaved_project_participant
                 .eq(["assembly-1", "adapter"])
     }));
     assert!(!group.exists() && !staged.path.exists());
-    click(&ctx, &mut editor, size, "Return to simulation");
+    click(&ctx, &mut editor, size, "Return to room");
     assert_eq!(editor.active.as_ref(), Some(&scene));
 }
 
@@ -1238,8 +1205,10 @@ fn captured_nested_component_opens_in_design_and_returns_to_the_same_run() {
     wait(&mut editor, |e| e.run.state.mode == Mode::Paused);
     assert_eq!(editor.occurrence, scope);
     assert_eq!(editor.document().unwrap().kind(), Kind::Component);
-
-    click(&ctx, &mut editor, size, "Return to simulation");
+    click(&ctx, &mut editor, size, "Wiring");
+    assert_eq!(editor.occurrence, scope);
+    assert_eq!(editor.run.state.mode, Mode::Paused);
+    click(&ctx, &mut editor, size, "Return to room");
     assert_eq!(editor.active.as_ref(), Some(&scene));
     assert_eq!(editor.document().unwrap().digest(), digest);
     assert_eq!(editor.view.yaw, 0.62);
@@ -1260,7 +1229,6 @@ fn captured_nested_component_opens_in_design_and_returns_to_the_same_run() {
     editor
         .apply(&[Edit::Remove(ObjectId::new("robot").unwrap())])
         .unwrap();
-    click(&ctx, &mut editor, size, "Preview Scene");
     assert!(draw(&ctx, &mut editor, size)["Open in Design"].1);
     assert!(std::sync::Arc::ptr_eq(
         &captured,
@@ -1293,16 +1261,9 @@ fn stale_capture_can_be_reset_or_restarted_from_the_docked_run_view() {
 
     draw(&ctx, &mut editor, size);
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-    let message = labels["Capture out of date"];
-    let restart = draw(&ctx, &mut editor, size)["Restart with changes"].0;
-    assert!(
-        f64::from(message.x) < restart.x0
-            && (restart.y0..=restart.y1).contains(&f64::from(message.y)),
-        "the warning must sit beside its action: {message:?} and {restart:?}"
-    );
-
-    click(&ctx, &mut editor, size, "Run options");
-    click(&ctx, &mut editor, size, "Reset capture");
+    assert!(labels.contains_key("Play changes"));
+    assert_ne!(labels["Play changes"], labels["Reset run"]);
+    click(&ctx, &mut editor, size, "Reset run");
     wait(&mut editor, |e| {
         e.run.state.observation.as_ref().unwrap().identity != before_reset
     });
@@ -1314,11 +1275,11 @@ fn stale_capture_can_be_reset_or_restarted_from_the_docked_run_view() {
     crate::run_ui::open_inspection(&mut editor);
     let nodes = draw(&ctx, &mut editor, size);
     assert!(nodes.contains_key("Close analysis"));
-    assert!(!nodes["Restart with changes"].1);
+    assert!(!nodes["Play changes"].1);
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
     assert!(labels.contains_key("Capture from previous setup"));
 
-    click(&ctx, &mut editor, size, "Restart with changes");
+    click(&ctx, &mut editor, size, "Play changes");
     wait(&mut editor, |e| {
         e.run
             .state
@@ -1326,11 +1287,10 @@ fn stale_capture_can_be_reset_or_restarted_from_the_docked_run_view() {
             .as_ref()
             .is_some_and(|run| run.root.definitions[&run.root.entry].document.digest() == digest)
     });
-    assert_eq!(editor.run.state.mode, Mode::Paused);
-    assert_eq!(editor.run.state.observation.as_ref().unwrap().time_ns, 0);
+    wait(&mut editor, |e| e.run.state.mode == Mode::Running);
     assert!(!crate::run_ui::source_changed(&editor));
     let nodes = draw(&ctx, &mut editor, size);
-    assert!(!nodes.contains_key("Restart with changes"));
+    assert!(!nodes.contains_key("Play changes"));
     assert!(nodes.contains_key("Close analysis"));
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
     assert!(!labels.contains_key("Capture from previous setup"));
@@ -1414,10 +1374,9 @@ fn actual_scene_play_pause_step_reset_stop_and_definition_navigation_use_the_ret
         &capture,
         editor.run.state.prepared.as_ref().unwrap()
     ));
-    click(&ctx, &mut editor, size, "Return to simulation");
+    click(&ctx, &mut editor, size, "Return to room");
     assert_eq!(editor.document().unwrap().kind(), Kind::Scene);
-    click(&ctx, &mut editor, size, "Run options");
-    click(&ctx, &mut editor, size, "Reset capture");
+    click(&ctx, &mut editor, size, "Reset run");
     wait(&mut editor, |e| {
         e.run
             .state
@@ -1436,14 +1395,14 @@ fn actual_scene_play_pause_step_reset_stop_and_definition_navigation_use_the_ret
     assert!(!nodes["Play"].1);
     for name in ["Pause", "Step", "Stop"] {
         assert!(
-            nodes[name].1,
-            "finished observations cannot reactivate {name}"
+            !nodes.contains_key(name),
+            "expired actions must disappear after Stop"
         );
     }
     click(&ctx, &mut editor, size, "Run options");
     let capture_menu = draw(&ctx, &mut editor, size);
     assert!(!capture_menu["View run data"].1);
-    assert!(capture_menu["Reset capture"].1);
+    assert!(!capture_menu.contains_key("Reset run"));
     assert_eq!(editor.document().unwrap().digest(), source);
     editor
         .apply(&[Edit::Rename {
@@ -1461,7 +1420,7 @@ fn actual_scene_play_pause_step_reset_stop_and_definition_navigation_use_the_ret
         "a fresh preparation must not resurrect the finished capture's Structure"
     );
     assert!(nodes["Play"].1);
-    assert!(nodes["Stop"].1);
+    assert!(!nodes.contains_key("Stop"));
     assert!(!nodes["Cancel preparation"].1);
     let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
     assert!(

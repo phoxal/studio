@@ -1,15 +1,8 @@
-//! Temporary plot selections for the current free Run and Scenario capture.
+//! Temporary plot selections for the current simulation and the separate test capture.
 
 use crate::run_observation::{Signal, SignalGroup};
-use phoxal::model::identity::{ConfigurationDigest, ExecutionIdentity, RunId};
 
 pub(crate) const MAX_PLOT_PINS: usize = 16;
-
-#[derive(Clone, Copy)]
-pub(crate) enum PlotLane {
-    Free,
-    Scenario,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SignalKey {
@@ -35,23 +28,11 @@ pub(crate) struct Pin {
 }
 
 #[derive(Default)]
-pub(crate) struct CapturePins {
-    capture: Option<(RunId, ConfigurationDigest)>,
+pub(crate) struct Pins {
     items: Vec<Pin>,
 }
 
-impl CapturePins {
-    pub(super) fn for_capture(&mut self, capture: &ExecutionIdentity) -> &mut Self {
-        // Reset starts a new trace generation with the same configured Run and signal keys.
-        if self.capture.as_ref().is_none_or(|(run, configuration)| {
-            *run != capture.run || *configuration != capture.configuration
-        }) {
-            self.capture = Some((capture.run.clone(), capture.configuration));
-            self.items.clear();
-        }
-        self
-    }
-
+impl Pins {
     pub(crate) fn items(&self) -> &[Pin] {
         &self.items
     }
@@ -77,8 +58,8 @@ impl CapturePins {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis_ui::State;
-    use phoxal::model::identity::RunGeneration;
+    use crate::run_ui::Inspection;
+    use phoxal::model::identity::{ConfigurationDigest, ExecutionIdentity, RunGeneration, RunId};
 
     fn capture(id: &str, config: &[u8]) -> ExecutionIdentity {
         ExecutionIdentity {
@@ -104,58 +85,41 @@ mod tests {
 
     #[test]
     fn pins_persist_through_reset_and_remain_local_to_the_run_and_presentation() {
-        let mut state = State::default();
-        let free = capture("run_free", b"free world");
-        let scenario = capture("run_case", b"scenario case");
+        let mut room = Inspection::default();
+        let mut test = Inspection::default();
+        let original = capture("run_room", b"room");
+        let case = capture("run_case", b"scenario case");
         let left = pin("robot/left/wheel", SignalGroup::Motion);
         let right = pin("robot/right/wheel", SignalGroup::Motion);
         assert_eq!(
-            state.plot_pins(PlotLane::Free, &free).add(left.clone()),
+            room.plot.for_capture(&original).pins.add(left.clone()),
             Ok(true)
         );
         assert_eq!(
-            state
-                .plot_pins(PlotLane::Scenario, &scenario)
-                .add(right.clone()),
+            test.plot.for_capture(&case).pins.add(right.clone()),
             Ok(true)
         );
 
         let reset = ExecutionIdentity {
-            generation: free.generation.successor().unwrap(),
-            ..free.clone()
+            generation: original.generation.successor().unwrap(),
+            ..original.clone()
         };
-        let items = state.plot_pins(PlotLane::Free, &reset).items();
+        let items = room.plot.for_capture(&reset).pins.items();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].key, left.key);
-        assert_eq!(
-            state.plot_pins(PlotLane::Scenario, &scenario).items()[0].key,
-            right.key
-        );
+        assert_eq!(test.plot.for_capture(&case).pins.items()[0].key, right.key);
 
-        let replacement = capture("run_next", b"free world");
-        assert!(
-            state
-                .plot_pins(PlotLane::Free, &replacement)
-                .items()
-                .is_empty()
-        );
-        assert!(state.plot_pins(PlotLane::Free, &free).items().is_empty());
-        assert_eq!(
-            state.plot_pins(PlotLane::Scenario, &scenario).items()[0].key,
-            right.key
-        );
+        let replacement = capture("run_next", b"room");
+        assert!(room.plot.for_capture(&replacement).pins.items().is_empty());
+        assert!(room.plot.for_capture(&original).pins.items().is_empty());
+        assert_eq!(test.plot.for_capture(&case).pins.items()[0].key, right.key);
         let other_config = capture("run_case", b"another configuration");
-        assert!(
-            state
-                .plot_pins(PlotLane::Scenario, &other_config)
-                .items()
-                .is_empty()
-        );
+        assert!(test.plot.for_capture(&other_config).pins.items().is_empty());
     }
 
     #[test]
     fn pins_deduplicate_exact_series_in_insertion_order_and_bound_storage() {
-        let mut pins = CapturePins::default();
+        let mut pins = Pins::default();
         let left = pin("robot/left/wheel", SignalGroup::Motion);
         let right = pin("robot/right/wheel", SignalGroup::Motion);
         let other_group = pin("robot/left/wheel", SignalGroup::Actuation);

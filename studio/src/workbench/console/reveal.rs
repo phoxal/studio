@@ -46,8 +46,9 @@ impl Target {
         }
         match self.workspace {
             Activity::Design => activity::open_design_label(self.document.kind()),
-            Activity::Devices => "Open in Devices",
-            Activity::Test => "Open in Test",
+            Activity::Wiring => "Open in Wiring",
+            Activity::Setup => "Open room",
+            Activity::Hardware => "Open hardware",
         }
     }
 
@@ -61,7 +62,7 @@ impl Target {
             && !devices::has_cable_draft(editor)
             && !crate::scenario_ui::has_draft(editor)
             && !crate::ui::modal::task_owns_input(editor)
-            && (self.workspace != Activity::Test
+            && (self.workspace != Activity::Setup
                 || (!editor.run.preparing && editor.run.state.mode == crate::run::Mode::Stopped))
     }
 
@@ -164,7 +165,7 @@ pub(super) fn source(editor: &Editor, diagnostic: &Diagnostic) -> Option<Target>
     let (workspace, focus) = ancestry
         .filter_map(|index| elements.get(index))
         .find_map(|element| focus(document, element.name(), id.as_ref()))
-        .unwrap_or((workspace(document.kind()), Focus::Definition));
+        .unwrap_or((Activity::initial(document.kind()), Focus::Definition));
     let mut context = context(document, scope);
     if shared > 1 {
         context.push_str(&format!(" · Shared source across {shared} occurrences"));
@@ -259,14 +260,6 @@ fn context(document: &SourceDocument, scope: &[InstanceId]) -> String {
     format!("{path} · {}", document.header().name)
 }
 
-fn workspace(kind: Kind) -> Activity {
-    match kind {
-        Kind::Component | Kind::System => Activity::Design,
-        Kind::Behavior => Activity::Devices,
-        Kind::Scene | Kind::Scenario => Activity::Test,
-    }
-}
-
 fn focus(
     document: &SourceDocument,
     record: &str,
@@ -275,7 +268,7 @@ fn focus(
     let integration = document.definition().integration();
     match record {
         "host" | "wire" if document.kind() == Kind::System => {
-            return Some((Activity::Devices, Focus::Hardware));
+            return Some((Activity::Wiring, Focus::Hardware));
         }
         "behavior" | "connection" | "controller" if document.kind() == Kind::System => {
             let integration = integration?;
@@ -299,23 +292,26 @@ fn focus(
                     .map(|_| devices::SearchTarget::Controller),
             };
             return Some((
-                Activity::Devices,
+                Activity::Wiring,
                 target.map_or(Focus::Definition, Focus::Software),
             ));
         }
-        "driver" | "driver_configuration" => return Some((Activity::Devices, Focus::Definition)),
+        "driver" | "driver_configuration" => return Some((Activity::Wiring, Focus::Definition)),
         "program" => {
             if let Definition::Scenario(scenario) = document.definition()
                 && let Some(program) = &scenario.program
                 && Some(&program.id) == id
             {
-                return Some((Activity::Test, Focus::TestProgram(program.id.clone())));
+                return Some((Activity::Setup, Focus::TestProgram(program.id.clone())));
             }
         }
         _ => {}
     }
     let id = id.filter(|id| contains_object(document, id))?;
-    Some((workspace(document.kind()), Focus::Object(id.clone())))
+    Some((
+        Activity::initial(document.kind()),
+        Focus::Object(id.clone()),
+    ))
 }
 
 fn contains_object(document: &SourceDocument, id: &ObjectId) -> bool {
@@ -403,9 +399,19 @@ mod tests {
         );
         assert!(!editor.source_dirty());
         assert!(crate::mechanism_edit::cancel(&mut editor));
-        activity::open_test_target(&mut editor, &scene).unwrap();
+        editor.view.yaw = 0.46;
+        activity::open_root(&mut editor).unwrap();
         assert_eq!(editor.active.as_deref(), Some(scene.as_path()));
         assert_eq!(editor.view.yaw, 0.91);
+
+        // Revisiting the same problem should remember the arm's camera without
+        // replacing the room's newer view with the one from the first visit.
+        editor.view.yaw = 0.72;
+        target.reveal(&mut editor, &ctx).unwrap();
+        assert_eq!(editor.view.yaw, 0.46);
+        assert!(crate::mechanism_edit::cancel(&mut editor));
+        activity::open_root(&mut editor).unwrap();
+        assert_eq!(editor.view.yaw, 0.72);
     }
 
     #[test]

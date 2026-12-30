@@ -4,13 +4,15 @@ use phoxal::model::identity::{InstanceId, MAX_INSTANCE_DEPTH, ObjectId};
 use phoxal_tooling::{
     resolution::{Occurrence, ResolvedRoot},
     source::{
-        AnchorTarget, Definition, Endpoint, Geometry, Joint, JointKind, Pose, Primary, Solid,
+        AnchorTarget, Assembly, Definition, Endpoint, Geometry, Joint, JointKind, Pose, Primary,
+        Solid,
     },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     str::FromStr,
+    sync::Arc,
 };
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Address {
@@ -86,7 +88,7 @@ pub struct Graph {
     disconnected_assemblies: BTreeSet<Vec<InstanceId>>,
     pub names: BTreeMap<Address, String>,
     scope_names: BTreeMap<Vec<InstanceId>, String>,
-    sources: BTreeMap<Vec<InstanceId>, Definition>,
+    sources: BTreeMap<Vec<InstanceId>, Arc<Definition>>,
 }
 impl Graph {
     pub fn build(root: &ResolvedRoot) -> Self {
@@ -118,6 +120,19 @@ impl Graph {
             scope_names: BTreeMap::new(),
             sources: BTreeMap::new(),
         };
+        // Label repeated room participants once, where paths are qualified.
+        // The camera, controls and each nested reading then identify the same
+        // physical instance without changing the source label or its address.
+        let mut repeated = BTreeSet::new();
+        if root.world.is_some() {
+            let mut seen = BTreeSet::new();
+            for occurrence in occurrences.iter().filter(|o| o.path.instances.len() == 1) {
+                let name = root.occurrence_name(occurrence);
+                if !seen.insert(name) {
+                    repeated.insert(name);
+                }
+            }
+        }
         for occurrence in occurrences {
             let scope = &occurrence.path.instances;
             let doc = &root.definitions[&occurrence.source].document;
@@ -126,6 +141,8 @@ impl Graph {
                 format!("{} / {name}", graph.scope_names[&scope[..scope.len() - 1]])
             } else if scope.is_empty() {
                 String::new()
+            } else if repeated.contains(name) {
+                format!("{name} · {}", scope[0])
             } else {
                 name.to_owned()
             };
@@ -137,11 +154,11 @@ impl Graph {
                 .unwrap_or_default();
             let pose = compose(parent, occurrence.pose);
             graph.placements.insert(scope.clone(), pose);
-            let mut def = root.definitions[&occurrence.source]
-                .document
-                .definition()
-                .clone();
-            if let Definition::Assembly(c) = &mut def {
+            let mut def = doc.shared_definition();
+            if !occurrence.parameters.is_empty()
+                && matches!(def.as_ref(), Definition::Assembly(c) if !c.parameters.is_empty())
+                && let Definition::Assembly(c) = Arc::make_mut(&mut def)
+            {
                 for exposed in &c.parameters {
                     if let Some(value) = occurrence.parameters.get(&exposed.name)
                         && let Some(j) = c.joints.iter_mut().find(|j| j.id == exposed.joint)
@@ -150,7 +167,7 @@ impl Graph {
                     }
                 }
             }
-            if let Definition::Assembly(c) = &def {
+            if let Definition::Assembly(c) = def.as_ref() {
                 for s in &c.solids {
                     let address = Address {
                         scope: scope.clone(),
@@ -187,15 +204,20 @@ impl Graph {
             }
             graph.sources.insert(scope.clone(), def);
         }
-        let definitions = graph.sources.clone();
         let mut pairs = BTreeSet::new();
-        for (scope, def) in &definitions {
-            if let Definition::Assembly(c) = def {
+        for (scope, def) in &graph.sources {
+            if let Definition::Assembly(c) = def.as_ref() {
                 for j in &c.joints {
-                    if let (Some(a), Some(b)) = (
-                        c.solids.iter().find(|s| s.id == j.a),
-                        c.solids.iter().find(|s| s.id == j.b),
-                    ) && !coincident(compose(a.pose, j.frame_a), compose(b.pose, j.frame_b))
+                    let local = |object: &ObjectId| Address {
+                        scope: scope.clone(),
+                        object: object.clone(),
+                    };
+                    let (a, b) = (local(&j.a), local(&j.b));
+                    if let (Some(a), Some(b)) = (graph.bodies.get(&a), graph.bodies.get(&b))
+                        && !coincident(
+                            compose(a.solid.pose, j.frame_a),
+                            compose(b.solid.pose, j.frame_b),
+                        )
                     {
                         graph.issues.push(format!(
                             "{}: zero-reference frames disagree with authored Solid poses",
@@ -203,18 +225,9 @@ impl Graph {
                         ));
                     }
                     graph.constraints.push(Constraint {
-                        address: Address {
-                            scope: scope.clone(),
-                            object: j.id.clone(),
-                        },
-                        a: Address {
-                            scope: scope.clone(),
-                            object: j.a.clone(),
-                        },
-                        b: Address {
-                            scope: scope.clone(),
-                            object: j.b.clone(),
-                        },
+                        address: local(&j.id),
+                        a,
+                        b,
                         frame_a: j.frame_a,
                         frame_b: j.frame_b,
                         joint: Some(j.clone()),
@@ -258,12 +271,38 @@ impl Graph {
                 }
             }
         }
-        graph.initial_configuration();
-        for (scope, def) in &definitions {
-            if !matches!(def, Definition::Assembly(_)) {
+        let links = Connections::new(&graph.constraints);
+        for (scope, def) in graph.sources.iter().rev() {
+            if let Definition::Assembly(part) = def.as_ref() {
+                links.apply_initial_positions(scope, part, &mut graph.bodies);
+            }
+        }
+        check_frames(&graph.bodies, &graph.constraints, &mut graph.issues);
+
+        // A body belongs to its own assembly and its ancestors. Index those
+        // small sets once instead of searching every other robot for each part.
+        let mut members = BTreeMap::<&[InstanceId], Vec<&Address>>::new();
+        for address in graph.bodies.keys() {
+            for depth in 0..=address.scope.len() {
+                members
+                    .entry(&address.scope[..depth])
+                    .or_default()
+                    .push(address);
+            }
+        }
+        for (scope, def) in &graph.sources {
+            if !matches!(def.as_ref(), Definition::Assembly(_)) {
                 continue;
             }
-            let groups = graph.assembly_groups(scope);
+            let Some(nodes) = members
+                .get(scope.as_slice())
+                .filter(|nodes| nodes.len() > 1)
+            else {
+                continue;
+            };
+            let groups = links.groups(nodes.iter().copied(), |c| {
+                c.address.scope.starts_with(scope)
+            });
             if groups.len() > 1 {
                 graph.disconnected_assemblies.insert(scope.clone());
                 let supporting = graph
@@ -334,7 +373,7 @@ impl Graph {
     }
     /// Physical target from this graph's captured source, never a cached UI selection.
     pub fn assembly(&self, scope: &[InstanceId]) -> Option<&phoxal_tooling::source::Assembly> {
-        match self.sources.get(scope)? {
+        match self.sources.get(scope)?.as_ref() {
             Definition::Assembly(component) => Some(component),
             _ => None,
         }
@@ -354,7 +393,7 @@ impl Graph {
             .and_then(|model| model.body.as_ref())
     }
     pub fn primary(&self, scope: &[InstanceId]) -> Result<Interface, String> {
-        let Some(Definition::Assembly(c)) = self.sources.get(scope) else {
+        let Some(c) = self.assembly(scope) else {
             return Err("primary belongs to a System".into());
         };
         match c
@@ -424,13 +463,8 @@ impl Graph {
 
     /// Mechanical groups formed by connections owned by this assembly and its descendants.
     pub fn assembly_groups(&self, scope: &[InstanceId]) -> Vec<BTreeSet<Address>> {
-        let nodes = self
-            .bodies
-            .keys()
-            .filter(|a| a.scope.starts_with(scope))
-            .cloned()
-            .collect();
-        self.groups_matching(&nodes, |c| c.address.scope.starts_with(scope))
+        let nodes = self.bodies.keys().filter(|a| a.scope.starts_with(scope));
+        Connections::new(&self.constraints).groups(nodes, |c| c.address.scope.starts_with(scope))
     }
     /// Connected groups with an explicit edge filter for authoring operations.
     pub fn groups_matching(
@@ -438,26 +472,45 @@ impl Graph {
         nodes: &BTreeSet<Address>,
         include: impl Fn(&Constraint) -> bool,
     ) -> Vec<BTreeSet<Address>> {
-        let mut remaining = nodes.clone();
+        Connections::new(&self.constraints).groups(nodes.iter(), include)
+    }
+}
+
+/// A temporary index borrows the constraints during a graph traversal. Keeping
+/// each body's links in source order preserves the initial-pose walk in cycles.
+struct Connections<'a>(BTreeMap<&'a Address, Vec<&'a Constraint>>);
+
+impl<'a> Connections<'a> {
+    fn new(constraints: &'a [Constraint]) -> Self {
+        let mut links = BTreeMap::<_, Vec<_>>::new();
+        for edge in constraints {
+            for node in [&edge.a, &edge.b] {
+                links.entry(node).or_default().push(edge);
+            }
+        }
+        Self(links)
+    }
+
+    fn at(&self, node: &Address) -> impl Iterator<Item = &'a Constraint> {
+        self.0.get(node).into_iter().flatten().copied()
+    }
+
+    fn groups<'b>(
+        &'b self,
+        nodes: impl Iterator<Item = &'b Address>,
+        include: impl Fn(&Constraint) -> bool,
+    ) -> Vec<BTreeSet<Address>> {
+        let mut remaining: BTreeSet<_> = nodes.collect();
         let mut groups = Vec::new();
         while let Some(first) = remaining.pop_first() {
-            let mut group = BTreeSet::from([first.clone()]);
+            let mut group = BTreeSet::new();
             let mut queue = vec![first];
             while let Some(node) = queue.pop() {
-                for c in &self.constraints {
-                    if !include(c) {
-                        continue;
-                    }
-                    let other = if c.a == node {
-                        &c.b
-                    } else if c.b == node {
-                        &c.a
-                    } else {
-                        continue;
-                    };
-                    if nodes.contains(other) && remaining.remove(other) {
-                        group.insert(other.clone());
-                        queue.push(other.clone());
+                group.insert(node.clone());
+                for edge in self.at(node).filter(|edge| include(edge)) {
+                    let other = if &edge.a == node { &edge.b } else { &edge.a };
+                    if remaining.remove(other) {
+                        queue.push(other);
                     }
                 }
             }
@@ -465,91 +518,91 @@ impl Graph {
         }
         groups
     }
-    fn initial_configuration(&mut self) {
-        // Solve local Joint coordinates from one supporting body per connected group.
-        // Includes remain explicit placements; parent attachments are validated after this pass.
-        let scopes = self.sources.keys().cloned().collect::<Vec<_>>();
-        for scope in scopes.into_iter().rev() {
-            let Some(Definition::Assembly(c)) = self.sources.get(&scope) else {
-                continue;
+
+    fn apply_initial_positions(
+        &self,
+        scope: &[InstanceId],
+        c: &Assembly,
+        bodies: &mut BTreeMap<Address, Body>,
+    ) {
+        if c.joints.is_empty() {
+            return;
+        }
+        let primary = match c.primary.as_ref() {
+            Some(Primary::Body(id)) => Some(id),
+            _ => None,
+        };
+        let mut visited = BTreeSet::new();
+        for object in primary
+            .into_iter()
+            .chain(c.solids.iter().map(|solid| &solid.id))
+        {
+            let start = Address {
+                scope: scope.to_vec(),
+                object: object.clone(),
             };
-            if c.joints.is_empty() {
+            if !visited.insert(start.clone()) {
                 continue;
             }
-            let primary = match c.primary.as_ref() {
-                Some(Primary::Body(id)) => Some(id),
-                _ => None,
-            };
-            let mut visited = BTreeSet::new();
-            for object in primary
-                .into_iter()
-                .chain(c.solids.iter().map(|solid| &solid.id))
-            {
-                let start = Address {
-                    scope: scope.clone(),
-                    object: object.clone(),
-                };
-                if !visited.insert(start.clone()) {
+            let mut queue = vec![start];
+            while let Some(current) = queue.pop() {
+                let Some(pose) = bodies.get(&current).map(|body| body.pose) else {
                     continue;
-                }
-                let mut queue = vec![start];
-                while let Some(current) = queue.pop() {
-                    for constraint in self
-                        .constraints
-                        .iter()
-                        .filter(|c| c.address.scope == scope && c.joint.is_some())
-                    {
-                        let joint = constraint.joint.as_ref().unwrap();
-                        let motion = motion(joint.kind, joint.axis, joint.initial);
-                        let relation = compose(
-                            compose(constraint.frame_a, motion),
-                            crate::mechanics::source(
-                                crate::mechanics::rigid(constraint.frame_b).inverse(),
-                            ),
-                        );
-                        let (other, local) = if constraint.a == current {
-                            (&constraint.b, relation)
-                        } else if constraint.b == current {
-                            (
-                                &constraint.a,
-                                crate::mechanics::source(
-                                    crate::mechanics::rigid(relation).inverse(),
-                                ),
-                            )
-                        } else {
-                            continue;
-                        };
-                        let Some(current_body) = self.bodies.get(&current) else {
-                            continue;
-                        };
-                        let expected = compose(current_body.pose, local);
-                        if !visited.insert(other.clone()) {
-                            continue;
-                        }
-                        if let Some(body) = self.bodies.get_mut(other) {
-                            body.pose = expected;
-                            queue.push(other.clone());
-                        }
+                };
+                for constraint in self.at(&current) {
+                    let Some(joint) = &constraint.joint else {
+                        continue;
+                    };
+                    let forward = constraint.a == current;
+                    let other = if forward {
+                        &constraint.b
+                    } else {
+                        &constraint.a
+                    };
+                    if !visited.insert(other.clone()) {
+                        continue;
+                    }
+                    let motion = motion(joint.kind, joint.axis, joint.initial);
+                    let relation = compose(
+                        compose(constraint.frame_a, motion),
+                        crate::mechanics::source(
+                            crate::mechanics::rigid(constraint.frame_b).inverse(),
+                        ),
+                    );
+                    let local = if forward {
+                        relation
+                    } else {
+                        crate::mechanics::source(crate::mechanics::rigid(relation).inverse())
+                    };
+                    if let Some(body) = bodies.get_mut(other) {
+                        body.pose = compose(pose, local);
+                        queue.push(other.clone());
                     }
                 }
             }
         }
-        for c in &self.constraints {
-            let (Some(a), Some(b)) = (self.bodies.get(&c.a), self.bodies.get(&c.b)) else {
-                self.issues
-                    .push(format!("{} has missing bodies", c.address));
-                continue;
-            };
-            let a = compose(a.pose, c.frame_a);
-            let b = compose(b.pose, c.frame_b);
-            let expected = if let Some(j) = &c.joint {
-                compose(a, motion(j.kind, j.axis, j.initial))
-            } else {
-                a
-            };
-            if !coincident(expected, b) {
-                self.issues.push(format!("{}: constraint frames disagree; edit the attachment or initial Joint configuration",c.address));
-            }
+    }
+}
+
+fn check_frames(
+    bodies: &BTreeMap<Address, Body>,
+    constraints: &[Constraint],
+    issues: &mut Vec<String>,
+) {
+    for c in constraints {
+        let (Some(a), Some(b)) = (bodies.get(&c.a), bodies.get(&c.b)) else {
+            issues.push(format!("{} has missing bodies", c.address));
+            continue;
+        };
+        let a = compose(a.pose, c.frame_a);
+        let b = compose(b.pose, c.frame_b);
+        let expected = if let Some(j) = &c.joint {
+            compose(a, motion(j.kind, j.axis, j.initial))
+        } else {
+            a
+        };
+        if !coincident(expected, b) {
+            issues.push(format!("{}: constraint frames disagree; edit the attachment or initial Joint configuration",c.address));
         }
     }
 }
@@ -650,6 +703,62 @@ mod qualification {
                 .iter()
                 .any(|issue| issue.contains("disconnected"))
         );
+    }
+
+    #[test]
+    fn only_a_parameterized_instance_gets_its_own_joint_state() {
+        let temp = tempfile::tempdir().unwrap();
+        put(
+            temp.path(),
+            "slider.xml",
+            199,
+            "component",
+            r#"
+          <solid id="pin" geometry="box" size="0.1 0.1 0.1"/>
+          <solid id="base" geometry="box" size="0.1 0.1 0.1"/>
+          <primary body="base"/>
+          <joint id="stroke" kind="linear" a="pin" b="base" axis="1 0 0" initial="0.1"/>
+          <expose name="travel" joint="stroke"/>"#,
+        );
+        let room = put(
+            temp.path(),
+            "scenario.xml",
+            200,
+            "scenario",
+            r#"
+          <include id="first" path="slider.xml" ownership="owned" placement="free"/>
+          <include id="second" path="slider.xml" ownership="owned" placement="free">
+            <parameter name="travel" value="0.25"/>
+          </include>
+          <include id="third" path="slider.xml" ownership="owned" placement="free"/>"#,
+        );
+        let root = phoxal_tooling::resolution::resolve(room).unwrap();
+        let graph = Graph::build(&root);
+        graph.require_valid().unwrap();
+        let scope = |name| vec![InstanceId::new(name).unwrap()];
+        for (name, travel) in [("first", 0.1), ("second", 0.25), ("third", 0.1)] {
+            let pin = Address {
+                scope: scope(name),
+                object: ObjectId::new("pin").unwrap(),
+            };
+            assert_eq!(
+                graph.assembly(&pin.scope).unwrap().joints[0].initial,
+                travel
+            );
+            assert_eq!(graph.bodies[&pin].pose.position, [-travel, 0., 0.]);
+        }
+        let source = |name| &graph.sources[&scope(name)];
+        assert!(Arc::ptr_eq(source("first"), source("third")));
+        assert!(!Arc::ptr_eq(source("first"), source("second")));
+        let nodes = graph.bodies.keys().cloned().collect();
+        assert_eq!(graph.groups(&nodes).len(), 3);
+        assert_eq!(
+            graph
+                .groups_matching(&nodes, |c| c.address.scope != scope("first"))
+                .len(),
+            4
+        );
+        assert_eq!(graph.assembly_groups(&scope("first")).len(), 1);
     }
 
     #[test]

@@ -41,6 +41,18 @@ pub(crate) fn frame_positions(
     events: Vec<egui::Event>,
     size: egui::Vec2,
 ) -> Vec<(String, egui::Pos2)> {
+    frame_bounds(ctx, editor, events, size)
+        .into_iter()
+        .map(|(name, rect)| (name, rect.center()))
+        .collect()
+}
+
+pub(crate) fn frame_bounds(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    events: Vec<egui::Event>,
+    size: egui::Vec2,
+) -> Vec<(String, egui::Rect)> {
     let output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -77,12 +89,7 @@ pub(crate) fn frame_positions(
         data.insert_temp(egui::Id::new("control-test-widget-ids"), ids);
         data.insert_temp(egui::Id::new("control-test-focusable-ids"), focusable);
     });
-    let labels = output
-        .platform_output
-        .accesskit_update
-        .as_ref()
-        .unwrap()
-        .nodes
+    let labels = nodes
         .iter()
         .filter_map(|(_, node)| {
             let bounds = node.bounds()?;
@@ -91,9 +98,9 @@ pub(crate) fn frame_positions(
                     .filter(|s| !s.is_empty())
                     .or_else(|| node.value())?
                     .to_owned(),
-                egui::pos2(
-                    ((bounds.x0 + bounds.x1) / 2.) as f32,
-                    ((bounds.y0 + bounds.y1) / 2.) as f32,
+                egui::Rect::from_min_max(
+                    egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                    egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
                 ),
             ))
         })
@@ -101,33 +108,6 @@ pub(crate) fn frame_positions(
     output.drop_without_applying_deltas();
     sync_editor(editor);
     labels
-}
-
-pub(crate) fn focus_text_input(ctx: &egui::Context, editor: &mut Editor, value: &str) {
-    use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
-
-    frame(ctx, editor, vec![]);
-    let node = ctx
-        .data(|data| {
-            data.get_temp::<BTreeMap<String, u64>>(egui::Id::new("control-test-focusable-ids"))
-        })
-        .and_then(|nodes| nodes.get(value).copied())
-        .unwrap_or_else(|| panic!("missing focusable input with value {value}"));
-    frame(
-        ctx,
-        editor,
-        vec![egui::Event::AccessKitActionRequest(ActionRequest {
-            action: Action::Focus,
-            target_node: NodeId(node),
-            target_tree: TreeId::ROOT,
-            data: None,
-        })],
-    );
-    assert_eq!(
-        ctx.memory(|memory| memory.focused().map(|id| id.accesskit_id().0)),
-        Some(node),
-        "focus did not reach the input with value {value}"
-    );
 }
 
 pub(crate) fn click(ctx: &egui::Context, editor: &mut Editor, label: &str) {

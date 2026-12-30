@@ -116,9 +116,10 @@ fn show_failure(ctx: &egui::Context, editor: &mut Editor, failure: &crate::power
     let recovery_label = if scene {
         "Retry build"
     } else {
-        "Return to Scene to retry"
+        "Return to room to retry"
     };
-    let can_recover = !scene || (!draft && !editor.run.preparing);
+    let programs = editor.run.purpose == crate::run::Purpose::Programs;
+    let can_recover = !scene || (programs && !draft && !editor.run.preparing);
     let secondary = if code_first {
         Some(widgets::dialog::Secondary {
             label: recovery_label,
@@ -187,7 +188,9 @@ fn show_failure(ctx: &egui::Context, editor: &mut Editor, failure: &crate::power
                         "Some diagnostics exceed the compiler output limit.",
                     );
                 }
-                if draft {
+                if scene && !programs {
+                    ui.weak("Choose Installed programs in Run options to retry this build.");
+                } else if draft {
                     ui.colored_label(
                         theme::WARNING.color(),
                         "Apply or cancel the editor draft before retrying.",
@@ -256,7 +259,9 @@ fn show_failure(ctx: &egui::Context, editor: &mut Editor, failure: &crate::power
     }
     if recover {
         if !scene {
-            editor.request(crate::app::Intent::ReturnToScene);
+            if let Err(error) = editor.return_to_document_root() {
+                editor.fail(error);
+            }
         } else if let Err(error) = start(editor, crate::powered::HostMode::LinuxVm) {
             editor.fail(error);
         }

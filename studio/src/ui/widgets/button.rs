@@ -220,61 +220,6 @@ fn action_with_sense(
     theme::focus(ui, &response);
     response
 }
-/// Stable icon control shared by Scene and independent test playback.
-pub fn transport(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    enabled: bool,
-    active: bool,
-    help: &str,
-) -> bool {
-    transport_response(ui, icon, label, enabled, active, help).clicked()
-}
-
-pub(crate) fn transport_response(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    enabled: bool,
-    active: bool,
-    help: &str,
-) -> egui::Response {
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new("")
-            .min_size(egui::vec2(32., 32.))
-            .fill(if active {
-                theme::SELECTED.color()
-            } else {
-                egui::Color32::TRANSPARENT
-            })
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(8),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, label)
-    });
-    let color = if active {
-        theme::ACCENT.color()
-    } else if enabled {
-        theme::TEXT.color()
-    } else {
-        theme::SECONDARY.color().gamma_multiply(0.4)
-    };
-    if icon == Icon::Stop {
-        ui.painter().rect_stroke(
-            egui::Rect::from_center_size(response.rect.center(), egui::vec2(12., 12.)),
-            1.,
-            egui::Stroke::new(1.6, color),
-            egui::StrokeKind::Inside,
-        );
-    } else {
-        icons::paint(ui.painter(), response.rect.center(), icon, color);
-    }
-    theme::focus(ui, &response);
-    response.on_hover_text(help).on_disabled_hover_text(help)
-}
 
 pub(crate) const TOOLBAR_ICON_SIZE: f32 = 30.;
 

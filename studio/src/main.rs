@@ -19,6 +19,7 @@ mod cli;
 mod code_editor;
 mod component_replacement;
 mod construction;
+mod device_model;
 mod diagnostics;
 mod dialogs;
 mod driver_check;
@@ -45,6 +46,7 @@ mod scenario;
 mod scenario_ui;
 mod scene_ui;
 mod settings;
+mod setup;
 mod software_check;
 mod state;
 #[cfg(unix)]
@@ -52,7 +54,6 @@ mod studio_session;
 #[cfg(test)]
 #[path = "../../tests/support/test_data.rs"]
 mod test_data;
-mod try_system;
 mod ui;
 #[cfg(test)]
 mod ui_qualification;

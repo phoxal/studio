@@ -54,7 +54,7 @@ impl DocumentState {
 #[derive(Clone)]
 struct Change {
     documents: Vec<SourceChange>,
-    added_component: Option<component_draft::AddedComponent>,
+    added_components: Vec<component_draft::AddedComponent>,
     before_selection: Option<Selection>,
     after_selection: Option<Selection>,
     project_transaction: bool,
@@ -678,7 +678,7 @@ impl DocumentSession {
         if !changes.is_empty() {
             self.undo.push(Change {
                 documents: changes,
-                added_component: None,
+                added_components: Vec::new(),
                 before_selection,
                 after_selection: self.selection.clone(),
                 project_transaction,
@@ -717,7 +717,7 @@ impl DocumentSession {
         };
         self.check_history(change, false)?;
         let change = self.undo.pop().unwrap();
-        if let Some(added) = &change.added_component {
+        for added in &change.added_components {
             self.files.remove(&added.path);
             if let Some(project) = &mut self.project {
                 project.roots.remove(&added.path);
@@ -745,7 +745,7 @@ impl DocumentSession {
         };
         self.check_history(change, true)?;
         let change = self.redo.pop().unwrap();
-        if let Some(added) = &change.added_component {
+        for added in &change.added_components {
             let baseline = self.created_components[&added.path].clone();
             self.files.insert(
                 added.path.clone(),
@@ -762,7 +762,7 @@ impl DocumentSession {
     }
 
     fn check_history(&self, change: &Change, redo: bool) -> Result<(), String> {
-        if let Some(added) = &change.added_component {
+        for added in &change.added_components {
             self.check_added_component_history(added, redo)?;
         }
         if change.project_transaction {

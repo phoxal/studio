@@ -23,7 +23,7 @@ fn run_managed(path: &Path, seeds: &[u64], cancel: &AtomicBool) -> BatchReport {
     )
 }
 
-fn capture_free_play(path: &Path, cancel: &AtomicBool) -> Result<Arc<Scene>, String> {
+fn capture_simulation(path: &Path, cancel: &AtomicBool) -> Result<Arc<Scene>, String> {
     Scene::capture_for_play(path, cancel, None, HostMode::LinuxVm, |_| {})
 }
 
@@ -82,7 +82,7 @@ fn main() {{
 
 #[test]
 #[ignore = "requires the managed Linux builder and runtime"]
-fn managed_physical_inputs_preserve_free_state_and_repeat_the_same_seed() {
+fn managed_physical_inputs_preserve_room_state_and_repeat_the_same_seed() {
     let folder = tempfile::tempdir().unwrap();
     crate::run::testing::copy_rover(folder.path());
     let path = folder
@@ -95,10 +95,10 @@ fn managed_physical_inputs_preserve_free_state_and_repeat_the_same_seed() {
         .keys()
         .map(|path| (path.clone(), std::fs::read(path).unwrap()))
         .collect::<Vec<_>>();
-    let mut free = crate::run::qualification_support::editor(scene.clone());
-    free.run.action(PlaybackAction::Resume).unwrap();
-    crate::run::qualification_support::sync_editor(&mut free);
-    let before = free.run.state.observation.as_ref().unwrap().clone();
+    let mut room = crate::run::qualification_support::editor(scene.clone());
+    room.run.action(PlaybackAction::Resume).unwrap();
+    crate::run::qualification_support::sync_editor(&mut room);
+    let before = room.run.state.observation.as_ref().unwrap().clone();
     let Definition::Scenario(definition) = scene.root.root().definition() else {
         panic!();
     };
@@ -294,33 +294,33 @@ fn managed_physical_inputs_preserve_free_state_and_repeat_the_same_seed() {
     assert_eq!(visual.logs, results[0].logs);
     assert_eq!(visual.dropped_logs, results[0].dropped_logs);
     drop(task);
-    crate::run::qualification_support::sync_editor(&mut free);
-    let after = free.run.state.observation.as_ref().unwrap();
+    crate::run::qualification_support::sync_editor(&mut room);
+    let after = room.run.state.observation.as_ref().unwrap();
     assert_eq!(after.identity, before.identity);
     assert!(after.tick > before.tick);
-    assert_eq!(free.run.state.mode, crate::run::Mode::Running);
+    assert_eq!(room.run.state.mode, crate::run::Mode::Running);
     assert!(
         after.powered.host_faults.is_empty(),
-        "test Host retirement must not reach the independent free worker"
+        "test Host retirement must not reach the independent room worker"
     );
     for (path, source) in sources {
         assert_eq!(std::fs::read(path).unwrap(), source);
     }
-    free.run.stop().unwrap();
+    room.run.stop().unwrap();
 }
 
 #[test]
 #[ignore = "requires the managed Linux builder and runtime"]
-fn powered_rover_scenario_uses_controller_ports_and_preserves_the_free_worker() {
+fn powered_rover_scenario_uses_controller_ports_and_preserves_the_room_worker() {
     let folder = tempfile::tempdir().unwrap();
     let rover = crate::run::testing::copy_rover(folder.path());
     let cancel = AtomicBool::new(false);
-    let scene = capture_free_play(&rover.join("scene.xml"), &cancel).unwrap();
+    let scene = capture_simulation(&rover.join("scene.xml"), &cancel).unwrap();
     let source = std::fs::read(&scene.root.entry).unwrap();
-    let mut free = crate::run::qualification_support::editor(scene.clone());
-    free.run.action(PlaybackAction::Resume).unwrap();
-    crate::run::qualification_support::sync_editor(&mut free);
-    let before = free.run.state.observation.as_ref().unwrap().clone();
+    let mut room = crate::run::qualification_support::editor(scene.clone());
+    room.run.action(PlaybackAction::Resume).unwrap();
+    crate::run::qualification_support::sync_editor(&mut room);
+    let before = room.run.state.observation.as_ref().unwrap().clone();
     let script = capture_test(&rover.join("scenario.xml"), &cancel);
     let Definition::Scenario(definition) = script.root.root().definition() else {
         panic!();
@@ -379,27 +379,27 @@ fn powered_rover_scenario_uses_controller_ports_and_preserves_the_free_worker() 
             response.result == Ok(phoxal::scenario::ControllerValue::PortStaged)
         })
     );
-    crate::run::qualification_support::sync_editor(&mut free);
+    crate::run::qualification_support::sync_editor(&mut room);
     assert_eq!(
-        free.run.state.observation.as_ref().unwrap().identity,
+        room.run.state.observation.as_ref().unwrap().identity,
         before.identity
     );
-    assert!(free.run.state.observation.as_ref().unwrap().tick > before.tick);
-    assert_eq!(free.run.state.mode, crate::run::Mode::Running);
+    assert!(room.run.state.observation.as_ref().unwrap().tick > before.tick);
+    assert_eq!(room.run.state.mode, crate::run::Mode::Running);
     assert_eq!(std::fs::read(&scene.root.entry).unwrap(), source);
-    free.run.stop().unwrap();
+    room.run.stop().unwrap();
 }
 
 #[test]
-fn missing_optional_scenario_program_does_not_block_free_scene_capture() {
+fn missing_optional_scenario_program_does_not_block_simulation_capture() {
     let folder = fixture();
     std::fs::remove_file(folder.path().join("tests/settle/Cargo.toml")).unwrap();
     let path = folder.path().join("scenario.xml");
     let cancelled = AtomicBool::new(false);
-    let scene = capture_free_play(&folder.path().join("scene.xml"), &cancelled)
-        .expect("optional Scenario preparation cannot block free Play");
-    let mut free = Simulation::new(scene, RunGeneration::INITIAL).unwrap();
-    free.step().unwrap();
+    let scene = capture_simulation(&folder.path().join("scene.xml"), &cancelled)
+        .expect("optional test programs cannot block simulation");
+    let mut room = Simulation::new(scene, RunGeneration::INITIAL).unwrap();
+    room.step().unwrap();
     let report = run_managed(&path, &[], &cancelled);
     assert!(!report.passed());
     assert!(report.preparation_error.is_none());
@@ -411,22 +411,22 @@ fn missing_optional_scenario_program_does_not_block_free_scene_capture() {
             .detail
             .contains("Scenario manifest unavailable")
     );
-    free.step().unwrap();
-    assert_eq!(free.observation().tick, 2);
+    room.step().unwrap();
+    assert_eq!(room.observation().tick, 2);
 }
 
 #[test]
 #[ignore = "requires the managed Linux builder and runtime"]
-fn broken_scenario_rust_shows_the_real_error_and_recovers_without_replacing_free_play() {
+fn broken_scenario_rust_shows_the_real_error_and_recovers_without_replacing_the_simulation() {
     let folder = fixture();
     let path = folder.path().join("scenario.xml");
     let source = std::fs::read(&path).unwrap();
     let scene =
-        capture_free_play(&folder.path().join("scene.xml"), &AtomicBool::new(false)).unwrap();
-    let mut free = crate::run::qualification_support::editor(scene);
-    free.run.action(PlaybackAction::Resume).unwrap();
-    crate::run::qualification_support::sync_editor(&mut free);
-    let before = free.run.state.observation.as_ref().unwrap().clone();
+        capture_simulation(&folder.path().join("scene.xml"), &AtomicBool::new(false)).unwrap();
+    let mut room = crate::run::qualification_support::editor(scene);
+    room.run.action(PlaybackAction::Resume).unwrap();
+    crate::run::qualification_support::sync_editor(&mut room);
+    let before = room.run.state.observation.as_ref().unwrap().clone();
     let rust = folder.path().join("tests/settle/src/lib.rs");
     let original = std::fs::read(&rust).unwrap();
     let diagnostic = "intentional Scenario compiler error";
@@ -449,28 +449,28 @@ fn broken_scenario_rust_shows_the_real_error_and_recovers_without_replacing_free
     std::fs::write(&rust, original).unwrap();
     let repaired = run_managed(&path, &[], &AtomicBool::new(false));
     assert!(repaired.passed(), "{}", repaired.results[0].detail);
-    crate::run::qualification_support::sync_editor(&mut free);
-    let after = free.run.state.observation.as_ref().unwrap();
+    crate::run::qualification_support::sync_editor(&mut room);
+    let after = room.run.state.observation.as_ref().unwrap();
     assert_eq!(after.identity, before.identity);
     assert!(after.tick > before.tick);
-    assert_eq!(free.run.state.mode, crate::run::Mode::Running);
+    assert_eq!(room.run.state.mode, crate::run::Mode::Running);
     assert_eq!(std::fs::read(path).unwrap(), source);
-    free.run.stop().unwrap();
+    room.run.stop().unwrap();
 }
 
 #[test]
 #[ignore = "requires the managed Linux builder and runtime"]
-fn managed_scenario_observes_real_fall_and_retains_source_and_free_run() {
+fn managed_scenario_observes_real_fall_and_retains_source_and_live_run() {
     let folder = fixture();
     let path = folder.path().join("scenario.xml");
     let source = std::fs::read(&path).unwrap();
     let cancelled = AtomicBool::new(false);
-    let scene = capture_free_play(&folder.path().join("scene.xml"), &cancelled).unwrap();
-    let mut free = Simulation::new(scene.clone(), RunGeneration::INITIAL).unwrap();
+    let scene = capture_simulation(&folder.path().join("scene.xml"), &cancelled).unwrap();
+    let mut room = Simulation::new(scene.clone(), RunGeneration::INITIAL).unwrap();
     for _ in 0..4 {
-        free.step().unwrap();
+        room.step().unwrap();
     }
-    let before = free.observation();
+    let before = room.observation();
     let mut live = crate::run::qualification_support::editor(scene);
     live.run.action(PlaybackAction::Resume).unwrap();
     crate::run::qualification_support::sync_editor(&mut live);
@@ -492,12 +492,12 @@ fn managed_scenario_observes_real_fall_and_retains_source_and_free_run() {
     }
     assert_ne!(report.results[0].run, report.results[1].run);
     assert_eq!(report.results[0].truth, report.results[1].truth);
-    let after = free.observation();
+    let after = room.observation();
     assert_eq!(before.identity, after.identity);
     assert_eq!(before.tick, after.tick);
     assert_eq!(before.poses, after.poses);
-    free.step().unwrap();
-    assert_eq!(free.observation().tick, before.tick + 1);
+    room.step().unwrap();
+    assert_eq!(room.observation().tick, before.tick + 1);
     assert_eq!(std::fs::read(path).unwrap(), source);
     crate::run::qualification_support::sync_editor(&mut live);
     let live_after = live.run.state.clone();
@@ -614,7 +614,7 @@ async fn probe(ctx: ScenarioContext) -> Result<(), Error> {
     assert_eq!(pending.report.logical_duration_ns, 0);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
 
-    assert!(capture_free_play(&path, &AtomicBool::new(false)).is_err());
+    assert!(capture_simulation(&path, &AtomicBool::new(false)).is_err());
     // Restore the selected identity and change the participating physical source.
     std::fs::write(
         &cube,
@@ -693,7 +693,7 @@ fn actual_driver_logs_remain_scoped_bounded_and_exportable_after_test_teardown()
     let folder = tempfile::tempdir().unwrap();
     let rover = crate::run::testing::copy_rover(folder.path());
     let cancel = AtomicBool::new(false);
-    let original = capture_free_play(&rover.join("scene.xml"), &cancel).unwrap();
+    let original = capture_simulation(&rover.join("scene.xml"), &cancel).unwrap();
     let drive = rover.join("components/drive");
     let path = drive.join("driver/simulation/src/lib.rs");
     let source = std::fs::read_to_string(&path).unwrap();
@@ -722,7 +722,7 @@ fn actual_driver_logs_remain_scoped_bounded_and_exportable_after_test_teardown()
         &RunInterrupt::default(),
     )
     .unwrap();
-    let mut free = Simulation::new(original, RunGeneration::INITIAL).unwrap();
+    let mut room = Simulation::new(original, RunGeneration::INITIAL).unwrap();
     let mut session = Session::new(&prepared, 7).unwrap();
     while session.simulation.is_some() {
         session.advance(&cancel);
@@ -771,14 +771,14 @@ fn actual_driver_logs_remain_scoped_bounded_and_exportable_after_test_teardown()
         logs.iter()
             .any(|log| log.level == phoxal::driver::Level::Info)
     );
-    free.step().unwrap();
+    room.step().unwrap();
     assert!(
-        free.observation().powered.logs.is_empty(),
-        "captured free state must not adopt test diagnostics or edited Rust"
+        room.observation().powered.logs.is_empty(),
+        "captured room state must not adopt test diagnostics or edited Rust"
     );
     assert_ne!(
         session.report.run.as_deref(),
-        Some(free.identity.run.as_str())
+        Some(room.identity.run.as_str())
     );
 
     // Cancellation must collect logs from the most recent Step, not only the next callback.

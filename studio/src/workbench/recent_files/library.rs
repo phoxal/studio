@@ -1,4 +1,4 @@
-//! Explicit welcome-library operations. Source edits/copies remain owned by DocumentSession.
+//! File discovery and organization. DocumentSession owns source edits and copies.
 use super::*;
 use crate::documents::{CopyPlan, DocumentSession};
 use phoxal::model::identity::DefinitionUid;
@@ -46,7 +46,6 @@ fn read_entry(path: &Path) -> Result<(PathBuf, Entry, bool), String> {
             source: file_stamp(path),
             manifest: None,
         },
-        initial: None,
         project_folder: None,
         title: source.header().name.clone(),
         kind: Some(source.kind()),
@@ -67,7 +66,7 @@ fn discover_entry(
             }
             let project = Project::open(manifest).ok()?;
             let stamp = EntryStamp::read(&project.entry);
-            let entry = Entry::for_project(&project, &project.entry, stamp)?;
+            let entry = Entry::for_project(&project, stamp)?;
             Some((project, entry))
         })
         && (path == project.manifest
@@ -158,8 +157,6 @@ fn scan(folder: &Path, cancelled: &AtomicBool) -> Result<Scan, String> {
 pub(super) fn act(action: Action, state: &mut State, editor: &mut Editor) {
     match action {
         Action::Create(kind) => editor.new_document(kind),
-        Action::Open => editor.picker(PickerPurpose::Open),
-        Action::BrowseLibrary => crate::library_ui::open(editor, crate::library_ui::Mode::Open),
         Action::Recent(path) => {
             let source = state
                 .entries
@@ -173,7 +170,6 @@ pub(super) fn act(action: Action, state: &mut State, editor: &mut Editor) {
                 editor.fail(format!("Cannot reveal {}: {error}", folder.display()));
             }
         }
-        Action::Settings => editor.settings = true,
         Action::Scan => {
             state.picker = Some((
                 Picker::Scan,
@@ -309,8 +305,15 @@ fn relink(
     {
         *recent = path.clone();
     }
+    preferences
+        .work_metadata
+        .entry(path.clone())
+        .or_default()
+        .last_title = Some(entry.title.clone());
     preferences.save()?;
     editor.preferences = preferences;
+    state.availability = Availability::All;
+    state.search.clear();
     state.notice = Some(format!("Location updated for {}.", entry.title));
     state.selected = Some(path);
     Ok(())
@@ -689,6 +692,13 @@ pub(super) fn dialogs(ctx: &egui::Context, state: &mut State, editor: &mut Edito
                     Ok(()) => {
                         done = true;
                         state.entries.remove(&path);
+                        editor
+                            .preferences
+                            .work_metadata
+                            .entry(path)
+                            .or_default()
+                            .last_title = Some(session.root().header().name.clone());
+                        save(editor);
                         state.notice =
                             Some("Authored name updated. Folder and links were kept.".into());
                     }
@@ -767,7 +777,7 @@ mod tests {
         (temp, editor)
     }
     #[test]
-    fn welcome_scan_is_inert_bounded_cancellable_and_skips_caches_and_symlinks() {
+    fn recent_files_scan_is_inert_bounded_cancellable_and_skips_caches_and_symlinks() {
         let temp = tempfile::tempdir().unwrap();
         let path = fixture(&temp.path().join("arm"), Kind::System, "Arm", 2);
         let scene = fixture(&temp.path().join("world"), Kind::Scene, "World", 3);
@@ -793,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn welcome_discovery_lists_a_project_once_alongside_standalone_files() {
+    fn recent_files_discovery_lists_a_project_once_alongside_standalone_files() {
         let temp = tempfile::tempdir().unwrap();
         let project_folder = temp.path().join("field-robot");
         let system = fixture(&project_folder, Kind::System, "Drive System", 2);
@@ -829,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn welcome_scan_reports_a_partial_result_when_its_document_bound_is_reached() {
+    fn recent_files_scan_reports_a_partial_result_when_its_document_bound_is_reached() {
         let temp = tempfile::tempdir().unwrap();
         let text = format!(
             "<system schema=\"1\" uid=\"{}\" name=\"Part\"/>",
@@ -843,7 +853,7 @@ mod tests {
         assert!(found.warning.as_ref().unwrap().contains("512 items"));
     }
     #[test]
-    fn welcome_organization_persists_and_removal_never_deletes_source() {
+    fn recent_files_organization_persists_and_removal_never_deletes_source() {
         let (temp, mut editor) = editor();
         let path = temp.path().join("system.xml");
         let bytes = std::fs::read(&path).unwrap();
@@ -882,7 +892,7 @@ mod tests {
         assert!(editor.session.is_none());
     }
     #[test]
-    fn welcome_locate_replaces_only_the_missing_entry_and_keeps_metadata() {
+    fn recent_files_locate_replaces_only_the_missing_entry_and_keeps_metadata() {
         let (temp, mut editor) = editor();
         let other = temp.path().join("another-missing.xml");
         let previous = temp.path().join("old/system.xml");
@@ -892,14 +902,22 @@ mod tests {
             previous.clone(),
             serde_json::from_str(r#"{"favorite":true,"tags":["robot"],"opened_at":42}"#).unwrap(),
         );
-        let mut state = State::default();
+        let mut state = State {
+            availability: Availability::Missing,
+            search: "old".into(),
+            ..State::default()
+        };
         assert!(relink(&mut editor, &mut state, &previous, &other).is_err());
+        assert!(state.availability == Availability::Missing);
         assert_eq!(
             editor.preferences.recents,
             [other.clone(), previous.clone()]
         );
         relink(&mut editor, &mut state, &previous, &replacement).unwrap();
         assert_eq!(editor.preferences.recents, [other, replacement.clone()]);
+        assert!(state.availability == Availability::All);
+        assert!(state.search.is_empty());
+        assert_eq!(state.selected.as_ref(), Some(&replacement));
         assert!(!editor.preferences.work_metadata.contains_key(&previous));
         let metadata = &editor.preferences.work_metadata[&replacement];
         assert!(metadata.favorite);
@@ -908,7 +926,7 @@ mod tests {
         assert!(editor.session.is_none());
     }
     #[test]
-    fn welcome_sort_uses_names_types_modified_times_and_stable_favorites() {
+    fn recent_files_sort_uses_names_types_modified_times_and_stable_favorites() {
         let temp = tempfile::tempdir().unwrap();
         let a = fixture(&temp.path().join("z"), Kind::System, "Alpha", 2);
         let b = fixture(&temp.path().join("a"), Kind::Scene, "Zulu", 3);
@@ -932,7 +950,7 @@ mod tests {
         assert_eq!(ordered(&mut state, &paths), [a, b]);
     }
     #[test]
-    fn welcome_duplicate_uses_existing_owned_copy_and_preserves_original() {
+    fn recent_files_duplicate_uses_existing_owned_copy_and_preserves_original() {
         let temp = tempfile::tempdir().unwrap();
         let path = fixture(&temp.path().join("original"), Kind::System, "Part", 2);
         let bytes = std::fs::read(&path).unwrap();
@@ -962,9 +980,9 @@ mod tests {
         );
     }
     #[test]
-    fn welcome_task_keeps_navigation_and_create_shortcuts_from_discarding_drafts() {
+    fn recent_files_task_keeps_navigation_and_create_shortcuts_from_discarding_drafts() {
         let (_temp, mut editor) = editor();
-        editor.welcome.task = Some(Task::Tags {
+        editor.recent_files.task = Some(Task::Tags {
             path: PathBuf::from("example.xml"),
             draft: tags::Draft::new(&editor.preferences, Path::new("example.xml")),
         });
@@ -976,6 +994,6 @@ mod tests {
         assert!(editor.new_root.is_none());
         editor.picker(PickerPurpose::Open);
         assert!(editor.picker.is_none());
-        assert!(matches!(&editor.welcome.task, Some(Task::Tags { .. })));
+        assert!(matches!(&editor.recent_files.task, Some(Task::Tags { .. })));
     }
 }

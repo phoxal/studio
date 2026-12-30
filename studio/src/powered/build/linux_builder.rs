@@ -18,7 +18,6 @@ use super::{
     dep_witness::{self, Scope, Witness},
     fingerprint::{absolute_path, package_files},
     port_inventory_artifact::MAX_OBJECT_BYTES,
-    registry_lookup_failed,
 };
 use crate::runtime::{
     elf::MAX_APPLICATION_BYTES,
@@ -336,7 +335,7 @@ impl Builder {
             return Ok(destination);
         }
         fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        let acquire = || -> Result<_, String> {
+        let (stage, output, _) = cargo_resolution::acquire(cancel, || {
             let stage = tempfile::Builder::new()
                 .prefix("acquiring-")
                 .tempdir_in(&directory)
@@ -359,25 +358,12 @@ impl Builder {
             let wire = fs::read(stage.path().join("result")).map_err(|error| error.to_string())?;
             let acquired = decode(&wire, Product::Check, |_, _| unreachable!())?;
             Ok((stage, acquired.output))
-        };
-        let (mut stage, mut output) = acquire()?;
-        if !output.success
-            && registry_lookup_failed(&String::from_utf8_lossy(&output.stderr))
-            && !cancel.load(Ordering::Acquire)
-        {
-            // A new guest gets a fresh network attachment. Discard its predecessor's
-            // partial disk before retrying the same locked inputs once.
-            drop(stage);
-            (stage, output) = acquire()?;
-        }
+        })?;
         if !output.success {
             return Err(format!(
                 "Cannot acquire locked dependencies in Linux: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
-        }
-        if cancel.load(Ordering::Acquire) {
-            return Err("Preparation cancelled".into());
         }
         // All writers hold the build cache lease. The guest unmounts the disk before
         // acknowledging success, so no partial acquisition can replace a usable disk.

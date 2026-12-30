@@ -311,13 +311,13 @@ impl Renderer<'_, '_> {
         let mut visible = BTreeSet::new();
         let mut focused = BTreeSet::new();
         let mut points = Vec::new();
-        for body in &cache.bodies {
+        for (index, body) in cache.bodies.iter().enumerate() {
             let focus = request.matches(&body.address.to_string());
             if !focus && request.isolate {
                 continue;
             }
             if focus {
-                focused.insert(&body.address);
+                focused.insert(index);
                 if cache.section.is_none() {
                     let (low, high) = body_bounds(editor, body).ok_or_else(|| {
                         format!(
@@ -328,7 +328,7 @@ impl Renderer<'_, '_> {
                     points.extend(body_corners(body.pose, low, high));
                 }
             }
-            visible.insert(&body.address);
+            visible.insert(index);
         }
         if focused.is_empty() {
             return Err(request.target.as_ref().map_or_else(
@@ -348,7 +348,12 @@ impl Renderer<'_, '_> {
                 let bounds = meshes
                     .get(mesh)
                     .and_then(MeshAabb::get_aabb)
-                    .ok_or_else(|| format!("Section geometry for {} is unavailable.", body.0))?;
+                    .ok_or_else(|| {
+                        format!(
+                            "Section geometry for {} is unavailable.",
+                            cache.bodies[body.0].address
+                        )
+                    })?;
                 let low = bounds.min();
                 let high = bounds.max();
                 points.extend((0..8).map(|corner| {

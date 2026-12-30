@@ -294,6 +294,8 @@ pub(super) fn range(
                 preview(ui);
                 details(ui);
             }
+        } else if let Some(hint) = phase.initial_frame(model, obs.time_ns, sample) {
+            caption(ui, hint);
         } else {
             super::camera_view::timing(ui, phase, sample);
         }

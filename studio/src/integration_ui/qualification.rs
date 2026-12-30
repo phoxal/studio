@@ -459,12 +459,11 @@ impl Driver for Simulation { fn tick(&mut self,_:&mut Context<'_>)->Result<(),Er
     )
     .unwrap();
     let faulted = capture_driver_scene(&scene);
-    let mut surviving =
-        crate::run::Simulation::new(faulted.clone(), RunGeneration::new(3).unwrap()).unwrap();
+    let mut inspector = crate::run::qualification_support::editor(faulted.clone());
     for _ in 0..502 {
-        surviving.step().unwrap();
+        crate::run::qualification_support::step_editor(&mut inspector);
     }
-    let observed = surviving.observation();
+    let observed = inspector.run.state.observation.as_ref().unwrap();
     assert_eq!(observed.powered.host_faults.len(), 1);
     assert_eq!(
         observed.powered.host_faults.keys().next().unwrap().scope[1].as_str(),
@@ -484,10 +483,6 @@ impl Driver for Simulation { fn tick(&mut self,_:&mut Context<'_>)->Result<(),Er
     assert_eq!(observed.powered.events[0].scope[1].as_str(), "b");
     // Inspecting a Driver must show its assigned sibling Host's fault, while
     // another Host's healthy Driver must not inherit that warning.
-    let mut inspector = Editor::testing(DocumentSession::open(&scene).unwrap());
-    inspector.run.state.prepared = Some(faulted.clone());
-    inspector.run.state.observation = Some(std::sync::Arc::new(observed.clone()));
-    inspector.run.state.mode = crate::run::Mode::Paused;
     inspector.run.inspector.open = true;
     let body = faulted
         .graph
@@ -535,41 +530,19 @@ impl Driver for Simulation { fn tick(&mut self,_:&mut Context<'_>)->Result<(),Er
         ),
     ] {
         inspector.run.inspector.selection = Some(selection.clone());
-        let ctx = egui::Context::default();
-        crate::ui::install(&ctx);
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1600., 1200.),
-                )),
-                ..Default::default()
-            },
-            |ui| crate::analysis_ui::panel(ui, &mut inspector),
-        );
-        fn text(shape: &egui::Shape, labels: &mut String) {
-            match shape {
-                egui::Shape::Text(text) => {
-                    labels.push_str(&text.galley.job.text);
-                    labels.push('\n');
-                }
-                egui::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        text(shape, labels);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut labels = String::new();
-        for shape in &output.shapes {
-            text(&shape.shape, &mut labels);
-        }
-        output.drop_without_applying_deltas();
+        let ctx = crate::ui_qualification::context();
+        let size = egui::vec2(1600., 1200.);
+        crate::ui_qualification::frame_size(&ctx, &mut inspector, vec![], size);
+        let labels = crate::ui_qualification::frame_size(&ctx, &mut inspector, vec![], size);
+        assert!(labels.contains_key("Simulation only"));
+        assert_eq!(inspector.run.inspector.selection.as_ref(), Some(&selection));
         assert_eq!(
-            labels.contains("Host stopped"),
+            labels
+                .keys()
+                .any(|label| label.starts_with("Host stopped · ")),
             stopped,
-            "{selection:?}: {labels}"
+            "{selection:?}: {:?}",
+            labels.keys()
         );
     }
     std::fs::remove_dir_all(directory.join("controller")).unwrap();
@@ -771,7 +744,7 @@ fn missing_cargo_readiness_targets_the_driver_definition_without_building() {
         !scope.is_empty(),
         "the System must not receive its child's Cargo repair"
     );
-    review(&mut editor, &scope, None, None, false, None).unwrap();
+    tasks::open_driver_configuration(&mut editor, &scope);
     assert_eq!(editor.active, Some(drive));
     let form = editor.integration.form.as_ref().unwrap();
     assert_eq!(form.driver.manifest, DRIVER_MANIFEST);
@@ -825,15 +798,21 @@ fn readiness_opens_the_assignment_owner_and_protects_unsaved_source_before_linke
         .unwrap();
     let (scope, joint) = review_target(&editor, encoder);
     assert_eq!(scope, encoder.scope);
-    review(&mut editor, &scope, joint.clone(), None, false, None).unwrap();
-    assert!(
-        !editor.editable(),
-        "navigation cannot grant write authority to a linked definition"
-    );
+    let revision = editor.document().unwrap().digest();
+    let saved = std::fs::read(&entry).unwrap();
+    open_issue(&mut editor, encoder);
+    assert!(editor.error.is_none(), "{:?}", editor.error);
+    assert_eq!(editor.active.as_ref(), Some(&encoder.source));
+    assert_eq!(editor.session.as_ref().unwrap().entry, encoder.source);
+    assert!(editor.editable() && editor.pending.is_none());
+    assert!(joint.is_some() && crate::mechanism_edit::cancel(&mut editor));
+    assert_eq!(editor.document_tabs().len(), 2);
+    crate::workbench::activity::navigate_entity_history(&mut editor, false).unwrap();
     assert_eq!(editor.session.as_ref().unwrap().entry, entry);
+    assert_eq!(editor.occurrence, scope);
+    assert!(!editor.editable());
     assert!(editor.dirty());
-    assert!(
-        matches!(&editor.pending, Some(crate::app::Intent::OpenResourceEditor {path, joint: selected,..}) if path == &encoder.source && selected == &joint),
-        "explicit source-root opening must pass through the existing unsaved-work prompt"
-    );
+    editor.return_to_document_root().unwrap();
+    assert_eq!(editor.document().unwrap().digest(), revision);
+    assert_eq!(std::fs::read(&entry).unwrap(), saved);
 }

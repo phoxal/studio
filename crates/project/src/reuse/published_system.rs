@@ -98,7 +98,7 @@ impl PublishedSystem {
             Ok(())
         } else {
             Err(format!(
-                "Cargo path {} is outside the Library snapshot.",
+                "Cargo path {} is outside the installed Library snapshot. Use a dependency from this release.",
                 source.display()
             ))
         }

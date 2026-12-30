@@ -149,6 +149,9 @@ enum Command {
         world: PathBuf,
         #[arg(long)]
         steps: u64,
+        /// Simulate the devices and physics only. Do not start any project programs.
+        #[arg(long)]
+        manual: bool,
         /// Include bounded recent Driver logs and port activity in the current JSON result.
         #[arg(long)]
         diagnostics: bool,
@@ -159,7 +162,7 @@ enum Command {
         #[arg(long, requires = "camera", value_name = "PNG")]
         camera_output: Option<PathBuf>,
     },
-    /// Run independent authored Scenarios without a window or free-Run mutation.
+    /// Run authored tests headlessly without changing a live simulation.
     #[command(
         after_help = "The Scenario must have a Rust test program. Inspect results in the JSON report even when the command exits unsuccessfully. Rerun a failed case with its reported seed and any gravity or friction overrides."
     )]
@@ -311,7 +314,7 @@ The face ray uses Solid-local metres and axes. The result includes the position 
 #[cfg(unix)]
 #[derive(Subcommand)]
 enum StudioCommand {
-    /// List saved Project roots currently open in Studio as JSON.
+    /// List available Studio sessions, including unsaved rooms, as JSON.
     List,
     /// Inspect the open document or, when Studio is closed, its saved revision.
     Inspect {
@@ -354,7 +357,7 @@ Use --dry-run to validate and report a candidate revision without writing or rec
         #[command(flatten)]
         target: StudioTarget,
     },
-    /// Inspect and control free simulation in an open Studio session.
+    /// Inspect and control a running room in Studio.
     #[command(
         after_help = "Get state_revision from studio run inspect and pass it as --if-state. Control replies confirm acceptance. Use inspect to follow pending actions and preparation."
     )]
@@ -369,11 +372,11 @@ Use --dry-run to validate and report a candidate revision without writing or rec
 enum StudioRunCommand {
     /// Read the Run identity, generation, status, and logical time as JSON.
     Inspect(StudioTarget),
-    /// Read the latest published pose, signals, sensor reading or System power for one address.
+    /// Read poses, signals, device readings or power at one simulation tick.
     Observe {
-        /// Exact System occurrence, Solid, Joint or capability address, such as rover/drive/shaft.
-        #[arg(long)]
-        target: String,
+        /// Exact address such as rover/left/axle. Repeat for an ordered list from the same tick.
+        #[arg(long = "target", required = true, value_name = "ADDRESS")]
+        targets: Vec<String>,
         #[command(flatten)]
         studio: StudioTarget,
     },
@@ -402,7 +405,7 @@ enum StudioRunCommand {
         #[command(subcommand)]
         command: RunCameraCommand,
     },
-    /// Send or read typed public Controller ports in a running free Scene.
+    /// Send or read typed public Controller ports in a running program simulation.
     #[command(
         after_help = "Use system ports to discover the saved public addresses and payload types. Prefix the Controller port with its Scene System occurrence, for example rover.drive. Get --if-state from studio run inspect. Send returns a staging receipt and the command's logical expiry."
     )]
@@ -410,8 +413,33 @@ enum StudioRunCommand {
         #[command(subcommand)]
         command: RunPortCommand,
     },
-    /// Start free simulation in Studio. A saved design opens on Default ground.
-    Start(RunTarget),
+    /// Start simulation in Studio. A saved design opens on default ground.
+    Start {
+        /// Simulate the devices directly with project programs off.
+        #[arg(long)]
+        manual: bool,
+        #[command(flatten)]
+        run: RunTarget,
+    },
+    /// Choose a robot by occurrence ID in the current manual simulation.
+    Select {
+        /// Use a key from manual_participants in studio run inspect.
+        #[arg(long)]
+        participant: String,
+        #[command(flatten)]
+        run: RunTarget,
+    },
+    /// Hold simulated devices together for the selected participant in a live manual run.
+    Hold {
+        /// JSON array of { "target": "rover/left/axle", "command": { "velocity": 2.0 } }.
+        #[arg(long)]
+        input: PathBuf,
+        /// Wall time in milliseconds. Disconnect or press Escape in Studio to release early.
+        #[arg(long,value_parser=clap::value_parser!(u64).range(50..=10000))]
+        duration_ms: u64,
+        #[command(flatten)]
+        run: RunTarget,
+    },
     /// Pause a running simulation.
     Pause(RunTarget),
     /// Continue a paused simulation.
@@ -420,7 +448,7 @@ enum StudioRunCommand {
     Step(RunTarget),
     /// Reset the captured world to time zero and retire the previous generation.
     Reset(RunTarget),
-    /// Stop free simulation or cancel its preparation.
+    /// Stop simulation or cancel its preparation.
     Stop(RunTarget),
 }
 
@@ -526,9 +554,9 @@ impl StudioRunCommand {
             Self::Inspect(target) => {
                 return run(None, target.project.as_deref(), target.session.as_deref());
             }
-            Self::Observe { target, studio } => {
+            Self::Observe { targets, studio } => {
                 return observe(
-                    RunQuery::Observe { target },
+                    RunQuery::Observe { targets },
                     None,
                     studio.project.as_deref(),
                     studio.session.as_deref(),
@@ -571,7 +599,32 @@ impl StudioRunCommand {
                 );
             }
             Self::Port { command } => return command.execute(),
-            Self::Start(args) => (RunAction::Start, args),
+            Self::Hold {
+                input,
+                duration_ms,
+                run,
+            } => {
+                let data = crate::file_io::read(&input, 64 * 1024)
+                    .map_err(|error| format!("{}: {error}", input.display()))?;
+                let devices = serde_json::from_slice(&data)
+                    .map_err(|error| format!("{}: {error}", input.display()))?;
+                return crate::studio_session::hold(
+                    devices,
+                    duration_ms,
+                    run.if_state,
+                    run.target.project.as_deref(),
+                    run.target.session.as_deref(),
+                );
+            }
+            Self::Start { manual, run } => (
+                if manual {
+                    RunAction::StartManual
+                } else {
+                    RunAction::Start
+                },
+                run,
+            ),
+            Self::Select { participant, run } => (RunAction::Select(participant), run),
             Self::Pause(args) => (RunAction::Pause, args),
             Self::Resume(args) => (RunAction::Resume, args),
             Self::Step(args) => (RunAction::Step, args),
@@ -1445,12 +1498,18 @@ fn execute(command: Command) -> Result<bool, String> {
         }
         Command::Run {
             world,
+            manual,
             steps,
             diagnostics,
             camera,
             camera_output,
         } => stepped(
             &world,
+            if manual {
+                crate::run::Purpose::Manual
+            } else {
+                crate::run::Purpose::Programs
+            },
             steps,
             diagnostics,
             camera.as_deref().zip(camera_output.as_deref()),
@@ -1978,6 +2037,7 @@ fn terminal_cancellation() -> Result<std::sync::Arc<std::sync::atomic::AtomicBoo
 
 fn stepped(
     path: &std::path::Path,
+    purpose: crate::run::Purpose,
     steps: u64,
     diagnostics: bool,
     camera_capture: Option<(&str, &std::path::Path)>,
@@ -2001,20 +2061,26 @@ fn stepped(
     let progress = progress::Progress::start("Resolving the saved simulation source…")?;
     let root = crate::resolution::resolve(path)?;
     let kind = root.root().kind();
-    let (root, preview, _preview_directory) = if kind.is_assembly() {
-        progress.set("Preparing the preview on Default ground…");
-        let preview = json!({
+    // Keep the existing CLI source metadata while placing designs in exactly
+    // the same kind of setup as the desktop.
+    let (root, placement, _setup_directory) = if kind.is_assembly() {
+        progress.set("Placing the design on the ground…");
+        let placement = json!({
             "source": root.entry,
             "kind": kind.name(),
             "environment": "default_ground",
         });
-        let staged = crate::try_system::stage_saved_preview(&root)?;
-        (staged.root, Some(preview), Some(staged.directory))
+        let directory = tempfile::Builder::new()
+            .prefix("phoxal-run-")
+            .tempdir()
+            .map_err(|error| error.to_string())?;
+        let origin = crate::setup::Origin::saved(&root.entry, root.root())?;
+        let mut setup = crate::setup::create(directory.path(), Some(origin))?;
+        (setup.resolve()?, Some(placement), Some(directory))
     } else {
         (root, None, None)
     };
-    let preview_kind = preview.as_ref().map(|_| kind);
-    let prepared = crate::run::Prepared::capture_cli_run(root, &cancel, preview_kind, |stage| {
+    let prepared = crate::run::Prepared::capture_saved(root, purpose, &cancel, |stage| {
         progress.set(stage.label());
     })?;
     let mode = if prepared.powered.plan.drivers.is_empty() {
@@ -2085,6 +2151,7 @@ fn stepped(
         },
         "status": if faulted { "faulted" } else { "finished" },
         "mode": mode,
+        "purpose": purpose,
         "host_transport": (mode == "powered").then_some(HostMode::LinuxVm.transport()),
         "physics": "rapier3d-f64 0.36.1",
         "platform": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
@@ -2145,8 +2212,8 @@ fn stepped(
             "host": host.to_string(), "time_ns": fault.time_ns, "message": fault.message,
         })).collect::<Vec<_>>(),
     });
-    if let Some(preview) = preview {
-        report["preview"] = preview;
+    if let Some(placement) = placement {
+        report["preview"] = placement;
     }
     if let Some(builds) = builds {
         report["cargo_builds"] = json!(builds);

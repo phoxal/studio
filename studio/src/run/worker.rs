@@ -14,6 +14,9 @@ pub enum Command {
     Inspect(SyncSender<Readout>),
     Adopt(Result<Box<Simulation>, String>),
     Pause(ExecutionIdentity),
+    /// The local owner is leaving this workspace. Suspend whichever run the
+    /// preceding commands installed, including an in-flight reset or resume.
+    SuspendForAuthoring,
     Resume(ExecutionIdentity),
     Step(ExecutionIdentity),
     Reset(ExecutionIdentity),
@@ -29,11 +32,18 @@ pub enum Command {
     Direct(ExecutionIdentity, Option<super::live_inspector::Lease>),
     PublicPort {
         identity: ExecutionIdentity,
+        source: crate::powered::live::Source,
         call: crate::powered::live::Call,
         expires: Instant,
         reply: tokio::sync::oneshot::Sender<Result<crate::powered::live::Receipt, String>>,
     },
 }
+fn pause(simulation: &mut Simulation, state: &mut Readout) {
+    simulation.powered.retire_live();
+    simulation.powered.cancel_direct();
+    state.mode = Mode::Paused;
+}
+
 pub(super) fn step_active(
     simulation: &mut Option<Simulation>,
     state: &mut Readout,
@@ -203,12 +213,20 @@ impl Worker {
                                 }
                                 clock = PlaybackClock::new(Instant::now());
                             }
+                            Command::SuspendForAuthoring => {
+                                if state.mode == Mode::Running
+                                    && let Some(sim) = &mut simulation
+                                {
+                                    pause(sim, &mut state);
+                                }
+                            }
                             Command::InspectContacts(address) => contact_focus = address,
                             Command::Pacing(value) => {
                                 state.pacing = value;
                                 clock = PlaybackClock::new(Instant::now());
                             }
                             Command::PublicPort {
+                                source,
                                 identity,
                                 call,
                                 expires,
@@ -218,7 +236,7 @@ impl Worker {
                                     sim.identity == identity && state.mode == Mode::Running
                                 }) {
                                     if !reply.is_closed() && Instant::now() < expires {
-                                        sim.powered.stage_live(call, expires, reply);
+                                        sim.powered.stage_live(source, call, expires, reply);
                                     }
                                 } else {
                                     let _ = reply.send(Err("The running Scene or its generation changed. Inspect the Run again.".into()));
@@ -295,11 +313,7 @@ impl Worker {
                                 }
                                 let sim = simulation.as_mut().ok_or("Run has stopped")?;
                                 match command {
-                                    Command::Pause(_) => {
-                                        sim.powered.retire_live();
-                                        sim.powered.cancel_direct();
-                                        state.mode = Mode::Paused;
-                                    }
+                                    Command::Pause(_) => pause(sim, &mut state),
                                     Command::Resume(_) => {
                                         state.mode = Mode::Running;
                                         clock = PlaybackClock::new(Instant::now());
@@ -639,6 +653,9 @@ mod tests {
             &crate::bindings::sdk_directory().unwrap(),
         );
 
+        // This fixture combines independent Systems in a standalone Scene.
+        // The example Project declares only its original System.
+        fs::remove_file(root.join("project.xml")).unwrap();
         let blinker = root.join("behaviors/blinker");
         let healthy = root.join("behaviors/healthy");
         fs::create_dir_all(healthy.join("src")).unwrap();

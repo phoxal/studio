@@ -478,7 +478,7 @@ fn scenario_program_is_one_undoable_edit_and_never_replaces_another_kind() {
 }
 
 #[test]
-fn optional_scenario_paths_keep_scene_ownership_without_requiring_test_code_for_free_play() {
+fn optional_scenario_paths_keep_scene_ownership_without_requiring_test_code_for_simulation() {
     let folder = Temp::new();
     let component = root("component", 237, &cube("body"));
     let system = root(
@@ -1550,7 +1550,7 @@ fn copy_preview_detects_asset_edits_and_existing_destinations_without_mutating_r
             .commit(&mut session)
             .err()
             .unwrap()
-            .contains("changed after copy preview")
+            .contains("cube.glb changed on disk")
     );
     assert!(!destination.exists());
     assert_eq!(session.root().source(), original);
@@ -3459,4 +3459,40 @@ fn invalid_solid_reports_its_field_and_preserves_independent_joint_diagnostics()
             .iter()
             .any(|issue| issue.object.as_deref() == Some("wrong"))
     );
+}
+
+#[test]
+fn a_project_setup_can_place_a_declared_prop_but_cannot_claim_an_unlisted_file() {
+    let dir = Temp::new();
+    dir.put(
+        "parts/crate/component.xml",
+        &root("component", 34, &cube("box")),
+    );
+    let entry = dir.put(
+        "scenario.xml",
+        &root("scenario", 32, &format!(
+            r#"<include id="crate" ownership="owned" path="parts/crate/component.xml" uid="{}" position="0 0 1"/>"#,
+            uid(34),
+        )),
+    );
+    let project = |parts: &str| {
+        format!(
+            r#"<project schema="1" uid="{}" name="Room" entry="scenario.xml">
+        <definition path="scenario.xml"/>{parts}</project>"#,
+            uid(31)
+        )
+    };
+    dir.put("project.xml", &project(""));
+    let error = resolution::resolve(&entry)
+        .unwrap()
+        .require_valid()
+        .unwrap_err();
+    assert!(error.contains("Declare this participant"), "{error}");
+    dir.put(
+        "project.xml",
+        &project(r#"<definition path="parts/crate/component.xml"/>"#),
+    );
+    let setup = resolution::resolve(&entry).unwrap();
+    setup.require_valid().unwrap();
+    assert!(setup.world.unwrap().environment.ground);
 }

@@ -45,13 +45,13 @@ impl NavigationInput {
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub(crate) enum Accent {
-    #[default]
     Blue,
     Violet,
     Rose,
     Orange,
     Gold,
     Green,
+    #[default]
     Teal,
     Slate,
 }
@@ -102,7 +102,7 @@ pub(crate) struct Interface {
 impl Default for Interface {
     fn default() -> Self {
         Self {
-            accent: Accent::Blue,
+            accent: Accent::default(),
             comfortable: false,
             toolbar_labels: true,
             tooltips: true,
@@ -268,7 +268,7 @@ impl Default for Preferences {
         }
     }
 }
-/// Welcome-only organization. Tags and favorites do not edit authored sources.
+/// Local Recents metadata. Opening a file never edits the authored source.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkMetadata {
@@ -276,6 +276,8 @@ pub struct WorkMetadata {
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     opened_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last_title: Option<String>,
 }
 impl WorkMetadata {
     pub(crate) fn last_opened(&self) -> Option<i64> {
@@ -289,7 +291,7 @@ impl WorkMetadata {
         Some(calendar.date().to_string())
     }
 }
-/// A global welcome tag keeps its randomly chosen palette color across works and sessions.
+/// A tag retains its color across files and sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagDefinition {
     pub color: u8,
@@ -439,11 +441,17 @@ impl Preferences {
         self.work_metadata
             .retain(|path, _| self.recents.contains(path));
     }
-    pub(crate) fn opened(&mut self, path: PathBuf) {
-        self.recent(path.clone());
-        self.work_metadata.entry(path).or_default().opened_at =
-            Some(chrono::Utc::now().timestamp());
+    pub(crate) fn opened(&mut self, session: &DocumentSession) {
+        self.recent(session.entry.clone());
+        let meta = self.work_metadata.entry(session.entry.clone()).or_default();
+        meta.opened_at = Some(chrono::Utc::now().timestamp());
+        meta.last_title = Some(session.root().header().name.clone());
     }
+
+    pub(crate) fn recent_title(&self, path: &Path) -> Option<&str> {
+        self.work_metadata.get(path)?.last_title.as_deref()
+    }
+
     pub fn configure_view(&self, view: &mut View) {
         view.orbit_sensitivity = self.orbit_sensitivity;
         view.pan_sensitivity = self.pan_sensitivity;
@@ -561,6 +569,32 @@ impl Recovery {
             }
         }
         Ok(())
+    }
+
+    /// Untitled documents have no recent-file entry. Offer the most recent
+    /// interrupted edit before creating another starter room. A damaged or
+    /// already open draft must not hide an older intact one.
+    pub(crate) fn interrupted_drafts(folder: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = folder.canonicalize().and_then(fs::read_dir) else {
+            return Vec::new();
+        };
+        let mut candidates: Vec<_> = entries
+            .flatten()
+            .filter(|item| item.file_type().is_ok_and(|kind| kind.is_dir()))
+            .flat_map(|item| {
+                ["scenario.xml", "scene.xml", "system.xml", "component.xml"]
+                    .map(|name| item.path().join(name))
+            })
+            .filter_map(|path| {
+                let recovery = recovery_path(&path).ok()?.metadata().ok()?;
+                if !path.is_file() || !recovery.is_file() {
+                    return None;
+                }
+                Some((recovery.modified().ok()?, path))
+            })
+            .collect();
+        candidates.sort_unstable_by(|a, b| b.cmp(a));
+        candidates.into_iter().map(|(_, path)| path).collect()
     }
 
     pub fn load(key: &Path) -> Result<Option<Self>, String> {
@@ -832,6 +866,7 @@ mod tests {
                 favorite: true,
                 tags: vec!["Review".into()],
                 opened_at: Some(1_700_000_000),
+                last_title: Some("Review".into()),
             },
         );
         original.ensure_tag_catalog();

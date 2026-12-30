@@ -1,5 +1,4 @@
 use super::*;
-mod empty;
 mod entities;
 #[cfg(target_os = "macos")]
 pub(crate) use explorer::{
@@ -9,27 +8,29 @@ pub(crate) use explorer::{
 pub(super) mod explorer;
 mod navigation;
 pub(super) use entities::{
-    Phase, activity_rail, can_browse, history_shortcut, move_history, navigation_blocker,
-    related_entities, scoped_history, simulation_phases,
+    activity_rail, can_browse, history_shortcut, move_history, navigation_blocker,
+    related_entities, scoped_history,
 };
-pub(crate) use navigation::{DESIGN_KINDS, EntityNavigation, EntityVisit, open_occurrence};
-pub(super) use navigation::{
-    open_authored_target, open_entity, open_test_target, project_manifest,
+pub(crate) use navigation::{
+    DESIGN_KINDS, EntityNavigation, EntityVisit, navigate_entity_history, open_occurrence,
 };
+pub(super) use navigation::{open_authored_target, open_entity, open_root, project_manifest};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(super) enum Activity {
     #[default]
     Design,
-    Devices,
-    Test,
+    Wiring,
+    Setup,
+    Hardware,
 }
 
 pub(crate) fn open_design_label(kind: Kind) -> &'static str {
     match kind {
         Kind::System => "Open in Assemble",
-        Kind::Scenario => "Open in Setup",
-        _ => "Open in Design",
+        Kind::Component => "Open in Design",
+        Kind::Scene | Kind::Scenario => "Open room",
+        Kind::Behavior => "Open in Wiring",
     }
 }
 
@@ -37,12 +38,8 @@ pub(crate) fn open_design_label(kind: Kind) -> &'static str {
 pub(crate) struct State {
     selected: Activity,
     explorer_focus: Option<Kind>,
-    locations: std::collections::BTreeMap<Activity, navigation::Location>,
     pub(super) dashboard: super::dashboard::State,
-    pub(super) test_tray: super::test_tray::State,
-    pub(super) test_targets: Option<super::test_targets::Targets>,
-    pub(super) local_scenarios: Option<super::test_targets::LocalScenarios>,
-    pub(super) simulation_scene: Option<super::free_simulation::SceneChoice>,
+    pub(super) analysis_tray: super::analysis_tray::State,
     #[cfg(unix)]
     pub(super) hardware: super::test_hardware::State,
     #[cfg(unix)]
@@ -50,8 +47,6 @@ pub(crate) struct State {
     #[cfg(unix)]
     pub(super) component_hardware_picker:
         Option<crate::preparation::Job<Option<std::path::PathBuf>>>,
-    #[cfg(unix)]
-    in_hardware: bool,
     pub(super) maximized: bool,
     pub(super) camera_history: super::navigation::History,
     pub(super) panels: super::workspace::Panels,
@@ -72,17 +67,11 @@ impl State {
         }
     }
 
-    pub(crate) fn keep_project_navigation(&mut self, previous: &mut Self) {
-        self.locations = std::mem::take(&mut previous.locations);
-        self.camera_history = std::mem::take(&mut previous.camera_history);
-        self.simulation_scene = previous.simulation_scene.take();
-    }
-
-    /// Explicitly opening a definition enters its editor. A rail switch keeps its own destination.
+    /// Entering another definition ends any file inspection. Keep the current
+    /// activity only when it belongs to the new definition.
     pub(crate) fn opened_definition(&mut self, kind: Kind) {
-        if !self.selected.kinds().contains(&kind) {
-            self.selected = Activity::initial(kind);
-        }
+        self.panels.preview = None;
+        self.selected = self.selected.for_kind(kind);
     }
 }
 
@@ -90,8 +79,13 @@ pub(crate) fn design_active(editor: &Editor) -> bool {
     Activity::current(editor) == Activity::Design
 }
 
-pub(crate) fn test_active(editor: &Editor) -> bool {
-    Activity::current(editor) == Activity::Test
+pub(crate) fn authoring_active(editor: &Editor) -> bool {
+    design_active(editor)
+        || (setup_active(editor) && scene::active(editor) && scene::authoring_setup(editor))
+}
+
+pub(crate) fn setup_active(editor: &Editor) -> bool {
+    Activity::current(editor) == Activity::Setup
 }
 
 #[cfg(unix)]
@@ -115,17 +109,10 @@ pub(crate) fn retained_hardware_candidate(
     Some((candidate.clone(), report))
 }
 
-pub(super) fn hardware_active(_editor: &Editor) -> bool {
-    #[cfg(unix)]
-    {
-        test_active(_editor)
-            && _editor.activity.in_hardware
-            && entities::current_kind(_editor).is_some_and(Kind::is_assembly)
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+pub(super) fn hardware_active(editor: &Editor) -> bool {
+    cfg!(unix)
+        && Activity::current(editor) == Activity::Hardware
+        && entities::current_kind(editor).is_some_and(Kind::is_assembly)
 }
 
 pub(crate) fn show_design(editor: &mut Editor) {
@@ -166,78 +153,52 @@ pub(crate) fn open_captured_occurrence_in_design(
     )
 }
 
-pub(crate) fn show_test(editor: &mut Editor) {
-    Activity::Test.select(editor);
-}
-
 impl Activity {
     pub(super) fn current(editor: &Editor) -> Self {
         editor.activity.selected
     }
 
-    fn initial(kind: Kind) -> Self {
-        match kind {
-            Kind::Component | Kind::System => Self::Design,
-            Kind::Behavior => Self::Devices,
-            Kind::Scene | Kind::Scenario => Self::Test,
+    pub(super) fn initial(kind: Kind) -> Self {
+        entities::activities(kind)[0]
+    }
+
+    fn for_kind(self, kind: Kind) -> Self {
+        if entities::activities(kind).contains(&self) {
+            self
+        } else {
+            Self::initial(kind)
         }
     }
 
     pub(super) fn has_model(self, editor: &Editor) -> bool {
         match self {
-            Self::Design => workspace(editor) && !crate::scenario_ui::visual_active(editor),
-            Self::Devices => false,
-            Self::Test => {
-                !hardware_active(editor)
-                    && (scene::active(editor) || crate::scenario_ui::visual_active(editor))
-            }
+            Self::Design => system::active(editor) && !crate::scenario_ui::visual_active(editor),
+            Self::Wiring | Self::Hardware => false,
+            Self::Setup => scene::active(editor) || crate::scenario_ui::visual_active(editor),
         }
-    }
-
-    pub(super) fn needs_project_target(self, editor: &Editor) -> bool {
-        self != Self::Test
-            && navigation::project_manifest(editor).is_some()
-            && editor
-                .document()
-                .is_some_and(|doc| !self.kinds().contains(&doc.kind()))
     }
 
     pub(super) fn select(self, editor: &mut Editor) {
-        let previous = Self::current(editor);
-        if self != previous
-            && (editor.design_draft.is_some()
-                || crate::construction::shaping_active(editor)
-                || crate::construction::import_active(editor)
-                || super::hardware_navigation_allowed(editor).is_err())
+        let next = entities::current_kind(editor).map_or(self, |kind| self.for_kind(kind));
+        if next == Self::current(editor)
+            || editor.design_draft.is_some()
+            || crate::construction::shaping_active(editor)
+            || crate::construction::import_active(editor)
+            || super::hardware_navigation_allowed(editor).is_err()
         {
             return;
         }
-        if previous != self {
-            super::clear_inspection(editor);
+        super::clear_inspection(editor);
+        editor.activity.selected = next;
+        if next == Self::Wiring && crate::assembly_ui::dismiss_clean_occurrence(editor) {
+            object_editor::selection_clicked(editor);
         }
-        editor.activity.selected = self;
-        let current = Self::current(editor);
-        if current != previous {
-            if current == Self::Devices && crate::assembly_ui::dismiss_clean_occurrence(editor) {
-                object_editor::selection_clicked(editor);
-            }
-            let previous_revision = editor.revision;
-            editor.revision = editor.revision.wrapping_add(1);
-            if matches!(
-                (previous, current),
-                (Self::Design, Self::Test) | (Self::Test, Self::Design)
-            ) && editor.document().is_some_and(|doc| doc.kind().is_world())
-            {
-                // Setup and Play use the same world. Keep an outstanding fit while
-                // its imported geometry is still preparing.
-                crate::viewport::resume_pending_frame(editor, previous_revision);
-            }
-        }
+        editor.revision = editor.revision.wrapping_add(1);
     }
 
     pub(super) fn switch_here(self, editor: &mut Editor) {
         if self != Self::Design && super::design_setting_geometry::active(editor) {
-            if self == Self::Devices {
+            if self == Self::Wiring {
                 super::design_setting_geometry::finish(editor);
                 return;
             }
@@ -249,175 +210,20 @@ impl Activity {
     }
 }
 
-pub(super) fn test_destinations(_ui: &mut egui::Ui, _editor: &mut Editor) {
-    #[cfg(unix)]
-    if test_active(_editor)
-        && entities::current_kind(_editor) == Some(Kind::System)
-        && !crate::try_system::active(_editor)
-    {
-        let ui = _ui;
-        let editor = _editor;
-        let id = ui.make_persistent_id("test-mode");
-        let current = usize::from(editor.activity.in_hardware);
-        let choice = ui
-            .add_enabled_ui(super::hardware_navigation_allowed(editor).is_ok(), |ui| {
-                widgets::tabs::inline(
-                    ui,
-                    id,
-                    current,
-                    &[("Simulation", "Simulation"), ("Hardware", "Hardware")],
-                )
-            })
-            .inner;
-        match choice {
-            Some(1) if current == 0 => {
-                if crate::scene_ui::has_spatial_draft(editor) {
-                    editor.fail("Apply or cancel the Scene edit before opening Hardware.".into());
-                    return;
-                }
-                if let Err(error) = crate::run_ui::release_viewport(editor) {
-                    editor.fail(error);
-                    return;
-                }
-                crate::scenario_ui::park_for_workspace(editor);
-                crate::scene_ui::cancel(editor);
-                editor.activity.in_hardware = true;
-            }
-            Some(0) if current == 1 => {
-                editor.activity.in_hardware = false;
-                crate::scenario_ui::resume_for_workspace(editor);
-            }
-            _ => (),
-        }
-    }
-}
-
-pub(super) fn content(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity) {
-    let Some(doc) = editor.document() else {
+pub(super) fn behavior(ui: &mut egui::Ui, editor: &mut Editor) {
+    let Some(doc) = editor.document().filter(|doc| doc.kind() == Kind::Behavior) else {
         return;
     };
-    if activity.needs_project_target(editor) {
-        empty::show(ui, editor, activity);
-        return;
-    }
-    if activity == Activity::Test
-        && doc.kind().is_assembly()
-        && !editor.has_scene_return()
-        && !editor.has_preview_return()
-    {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            super::free_simulation::show(ui, editor);
-            if navigation::project_manifest(editor).is_some() {
-                ui.add_space(theme::GAP * 3.);
-                super::test_targets::landing(ui, editor, true);
-            }
-        });
-        return;
-    }
-    if activity == Activity::Test && navigation::project_manifest(editor).is_some() {
-        super::test_targets::landing(ui, editor, false);
-        return;
-    }
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.set_max_width(620.);
         ui.heading(&doc.header().name);
         ui.colored_label(theme::document(doc.kind()).color(), doc.kind().label());
         ui.add_space(12.);
-        match (activity, doc.kind()) {
-            (Activity::Devices, Kind::Behavior) => {
-                ui.label("This Behavior runs as part of a System.");
-                if ui.button("Open Code…").clicked()
-                    && let Some(owner) = editor.active.clone()
-                {
-                    super::workspace::open_source(editor, &owner);
-                }
-            }
-            (Activity::Design | Activity::Devices, kind) if kind.is_world() => {
-                world_sources(ui, editor, activity);
-            }
-            (Activity::Test, kind) if kind.is_assembly() => {
-                if editor.has_scene_return() || editor.has_preview_return() {
-                    ui.label("Return to the Scene to continue its simulation or Scenario.");
-                } else {
-                    ui.label(
-                        "Set up an interactive simulation or create a repeatable Scenario from Test.",
-                    );
-                }
-            }
-            _ => {
-                let (message, action) = match activity {
-                    Activity::Design => (
-                        "Open a Component or System to design its assembly.",
-                        "Open Definition…",
-                    ),
-                    Activity::Devices => (
-                        "Open a Component, System, or Behavior to devices.",
-                        "Open Definition…",
-                    ),
-                    Activity::Test => (
-                        "Open a Scene or Scenario to start a simulation or test.",
-                        "Open Scene or Scenario…",
-                    ),
-                };
-                ui.label(message);
-                if ui.button(action).clicked() {
-                    editor.picker(PickerPurpose::Open);
-                }
-            }
+        ui.label("This Behavior runs as part of a System.");
+        if ui.button("Open Code…").clicked()
+            && let Some(owner) = editor.active.clone()
+        {
+            super::workspace::open_source(editor, &owner);
         }
     });
-}
-
-fn world_sources(ui: &mut egui::Ui, editor: &mut Editor, activity: Activity) {
-    if crate::scenario_ui::visual_active(editor) {
-        ui.label("Return to Scenario setup in Test to open an authored definition.");
-        return;
-    }
-    let sources = editor
-        .resolved
-        .as_ref()
-        .into_iter()
-        .flat_map(|root| {
-            root.occurrences.iter().filter_map(|occurrence| {
-                let [id] = occurrence.path.instances.as_slice() else {
-                    return None;
-                };
-                let definition = &root.definitions.get(&occurrence.source)?.document;
-                definition.kind().is_assembly().then(|| {
-                    (
-                        id.clone(),
-                        definition.kind(),
-                        definition.header().name.clone(),
-                    )
-                })
-            })
-        })
-        .collect::<Vec<_>>();
-    if sources.is_empty() {
-        ui.label("This Scene has no participants with a development context yet.");
-        if ui.button("Open Scene in Design").clicked() {
-            Activity::Design.switch_here(editor);
-        }
-        return;
-    }
-    ui.label("Choose a participant to work on its software.");
-    ui.add_space(8.);
-    for (id, kind, name) in sources {
-        let label = format!("{name} · {}", id.as_str());
-        if widgets::button::icon_action(
-            ui,
-            Icon::definition(kind),
-            &label,
-            widgets::Action::Ordinary,
-            true,
-        )
-        .clicked()
-        {
-            match navigation::open_occurrence(editor, &id) {
-                Ok(()) => activity.select(editor),
-                Err(error) => editor.fail(error),
-            }
-            break;
-        }
-    }
 }

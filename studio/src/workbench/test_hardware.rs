@@ -1,4 +1,4 @@
-//! The Test workspace's physical execution destination.
+//! Explicit hardware testing and its device connection controls.
 
 mod controller;
 mod enrollment;
@@ -191,6 +191,9 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
             .show(ui, |ui| {
                 ui.set_width(content_width);
                 ui.label(egui::RichText::new("Hardware test").font(ui::typography::semibold(22.)));
+                if state.connection.is_none() && !state.locks_navigation() {
+                    ui.weak("For physical devices. You will review the target and authorize the test before it starts.");
+                }
                 super::source_conflict(ui, editor);
                 if system.is_some() {
                     authority_strip(ui, &mut state);
@@ -596,9 +599,13 @@ fn inspect(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State) {
             .map(|bench| bench.name.clone())
             .or_else(|| editor.document().map(|doc| doc.header().name.clone()))
             .unwrap_or_default();
-        if !crate::ui::controller::floating(ui, area.with_min_y(area.top() + 35.), &system, |ui| {
-            commands(ui, state, editor)
-        }) {
+        if !crate::ui::controller::floating(
+            ui,
+            super::dashboard::command_area(area),
+            None,
+            &system,
+            |ui| commands(ui, state, editor),
+        ) {
             state.controller.release();
         }
     }
@@ -723,11 +730,12 @@ fn host(ui: &mut egui::Ui, state: &mut State) {
     heading(ui, host_heading(environment));
     ui.add_enabled_ui(state.can_act(), |ui| {
         ui.horizontal_wrapped(|ui| {
-            let search_action = if state.address.is_empty() && !state.manual_address {
-                Button::Primary
-            } else {
-                Button::Ordinary
-            };
+            let search_action =
+                if state.candidate.is_some() && state.address.is_empty() && !state.manual_address {
+                    Button::Primary
+                } else {
+                    Button::Ordinary
+                };
             if widgets::button::action(ui, "Find Nearby Hosts", search_action, !state.searching())
                 .clicked()
             {

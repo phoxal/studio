@@ -46,15 +46,15 @@ pub(super) fn begin_review(editor: &mut Editor, path: PathBuf) -> Result<(), Str
         project,
         None,
     )?;
-    open_review(editor, form)
+    tentative::begin(editor, form, None)
 }
 
 pub(super) fn begin_project_review(
     editor: &mut Editor,
     path: PathBuf,
     library_alias: Option<InstanceId>,
-    manifest: PathBuf,
-    revision: phoxal::model::identity::SourceDigest,
+    project: &phoxal_tooling::project::Project,
+    addition: Option<crate::documents::LibraryAddition>,
     target_revision: phoxal::model::identity::SourceDigest,
 ) -> Result<(), String> {
     let target = OccurrenceSource {
@@ -73,24 +73,13 @@ pub(super) fn begin_project_review(
         include,
         path,
         Some(ReferenceProject {
-            manifest,
-            revision,
+            manifest: project.manifest.clone(),
+            revision: project.revision,
             owner: true,
         }),
         Some(target_revision),
     )?;
-    open_review(editor, form)
-}
-
-fn open_review(editor: &mut Editor, form: ReferenceReview) -> Result<(), String> {
-    match editor.document().map(|document| document.kind()) {
-        Some(Kind::System | Kind::Component | Kind::Scene | Kind::Scenario) => {
-            tentative::begin(editor, form)
-        }
-        _ => {
-            Err("Open a System, composite Component, or Scene before placing a definition.".into())
-        }
-    }
+    tentative::begin(editor, form, addition)
 }
 
 fn reference_review(
@@ -153,13 +142,38 @@ fn bounds(
     child: &[InstanceId],
     moving: bool,
 ) -> Option<(DVec3, DVec3)> {
+    bounds_in_frame(graph, scope, ready, child, moving, None)
+}
+
+fn bounds_in_frame(
+    graph: &Graph,
+    scope: &[InstanceId],
+    ready: &crate::assets::Prepared,
+    child: &[InstanceId],
+    moving: bool,
+    frame: Option<Pose>,
+) -> Option<(DVec3, DVec3)> {
     let mut low = DVec3::splat(f64::INFINITY);
     let mut high = DVec3::splat(f64::NEG_INFINITY);
     for body in graph.bodies.values().filter(|b| {
         b.address.scope.starts_with(scope) && b.address.scope.starts_with(child) == moving
     }) {
-        let (lo, hi) = if let Ok((shape, intrinsic)) = mechanics::primitive(&body.solid.geometry) {
-            let aabb = shape.compute_aabb(&(mechanics::rigid(body.pose) * intrinsic));
+        let pose = frame.map_or(body.pose, |origin| mechanics::relative(origin, body.pose));
+        let (lo, hi) = body_bounds(body, ready, pose)?;
+        low = low.min(lo);
+        high = high.max(hi);
+    }
+    (low.is_finite() && high.is_finite()).then_some((low, high))
+}
+
+fn body_bounds(
+    body: &assembly::Body,
+    ready: &crate::assets::Prepared,
+    pose: Pose,
+) -> Option<(DVec3, DVec3)> {
+    Some(
+        if let Ok((shape, intrinsic)) = mechanics::primitive(&body.solid.geometry) {
+            let aabb = shape.compute_aabb(&(mechanics::rigid(pose) * intrinsic));
             (
                 DVec3::from_array(aabb.mins.to_array()),
                 DVec3::from_array(aabb.maxs.to_array()),
@@ -177,16 +191,91 @@ fn bounds(
                         asset.bounds.1[i]
                     }
                 });
-                let point = DVec3::from_array(mechanics::point(body.pose, point));
+                let point = DVec3::from_array(mechanics::point(pose, point));
                 lo = lo.min(point);
                 hi = hi.max(point);
             }
             (lo, hi)
-        };
-        low = low.min(lo);
-        high = high.max(hi);
+        },
+    )
+}
+
+/// Keep Enter useful for successive parts, including a falling box followed by a robot.
+/// Suggest the nearest clear spot along the floor, leaving the space in front of a chassis free.
+pub(crate) fn room_start_x(editor: &Editor, solid: &Solid, chassis: bool) -> f64 {
+    let Some(graph) = &editor.graph else {
+        return 0.;
+    };
+    let half = DVec3::from_array(crate::viewport::extent(&solid.geometry)) * 0.5;
+    clear_x(graph, &editor.assets.ready, None, (-half, half), chassis)
+}
+
+/// Keep a duplicate at its original height and orientation, with clear
+/// floor space on the closer side of the original object.
+pub(crate) fn room_copy_pose(
+    editor: &Editor,
+    id: &ObjectId,
+    child: &InstanceId,
+) -> Result<Pose, String> {
+    if !crate::scene_ui::can_edit_placement(editor)
+        || editor.edit_in_progress_except_occurrence_inspection()
+    {
+        return Err("Finish the current edit before duplicating an object.".into());
     }
-    (low.is_finite() && high.is_finite()).then_some((low, high))
+    let mut pose = crate::scene_ui::participant(editor, id)
+        .ok_or("Select an object in the room.")?
+        .pose;
+    let graph = editor.graph.as_ref().ok_or("Wait for the room to load.")?;
+    let assets = &editor.assets.ready;
+    let bounds = bounds(graph, &[], assets, std::slice::from_ref(child), true)
+        .ok_or("Wait for the object's geometry to load.")?;
+    let left = clear_x(graph, assets, None, bounds, true);
+    let right = clear_x(graph, assets, None, bounds, false);
+    pose.position[0] += if left.abs() < right.abs() {
+        left
+    } else {
+        right
+    };
+    Ok(pose)
+}
+
+/// The origin of an imported model need not be at its centre. Expand each
+/// obstruction by the full footprint on the opposite side of the origin.
+fn clear_x(
+    graph: &Graph,
+    assets: &crate::assets::Prepared,
+    moving: Option<&[InstanceId]>,
+    (low, high): (DVec3, DVec3),
+    behind: bool,
+) -> f64 {
+    let direction = if behind { -1. } else { 1. };
+    let mut spans = Vec::new();
+    for body in graph.bodies.values() {
+        if moving.is_some_and(|scope| body.address.scope.starts_with(scope)) {
+            continue;
+        }
+        let Some((lo, hi)) = body_bounds(body, assets, body.pose) else {
+            continue;
+        };
+        // Include raised parts too. They may fall into this footprint on Play.
+        if hi.z <= 0. || lo.y >= high.y + 0.15 || hi.y <= low.y - 0.15 {
+            continue;
+        }
+        let near = lo.x - (high.x + 0.24);
+        let far = hi.x + (0.24 - low.x);
+        spans.push(if behind { (-far, -near) } else { (near, far) });
+    }
+    spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut x = 0.;
+    for (near, far) in spans {
+        if near > x {
+            break;
+        }
+        if far > x {
+            x = (far * 100.).ceil() / 100.;
+        }
+    }
+    direction * x
 }
 
 #[cfg(test)]
@@ -295,8 +384,14 @@ mod tests {
         while !ready(editor) {
             frame(ctx, editor, vec![]).drop_without_applying_deltas();
             assert!(
-                std::time::Instant::now() < deadline,
-                "placement did not settle"
+                std::time::Instant::now() < deadline && editor.error.is_none(),
+                "placement did not settle. {:?} {:?}",
+                editor.error,
+                editor
+                    .assembly
+                    .tentative
+                    .as_ref()
+                    .and_then(|draft| draft.failure())
             );
             std::thread::yield_now();
         }
@@ -326,6 +421,144 @@ mod tests {
         editor.canvas.center() + egui::vec2(point.x, -point.y) * scale
     }
 
+    fn ramp() -> PathBuf {
+        crate::test_data::path(
+            "library/components/fixtures-and-terrain/continuous-ramp/component.xml",
+        )
+    }
+
+    fn assert_room_plays(room: &mut DocumentSession) {
+        let root = room.resolve().unwrap();
+        crate::run::Prepared::capture_saved(
+            root,
+            crate::run::Purpose::Manual,
+            &std::sync::atomic::AtomicBool::new(false),
+            |_| {},
+        )
+        .expect("The room must be ready to play after placement");
+    }
+
+    #[test]
+    fn place_in_a_room_anchors_a_standalone_fixed_mesh() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = ramp();
+        let document = crate::resolution::read_source(&path).unwrap();
+        let design = crate::setup::Origin::saved(&path, &document).unwrap();
+        let mut session = crate::setup::create(folder.path(), Some(design)).unwrap();
+        assert_room_plays(&mut session);
+    }
+
+    #[test]
+    fn cancelling_a_room_library_preview_leaves_both_project_and_room_unchanged() {
+        let folder = tempfile::tempdir().unwrap();
+        let room = crate::setup::create(folder.path(), None).unwrap();
+        let manifest = room.package.join("project.xml");
+        let before = std::fs::read(&manifest).unwrap();
+        let source = room.root().digest();
+        let mut editor = Editor::testing(room);
+        let ctx = crate::ui_qualification::context();
+        crate::library_ui::open(&mut editor, crate::library_ui::Mode::AddToRoom);
+        crate::library_ui::pick_part(&mut editor, "fixtures-and-terrain/continuous-ramp").unwrap();
+        ready(&ctx, &mut editor);
+        action(&ctx, &mut editor, "Cancel");
+        assert_eq!(editor.document().unwrap().digest(), source);
+        assert!(
+            std::fs::read(&manifest).unwrap() == before,
+            "Cancel saved a Library dependency"
+        );
+        assert!(!editor.dirty());
+    }
+
+    fn preview_room_item(ctx: &egui::Context, editor: &mut Editor, query: &str) {
+        use crate::ui_qualification as ui;
+        ui::click(ctx, editor, "Add to room");
+        ui::click(ctx, editor, "From Library…");
+        ui::frame(ctx, editor, vec![]);
+        ui::frame(ctx, editor, vec![egui::Event::Text(query.into())]);
+        let labels = ui::frame(ctx, editor, vec![]);
+        assert!(
+            labels.contains_key("Preview placement"),
+            "{:?}",
+            labels.keys()
+        );
+        ui::frame(
+            ctx,
+            editor,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(super::placing_reference(editor), "{:?}", editor.error);
+        ready(ctx, editor);
+    }
+
+    #[test]
+    fn single_match_from_the_room_previews_before_placing_and_records_the_version_once() {
+        for (query, place) in [
+            ("continuous", "Place Component"),
+            ("phoxal robot v1", "Place System"),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let room = crate::setup::create(folder.path(), None).unwrap();
+            let manifest = room.package.join("project.xml");
+            let mut editor = Editor::testing(room);
+            let ctx = crate::ui_qualification::context();
+            preview_room_item(&ctx, &mut editor, query);
+            assert!(
+                phoxal_tooling::project::Project::open(&manifest)
+                    .unwrap()
+                    .library
+                    .is_none()
+            );
+            action(&ctx, &mut editor, place);
+            published(&ctx, &mut editor);
+            let project = phoxal_tooling::project::Project::open(&manifest).unwrap();
+            assert_eq!(project.library.unwrap().definitions.len(), 1);
+            let room = editor.session.as_mut().unwrap();
+            room.save().unwrap();
+            assert_room_plays(room);
+        }
+    }
+
+    #[test]
+    fn adding_a_fixed_mesh_to_a_room_explains_why_it_stays_in_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let room = crate::setup::create(folder.path(), None).unwrap();
+        let mut editor = Editor::testing(room);
+        editor.canvas = egui::Rect::from_min_max(egui::pos2(250., 96.), egui::pos2(1280., 720.));
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+
+        begin_review(&mut editor, ramp()).unwrap();
+        ready(&ctx, &mut editor);
+        assert!(has_text(&ctx, &mut editor, "Fixed in the room"));
+        assert!(!has_text(&ctx, &mut editor, "Fixed to Environment"));
+        action(&ctx, &mut editor, "Place Component");
+        published(&ctx, &mut editor);
+        let room = editor.session.as_mut().unwrap();
+        room.save().unwrap();
+        assert_room_plays(room);
+
+        // A second copy must be visible beside the first, even for an off-centre imported mesh.
+        begin_review(&mut editor, ramp()).unwrap();
+        ready(&ctx, &mut editor);
+        let child = super::placement_child(&editor).unwrap();
+        let moving = std::slice::from_ref(child);
+        let graph = super::placement_graph(&editor).unwrap();
+        let assets = super::placement_assets(&editor).unwrap();
+        let (low, _) = bounds(graph, &[], assets, moving, true).unwrap();
+        let (_, high) = bounds(graph, &[], assets, moving, false).unwrap();
+        assert!(
+            low.x > high.x,
+            "new mesh starts at {low:?} over an existing mesh ending at {high:?}"
+        );
+        action(&ctx, &mut editor, "Cancel");
+    }
+
     #[test]
     fn scene_insertion_previews_ground_contact_and_commits_the_reviewed_pose_in_one_edit() {
         let (_directory, assembly, child) = editor();
@@ -350,7 +583,7 @@ mod tests {
 
         begin_review(&mut editor, child.clone()).unwrap();
         ready(&ctx, &mut editor);
-        assert!(has_text(&ctx, &mut editor, "Name in this Scene"));
+        assert!(has_text(&ctx, &mut editor, "Name in room"));
         let mut pose = tentative::pose(&editor).unwrap();
         assert_eq!(pose.position, [0., 0., 0.05]);
         pose.position[0] = -0.4;
@@ -398,6 +631,854 @@ mod tests {
         let changed = editor.view.clone();
         action(&ctx, &mut editor, "Cancel");
         assert!(editor.view == changed);
+    }
+
+    #[test]
+    fn drag_a_real_device_to_a_face_and_review_the_fit_before_placing() {
+        use crate::ui_qualification as ui;
+        let (_folder, mut editor, _) = editor();
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Start empty");
+        ui::click(&ctx, &mut editor, "Build a robot");
+        crate::construction::accept_placement(&mut editor);
+        let before = editor.document().unwrap().digest();
+        let manifest = editor.session.as_ref().unwrap().package.join("project.xml");
+        let project_before = std::fs::read(&manifest).unwrap();
+        let input = |editor: &mut Editor, events| {
+            ui::frame_size(&ctx, editor, events, egui::vec2(1280., 720.))
+        };
+        for _ in 0..3 {
+            input(&mut editor, vec![]);
+        }
+        let targets = input(&mut editor, vec![]);
+        let tile = targets["Fit DDSM115 motor"];
+        assert!(targets.contains_key("Fit D435 camera"));
+        assert!(!editor.canvas.contains(tile));
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let face = project(&editor, [0., -0.05, 0.]);
+        let hit = crate::viewport::surface(&editor, face).unwrap();
+        assert!(hit.normal[1] < -0.999);
+        for to in [editor.canvas.min + egui::vec2(14., 14.), face] {
+            input(&mut editor, vec![egui::Event::PointerMoved(tile)]);
+            input(&mut editor, vec![press(tile, true)]);
+            input(
+                &mut editor,
+                vec![egui::Event::PointerMoved(tile + egui::vec2(14., 0.))],
+            );
+            input(&mut editor, vec![egui::Event::PointerMoved(to)]);
+            assert!(editor.assembly.tentative.is_none());
+            input(&mut editor, vec![press(to, false)]);
+            assert_eq!(to == face, editor.assembly.tentative.is_some());
+        }
+        ready(&ctx, &mut editor);
+        let pose = tentative::pose(&editor).unwrap();
+        assert!((pose.position[1] + 0.05).abs() < 1e-6, "{pose:?}");
+        assert!((DQuat::from_array(pose.rotation) * DVec3::Z + DVec3::Y).length() < 1e-6);
+        assert!(editor.library.is_none());
+        assert_eq!(editor.document().unwrap().digest(), before);
+        ui::click(&ctx, &mut editor, "Cancel");
+        assert_eq!(std::fs::read(&manifest).unwrap(), project_before);
+        assert_eq!(editor.document().unwrap().digest(), before);
+
+        ui::click(&ctx, &mut editor, "Fit D435 camera");
+        ready(&ctx, &mut editor);
+        let pose = tentative::pose(&editor).unwrap();
+        assert!(
+            pose.position[2] > 0. && pose.position[0].abs() < 0.001,
+            "{pose:?}"
+        );
+        assert_eq!(std::fs::read(&manifest).unwrap(), project_before);
+        ui::click(&ctx, &mut editor, "Place Component");
+        published(&ctx, &mut editor);
+        let design = editor.document().unwrap();
+        assert_eq!(design.definition().children().len(), 2);
+        let Definition::Assembly(assembly) = design.definition() else {
+            panic!()
+        };
+        assert_eq!(assembly.integration.attachments.len(), 1);
+        assert!(matches!(
+            assembly.integration.children.last().unwrap().reference,
+            Reference::Library(_)
+        ));
+        assert!(
+            std::fs::read_to_string(&manifest)
+                .unwrap()
+                .contains("realsense-d435")
+        );
+        ui::click(&ctx, &mut editor, "Undo");
+        assert_eq!(editor.document().unwrap().digest(), before);
+    }
+
+    #[test]
+    fn opening_exact_adjustment_reveals_the_camera_fields_in_a_small_window() {
+        use crate::ui_qualification as ui;
+        let (_folder, mut editor, _) = editor();
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Start empty");
+        ui::click(&ctx, &mut editor, "Build a robot");
+        crate::construction::accept_placement(&mut editor);
+        ui::click(&ctx, &mut editor, "Fit D435 camera");
+        ready(&ctx, &mut editor);
+        let size = egui::vec2(1280., 720.);
+        for _ in 0..6 {
+            ui::frame_size(&ctx, &mut editor, vec![], size);
+        }
+        let pos = ui::frame_size(&ctx, &mut editor, vec![], size)["Exact position and rotation"];
+        for pressed in [true, false] {
+            ui::frame_size(
+                &ctx,
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+                size,
+            );
+        }
+        for _ in 0..30 {
+            ui::frame_size(&ctx, &mut editor, vec![], size);
+        }
+        let controls = ui::frame_bounds(&ctx, &mut editor, vec![], size)
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let top = controls["Exact position and rotation"];
+        let confirm = controls["Place Component"];
+        for label in ["Position X mm", "Rotation XYZ Z deg"] {
+            let field = controls[label];
+            assert!(
+                field.top() >= top.bottom() && field.bottom() < confirm.top(),
+                "{label}: {field:?} outside {top:?} to {confirm:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_quick_motor_previews_use_free_sides_and_leave_the_view_clear() {
+        use crate::ui_qualification as ui;
+        let (_folder, mut editor, _) = editor();
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Start empty");
+        ui::click(&ctx, &mut editor, "Build a robot");
+        crate::construction::accept_placement(&mut editor);
+        for (face, side) in [("Right", -1.), ("Left", 1.)] {
+            ui::click(&ctx, &mut editor, "Fit DDSM115 motor");
+            ready(&ctx, &mut editor);
+            let pose = tentative::pose(&editor).unwrap();
+            assert!(
+                (pose.position[1] - side * 0.05).abs() < 1e-8,
+                "{face} at {pose:?}"
+            );
+            let fit = ui::frame(&ctx, &mut editor, vec![]);
+            assert!(fit.contains_key("Exact position and rotation"));
+            assert!(!fit.contains_key("Add from Library…"));
+            assert!(fit.get("Move").unwrap().y < editor.canvas.top());
+            assert!(fit.get("Rotate").unwrap().y < editor.canvas.top());
+            for label in ["Right", "Left", "Top", "Front", "Bottom", "Rear"] {
+                assert!(fit.contains_key(label));
+            }
+            ui::click(&ctx, &mut editor, "Rotate");
+            assert!(matches!(
+                tentative::tool(&editor),
+                Some(PlacementTool::Rotate)
+            ));
+            ui::click(&ctx, &mut editor, "Move");
+            assert!(matches!(
+                tentative::tool(&editor),
+                Some(PlacementTool::Move)
+            ));
+            assert!(!fit.contains_key("Position X mm"));
+            ui::click(&ctx, &mut editor, "Exact position and rotation");
+            assert!(ui::frame(&ctx, &mut editor, vec![]).contains_key("Position X mm"));
+            ui::click(&ctx, &mut editor, "Place Component");
+            published(&ctx, &mut editor);
+            let objects = ui::frame(&ctx, &mut editor, vec![]);
+            assert!(
+                objects.contains_key(&format!("{face} DDSM115")),
+                "{:?}",
+                objects.keys()
+            );
+            assert!(!objects.contains_key("Close object editor"));
+        }
+        let doc = editor.document().unwrap();
+        let initial = doc.digest();
+        ui::click(&ctx, &mut editor, "Fit DDSM115 motor");
+        ready(&ctx, &mut editor);
+        let labels = ui::frame(&ctx, &mut editor, vec![]);
+        assert!(
+            labels.keys().any(|label| label.contains("already here")),
+            "{:?}",
+            labels.keys()
+        );
+        ui::click(&ctx, &mut editor, "Cancel");
+        assert_eq!(editor.document().unwrap().digest(), initial);
+    }
+
+    #[test]
+    fn dragging_an_installed_motor_keeps_it_on_the_same_side_and_moves_the_attachment() {
+        use crate::ui_qualification as ui;
+        let (_folder, mut editor, _) = editor();
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Start empty");
+        ui::click(&ctx, &mut editor, "Build a robot");
+        crate::construction::accept_placement(&mut editor);
+        ui::click(&ctx, &mut editor, "Fit DDSM115 motor");
+        ready(&ctx, &mut editor);
+        let id = tentative::child(&editor).unwrap().clone();
+        ui::click(&ctx, &mut editor, "Place Component");
+        published(&ctx, &mut editor);
+        assert!(
+            !editor.assets.is_loading(),
+            "Reuse the device preview already verified for this placement"
+        );
+        ui::frame(&ctx, &mut editor, vec![]);
+        crate::viewport::fit_all(&mut editor);
+        let before = editor.document().unwrap();
+        let pose = before
+            .definition()
+            .children()
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .pose;
+        let at = project(&editor, [-0.015, -0.097, -0.012]);
+        let hit = crate::viewport::surface(&editor, at).unwrap();
+        assert_eq!(hit.id.as_str(), id.as_str());
+        let target = [
+            hit.position[0] + 0.027,
+            hit.position[1],
+            hit.position[2] - 0.008,
+        ];
+        let to = project(&editor, target);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        ui::frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(at)]);
+        ui::frame(&ctx, &mut editor, vec![press(at, true)]);
+        ui::frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(editor.document().unwrap().digest(), before.digest());
+        ui::frame(&ctx, &mut editor, vec![press(to, false)]);
+        let after = editor.document().unwrap();
+        let moved = after
+            .definition()
+            .children()
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .pose;
+        assert!(
+            (moved.position[1] - pose.position[1]).abs() < 1e-10,
+            "{pose:?} -> {moved:?}"
+        );
+        assert!((moved.position[0] - 0.027).abs() < 0.00001, "{moved:?}");
+        assert!((moved.position[2] + 0.008).abs() < 0.00001);
+        assert_eq!(moved.rotation, pose.rotation);
+        assert_eq!(
+            before.definition().children()[0].pose,
+            after.definition().children()[0].pose
+        );
+        assert_ne!(
+            before.definition().attachments(),
+            after.definition().attachments()
+        );
+        editor.graph.as_ref().unwrap().require_valid().unwrap();
+        ui::click(&ctx, &mut editor, "Undo");
+        assert_eq!(editor.document().unwrap().digest(), before.digest());
+        for (command, delta) in [
+            ("Offset", egui::vec2(0., -28.)),
+            ("Turn", egui::vec2(27., 0.)),
+        ] {
+            let controls = ui::frame(&ctx, &mut editor, vec![]);
+            let start = *controls
+                .get(command)
+                .unwrap_or_else(|| panic!("{command}: {:?}", controls.keys()));
+            let end = start + delta;
+            ui::frame(
+                &ctx,
+                &mut editor,
+                vec![egui::Event::PointerMoved(start), press(start, true)],
+            );
+            ui::frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(end)]);
+            ui::frame(&ctx, &mut editor, vec![press(end, false)]);
+            let updated = editor.document().unwrap();
+            let next = updated
+                .definition()
+                .children()
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .pose;
+            if command == "Offset" {
+                assert!(next.position[1] < pose.position[1] - 0.001, "{next:?}");
+                assert!((next.position[2] - pose.position[2]).abs() < 1e-8);
+                assert_eq!(next.rotation, pose.rotation);
+            } else {
+                use bevy::math::{DQuat, DVec3};
+                assert!(
+                    (DVec3::from_array(next.position) - DVec3::from_array(pose.position)).length()
+                        < 1e-8
+                );
+                let rotated = DQuat::from_array(next.rotation);
+                assert!((rotated * DVec3::Z + DVec3::Y).length() < 1e-8);
+                assert!(
+                    (rotated
+                        .angle_between(DQuat::from_array(pose.rotation))
+                        .to_degrees()
+                        - 27.)
+                        .abs()
+                        < 1e-4
+                );
+            }
+            ui::click(&ctx, &mut editor, "Undo");
+            assert_eq!(editor.document().unwrap().digest(), before.digest());
+        }
+    }
+
+    #[test]
+    fn drag_a_fitted_motor_on_its_face_then_cancel_without_modifying_the_robot() {
+        use crate::ui_qualification as ui;
+        let (_folder, mut editor, _) = editor();
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Start empty");
+        ui::click(&ctx, &mut editor, "Add to room");
+        ui::click(&ctx, &mut editor, "Robot chassis");
+        crate::construction::accept_placement(&mut editor);
+        let before = editor.document().unwrap().digest();
+        search_part(&ctx, &mut editor, "ddsm115");
+        ready(&ctx, &mut editor);
+        ui::click(&ctx, &mut editor, "Right");
+        ui::frame(&ctx, &mut editor, vec![]);
+        let pose = tentative::pose(&editor).unwrap();
+        let at = project(&editor, [-0.015, -0.097, -0.012]);
+        let hit = crate::viewport::surface(&editor, at).unwrap();
+        assert_eq!(hit.id.as_str(), tentative::child(&editor).unwrap().as_str());
+        let target = [
+            hit.position[0] + 0.027,
+            hit.position[1],
+            hit.position[2] - 0.008,
+        ];
+        let to = project(&editor, target);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        ui::frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(at)]);
+        ui::frame(&ctx, &mut editor, vec![press(at, true)]);
+        ui::frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(tentative::pose(&editor), Some(pose));
+        ui::frame(&ctx, &mut editor, vec![press(to, false)]);
+        let dragged = tentative::pose(&editor).unwrap();
+        assert!(
+            (dragged.position[0] - 0.027).abs() < 0.00001,
+            "{pose:?} to {dragged:?}"
+        );
+        assert!((dragged.position[1] - pose.position[1]).abs() < 1e-10);
+        assert!((dragged.position[2] + 0.008).abs() < 0.00001);
+        assert_eq!(dragged.rotation, pose.rotation);
+        assert_eq!(editor.document().unwrap().digest(), before);
+        ui::click(&ctx, &mut editor, "Cancel");
+        assert!(tentative::pose(&editor).is_none());
+        assert_eq!(editor.document().unwrap().digest(), before);
+    }
+
+    #[test]
+    fn a_single_wheel_is_ready_to_hold_on_the_chassis_without_arming_or_saving() {
+        use crate::{assembly::Address, ui_qualification as ui};
+        use std::time::{Duration, Instant};
+        let (_folder, mut editor, _) = editor();
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Start empty");
+        ui::click(&ctx, &mut editor, "Add to room");
+        ui::click(&ctx, &mut editor, "Robot chassis");
+        crate::construction::accept_placement(&mut editor);
+        let robot = editor.occurrence[0].clone();
+        ui::click(&ctx, &mut editor, "Add to Components");
+        ui::click(&ctx, &mut editor, "From Library…");
+        crate::library_ui::pick_part(&mut editor, "motion-and-mechanics/ddsm115").unwrap();
+        ready(&ctx, &mut editor);
+        let id = tentative::child(&editor).unwrap().clone();
+        tentative::set_pose(
+            &mut editor,
+            Pose {
+                position: [0., 0.07, -0.01],
+                rotation: bevy::math::DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2)
+                    .to_array(),
+            },
+        )
+        .unwrap();
+        ui::click(&ctx, &mut editor, "Place Component");
+        published(&ctx, &mut editor);
+        let axis: Address = format!("{robot}/{id}/axle").parse().unwrap();
+        ui::click(&ctx, &mut editor, "Return to room");
+        ui::click(&ctx, &mut editor, "Play");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let at = loop {
+            editor.poll();
+            assert!(
+                Instant::now() < deadline && editor.error.is_none(),
+                "{:?}",
+                editor.error
+            );
+            let labels = ui::frame(&ctx, &mut editor, Vec::new());
+            if let Some(obs) = &editor.run.state.observation
+                && obs.time_ns > 1_000_000_000
+            {
+                assert!(
+                    labels.contains_key("Simulated supply"),
+                    "{:?}",
+                    labels.keys()
+                );
+                let control = labels["Hold to run"];
+                assert!(
+                    editor.canvas.contains(control),
+                    "Control at {control:?} is outside {:?}",
+                    editor.canvas
+                );
+                assert!(editor.canvas.contains(labels["Track controlled robot"]));
+                break control;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        };
+        let setting = editor.run.inspector.manual.motor(&axis, 100.).1;
+        ui::click(&ctx, &mut editor, "Reverse Waveshare DDSM115");
+        assert_eq!(editor.run.inspector.manual.motor(&axis, 100.).1, -setting);
+        assert!(editor.run.input.is_none());
+        ui::click(&ctx, &mut editor, "Reverse Waveshare DDSM115");
+        assert_eq!(editor.run.inspector.manual.motor(&axis, 100.).1, setting);
+        ui::click(&ctx, &mut editor, "Track controlled robot");
+        assert!(editor.system_follow.is_some());
+        ui::click(&ctx, &mut editor, "Stop tracking");
+        assert!(editor.system_follow.is_none());
+        ui::frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(at)]);
+        let press = |pressed| {
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        ui::frame(&ctx, &mut editor, press(true));
+        let start = editor.run.state.observation.as_ref().unwrap().time_ns;
+        let mut peak = 0.0_f64;
+        loop {
+            std::thread::sleep(Duration::from_millis(10));
+            editor.poll();
+            ui::frame(&ctx, &mut editor, vec![]);
+            assert!(
+                Instant::now() < deadline && editor.error.is_none() && editor.run.input.is_some(),
+                "{:?}",
+                editor.error
+            );
+            let obs = editor.run.state.observation.as_ref().unwrap();
+            let elapsed = obs.time_ns - start;
+            peak = peak.max(obs.powered.encoders[&axis].value.unwrap().velocity);
+            if elapsed > 200_000_000 {
+                assert!(obs.actuation[&axis].target.is_some());
+            }
+            if elapsed > 900_000_000 {
+                break;
+            }
+        }
+        ui::frame(&ctx, &mut editor, press(false));
+        assert!(editor.run.input.is_none());
+        assert!(peak > 0.3, "single wheel peak encoder {peak:.3} rad/s");
+
+        // One motor, one command. The inspector can still drive it when the
+        // viewport controls are folded away.
+        crate::run_ui::inspect_marker(
+            &mut editor,
+            crate::run_ui::Selection::Actuation(axis.clone()),
+        );
+        ui::frame(&ctx, &mut editor, vec![]);
+        let visible = ui::frame(&ctx, &mut editor, vec![]);
+        assert!(visible.contains_key("Hold to run"));
+        assert!(!visible.contains_key("Hold to drive actuator"));
+        assert!(!visible.contains_key("Target speed"));
+        assert!(!visible.contains_key(&axis.to_string()));
+        assert!(visible.contains_key("Requested effort"));
+
+        // A short report fits below the current controls even in a compact
+        // window. Scrolling them away would move the button to the inspector.
+        ctx.style_mut_of(ctx.theme(), |style| {
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        let size = egui::vec2(1280., 720.);
+        let baseline = ui::frame_size(&ctx, &mut editor, vec![], size)["Hold to run"];
+        ui::click(&ctx, &mut editor, "Check motion");
+        while !ui::frame_size(&ctx, &mut editor, vec![], size).contains_key("Motion check results")
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..3 {
+            ui::frame_size(&ctx, &mut editor, vec![], size);
+        }
+        let shown = ui::frame_size(&ctx, &mut editor, vec![], size);
+        assert_eq!(shown["Hold to run"].y, baseline.y);
+        assert!(!shown.contains_key("Hold to drive actuator"));
+
+        ui::click(&ctx, &mut editor, "Close check results");
+        assert!(!ui::frame(&ctx, &mut editor, vec![]).contains_key("Motion check results"));
+        ui::click(&ctx, &mut editor, "Hide device controls");
+        let collapsed = ui::frame(&ctx, &mut editor, vec![]);
+        assert!(!collapsed.contains_key("Hold to run"));
+        assert!(collapsed.contains_key("Hold to drive actuator"));
+        assert!(collapsed.contains_key("Target speed"));
+        assert!(editor.run.input.is_none());
+    }
+
+    fn search_part(ctx: &egui::Context, editor: &mut Editor, query: &str) {
+        use crate::ui_qualification as ui;
+
+        ui::click(ctx, editor, "Add from Library…");
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            modifiers: egui::Modifiers::NONE,
+            pressed: true,
+            repeat: false,
+        };
+        for _ in 0..2 {
+            ui::frame(ctx, editor, vec![]);
+        }
+        let rows = ui::frame(ctx, editor, vec![egui::Event::Text(query.into())]);
+        assert!(
+            rows.keys()
+                .any(|label| label.to_lowercase().contains(query)),
+            "{:?}",
+            rows.keys()
+        );
+        ui::frame(ctx, editor, vec![enter()]);
+        assert!(
+            editor.library.is_none(),
+            "Search should open fitting for {query}"
+        );
+        assert!(super::placing_reference(editor));
+    }
+
+    #[test]
+    fn a_reopened_linked_room_can_fit_a_motor_to_a_second_robot() {
+        use crate::ui_qualification as ui;
+        let (folder, mut editor, _) = editor();
+        let original = editor.active.clone().unwrap();
+        let before = std::fs::read(&original).unwrap();
+        let room = folder.path().join("two");
+        editor.new_scenario_from_active();
+        editor
+            .first_save(&room, "Two robots".into(), true, false)
+            .unwrap();
+        drop(editor);
+
+        let mut editor =
+            Editor::testing(DocumentSession::open_independent(room.join("scenario.xml")).unwrap());
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Add to room");
+        ui::click(&ctx, &mut editor, "Robot chassis");
+        crate::construction::accept_placement(&mut editor);
+        assert!(editor.editing_in_room());
+        search_part(&ctx, &mut editor, "ddsm115");
+        ready(&ctx, &mut editor);
+        ui::click(&ctx, &mut editor, "Left");
+        ui::click(&ctx, &mut editor, "Place Component");
+        published(&ctx, &mut editor);
+        editor.session.as_mut().unwrap().save().unwrap();
+        let root = crate::resolution::resolve(room.join("scenario.xml")).unwrap();
+        root.require_valid().unwrap();
+        assert_eq!(root.root().definition().children().len(), 2);
+        assert!(root.definitions.contains_key(&original));
+        assert!(!root.definitions[&original].editable);
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+        let project = phoxal_tooling::project::Project::open(&room).unwrap();
+        assert_eq!(project.library.unwrap().definitions.len(), 1);
+        assert!(!project.definitions.contains(&original));
+    }
+
+    #[test]
+    fn fitting_a_new_device_leaves_the_saved_room_untouched_until_confirmed() {
+        use crate::ui_qualification as ui;
+        use std::fs;
+
+        let (folder, mut editor, _) = editor();
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Start empty");
+        ui::click(&ctx, &mut editor, "Add to room");
+        ui::click(&ctx, &mut editor, "Robot chassis");
+        crate::construction::accept_placement(&mut editor);
+        editor
+            .first_save(&folder.path().join("room"), "My room".into(), true, false)
+            .unwrap();
+        assert!(editor.editing_in_room());
+        let session = editor.session.as_ref().unwrap();
+        let manifest = session.project_manifest().unwrap().to_path_buf();
+        let room = session.entry.clone();
+        let robot = editor.active.clone().unwrap();
+        let saved = || [&manifest, &room, &robot].map(|path| fs::read(path).unwrap());
+        let before = saved();
+        let inspect = |editor: &mut Editor| {
+            ui::click(&ctx, editor, "Add from Library…");
+            crate::library_ui::pick_part(editor, "sensing/realsense-d435").unwrap();
+            ready(&ctx, editor);
+            ui::click(&ctx, editor, "Top");
+        };
+
+        inspect(&mut editor);
+        ui::click(&ctx, &mut editor, "Cancel");
+        assert!(!editor.source_dirty());
+        assert_eq!(
+            saved(),
+            before,
+            "Cancel must not publish the Library version"
+        );
+
+        inspect(&mut editor);
+        let mut changed = before[0].clone();
+        changed.push(b'\n');
+        fs::write(&manifest, &changed).unwrap();
+        ui::click(&ctx, &mut editor, "Place Component");
+        assert!(
+            editor
+                .assembly
+                .tentative
+                .as_ref()
+                .unwrap()
+                .failure()
+                .is_some()
+        );
+        assert_eq!(saved()[0], changed);
+        assert!(!editor.source_dirty());
+        ui::click(&ctx, &mut editor, "Cancel");
+        fs::write(&manifest, &before[0]).unwrap();
+
+        search_part(&ctx, &mut editor, "d435");
+        ready(&ctx, &mut editor);
+        ui::click(&ctx, &mut editor, "Top");
+        assert_eq!(saved(), before);
+        ui::click(&ctx, &mut editor, "Place Component");
+        published(&ctx, &mut editor);
+        assert_eq!(editor.document().unwrap().definition().children().len(), 2);
+        let after = saved();
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1..], after[1..]);
+        assert!(editor.source_dirty());
+        let session = editor.session.as_mut().unwrap();
+        assert!(session.undo().unwrap());
+        assert_eq!(
+            session.resolve().unwrap().definitions[&robot]
+                .document
+                .definition()
+                .children()
+                .len(),
+            1
+        );
+        assert!(session.redo().unwrap());
+        editor.save().unwrap();
+        let root = crate::resolution::resolve(room).unwrap();
+        root.require_valid().unwrap();
+        let design = root.definitions[&robot].document.definition();
+        assert_eq!(design.children().len(), 2);
+        assert_eq!(design.attachments().len(), 1);
+    }
+
+    #[test]
+    fn empty_room_builds_a_robot_and_drives_the_attached_axles_without_programs() {
+        use crate::{
+            assembly::Address,
+            run::{
+                Mode,
+                live_inspector::{Direct, Lease},
+            },
+            ui_qualification as ui,
+        };
+        use std::{
+            collections::BTreeMap,
+            time::{Duration, Instant},
+        };
+        let (folder, mut editor, _) = editor();
+        let ctx = ui::context();
+        ui::click(&ctx, &mut editor, "Start empty");
+        let entry = editor.active.clone().unwrap();
+        assert!(editor.untitled());
+        ui::click(&ctx, &mut editor, "Add to room");
+        ui::click(&ctx, &mut editor, "Robot chassis");
+        assert!(editor.construction.placing.is_some(), "{:?}", editor.error);
+        crate::construction::accept_placement(&mut editor);
+        assert!(editor.error.is_none(), "{:?}", editor.error);
+        let robot = editor.occurrence[0].clone();
+        assert_eq!(
+            editor.active.as_ref().unwrap().file_name().unwrap(),
+            "component.xml"
+        );
+        assert_eq!(editor.document().unwrap().definition().children().len(), 1);
+        let mut ids = Vec::new();
+        for (model, face, target) in [
+            ("motion-and-mechanics/ddsm115", "Left", "solid:stator"),
+            ("motion-and-mechanics/ddsm115", "Right", "solid:stator"),
+            ("sensing/realsense-d435", "Top", "hardware.solid:housing"),
+        ] {
+            if face == "Right" {
+                ui::click(&ctx, &mut editor, "Add to Components");
+                ui::click(&ctx, &mut editor, "From Library…");
+                crate::library_ui::pick_part(&mut editor, model).unwrap();
+            } else {
+                search_part(
+                    &ctx,
+                    &mut editor,
+                    if face == "Left" { "ddsm115" } else { "d435" },
+                );
+            }
+            ready(&ctx, &mut editor);
+            let id = tentative::child(&editor).unwrap().clone();
+            let graph = tentative::graph(&editor).unwrap();
+            let visible: Vec<_> = crate::viewport::bodies(&editor)
+                .into_iter()
+                .filter(|b| b.address.scope.get(1) == Some(&id))
+                .collect();
+            assert!(!visible.is_empty());
+            for body in visible {
+                assert_eq!(
+                    body.color,
+                    graph.bodies[&body.address].surface_color(),
+                    "the preview must keep the authored finish"
+                );
+            }
+            if face == "Top" {
+                let lens = tentative::placement_lens(&editor).unwrap();
+                assert_eq!(lens.address.scope[1], id);
+                assert!(lens.color());
+                assert_eq!(lens.view, "69.0° × 42.0° field of view");
+                let previous = tentative::pose(&editor);
+                ui::click(&ctx, &mut editor, "Depth");
+                let lens = tentative::placement_lens(&editor).unwrap();
+                assert!(!lens.color());
+                assert_eq!(lens.view, "87.0° × 58.0° field of view");
+                ui::click(&ctx, &mut editor, "Hide field of view");
+                assert!(tentative::placement_lens(&editor).is_none());
+                assert_eq!(tentative::pose(&editor), previous);
+            } else {
+                assert!(tentative::placement_lens(&editor).is_none());
+            }
+            ui::click(&ctx, &mut editor, face);
+            let pose = tentative::pose(&editor).unwrap();
+            let normal = bevy::math::DQuat::from_array(pose.rotation) * DVec3::Z;
+            let expected = match face {
+                "Left" => DVec3::Y,
+                "Right" => -DVec3::Y,
+                _ => DVec3::Z,
+            };
+            assert!(normal.distance(expected) < 1e-8, "{face} · {pose:?}");
+            let offset = DVec3::from_array(pose.position).dot(expected);
+            let distance = if face == "Top" { 0.0325 } else { 0.05 };
+            assert!((offset - distance).abs() < 1e-10, "{face} · {pose:?}");
+            assert!(DVec3::from_array(pose.position).distance(expected * distance) < 1e-10);
+            ui::click(&ctx, &mut editor, "Place Component");
+            published(&ctx, &mut editor);
+            let b = Endpoint::parse(&format!("{id}.{target}")).unwrap();
+            let document = editor.document().unwrap();
+            assert!(document.definition().attachments().iter().any(
+                |joint| joint.b == b && joint.a.child().is_some_and(|id| id.as_str() == "body")
+            ));
+            ids.push(id);
+        }
+        ui::click(&ctx, &mut editor, "Return to room");
+        assert_eq!(editor.active, Some(entry));
+        assert!(editor.source_dirty());
+        let root = editor.resolved.as_ref().unwrap();
+        assert!(crate::setup::starter::drive_pair(root, &robot).is_none());
+        ui::click(&ctx, &mut editor, "Play");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let axes: BTreeMap<Address, Direct> = ids
+            .iter()
+            .take(2)
+            .enumerate()
+            .map(|(i, id)| {
+                (
+                    format!("{robot}/{id}/axle").parse().unwrap(),
+                    Direct::Velocity(if i == 0 { 2. } else { -2. }),
+                )
+            })
+            .collect();
+        loop {
+            editor.poll();
+            assert!(
+                Instant::now() < deadline
+                    && editor.error.is_none()
+                    && editor.run.error.is_none()
+                    && editor.run.state.error.is_none(),
+                "{:?} {:?} {:?}",
+                editor.error,
+                editor.run.error,
+                editor.run.state.error
+            );
+            if editor.run.state.mode == Mode::Running
+                && let Some(observation) = &editor.run.state.observation
+            {
+                let capture = editor.run.state.prepared.as_ref().unwrap();
+                assert!(capture.allows_direct() && capture.powered.plan.execution.is_empty());
+                assert_eq!(editor.run.subject.as_ref(), Some(&robot));
+                assert_eq!(capture.subjects.len(), 1);
+                assert_eq!(observation.powered.perception.len(), 2);
+                if axes.iter().all(|(joint, command)| {
+                    let Direct::Velocity(speed) = command else {
+                        unreachable!()
+                    };
+                    observation.powered.encoders[joint]
+                        .value
+                        .is_some_and(|reading| reading.velocity * speed.signum() > 0.5)
+                }) {
+                    editor
+                        .run
+                        .command_devices(observation.identity.clone(), None)
+                        .unwrap();
+                    break;
+                }
+                editor
+                    .run
+                    .command_devices(
+                        observation.identity.clone(),
+                        Some(Lease {
+                            commands: axes.clone(),
+                            until: Instant::now() + Duration::from_millis(150),
+                        }),
+                    )
+                    .unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let labels = ui::frame(&ctx, &mut editor, vec![]);
+        assert!(!labels.contains_key("Hold to drive"));
+        assert!(labels.contains_key("Color") && labels.contains_key("Depth"));
+        for device in ["Waveshare DDSM115", "Waveshare DDSM115 2"] {
+            assert!(
+                labels.contains_key(&format!("{device} · Wheel rotation")),
+                "{device}"
+            );
+        }
+        ui::click(&ctx, &mut editor, "Stop");
+        let session = editor.session.as_mut().unwrap();
+        let destination = folder.path().join("my first robot");
+        let saved = session
+            .plan_first_save(&destination, "My first robot".into(), false, false)
+            .unwrap()
+            .commit(session)
+            .unwrap();
+        let root = crate::resolution::resolve(saved).unwrap();
+        root.require_valid().unwrap();
+        assert_eq!(crate::run::manual_subjects(&root), vec![robot]);
     }
 
     #[test]
@@ -480,25 +1561,15 @@ mod tests {
             assert!(Instant::now() < until, "missing assets");
             std::thread::sleep(Duration::from_millis(5));
         }
-        ui_qualification::click(&ctx, &mut editor, "Devices");
-        let labels =
-            ui_qualification::frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 720.));
-        assert!(labels.contains_key("Try manually"));
-        for label in [
-            "Graph",
-            "Table",
-            "Add Behavior",
-            "Create Driver",
-            "Add Controller",
-            "Build",
-        ] {
-            assert!(!labels.contains_key(label));
-        }
-        ui_qualification::click(&ctx, &mut editor, "Try manually");
+        let original_entry = editor.active.clone().unwrap();
+        ui_qualification::click(&ctx, &mut editor, "Place in a room");
         assert!(
-            editor.pending.is_none(),
-            "Temporary simulation must not require saving or discarding the robot."
+            editor.pending.is_none() && editor.untitled(),
+            "{:?}",
+            editor.error
         );
+        assert!(!editor.run.preparing && editor.run.state.mode == Mode::Stopped);
+        ui_qualification::click(&ctx, &mut editor, "Play");
         let until = Instant::now() + Duration::from_secs(10);
         let wait = |editor: &mut Editor, time_ns: u64| {
             while editor.run.state.mode != Mode::Running
@@ -525,30 +1596,51 @@ mod tests {
         };
         wait(&mut editor, 100_000_000);
         let prepared = editor.run.state.prepared.clone().unwrap();
-        assert!(prepared.devices_only && prepared.allows_direct());
+        assert!(prepared.purpose == crate::run::Purpose::Manual && prepared.allows_direct());
         assert_eq!(prepared.graph.constraints.len(), 5);
         let labels =
             ui_qualification::frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 720.));
         assert!(
-            labels.contains_key("D435 depth stream · Depth")
-                && labels.contains_key("D435 color stream · RGB"),
+            labels.contains_key("Color")
+                && labels.contains_key("Depth")
+                && labels.contains_key("Open camera")
+                && editor.canvas.contains(labels["Select a device above"])
+                && labels["Select a device above"].y > labels["Open camera"].y,
             "Missing camera views: {:?}",
             labels.keys()
         );
         assert!(
-            !labels.contains_key("Open camera"),
-            "The manual sidebar duplicates the visible camera feeds"
+            !labels.contains_key("Views") && !labels.contains_key("Hold to drive"),
+            "A custom robot uses its own motors without the starter direction mapping"
         );
         assert!(labels["Check alignment"].y < 650.);
+        ctx.style_mut_of(ctx.theme(), |style| {
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+        });
         ui_qualification::click(&ctx, &mut editor, "Check alignment");
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let frame = ui_qualification::frame(&ctx, &mut editor, vec![]);
+            let screen = egui::vec2(1280., 720.);
+            let frame = ui_qualification::frame_size(&ctx, &mut editor, vec![], screen);
             if frame.contains_key("Alignment check results") {
                 assert!(
                     frame
                         .keys()
                         .any(|label| label.starts_with("Facing in world axes"))
+                );
+                for _ in 0..3 {
+                    ui_qualification::frame_size(&ctx, &mut editor, vec![], screen);
+                }
+                let shown = ui_qualification::frame_size(&ctx, &mut editor, vec![], screen);
+                let heading = shown["Alignment check results"];
+                let reading = shown
+                    .iter()
+                    .find(|(s, _)| s.starts_with("Facing in world axes"))
+                    .unwrap()
+                    .1;
+                assert!(
+                    reading.y < 676. && heading.y < reading.y && heading.y > 112.,
+                    "Compact alignment result fell out of view at {heading:?}, {reading:?}"
                 );
                 break;
             }
@@ -618,9 +1710,9 @@ mod tests {
                 .values()
                 .all(|a| a.target.is_none())
         );
-        ui_qualification::click(&ctx, &mut editor, "Back to devices");
+        editor.request(crate::app::Intent::Open(original_entry));
         assert!(editor.pending.is_none());
-        assert!(editor.try_system.is_none());
+        assert_eq!(editor.document_tabs().len(), 2);
         assert_eq!(editor.document().unwrap().digest(), digest);
         assert!(editor.source_dirty());
         assert_eq!(

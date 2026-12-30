@@ -84,6 +84,18 @@ impl DocumentSession {
         uid: DefinitionUid,
         occurrence: InstanceId,
     ) -> Result<(DocumentSession, ComponentDraft), String> {
+        self.begin_component_draft_at(owner, name, uid, occurrence, Pose::default())
+    }
+
+    /// Keep a placed object's initial pose and its new definition in a single undo step.
+    pub fn begin_component_draft_at(
+        &self,
+        owner: &Path,
+        name: &str,
+        uid: DefinitionUid,
+        occurrence: InstanceId,
+        pose: Pose,
+    ) -> Result<(DocumentSession, ComponentDraft), String> {
         if self.component_draft.is_some() {
             return Err("Finish or cancel the Component currently being created.".into());
         }
@@ -149,7 +161,7 @@ impl DocumentSession {
             expected_uid: None,
             package_entry: None,
             label: Some(label),
-            pose: Pose::default(),
+            pose,
             placement: Placement::Free,
             parameters: BTreeMap::new(),
         };
@@ -302,16 +314,48 @@ impl DocumentSession {
                 before: draft.original.clone(),
                 after: assembly,
             }],
-            added_component: Some(AddedComponent {
+            added_components: vec![AddedComponent {
                 path: draft.path.clone(),
                 document,
-            }),
+            }],
             before_selection: self.selection.clone(),
             after_selection: selection.clone(),
             project_transaction: false,
         });
         next.selection = selection;
         next.redo.clear();
+        *self = next;
+        Ok(view)
+    }
+
+    /// Place an editable assembly and its first physical part together.
+    /// Both definitions use normal creation, ownership and disk conflict checks.
+    /// Publish only the final graph so a failed placement leaves no empty assembly.
+    pub fn finish_assembly_with_body(
+        &mut self,
+        draft: &ComponentDraft,
+        candidate: &DocumentSession,
+        name: &str,
+        uid: DefinitionUid,
+        populate: impl FnOnce(&mut DocumentSession, &ComponentDraft) -> Result<(), String>,
+    ) -> Result<ResolvedRoot, String> {
+        let mut next = self.clone();
+        next.finish_component_draft(draft, candidate, None)?;
+        let (mut body, part) =
+            next.begin_component_draft(&draft.path, name, uid, InstanceId::new("body").unwrap())?;
+        // The body now owns a destination. Its author can stage geometry before
+        // the first resolution, without duplicating the component path rules.
+        populate(&mut body, &part)?;
+        let view = next.finish_component_draft(&part, &body, None)?;
+        // The intermediate change edited only the newly added assembly.
+        // Its final contents belong in the parent's original insertion.
+        let body_change = next.undo.pop().expect("finished physical part");
+        let placement = next.undo.last_mut().expect("finished assembly");
+        placement.added_components[0].document = next.files[&draft.path].document.clone();
+        placement
+            .added_components
+            .extend(body_change.added_components);
+        next.selection = placement.after_selection.clone();
         *self = next;
         Ok(view)
     }

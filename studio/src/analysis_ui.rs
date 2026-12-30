@@ -3,47 +3,19 @@ pub(crate) mod charts;
 pub(crate) mod events;
 mod pins;
 pub(crate) use charts::{controller_charts, pinned as pinned_charts, signals};
-use pins::CapturePins;
-pub(crate) use pins::{MAX_PLOT_PINS, Pin, PlotLane, SignalKey};
+pub(crate) use pins::{MAX_PLOT_PINS, Pin, Pins, SignalKey};
 
 use bevy_egui::egui;
 
 use crate::app::Editor;
 use crate::run_observation::Entry;
 use crate::ui::{theme, widgets};
-use phoxal::model::identity::ExecutionIdentity;
 
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) camera: Option<crate::run_ui::camera_view::Target>,
     pub live_logs: events::LiveFilter,
     pub live_execution: events::LiveFilter,
-    chart_run: Option<ExecutionIdentity>,
-    chart_window: charts::TimelineWindow,
-    free_plot: CapturePins,
-    scenario_plot: CapturePins,
-}
-
-impl State {
-    pub(crate) fn chart_window(&mut self, run: &ExecutionIdentity) -> &mut charts::TimelineWindow {
-        if self.chart_run.as_ref() != Some(run) {
-            self.chart_run = Some(run.clone());
-            self.chart_window = charts::TimelineWindow::default();
-        }
-        &mut self.chart_window
-    }
-
-    pub(crate) fn plot_pins(
-        &mut self,
-        lane: PlotLane,
-        capture: &ExecutionIdentity,
-    ) -> &mut CapturePins {
-        match lane {
-            PlotLane::Free => &mut self.free_plot,
-            PlotLane::Scenario => &mut self.scenario_plot,
-        }
-        .for_capture(capture)
-    }
 }
 
 pub(crate) fn event_list<'a>(
@@ -325,10 +297,10 @@ fn charts_button(ui: &mut egui::Ui, editor: &mut Editor) {
         widgets::Action::Ordinary,
         crate::run_ui::charts::available(editor),
     )
-    .on_hover_text("Open charts for the displayed capture in the Test tray.")
+    .on_hover_text("Show charts below the viewport for this capture.")
     .on_disabled_hover_text("Start a simulation or test to capture signals.")
     .clicked()
     {
-        crate::workbench::show_test_charts(editor);
+        crate::workbench::show_charts(editor);
     }
 }

@@ -1,4 +1,4 @@
-//! Depth-tested boundaries for shaded Design geometry.
+//! Depth-tested design edges and selection outlines in the room.
 
 use super::{camera, selection::SurfaceMaterial, update_camera};
 use crate::{app::Editor, source::Geometry};
@@ -79,9 +79,10 @@ pub(super) fn install(app: &mut App) {
 }
 
 pub(super) fn enabled(editor: &Editor) -> bool {
-    crate::workbench::activity::design_active(editor)
-        && !super::runtime(editor)
-        && !editor.view.collision_only
+    use crate::workbench::activity;
+    !editor.view.collision_only
+        && (activity::setup_active(editor)
+            || (activity::design_active(editor) && !super::runtime(editor)))
 }
 
 fn draw(
@@ -92,7 +93,10 @@ fn draw(
     if !enabled(&editor) {
         return;
     }
-    let shaded_only = editor.view.surface_style == camera::SurfaceStyle::Shaded;
+    // A selected object should keep the same material color in the room and
+    // in the onboard image. Ordinary unselected objects need no edge overlay.
+    let shaded_only = crate::workbench::activity::setup_active(&editor)
+        || editor.view.surface_style == camera::SurfaceStyle::Shaded;
     let default_color = if crate::ui::theme::is_dark() {
         Color::srgba(0.55, 0.61, 0.69, 0.81)
     } else {

@@ -4,7 +4,7 @@ use phoxal::model::identity::{DefinitionUid, InstanceId};
 use std::collections::BTreeSet;
 
 pub(in crate::workbench) fn command(ui: &mut egui::Ui, editor: &mut Editor) {
-    if !super::super::activity::design_active(editor) {
+    if !super::authoring_setup(editor) {
         return;
     }
     let Some(doc) = editor.document() else { return };
@@ -119,14 +119,6 @@ fn scenario_attachment(ui: &mut egui::Ui, editor: &mut Editor) {
         })
         .collect();
     let [first, second] = selected.as_slice() else {
-        widgets::button::icon_action(
-            ui,
-            Icon::System,
-            "Attach participants",
-            widgets::Action::Ordinary,
-            false,
-        )
-        .on_disabled_hover_text("Select a participant, then Shift-click another in the viewport.");
         return;
     };
     let primary = |id: &InstanceId| graph.primary(std::slice::from_ref(id));

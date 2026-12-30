@@ -1,9 +1,6 @@
-//! Scene-only playback presentation over the existing Controller and worker commands.
+//! One set of controls for a room, its starting arrangement and its recorded observations.
 use super::*;
 use crate::run::PlaybackAction;
-
-const RESTART_HELP: &str =
-    "Start a new run at time zero using the current source. A paused run stays paused.";
 
 pub(crate) fn source_lifecycle(ui: &mut egui::Ui, editor: &mut Editor) {
     if !scene_visible(editor) {
@@ -48,343 +45,404 @@ pub(crate) fn source_lifecycle(ui: &mut egui::Ui, editor: &mut Editor) {
         );
     }
 }
-use widgets::button::transport as control;
 pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor) {
     if !scene_visible(editor) {
         return;
     }
-    if editor.run.replay.active() {
-        widgets::transport::panel(root, "scene-playback", |ui| {
-            ui.set_min_height(32.);
-            ui.colored_label(
-                theme::WARNING.color(),
-                if editor.run.replay.playing() && editor.run.state.mode == Mode::Running {
-                    "Catching up · 2×"
-                } else {
-                    "Replay · Read only"
-                },
-            );
-            let t = editor.run.replay.time().unwrap();
-            if let Some((at, label)) = editor
-                .run
-                .replay
-                .marks
-                .iter()
-                .rev()
-                .find(|(at, _)| *at <= t)
-            {
-                ui.label(format!("{:.2} s   {label}", *at as f64 / 1e9));
-            }
-        });
-        super::timeline::panel(root, editor);
-        return;
+    let reviewing = editor.run.replay.active() && editor.displayed_capture().is_some();
+    if !reviewing {
+        widgets::transport::panel(root, "scene-playback", |ui| strip(ui, editor));
     }
-    widgets::transport::panel(root, "scene-playback", |ui| {
-        let alongside_results = crate::scenario_ui::results_visible(editor);
-        let editing = editor.edit_in_progress();
-        let setup = if !editor.run.preparing && !editing {
-            super::readiness::inspect(ui.ctx(), editor)
-        } else {
-            None
-        };
-        let stale = !editor.run.preparing
-            && editor.run.state.mode != Mode::Stopped
-            && source_changed(editor);
-        if alongside_results {
-            ui.strong("Free simulation")
-                .on_hover_text("Play the current setup independently of the test result below.");
-        }
-        let blocked = setup.as_ref().is_some_and(super::readiness::Setup::blocked);
-        let play_review = ui
-            .horizontal(|ui| {
-                let review = controls(
-                    ui,
-                    editor,
-                    editor.run.state.mode == Mode::Stopped && blocked,
-                );
-                ui.separator();
-                readout(ui, editor);
-                review
-            })
-            .inner;
-        if !scenario_playback(editor)
-            && let Some(pace) = widgets::transport::pace(ui, editor.run.state.pacing, true)
-            && let Err(error) = editor.run.pacing(pace)
-        {
-            editor.fail(error);
-        }
-        if scenario_playback(editor) && editor.displayed_capture().is_some() {
-            let ready = matches!(editor.run.state.mode, Mode::Running | Mode::Paused)
-                && !editor.run.preparing
-                && !editor.run.state.resetting;
-            let pose_count = super::retainable_poses(editor).count();
-            if editor.editable()
-                && widgets::button::icon_action(
-                    ui,
-                    Icon::Check,
-                    "Use poses in Setup",
-                    widgets::Action::Ordinary,
-                    ready && !stale && pose_count > 0 && !editor.edit_in_progress(),
-                )
-                .on_hover_text(format!(
-                    "Update {pose_count} starting placements and return to Setup."
-                ))
-                .on_disabled_hover_text(if stale {
-                    "Restart with changes before keeping poses."
-                } else if pose_count == 0 {
-                    "This run has no free participant poses to retain."
-                } else {
-                    FINISH_EDIT
-                })
-                .clicked()
-                && let Err(error) = super::keep_scenario_poses(editor)
-            {
-                editor.fail(error);
-            }
-        }
+    if (editor.run.timeline_open || reviewing)
+        && editor.run.replay.bounds().is_some()
+        && editor.displayed_capture().is_some()
+    {
+        super::timeline::panel(root, editor);
+    }
+}
 
-        let capture_restart = run_options(ui, editor, stale, blocked);
-        crate::scenario_ui::setup_runner_action(ui, editor);
-        let capture_status = capture_outdated(editor, stale);
-        if editing && !editor.run.preparing {
-            ui.add(egui::Label::new(egui::RichText::new("Finish the edit first.").weak()).extend())
-                .on_hover_text(FINISH_EDIT);
+/// The transport and Find Action share labels, states and effects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Control {
+    Play,
+    PlayChanges,
+    Pause,
+    Resume,
+    Step,
+    Stop,
+    Reset,
+    EditStart,
+    BackToRun,
+    BackToLive,
+}
+
+impl Control {
+    pub(crate) const fn presentation(self) -> (Icon, &'static str, &'static str) {
+        use Control::*;
+        match self {
+            Play => (Icon::Play, "Play", "Start from the positions in this room."),
+            PlayChanges => (
+                Icon::Play,
+                "Play changes",
+                "Start a new run from the edited arrangement.",
+            ),
+            Pause => (
+                Icon::Pause,
+                "Pause",
+                "Freeze time and release the controls.",
+            ),
+            Resume => (
+                Icon::Play,
+                "Resume",
+                "Continue this run from the paused position.",
+            ),
+            Step => (Icon::Step, "Step", "Advance one simulation step."),
+            Stop => (
+                Icon::Stop,
+                "Stop",
+                "End playback and return to the editable starting positions.",
+            ),
+            Reset => (
+                Icon::Reset,
+                "Reset run",
+                "Return to the positions captured when this run started.",
+            ),
+            EditStart => (
+                Icon::Move,
+                "Edit start",
+                "Pause and edit the starting positions. This keeps the current run available.",
+            ),
+            BackToRun => (
+                Icon::Back,
+                "Back to run",
+                "Show the paused run. Your edits stay in the starting arrangement.",
+            ),
+            BackToLive => (
+                Icon::Back,
+                "Back to live",
+                "Leave replay and show the latest observation.",
+            ),
         }
-        let restart = if stale {
-            let label = "Restart with changes";
-            let message = (capture_status == Some(true)).then_some("Capture out of date");
-            let mut size = widgets::button::action_size(ui, label);
-            if let Some(message) = message {
-                size.x += transport_text_width(ui, message) + ui.spacing().item_spacing.x;
+    }
+
+    fn visible(self, editor: &Editor) -> bool {
+        use Control::*;
+        let run = &editor.run;
+        if run.replay.active() {
+            return self == BackToLive;
+        }
+        let mode = run.state.mode;
+        let editing = run.editing_start;
+        match self {
+            Play => mode == Mode::Stopped,
+            PlayChanges => mode != Mode::Stopped && !run.preparing && source_changed(editor),
+            Pause => mode == Mode::Running && !editing,
+            Resume | Step => mode == Mode::Paused && !editing,
+            Reset | Stop => mode != Mode::Stopped,
+            EditStart | BackToRun => {
+                matches!(mode, Mode::Running | Mode::Paused)
+                    && editor.editable()
+                    && editing == (self == BackToRun)
             }
-            if size.x > ui.available_size_before_wrap().x {
-                ui.end_row();
-            }
-            ui.allocate_ui_with_layout(
-                size,
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    if let Some(message) = message {
-                        ui.colored_label(theme::WARNING.color(), message)
-                            .on_hover_text(
-                                "This simulation still uses the earlier captured source.",
-                            );
-                    }
-                    let action = if blocked {
-                        widgets::Action::Ordinary
-                    } else {
-                        widgets::Action::Primary
-                    };
-                    let response = widgets::action(ui, label, action, start_ready(editor))
-                        .on_hover_text(if blocked {
-                            "Review the setup issues that prevent restarting."
-                        } else {
-                            RESTART_HELP
-                        })
-                        .on_disabled_hover_text(FINISH_EDIT);
-                    response.clicked().then_some(response.id)
-                },
-            )
-            .inner
+            BackToLive => false,
+        }
+    }
+
+    fn ready(self, editor: &Editor) -> bool {
+        if self == Self::Stop {
+            !editor.run.state.resetting
         } else {
-            None
+            start_ready(editor)
         }
-        .or(capture_restart);
-        if restart.is_some()
-            && !blocked
-            && let Err(error) = super::restart(editor)
-        {
+    }
+
+    pub(crate) fn available(self, editor: &Editor) -> bool {
+        scene_visible(editor)
+            && !crate::scenario_ui::visual_active(editor)
+            && self.visible(editor)
+            && self.ready(editor)
+    }
+
+    pub(crate) fn invoke(self, editor: &mut Editor) {
+        if let Err(error) = self.execute(editor) {
             editor.fail(error);
         }
-        let stopped = editor.run.state.mode == Mode::Stopped;
-        if let Some(setup) = setup.filter(|_| !editor.run.preparing && (stopped || blocked)) {
-            let label = "Ready to play";
-            let ready = (stopped
-                && !alongside_results
-                && transport_text_width(ui, label) <= ui.available_size_before_wrap().x)
-                .then_some(label);
-            setup.show(ui, editor, ready, play_review.or(restart));
+    }
+
+    fn execute(self, editor: &mut Editor) -> Result<(), String> {
+        use Control::*;
+        match self {
+            Play | PlayChanges => {
+                super::restart(editor)?;
+                if self == PlayChanges {
+                    editor.run.play_when_admitted();
+                }
+            }
+            Pause => editor.run.action(PlaybackAction::Pause)?,
+            Resume => editor.run.action(PlaybackAction::Resume)?,
+            Step => editor.run.action(PlaybackAction::Step)?,
+            Stop => editor.run.stop()?,
+            Reset => {
+                editor.run.action(PlaybackAction::Reset)?;
+                if editor.run.editing_start {
+                    leave_start_editor(editor);
+                    editor.run.editing_start = false;
+                }
+            }
+            EditStart => {
+                super::release_viewport(editor)?;
+                editor.run.pause_for_authoring()?;
+                editor.run.editing_start = true;
+                if let Some(id) = editor
+                    .run
+                    .inspector
+                    .selection
+                    .as_ref()
+                    .and_then(|selected| inspection::starting_participant(editor, selected))
+                {
+                    crate::workbench::object_editor::select_for_task(editor, id);
+                }
+            }
+            BackToRun => {
+                leave_start_editor(editor);
+                editor.run.editing_start = false;
+            }
+            BackToLive => editor.run.replay.live(),
         }
+        Ok(())
+    }
+}
+
+fn strip(ui: &mut egui::Ui, editor: &mut Editor) {
+    ui.set_min_height(32.);
+    let editing = editor.edit_in_progress_except_occurrence_inspection();
+    let mut setup = (!editor.run.preparing && !editing)
+        .then(|| super::readiness::inspect(ui.ctx(), editor))
+        .flatten();
+    let blocked = setup.as_ref().is_some_and(super::readiness::Setup::blocked);
+    let stopped = editor.run.state.mode == Mode::Stopped;
+    let stale = Control::PlayChanges.visible(editor);
+    let purpose = if editor.run.purpose == crate::run::Purpose::Manual {
+        "Simulation · Manual"
+    } else {
+        "Simulation · Programs"
+    };
+    ui.strong(purpose).on_hover_text(if stopped {
+        "Choose who controls the simulated devices in Run options."
+    } else {
+        "Stop playback before switching between manual control and installed programs."
     });
-    if editor.run.replay.bounds().is_some() && editor.displayed_capture().is_some() {
-        super::timeline::panel(root, editor);
-    }
-}
-
-fn scenario_playback(editor: &Editor) -> bool {
-    editor
-        .document()
-        .is_some_and(|document| document.kind() == crate::source::Kind::Scenario)
-}
-
-fn transport_text_width(ui: &egui::Ui, label: &str) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    ui.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(label.into(), font, ui.visuals().text_color())
-            .size()
-            .x
-    })
-}
-
-fn capture_outdated(editor: &Editor, stale: bool) -> Option<bool> {
-    if editor.run.preparing || editor.run.state.mode == Mode::Stopped {
-        return None;
-    }
-    let capture = editor.run.state.prepared.as_ref()?;
-    let current = editor.resolved.as_ref()?;
-    (current.entry == capture.root.entry && (stale || !editor.assets.is_loading())).then_some(stale)
-}
-
-fn controls(ui: &mut egui::Ui, editor: &mut Editor, setup_blocked: bool) -> Option<egui::Id> {
-    let mode = editor.run.state.mode;
-    let retained = editor.run.state.prepared.is_some() && mode != Mode::Stopped;
-    let ready = start_ready(editor);
-    let play = widgets::button::transport_response(
-        ui,
-        Icon::Play,
-        if mode == Mode::Paused {
-            "Resume"
+    let mut review = None;
+    if stopped || stale {
+        let control = if stale {
+            Control::PlayChanges
         } else {
-            "Play"
-        },
-        ready && matches!(mode, Mode::Stopped | Mode::Paused),
-        mode == Mode::Running && !editor.run.state.resetting,
-        if editor.edit_in_progress() {
-            FINISH_EDIT
-        } else if setup_blocked {
-            "Review the setup issues that prevent playback."
-        } else {
-            "Play the Scene or resume the paused simulation."
-        },
-    );
-    if play.clicked() && !setup_blocked {
-        let result = if mode == Mode::Paused {
-            editor.run.action(PlaybackAction::Resume)
-        } else {
-            start(editor, crate::powered::HostMode::LinuxVm)
+            Control::Play
         };
-        if let Err(error) = result {
-            editor.fail(error);
+        let (icon, label, help) = control.presentation();
+        let response = widgets::button::icon_action(
+            ui,
+            icon,
+            label,
+            if blocked || super::drive::offers_first_drive(editor) {
+                widgets::Action::Ordinary
+            } else {
+                widgets::Action::Primary
+            },
+            control.ready(editor),
+        )
+        .on_disabled_hover_text(if editing {
+            FINISH_EDIT
+        } else {
+            "Preparing the simulation."
+        })
+        .on_hover_text(if blocked {
+            "Review the issues preventing playback."
+        } else {
+            help
+        });
+        if response.clicked() {
+            // The user can retry faster than the periodic source check.
+            if blocked
+                && editor
+                    .resolved
+                    .as_ref()
+                    .is_some_and(|root| root.has_restored_reference())
+            {
+                if let Err(error) = editor.refresh() {
+                    editor.fail(error);
+                    return;
+                }
+                setup = super::readiness::inspect(ui.ctx(), editor);
+            }
+            if setup.as_ref().is_some_and(super::readiness::Setup::blocked) {
+                review = Some(response.id);
+            } else {
+                control.invoke(editor);
+            }
         }
     }
-    if control(
-        ui,
-        Icon::Pause,
-        "Pause",
-        mode == Mode::Running && !editor.run.state.resetting,
-        mode == Mode::Paused && !editor.run.state.resetting,
-        "Pause the simulation.",
-    ) && let Err(error) = editor.run.action(PlaybackAction::Pause)
-    {
-        editor.fail(error);
+    if !stopped {
+        run_controls(ui, editor, stale);
     }
-    if control(
-        ui,
-        Icon::Step,
-        "Step",
-        mode == Mode::Paused && !editor.run.state.resetting,
-        false,
-        "Advance one simulation step while paused.",
-    ) && let Err(error) = editor.run.action(PlaybackAction::Step)
-    {
-        editor.fail(error);
+    if !stopped || editor.run.preparing {
+        readout(ui, editor);
     }
-    if widgets::action(
-        ui,
-        "Stop",
-        widgets::Action::Ordinary,
-        retained && !editor.run.preparing,
-    )
-    .on_hover_text("Stop the simulation and return to editing placement.")
-    .on_disabled_hover_text("Start a simulation before stopping it.")
-    .clicked()
-        && let Err(error) = editor.run.stop()
-    {
-        editor.fail(error);
+    run_options(ui, editor, stale);
+    crate::scenario_ui::setup_runner_action(ui, editor);
+    if editing && !editor.run.preparing {
+        ui.weak("Apply or cancel the edit to play.");
+    } else if let Some(setup) = setup.filter(|_| !editor.run.preparing && (stopped || blocked)) {
+        setup.show(ui, editor, review);
     }
-    if scenario_playback(editor)
-        && retained
-        && control(
-            ui,
-            Icon::Reset,
-            "Restart",
-            ready && matches!(mode, Mode::Running | Mode::Paused),
-            false,
-            "Return to the captured starting setup.",
-        )
-        && let Err(error) = editor.run.action(PlaybackAction::Reset)
-    {
-        editor.fail(error);
-    }
-    (play.clicked() && setup_blocked).then_some(play.id)
 }
-fn run_options(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    stale: bool,
-    blocked: bool,
-) -> Option<egui::Id> {
+
+fn run_controls(ui: &mut egui::Ui, editor: &mut Editor, stale: bool) {
+    use Control::*;
+    let mut pressed = None;
+    for control in [Pause, Resume, Step, Stop, Reset, EditStart, BackToRun] {
+        if !control.visible(editor) {
+            continue;
+        }
+        let (icon, label, help) = control.presentation();
+        let help = if control == Reset && stale {
+            "Reset to this run’s original start. Your edits stay in the room. Use Play changes to try them."
+        } else {
+            help
+        };
+        let ready = control.ready(editor);
+        let clicked = if matches!(control, Step | Stop) {
+            let help = if !ready && editor.run.state.resetting {
+                "Wait for the reset to finish."
+            } else if !ready {
+                FINISH_EDIT
+            } else {
+                help
+            };
+            widgets::button::toolbar_icon(ui, icon, label, help, None, ready).clicked()
+        } else {
+            widgets::button::icon_action(ui, icon, label, widgets::Action::Ordinary, ready)
+                .on_hover_text(help)
+                .on_disabled_hover_text(FINISH_EDIT)
+                .clicked()
+        };
+        if clicked {
+            pressed = Some(control);
+        }
+    }
+    if let Some(control) = pressed {
+        control.invoke(editor);
+    }
+    let editing = editor.run.editing_start;
+    let ready = start_ready(editor);
+    if !editing
+        && editor.run.replay.bounds().is_some()
+        && widgets::button::toolbar_icon(
+            ui,
+            Icon::Realtime,
+            "Timeline",
+            "Scrub the recorded frames without changing the live simulation.",
+            Some(editor.run.timeline_open),
+            ready,
+        )
+        .clicked()
+    {
+        editor.run.timeline_open = !editor.run.timeline_open;
+    }
+}
+
+fn run_options(ui: &mut egui::Ui, editor: &mut Editor, stale: bool) {
+    use widgets::submenu::{command, section};
     let retained = editor.run.state.prepared.is_some() && editor.run.state.mode != Mode::Stopped;
     let button = widgets::button::dropdown_action(
         ui,
         Icon::Settings,
         "Run options",
-        widgets::Action::Ordinary,
-        scenario_playback(editor) || retained || super::inspection::capture(editor).is_some(),
+        widgets::Action::Toolbar,
+        !editor.run.preparing && !editor.run.state.resetting,
     )
-    .on_disabled_hover_text("Start a simulation to make run data and playback actions available.");
-    let mut restart = false;
-    widgets::submenu::popup(&button, |ui| {
-        super::inspection::capture_menu(ui, editor);
-        if scenario_playback(editor) {
-            widgets::submenu::section(ui, "Playback speed");
-            for (pace, label) in [
-                (crate::run::Pacing::Realtime, "Realtime"),
-                (crate::run::Pacing::Fast, "Fast"),
-            ] {
-                if ui
-                    .selectable_label(editor.run.state.pacing == pace, label)
-                    .clicked()
-                {
-                    if let Err(error) = editor.run.pacing(pace) {
-                        editor.fail(error);
-                    }
-                    ui.close();
-                }
+    .on_hover_text("Control, speed and recorded data.")
+    .on_disabled_hover_text("Wait for the simulation to finish preparing.");
+    widgets::submenu::popup_above(&button, |ui| {
+        section(ui, "Control");
+        for (purpose, label, help) in [
+            (
+                crate::run::Purpose::Manual,
+                "Manual",
+                "Operate simulated devices directly. No project code runs.",
+            ),
+            (
+                crate::run::Purpose::Programs,
+                "Installed programs",
+                "Run installed software in the simulator.",
+            ),
+        ] {
+            ui.add_enabled_ui(!retained, |ui| {
+                widgets::form::menu_choice(ui, &mut editor.run.purpose, purpose, label)
+                    .on_hover_text(help)
+                    .on_disabled_hover_text("Stop the run to switch control.");
+            });
+        }
+        section(ui, "Playback speed");
+        for (pace, label) in [
+            (crate::run::Pacing::Realtime, "Realtime"),
+            (crate::run::Pacing::Fast, "Fast"),
+        ] {
+            let mut selected = editor.run.state.pacing;
+            if widgets::form::menu_choice(ui, &mut selected, pace, label).changed()
+                && let Err(error) = editor.run.pacing(selected)
+            {
+                editor.fail(error);
             }
         }
-        if !scenario_playback(editor)
-            && widgets::submenu::command(
+        if crate::scenario_ui::setup_program(editor).is_some() {
+            section(ui, "Tests");
+            crate::workbench::file_actions::FileAction::RunFolderTests.row(ui, editor);
+        }
+        if !retained {
+            if editor.displayed_capture().is_some() {
+                super::inspection::capture_menu(ui, editor);
+            }
+            return;
+        }
+        section(ui, "This run");
+        if !editor.run.editing_start
+            && editor.run.purpose == crate::run::Purpose::Manual
+            && command(
                 ui,
-                Icon::Reset,
-                "Reset capture",
+                Icon::Grid,
+                if editor.run.views_open {
+                    "Close extra views"
+                } else {
+                    "Camera views and plots"
+                },
                 "",
-                retained && !editor.run.preparing && !editor.run.state.resetting,
-                "Return to time zero using the captured source and application.",
+                true,
+                "Choose additional camera feeds, plots and layouts.",
             )
-            && let Err(error) = editor.run.action(PlaybackAction::Reset)
+        {
+            editor.run.views_open = !editor.run.views_open;
+        }
+        super::inspection::capture_menu(ui, editor);
+        if editor.editable()
+            && editor
+                .document()
+                .is_some_and(|doc| doc.kind() == crate::source::Kind::Scenario)
+            && command(
+                ui,
+                Icon::Check,
+                "Use current poses as start",
+                "",
+                !stale && start_ready(editor) && super::retainable_poses(editor).next().is_some(),
+                "Copy the current positions of free objects to the starting arrangement as one undoable edit.",
+            )
+            && let Err(error) = super::keep_scenario_poses(editor)
         {
             editor.fail(error);
         }
-        restart = !stale
-            && widgets::submenu::command(
-                ui,
-                Icon::Reset,
-                "Restart from current source",
-                "",
-                start_ready(editor) && retained,
-                if editor.edit_in_progress() {
-                    FINISH_EDIT
-                } else if blocked {
-                    "Review the setup issues that prevent restarting."
-                } else {
-                    RESTART_HELP
-                },
-            );
     });
-    restart.then_some(button.id)
 }
+
 fn readout(ui: &mut egui::Ui, editor: &Editor) {
     let mode = editor.run.state.mode;
     let status = if editor.run.state.resetting {
@@ -416,7 +474,11 @@ fn readout(ui: &mut egui::Ui, editor: &Editor) {
         ui,
         status,
         elapsed,
-        widgets::transport::Speed::Visible(ratio),
+        if available && mode == Mode::Running && ui.available_width() > 385. {
+            widgets::transport::Speed::Visible(ratio)
+        } else {
+            widgets::transport::Speed::Hidden
+        },
         theme::TEXT.color(),
         &[
             "Resetting",
@@ -456,7 +518,7 @@ mod qualification {
             .clone();
         environment.step_ns = 4_000_000;
         editor.apply(&[Edit::SetEnvironment(environment)]).unwrap();
-        click(&ctx, &mut editor, "Restart with changes");
+        click(&ctx, &mut editor, "Play changes");
         let labels = frame(&ctx, &mut editor, vec![]);
         assert!(
             labels.contains_key("Switch contact · Sample period 2\u{a0}ms"),
@@ -487,7 +549,7 @@ mod qualification {
                     .outer_rect
             };
             let transport = panel("scene-playback");
-            let bottom = if editor.run.replay.bounds().is_some() {
+            let bottom = if editor.run.timeline_open && editor.run.replay.bounds().is_some() {
                 let recording = panel("recording");
                 assert!((recording.bottom() - transport.top()).abs() < 1.);
                 assert!(recording.contains(labels["Back one second"]));
@@ -496,8 +558,8 @@ mod qualification {
                 transport.top()
             };
             assert!(labels.contains_key("Views") && labels.contains_key("Layout"));
-            assert!(crate::ui_qualification::structure_rect(&ctx).contains(labels["Browser"]));
-            assert!(!transport.contains(labels["Browser"]));
+            assert!(crate::ui_qualification::structure_rect(&ctx).contains(labels["Room"]));
+            assert!(!transport.contains(labels["Room"]));
             assert!((editor.canvas.left() - transport.left()).abs() < 1.);
             assert!(
                 editor.canvas.right() <= transport.right() + 1. && editor.canvas.width() > 200.
@@ -505,12 +567,11 @@ mod qualification {
             assert!((editor.canvas.bottom() - bottom).abs() < 1.);
             for label in [
                 "Resume",
-                "Pause",
+                "Reset run",
                 "Step",
                 "Stop",
                 "Run options",
-                "Realtime",
-                "Actual speed",
+                "Paused",
             ] {
                 assert!(
                     transport.contains(labels[label]),
@@ -519,7 +580,7 @@ mod qualification {
             }
             assert!(!labels.contains_key("Reset capture"));
             assert!(labels.contains_key("Paused"));
-            assert!(!labels.contains_key("Capture out of date"));
+            assert!(!labels.contains_key("Play changes"));
             assert!(!labels.keys().any(|label| label.ends_with('×')));
             assert!(!labels.contains_key("Fast"));
             for old in ["0.25×", "0.5×", "2×", "4×", "8×"] {
@@ -527,7 +588,7 @@ mod qualification {
             }
         }
         let tick = editor.run.state.observation.as_ref().unwrap().tick;
-        click(&ctx, &mut editor, "Realtime");
+        click(&ctx, &mut editor, "Run options");
         click(&ctx, &mut editor, "Fast");
         assert_eq!(editor.run.state.pacing, crate::run::Pacing::Fast);
         assert_eq!(editor.run.state.observation.as_ref().unwrap().tick, tick);
@@ -536,14 +597,13 @@ mod qualification {
             editor.run.state.observation.as_ref().unwrap().tick,
             tick + 1
         );
-        click(&ctx, &mut editor, "Fast");
+        click(&ctx, &mut editor, "Run options");
         click(&ctx, &mut editor, "Realtime");
         click(&ctx, &mut editor, "Resume");
         assert_eq!(editor.run.state.mode, Mode::Running);
         click(&ctx, &mut editor, "Pause");
         assert_eq!(editor.run.state.mode, Mode::Paused);
-        click(&ctx, &mut editor, "Run options");
-        click(&ctx, &mut editor, "Reset capture");
+        click(&ctx, &mut editor, "Reset run");
         assert_eq!(editor.run.state.observation.as_ref().unwrap().tick, 0);
         let document = editor.document().unwrap();
         let crate::source::Definition::Scene(scene) = document.definition() else {
@@ -555,7 +615,7 @@ mod qualification {
             .apply(&[crate::source::Edit::SetEnvironment(environment)])
             .unwrap();
         assert!(super::super::source_changed(&editor));
-        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Capture out of date"));
+        assert!(frame(&ctx, &mut editor, vec![]).contains_key("Play changes"));
         click(&ctx, &mut editor, "Stop");
         sync_editor(&mut editor);
         assert_eq!(editor.run.state.mode, Mode::Stopped);

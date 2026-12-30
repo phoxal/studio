@@ -56,7 +56,7 @@ fn build_menu_reports_the_host_target_without_starting_a_build() {
         DocumentSession::open(folder.path().join(name).join("system.xml")).unwrap(),
     );
     let ctx = context();
-    click(&ctx, &mut editor, "Devices");
+    click(&ctx, &mut editor, "Wiring");
     click(&ctx, &mut editor, "Diagnostics");
     click(&ctx, &mut editor, "Build");
     assert_eq!(current(&editor).target, SimulationTarget::Virtual);
@@ -75,7 +75,7 @@ fn build_output_shows_a_short_preparation_error_without_expanding_details() {
         DocumentSession::open(folder.path().join(name).join("system.xml")).unwrap(),
     );
     let ctx = context();
-    click(&ctx, &mut editor, "Devices");
+    click(&ctx, &mut editor, "Wiring");
     click(&ctx, &mut editor, "Diagnostics");
     let selection = current(&editor);
     let message = "The pinned Raspberry Pi OS Trixie ARM32 sysroot does not satisfy: libusb-1.0-0=1 (installed: 2:1.0.28-1).";
@@ -115,7 +115,7 @@ fn managed_build_remains_cancelable_after_its_host_selection_changes() {
     std::fs::write(component, xml).unwrap();
     let mut editor = Editor::testing(DocumentSession::open(fixture.join("system.xml")).unwrap());
     let ctx = context();
-    click(&ctx, &mut editor, "Devices");
+    click(&ctx, &mut editor, "Wiring");
     click(&ctx, &mut editor, "Diagnostics");
     assert_eq!(managed_target(&editor), Some(SimulationTarget::RaspberryPi));
     let selection = Selection {
@@ -126,7 +126,7 @@ fn managed_build_remains_cancelable_after_its_host_selection_changes() {
 
     click(&ctx, &mut editor, "Assemble");
     editor.apply(&[Edit::SetSystemHost(None)]).unwrap();
-    click(&ctx, &mut editor, "Devices");
+    click(&ctx, &mut editor, "Wiring");
     editor.poll();
     assert_eq!(managed_target(&editor), None);
     assert!(building(&editor));
@@ -212,7 +212,7 @@ fn manual_build_keeps_working_when_the_project_switches_to_scene() {
     let session = DocumentSession::open(folder.path().join("system.xml")).unwrap();
     let mut editor = Editor::testing(session);
     let context = context();
-    click(&context, &mut editor, "Devices");
+    click(&context, &mut editor, "Wiring");
     let selection = current(&editor);
     let (release, canceled) = hold_build(&mut editor, &selection);
 
@@ -228,8 +228,7 @@ fn manual_build_keeps_working_when_the_project_switches_to_scene() {
         &mut editor,
         "Open Cube drop world · scene.xml in a new tab",
     );
-    click(&context, &mut editor, "Preview Scene");
-    assert!(crate::workbench::activity::test_active(&editor));
+    assert!(crate::workbench::activity::setup_active(&editor));
     assert_eq!(
         editor.session.as_ref().unwrap().workspace_owner(),
         selection.system.owner
@@ -241,7 +240,6 @@ fn manual_build_keeps_working_when_the_project_switches_to_scene() {
     release.send(()).unwrap();
     await_terminal(&mut editor);
     assert_eq!(status(&context, &mut editor, false), None);
-    click(&context, &mut editor, "Back in navigation");
     click(&context, &mut editor, "Back in navigation");
     assert_eq!(
         status(&context, &mut editor, true).as_deref(),
@@ -354,7 +352,7 @@ fn manual_build_cancels_on_leaving_the_project_and_cannot_publish_to_another_own
     let (release, canceled) = hold_build(&mut editor, &first_selection);
 
     editor
-        .open_document(second.path().join("system.xml"), false)
+        .open_in_tab(crate::app::Intent::Open(second.path().join("system.xml")))
         .unwrap();
     editor.poll();
     assert!(building(&editor));

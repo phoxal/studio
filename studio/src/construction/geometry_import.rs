@@ -1,4 +1,5 @@
 //! Prepare an imported Solid for placement without writing to the destination.
+pub(crate) mod mass;
 use super::{Editor, ImportedFile, imported_solid_label, stage_import};
 use crate::{assets, preparation::Job, ui::widgets};
 use bevy_egui::egui;
@@ -11,6 +12,7 @@ use std::{
 struct Destination {
     owner: PathBuf,
     scope: Vec<InstanceId>,
+    anchor: Option<[f64; 2]>,
     revision: SourceDigest,
 }
 
@@ -18,6 +20,7 @@ impl Destination {
     fn current(editor: &Editor) -> Option<Self> {
         Some(Self {
             owner: editor.active.clone()?,
+            anchor: None,
             scope: editor.occurrence.clone(),
             revision: editor.document()?.digest(),
         })
@@ -32,7 +35,7 @@ impl Destination {
                 .is_some_and(|doc| doc.digest() == self.revision))
         .then_some(())
         .ok_or_else(|| {
-            "The import destination changed. Choose the file again in the intended Component."
+            "The import destination changed. Choose the file again in the intended room or component."
                 .into()
         })
     }
@@ -72,20 +75,93 @@ impl State {
     }
 }
 
-pub(super) fn begin(editor: &mut Editor) {
-    if editor.edit_in_progress() || !editor.editable() {
+fn target(editor: &Editor) -> Result<Destination, String> {
+    if !editor.editable() || !crate::workbench::activity::authoring_active(editor) {
+        return Err(
+            "Open an editable room or component. During playback, choose Edit start first.".into(),
+        );
+    }
+    if editor.edit_in_progress_except_occurrence_inspection()
+        || editor.viewport_command_active()
+        || crate::viewport::measurement::active(editor)
+    {
+        return Err("Finish or cancel the current edit before importing a mesh.".into());
+    }
+    if !crate::scene_ui::can_add_part(editor)
+        && !editor.document().is_some_and(|doc| {
+            doc.kind() == crate::source::Kind::Component && !doc.is_composite_component()
+        })
+    {
+        return Err(
+            "Drop the GLB in a room to start a robot, or open a part to add a solid.".into(),
+        );
+    }
+    Destination::current(editor).ok_or_else(|| "Open a room or component first.".into())
+}
+
+pub(super) fn begin(editor: &mut Editor, anchor: Option<[f64; 2]>) {
+    match target(editor) {
+        Ok(mut destination) => {
+            destination.anchor = anchor;
+            editor.construction.import.0 = Task::Picking(Picker {
+                destination,
+                job: crate::dialogs::pick_file("Import geometry", "GLB mesh", &["glb"]),
+            })
+        }
+        Err(error) => editor.fail(error),
+    }
+}
+
+/// A drop, like the file picker, only prepares a local preview. The operating
+/// system may deliver a drop without an intermediate pointer-move event.
+pub(crate) fn file_drop(ctx: &egui::Context, editor: &mut Editor) {
+    let files = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+    if files.is_empty()
+        || crate::ui::modal::blocks_owner(editor)
+        || egui::Popup::is_any_open(ctx)
+        || editor.native_utility_focus.is_some()
+    {
         return;
     }
-    if let Some(destination) = Destination::current(editor) {
-        editor.construction.import.0 = Task::Picking(Picker {
-            destination,
-            job: crate::dialogs::pick_file("Import Solid geometry", "GLB mesh", &["glb"]),
-        });
+    let result = match &files[..] {
+        [file] => target(editor).and_then(|dest| start(editor, dest, file.path().to_path_buf())),
+        _ => Err("Drop one GLB mesh at a time.".into()),
+    };
+    if let Err(error) = result {
+        editor.fail(error);
     }
 }
 
 pub(super) fn progress(ui: &egui::Ui, editor: &mut Editor, bounds: egui::Rect) -> bool {
     let Task::Preparing(import) = &editor.construction.import.0 else {
+        if ui.input(|i| !i.raw.hovered_files.is_empty()) && !crate::ui::modal::blocks_owner(editor)
+        {
+            let one=ui.input(|i| matches!(&i.raw.hovered_files[..],[file] if file.path.as_deref().is_some_and(crate::model::is_glb)));
+            let message = match target(editor) {
+                Err(error) => error,
+                Ok(_) if !one => "Drop one GLB mesh at a time.".to_string(),
+                Ok(_) if crate::scene_ui::can_add_part(editor) => {
+                    "Drop to preview a chassis or room object".to_string()
+                }
+                Ok(_) => "Drop to preview a solid".to_string(),
+            };
+            let rect = bounds.shrink(8.);
+            let painter = ui.painter().with_clip_rect(bounds);
+            painter.rect_stroke(
+                rect,
+                10,
+                (2., crate::ui::theme::ACCENT.color()),
+                egui::StrokeKind::Inside,
+            );
+            crate::ui::annotations::feedback(
+                ui,
+                bounds,
+                bounds.center(),
+                &message,
+                "The original file stays in place.",
+            );
+            return true;
+        }
         return false;
     };
     let (heading, detail) = ("Importing GLB geometry", "Reading and checking the mesh…");
@@ -122,8 +198,9 @@ pub(super) fn poll(editor: &mut Editor) {
                 return;
             }
             Some(result) => import.destination.check(editor).and_then(|()| {
-                let prepared = result
+                let mut prepared = result
                     .map_err(|error| format!("Could not import {}. {error}", import.file_name))?;
+                prepared.anchor = import.destination.anchor;
                 stage_import(editor, import.destination.owner, prepared)
             }),
         },
@@ -161,12 +238,15 @@ pub(super) fn load(path: &Path, cancel: &AtomicBool) -> Result<ImportedFile, Str
 }
 
 #[cfg(test)]
+mod drops;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui_qualification::{click, context, frame};
     use std::sync::{atomic::Ordering, mpsc};
 
-    fn component() -> (tempfile::TempDir, Editor) {
+    pub(super) fn component() -> (tempfile::TempDir, Editor) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("component.xml");
         std::fs::write(&path, r#"<component schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Import destination"/>"#).unwrap();

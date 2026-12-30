@@ -1,11 +1,11 @@
 //! Desktop presentation state over the shared execution worker.
-use phoxal::model::identity::{ExecutionIdentity, RunGeneration};
+use phoxal::model::identity::{ExecutionIdentity, InstanceId, RunGeneration};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::capture::{PreparationStage, Sources};
+use super::capture::{PreparationStage, Purpose, Sources};
 use super::{Command, GrabSpec, Mode, Pacing, Prepared, Readout, Simulation, Worker};
 use crate::assembly::Address;
 use crate::powered::HostMode;
@@ -20,6 +20,16 @@ pub(crate) struct ViewportGrab {
 }
 
 pub struct Controller {
+    pub(crate) purpose: Purpose,
+    pub(crate) subject: Option<InstanceId>,
+    /// Changes at a control boundary, never just because physics advanced.
+    pub(crate) control_revision: uuid::Uuid,
+    pub(crate) input: Option<super::input::Input>,
+    /// Show the authored poses while a previous capture stays paused and recoverable.
+    pub(crate) editing_start: bool,
+    pub(crate) timeline_open: bool,
+    pub(crate) views_open: bool,
+    play_on_admission: bool,
     pub(crate) replay: super::replay::Replay,
     pub(crate) live_controls: crate::run_ui::LiveControls,
     pub(super) worker: Worker,
@@ -56,6 +66,14 @@ pub enum PlaybackAction {
 impl Default for Controller {
     fn default() -> Self {
         Self {
+            purpose: Purpose::default(),
+            subject: None,
+            control_revision: uuid::Uuid::new_v4(),
+            input: None,
+            editing_start: false,
+            timeline_open: false,
+            views_open: false,
+            play_on_admission: false,
             replay: Default::default(),
             live_controls: Default::default(),
             worker: Worker::new(),
@@ -84,6 +102,10 @@ impl Default for Controller {
     }
 }
 impl Controller {
+    pub(super) fn invalidate_controls(&mut self) {
+        self.control_revision = uuid::Uuid::new_v4();
+    }
+
     fn require_live(&self) -> Result<(), String> {
         if self.replay.active() {
             return Err("Return to the latest frame before controlling the simulation.".into());
@@ -91,16 +113,18 @@ impl Controller {
         Ok(())
     }
     pub(crate) fn review(&mut self, time: u64, play: bool) -> Result<(), String> {
+        if self.editing_start {
+            return Err("Finish editing the start before opening a replay.".into());
+        }
         if !self.replay.active() {
+            self.release_input()?;
+            self.invalidate_controls();
             if self.grabbed.is_some() {
                 self.grab(None)?;
             }
             self.grabbed = None;
             self.grab_tool = false;
             self.grab_target = None;
-            if let Some(obs) = self.state.observation.as_ref() {
-                self.direct(obs.identity.clone(), None)?;
-            }
         }
         self.replay.seek(&self.state, time, play);
         Ok(())
@@ -108,6 +132,7 @@ impl Controller {
     pub(crate) fn queue_public_port(
         &self,
         identity: ExecutionIdentity,
+        source: crate::powered::live::Source,
         call: crate::powered::live::Call,
         expires: Instant,
         reply: tokio::sync::oneshot::Sender<Result<crate::powered::live::Receipt, String>>,
@@ -120,6 +145,7 @@ impl Controller {
         }
         // The worker returns queue errors through the same receipt channel.
         let _ = self.worker.send(Command::PublicPort {
+            source,
             identity,
             call,
             expires,
@@ -128,15 +154,22 @@ impl Controller {
     }
 
     pub(crate) fn tune(
-        &self,
+        &mut self,
         identity: ExecutionIdentity,
         address: Address,
         changes: Vec<(super::live_inspector::Setting, Option<f64>)>,
     ) -> Result<(), String> {
         self.require_live()?;
-        self.worker.send(Command::Tune(identity, address, changes))
+        if self.input.is_some() {
+            return Err("Release manual control before changing device settings.".into());
+        }
+        self.worker
+            .send(Command::Tune(identity, address, changes))?;
+        self.invalidate_controls();
+        Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn direct(
         &self,
         identity: ExecutionIdentity,
@@ -154,10 +187,67 @@ impl Controller {
         identity: ExecutionIdentity,
         request: Option<super::live_inspector::Lease>,
     ) -> Result<(), String> {
-        if request.is_some() {
+        if let Some(lease) = &request {
             self.require_live()?;
+            if self.editing_start
+                || self.preparing
+                || self.state.resetting
+                || self.state.mode != Mode::Running
+            {
+                return Err("Start or resume playback to control the robot.".into());
+            }
+            if self
+                .state
+                .observation
+                .as_ref()
+                .is_none_or(|obs| obs.identity != identity)
+            {
+                return Err("This command belongs to an earlier run.".into());
+            }
+            let prepared = self.state.prepared.as_ref().ok_or("No robot is running.")?;
+            prepared.validate_commands(
+                &lease.commands,
+                &self
+                    .state
+                    .observation
+                    .as_ref()
+                    .expect("checked capture identity")
+                    .tuning,
+            )?;
+            if lease
+                .commands
+                .keys()
+                .any(|address| address.scope.first() != self.subject.as_ref())
+            {
+                return Err("Select this robot before controlling its devices.".into());
+            }
         }
         self.worker.send(Command::Direct(identity, request))
+    }
+
+    pub(crate) fn select_subject(&mut self, next: InstanceId) -> Result<(), String> {
+        self.require_live()?;
+        if self.preparing
+            || self.state.resetting
+            || self.editing_start
+            || !matches!(self.state.mode, Mode::Running | Mode::Paused)
+            || !self
+                .state
+                .prepared
+                .as_ref()
+                .is_some_and(|p| p.purpose == Purpose::Manual && p.subjects.contains(&next))
+        {
+            return Err("Select a robot in the current run.".into());
+        }
+        self.release_input()?;
+        if self.subject.as_ref() != Some(&next) {
+            self.invalidate_controls();
+            self.inspector.manual = Default::default();
+            self.inspector.selection =
+                Some(crate::run_ui::Selection::Occurrence(vec![next.clone()]));
+            self.subject = Some(next);
+        }
+        Ok(())
     }
 
     pub(crate) fn host_mode(&self) -> HostMode {
@@ -170,7 +260,8 @@ impl Controller {
 
     #[cfg(test)]
     pub fn prepare(&mut self, path: PathBuf, host_mode: HostMode) {
-        self.prepare_from(path.clone(), host_mode, false, move || {
+        self.purpose = Purpose::Programs;
+        self.prepare_from(path.clone(), host_mode, move || {
             crate::resolution::resolve(&path).map(Sources::from)
         });
     }
@@ -179,9 +270,8 @@ impl Controller {
         &mut self,
         session: crate::documents::DocumentSession,
         host_mode: HostMode,
-        devices_only: bool,
     ) {
-        self.prepare_from(session.entry.clone(), host_mode, devices_only, move || {
+        self.prepare_from(session.entry.clone(), host_mode, move || {
             Sources::from_session(session)
         });
     }
@@ -190,10 +280,12 @@ impl Controller {
         &mut self,
         path: PathBuf,
         host_mode: HostMode,
-        devices_only: bool,
         resolve: impl FnOnce() -> Result<Sources, String> + Send + 'static,
     ) {
+        let purpose = self.purpose;
+        self.invalidate_controls();
         self.pause_when_ready = false;
+        self.play_on_admission = false;
         let (sender, receiver) = mpsc::sync_channel(crate::powered::PREPARATION_REPORT_CAPACITY);
         self.preparation_source = Some(path.clone());
         self.preparation_receiver = Some(Mutex::new(receiver));
@@ -205,12 +297,12 @@ impl Controller {
                 *progress.lock().unwrap_or_else(|error| error.into_inner()) = stage;
                 crate::preparation::wake();
             };
-            let prepared = Prepared::capture_resolved_for_play(
+            let prepared = Prepared::capture_world(
                 resolve()?,
                 &cancel,
                 Some(&sender),
                 host_mode,
-                devices_only,
+                purpose,
                 update,
             )?;
             update(prepared.startup_stage());
@@ -302,12 +394,15 @@ impl Controller {
             self.preparing = self.awaiting_admission.is_some();
         }
         let new = self.worker.read();
-        if let Some(awaiting) = &self.awaiting_admission
-            && (new
-                .prepared
+        let adopted = self.awaiting_admission.as_ref().is_some_and(|awaiting| {
+            new.prepared
                 .as_ref()
                 .is_some_and(|capture| Arc::ptr_eq(capture, awaiting))
-                || (new.error.is_some() && new.error != self.state.error))
+        });
+        if adopted
+            || (self.awaiting_admission.is_some()
+                && new.error.is_some()
+                && new.error != self.state.error)
         {
             // The worker can boot the Hosts in its first callback before publishing the Run.
             self.awaiting_admission = None;
@@ -344,17 +439,59 @@ impl Controller {
             || new.mode != self.state.mode
             || new.resetting != self.state.resetting
             || new.pacing != self.state.pacing;
-        if new.observation.as_ref().map(|o| &o.identity)
-            != self.state.observation.as_ref().map(|o| &o.identity)
+        if adopted
+            || new.observation.as_ref().map(|o| &o.identity)
+                != self.state.observation.as_ref().map(|o| &o.identity)
         {
+            if let Some(p) = new.prepared.as_ref()
+                && self
+                    .subject
+                    .as_ref()
+                    .is_none_or(|id| !p.subjects.contains(id))
+            {
+                self.subject = match p.subjects.as_slice() {
+                    [id] => Some(id.clone()),
+                    _ => None,
+                };
+            }
+            self.editing_start = false;
             self.grab_tool = false;
-            self.inspector.manual = Default::default();
+            // Reset replaces the execution, not the selected devices or their
+            // values. Only the next fresh press can send those values again.
+            let same_capture = self
+                .state
+                .prepared
+                .as_ref()
+                .zip(new.prepared.as_ref())
+                .is_some_and(|(previous, next)| Arc::ptr_eq(previous, next));
+            if !same_capture {
+                self.inspector.manual = Default::default();
+            }
             self.grab_target = None;
             self.grabbed = None;
         }
         self.replay.update(&new, Instant::now());
         self.speed.update(&new);
         self.state = new;
+        if self.attached() {
+            if let Err(error) = self.renew_input(None) {
+                self.error = Some(self.release_input().err().unwrap_or(error));
+            }
+        } else if (self.state.mode == Mode::Paused
+            || self.state.resetting
+            || self.state.mode == Mode::Faulted)
+            && let Err(error) = self.release_input()
+        {
+            self.error = Some(error);
+        }
+        if adopted
+            && std::mem::take(&mut self.play_on_admission)
+            && !self.pause_when_ready
+            && self.state.mode == Mode::Paused
+            && let Err(error) = self.action(PlaybackAction::Resume)
+        {
+            self.error = Some(error);
+        }
         if self.pause_when_ready && !self.preparing && !self.state.resetting {
             self.pause_when_ready = false;
             if let Err(error) = self.pause_for_authoring() {
@@ -365,15 +502,45 @@ impl Controller {
     }
 
     pub(crate) fn pause_for_authoring(&mut self) -> Result<(), String> {
+        self.release_input()?;
         self.replay.live();
-        self.pause_when_ready |= self.preparing || self.state.resetting;
-        if !self.state.resetting && self.state.mode == Mode::Running {
-            self.action(PlaybackAction::Pause)?;
+        // The last displayed frame can still say Paused when Resume is queued.
+        // This local workspace decision is ordered after all previous commands.
+        self.pause_when_ready |= self.preparing;
+        if self.preparing
+            || self.state.resetting
+            || matches!(self.state.mode, Mode::Running | Mode::Paused)
+        {
+            self.worker.send(Command::SuspendForAuthoring)?;
+            self.invalidate_controls();
         }
         Ok(())
     }
 
+    /// The inactive workspace has no viewport to poll preparation or refresh its badge.
+    pub(crate) fn poll_parked(&mut self) {
+        if self.preparing || self.pause_when_ready || self.state.resetting {
+            self.poll();
+        }
+    }
+
+    pub(crate) fn parked_mode(&self) -> Mode {
+        self.worker.read().mode
+    }
+
+    /// Only an explicit Play changes resumes a replacement. A failed preparation,
+    /// a reset or leaving the tab cannot accidentally resume the previous run.
+    pub(crate) fn play_when_admitted(&mut self) {
+        self.play_on_admission = self.preparing;
+    }
+
     pub fn stop(&mut self) -> Result<(), String> {
+        self.play_on_admission = false;
+        self.editing_start = false;
+        self.timeline_open = false;
+        // Stop cancels the worker even if the ordinary input queue is full.
+        self.input = None;
+        self.views_open = false;
         self.replay = Default::default();
         self.inspector.manual = Default::default();
         self.grab_tool = false;
@@ -386,7 +553,9 @@ impl Controller {
         self.preparation_progress = None;
         self.pending_metadata.clear();
         self.preparing = false;
-        self.worker.send(Command::Stop)
+        self.worker.send(Command::Stop)?;
+        self.invalidate_controls();
+        Ok(())
     }
     fn identity(&self) -> Result<ExecutionIdentity, String> {
         if self.state.resetting {
@@ -398,16 +567,21 @@ impl Controller {
             .map(|observation| observation.identity.clone())
             .ok_or_else(|| "no active Run".into())
     }
-    pub fn action(&self, action: PlaybackAction) -> Result<(), String> {
+    pub fn action(&mut self, action: PlaybackAction) -> Result<(), String> {
         let id = self.identity()?;
         self.require_live()?;
+        if matches!(action, PlaybackAction::Pause | PlaybackAction::Reset) {
+            self.release_input()?;
+        }
         let command = match action {
             PlaybackAction::Pause => Command::Pause(id),
             PlaybackAction::Resume => Command::Resume(id),
             PlaybackAction::Step => Command::Step(id),
             PlaybackAction::Reset => Command::Reset(id),
         };
-        self.worker.send(command)
+        self.worker.send(command)?;
+        self.invalidate_controls();
+        Ok(())
     }
     pub fn grab(&self, spec: Option<GrabSpec>) -> Result<(), String> {
         let id = self.identity()?;

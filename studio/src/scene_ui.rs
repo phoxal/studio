@@ -1,6 +1,10 @@
 //! Scene authoring uses ordinary System occurrences and explicit environment anchors.
 pub(crate) mod frame;
+mod parts;
 mod sun;
+#[cfg(test)]
+pub(crate) use parts::cube;
+pub(crate) use parts::{RoomPart, RoomPlacement, can_add_part};
 
 use crate::source::*;
 use crate::{
@@ -9,7 +13,9 @@ use crate::{
     ui::{theme, widgets},
 };
 use bevy_egui::egui;
-use phoxal::model::identity::{DefinitionUid, InstanceId, ObjectId};
+#[cfg(test)]
+use phoxal::model::identity::DefinitionUid;
+use phoxal::model::identity::{InstanceId, ObjectId};
 #[derive(Default)]
 pub struct State {
     placement: Option<Form>,
@@ -79,16 +85,19 @@ pub(crate) fn ground_offset(editor: &Editor) -> Result<f64, String> {
         .resolved
         .as_ref()
         .and_then(|root| root.world.as_ref())
-        .ok_or("Resolve the Scene environment first")?;
+        .ok_or("Check the room’s environment settings first.")?;
     if !world.environment.ground {
-        return Err("Enable Ground in the Environment first".into());
+        return Err("Turn on Ground in the environment settings first.".into());
     }
-    let id = editor.selected().ok_or("Select a Scene occurrence")?;
+    let id = editor.selected().ok_or("Select an object in the room.")?;
     let scope = &participant(editor, id)
-        .ok_or("Select a Scene participant")?
+        .ok_or("Select an object in the room.")?
         .path
         .instances;
-    let graph = editor.graph.as_ref().ok_or("Resolve the Scene first")?;
+    let graph = editor
+        .graph
+        .as_ref()
+        .ok_or("Resolve the room’s source issues first.")?;
     prepared_ground_offset(graph, &editor.assets.ready, scope)
 }
 
@@ -144,12 +153,52 @@ pub(crate) fn prepared_ground_offset_in(
     }
     Ok(-lowest)
 }
+
+/// The collision model only permits a standalone static mesh as a fixed fixture.
+/// Set this on a new placement or an editable form, never on a captured run.
+pub(crate) fn anchor_terrain(
+    include: &mut Include,
+    graph: &crate::assembly::Graph,
+    scope: &[InstanceId],
+) -> bool {
+    let child = crate::assembly::child_scope(scope, &include.id);
+    let mut bodies = graph
+        .bodies
+        .values()
+        .filter(|body| body.address.scope.starts_with(&child));
+    let Some(body) = bodies.next() else {
+        return false;
+    };
+    if body.solid.collider != Collider::StaticMesh || bodies.next().is_some() {
+        return false;
+    }
+    if matches!(include.placement, Placement::Free) {
+        let endpoint = if graph.primary(&child).is_ok() {
+            AnchorTarget::Primary
+        } else if let Some(target) = crate::assembly_ui::body_endpoint(&child, &body.address) {
+            AnchorTarget::Body(target)
+        } else {
+            return false;
+        };
+        include.placement = Placement::Fixed(Anchor {
+            endpoint,
+            pose: Pose::default(),
+        });
+    }
+    true
+}
+
 pub(crate) fn anchoring(
     ui: &mut egui::Ui,
     include: &mut Include,
     graph: Option<&crate::assembly::Graph>,
     scope: &[InstanceId],
 ) -> bool {
+    if graph.is_some_and(|graph| anchor_terrain(include, graph, scope)) {
+        ui.label("Fixed in the room");
+        ui.weak("This mesh keeps its starting pose during play.");
+        return true;
+    }
     let mut fixed = matches!(include.placement, Placement::Fixed(_));
     widgets::choice_card::toggle(ui, &mut fixed, "Fixed to Environment");
     if !fixed {
@@ -196,7 +245,7 @@ pub(crate) fn anchoring(
 }
 
 pub(crate) fn placement_available(editor: &Editor) -> bool {
-    crate::workbench::scene_authoring_setup(editor) && !crate::try_system::empty_world(editor)
+    crate::workbench::scene_authoring_setup(editor)
 }
 
 pub(crate) fn can_edit_placement(editor: &Editor) -> bool {
@@ -222,7 +271,7 @@ pub(crate) fn participant_pose_edit(
         .declaration
         .as_ref()
         .ok_or("Participant has no source.")?;
-    let document = editor.document().ok_or("Open a Scene or Scenario.")?;
+    let document = editor.document().ok_or("Open a room.")?;
     if let Definition::Scenario(scenario) = document.definition() {
         let existing = scenario
             .overrides
@@ -256,10 +305,10 @@ pub(crate) fn place_on_ground(editor: &mut Editor) -> Result<(), String> {
     let offset = ground_offset(editor)?;
     let id = editor
         .selected()
-        .ok_or("Select a Scene occurrence")?
+        .ok_or("Select an object in the room.")?
         .clone();
     let mut pose = participant(editor, &id)
-        .ok_or("Select a Scene participant")?
+        .ok_or("Select an object in the room.")?
         .pose;
     pose.position[2] += offset;
     editor.apply(&[participant_pose_edit(editor, &id, pose)?])
@@ -448,7 +497,7 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
             {
                 "Editor draft invalid · source unchanged"
             } else {
-                "Scene placement draft · not applied"
+                "Placement draft · not applied"
             },
         );
     }
@@ -457,78 +506,9 @@ pub(crate) fn draft_status(editor: &Editor) -> Option<&'static str> {
         .environment
         .as_ref()
         .filter(|form| form.changed())
-        .map(|_| "Scene environment draft · not applied")
+        .map(|_| "Environment draft · not applied")
 }
 
-#[cfg(test)]
-pub(crate) fn cube(editor: &mut Editor) -> Result<(), String> {
-    cube_at(
-        editor,
-        Pose {
-            position: [0., 0., 0.5],
-            ..Default::default()
-        },
-    )
-}
-
-pub(crate) fn begin_cube(editor: &mut Editor) -> Result<(), String> {
-    check_cube(editor)?;
-    crate::scene_ui::cancel(editor);
-    let mut solid = crate::construction::new_solid(Geometry::Box([0.1; 3]));
-    solid.pose.position[2] = 0.05;
-    editor.construction.place_solid(solid);
-    editor.revision = editor.revision.wrapping_add(1);
-    Ok(())
-}
-
-fn check_cube(editor: &Editor) -> Result<(), String> {
-    if !editor.editable()
-        || editor
-            .document()
-            .is_none_or(|document| !document.kind().is_world())
-        || !crate::workbench::scene_authoring_setup(editor)
-    {
-        return Err("Open the Scene in Design before adding a Box during a run.".into());
-    }
-    if has_draft(editor)
-        || crate::construction::has_draft(editor)
-        || crate::mechanism_edit::has_draft(editor)
-        || crate::integration_ui::has_draft(editor)
-        || crate::assembly_ui::has_draft(editor)
-    {
-        return Err("Apply or cancel the current task before adding a Box".into());
-    }
-    Ok(())
-}
-
-pub(crate) fn cube_at(editor: &mut Editor, pose: Pose) -> Result<(), String> {
-    check_cube(editor)?;
-    let active = editor.active.as_ref().ok_or("no Scene")?;
-    let base = active.parent().unwrap().join("components");
-    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-    let base = base.canonicalize().map_err(|e| e.to_string())?;
-    if !base.starts_with(&editor.session.as_ref().unwrap().package) {
-        return Err("Component directory escapes root".into());
-    }
-    let uid =
-        DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).map_err(|e| e.to_string())?;
-    let folder = base.join(uuid::Uuid::new_v4().simple().to_string());
-    std::fs::create_dir(&folder)
-        .map_err(|e| format!("Could not create Cube package {}: {e}", folder.display()))?;
-    let mut session =
-        crate::documents::DocumentSession::create(folder, Kind::Component, uid, "Cube")?;
-    let solid = crate::construction::new_solid(Geometry::Box([0.1; 3]));
-    session.apply(
-        &session.entry.clone(),
-        &[
-            Edit::AddSolid(solid.clone()),
-            Edit::SetPrimary(Primary::Body(solid.id)),
-        ],
-    )?;
-    session.save()?;
-    crate::assembly_ui::include_at(editor, session.entry, pose)?;
-    Ok(())
-}
 pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     crate::ui::measurements(ctx, editor);
     if editor.pending.is_some() || editor.error.is_some() || editor.recovery.is_some() {
@@ -569,14 +549,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         } else {
                             widgets::text_field::inline(
                                 ui,
-                                if editor
-                                    .document()
-                                    .is_some_and(|doc| doc.kind() == Kind::Scenario)
-                                {
-                                    "Name in this Scenario"
-                                } else {
-                                    "Name in this Scene"
-                                },
+                                "Name in room",
                                 form.include.label.as_mut().unwrap(),
                             );
                         }
@@ -587,31 +560,11 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                             &editor.occurrence,
                         );
                         ui.add_space(crate::ui::theme::GAP);
-                        form.include.pose.position = form.fields.vector(
+                        form.fields.placement(
                             ui,
-                            "position",
-                            "Position",
-                            form.include.pose.position,
                             crate::construction::length_display(editor),
-                            false,
+                            &mut form.include.pose,
                         );
-                        let angles = bevy::math::DQuat::from_array(form.include.pose.rotation)
-                            .to_euler(bevy::math::EulerRot::XYZ);
-                        let v = form.fields.vector(
-                            ui,
-                            "rotation",
-                            "Rotation XYZ",
-                            [angles.0, angles.1, angles.2],
-                            ("deg", std::f64::consts::PI / 180.),
-                            false,
-                        );
-                        form.include.pose.rotation = bevy::math::DQuat::from_euler(
-                            bevy::math::EulerRot::XYZ,
-                            v[0],
-                            v[1],
-                            v[2],
-                        )
-                        .to_array();
                         if let Some(e) = &form.error {
                             widgets::dialog::notice(
                                 ui,
@@ -652,7 +605,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         );
                     }
                     let Definition::Scenario(scenario) = document.definition() else {
-                        return Err("Open the Scenario first".into());
+                        return Err("Open the room before changing its starting positions.".into());
                     };
                     let parameters = scenario
                         .overrides
@@ -1002,7 +955,7 @@ mod qualification {
         editor.save().unwrap();
         let id = editor.selected().unwrap().clone();
         let ctx = context();
-        click(&ctx, &mut editor, "Edit placement…");
+        open_placement(&mut editor, &id);
         editor.scene.placement.as_mut().unwrap().include.label = Some("Lifted Cube".into());
         click(&ctx, &mut editor, "Apply");
         assert!(!spatial_task_open(&editor));
@@ -1020,7 +973,7 @@ mod qualification {
             session.files()[&path.canonicalize().unwrap()]
                 .document
                 .object_name(&id),
-            "Cube"
+            "Box"
         );
     }
 

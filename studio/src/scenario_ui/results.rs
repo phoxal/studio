@@ -493,6 +493,16 @@ pub(crate) fn tray_export(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
+pub(super) fn case_summary(report: &BatchReport) -> String {
+    let passed = report
+        .results
+        .iter()
+        .filter(|case| case.status == Status::Passed)
+        .count();
+    let total = report.results.len() + report.not_run.len();
+    format!("{passed} of {total} cases passed")
+}
+
 pub(crate) fn tray_summary(
     ui: &mut egui::Ui,
     editor: &mut Editor,
@@ -515,6 +525,14 @@ pub(crate) fn tray_summary(
     let verdict = match count.as_ref() {
         Some((ratio, _)) if outcome == Some(Status::Failed) => format!("{ratio} checks failed"),
         Some((ratio, unit)) => format!("{label} · {ratio} {unit}"),
+        None if report.results.len() + report.not_run.len() > 1 => {
+            let summary = case_summary(&report);
+            if outcome == Some(Status::Passed) {
+                summary
+            } else {
+                format!("{label} · {summary}")
+            }
+        }
         None => label.into(),
     };
     let text = if compact {
@@ -540,13 +558,11 @@ pub(crate) fn tray_summary(
         }
         setup_warnings(ui, case);
     }
-    if ui.available_width() > 54. {
-        let detail = single_case.map_or_else(
-            || format!("{} cases", report.results.len() + report.not_run.len()),
-            |case| format!("Seed {}", case.seed),
-        );
+    if let Some(case) = single_case
+        && ui.available_width() > 54.
+    {
         ui.separator();
-        ui.weak(detail);
+        ui.weak(format!("Seed {}", case.seed));
     }
 }
 
@@ -559,8 +575,7 @@ pub(crate) fn tray_body(ui: &mut egui::Ui, editor: &mut Editor, show_setup: bool
             }
             setup_warnings(ui, case);
         }
-        let multiple = report.results.len() > 1 || !report.not_run.is_empty();
-        report_body(ui, editor, &report, multiple);
+        report_body(ui, editor, &report);
     }
 }
 
@@ -593,25 +608,7 @@ fn setup_warnings(ui: &mut egui::Ui, case: &Report) {
     ui.add_space(4.);
 }
 
-fn report_body(ui: &mut egui::Ui, editor: &mut Editor, report: &BatchReport, multiple: bool) {
-    if multiple {
-        let passed = report
-            .results
-            .iter()
-            .filter(|case| case.status == Status::Passed)
-            .count();
-        ui.colored_label(
-            if report.passed() {
-                theme::SUCCESS.color()
-            } else {
-                theme::SECONDARY.color()
-            },
-            format!(
-                "{passed} of {} cases passed",
-                report.results.len() + report.not_run.len()
-            ),
-        );
-    }
+fn report_body(ui: &mut egui::Ui, editor: &mut Editor, report: &BatchReport) {
     if let Some(error) = &editor.scenarios.error {
         ui.colored_label(theme::ERROR.color(), error);
     }
@@ -663,9 +660,14 @@ fn report_body(ui: &mut egui::Ui, editor: &mut Editor, report: &BatchReport, mul
     });
     let case_choice = |case: &Report| {
         if let Some(folder) = folder {
-            format!("{} · {}", package_path(case, folder), case_label(case))
+            format!(
+                "{} · {} · {}",
+                package_path(case, folder),
+                case_label(case),
+                case.status.label()
+            )
         } else {
-            case_label(case)
+            format!("{} · {}", case_label(case), case.status.label())
         }
     };
     if report.results.len() <= 1 {
@@ -696,7 +698,7 @@ fn report_body(ui: &mut egui::Ui, editor: &mut Editor, report: &BatchReport, mul
     } else {
         let height = ui.available_height();
         ui.horizontal_top(|ui| {
-            let list_width = (ui.available_width() * 0.25).clamp(180., 280.);
+            let list_width = (ui.available_width() * 0.30).clamp(184., 312.);
             ui.allocate_ui_with_layout(
                 egui::vec2(list_width, height),
                 egui::Layout::top_down(egui::Align::Min),
@@ -714,10 +716,12 @@ fn report_body(ui: &mut egui::Ui, editor: &mut Editor, report: &BatchReport, mul
                                     package_heading(ui, case, folder);
                                 }
                                 for &(index, case) in cases {
-                                    let label = case_label(case);
+                                    let mut label = case_label(case);
                                     let icon = if case.status == Status::Passed {
                                         Icon::Check
                                     } else {
+                                        label.push_str(" · ");
+                                        label.push_str(case.status.label());
                                         Icon::Warning
                                     };
                                     let row = (widgets::tree::TreeRow {
@@ -728,13 +732,11 @@ fn report_body(ui: &mut egui::Ui, editor: &mut Editor, report: &BatchReport, mul
                                         muted: false,
                                     })
                                     .show(ui)
-                                    .on_hover_text(&case.scenario);
-                                    if mixed_packages {
-                                        ui.ctx().accesskit_node_builder(row.id, |node| {
-                                            node.set_label(case_choice(case));
-                                            node.set_description(*source);
-                                        });
-                                    }
+                                    .on_hover_text(case_choice(case));
+                                    ui.ctx().accesskit_node_builder(row.id, |node| {
+                                        node.set_label(case_choice(case));
+                                        node.set_description(*source);
+                                    });
                                     if row.clicked() {
                                         editor.scenarios.results.selected_case = index;
                                     }
@@ -749,7 +751,7 @@ fn report_body(ui: &mut egui::Ui, editor: &mut Editor, report: &BatchReport, mul
                 editor,
                 report,
                 editor.scenarios.results.selected_case,
-                folder,
+                None,
             );
         });
     }
@@ -777,12 +779,7 @@ fn package_heading(ui: &mut egui::Ui, case: &Report, folder: &Path) {
 }
 
 fn case_label(case: &Report) -> String {
-    format!(
-        "{} · seed {} · {}",
-        display_case_name(&case.scenario),
-        case.seed,
-        case.status.label()
-    )
+    format!("{} · seed {}", display_case_name(&case.scenario), case.seed)
 }
 
 fn display_case_name(test: &str) -> String {
@@ -809,7 +806,7 @@ fn result_details(
                 if let Some(error) = &report.preparation_error {
                     preparation_failure(ui, error, |ui| {
                         if !super::visual_active(editor) {
-                            crate::run_ui::readiness::show(ui, editor, None);
+                            crate::run_ui::readiness::show(ui, editor);
                             if ui.button("Open Console").clicked() {
                                 crate::workbench::open_console(editor);
                             }
@@ -855,7 +852,7 @@ fn case_result(
                 if !super::visual_active(editor)
                     && editor.active.as_deref() == Some(Path::new(&case.scenario_source))
                 {
-                    crate::run_ui::readiness::show(ui, editor, None);
+                    crate::run_ui::readiness::show(ui, editor);
                 }
             });
             case_details(ui, editor, case);
@@ -937,9 +934,9 @@ fn viewport_caption(editor: &Editor, case: &Report) -> (String, Option<String>) 
         return ("Viewport · Test preparation".into(), None);
     }
     let caption = if crate::viewport::runtime(editor) {
-        "Viewport · Free simulation"
+        "Viewport · Live room"
     } else {
-        "Viewport · Scenario setup"
+        "Viewport · Starting arrangement"
     };
     (caption.into(), None)
 }
@@ -997,7 +994,7 @@ pub(super) fn results_showing(editor: &Editor) -> bool {
 
 pub(crate) fn results_visible(editor: &Editor) -> bool {
     results_showing(editor)
-        && crate::workbench::activity::test_active(editor)
+        && crate::workbench::activity::setup_active(editor)
         && !crate::workbench::work_area_maximized(editor)
 }
 

@@ -29,7 +29,8 @@ if [ -f "$payload/phoxal-build" ]; then
     }
     printf 'Installing Ubuntu build tools\n' >/dev/hvc0
     apt -o APT::Update::Error-Mode=any update
-    apt -o DPkg::Lock::Timeout=45 --yes --no-install-recommends install build-essential curl pkgconf
+    # A provider alone satisfies APT but cannot supply a receipt for the named package.
+    apt -o DPkg::Lock::Timeout=45 --yes --no-install-recommends install build-essential curl pkgconf pkg-config
     printf 'Installing the pinned Linux Rust toolchain\n' >/dev/hvc0
     scratch=$(mktemp -d)
     cd "$scratch"

@@ -22,7 +22,19 @@ pub fn edit_with_spec(
             })
             .collect()
     };
-    edit_components(ui, id, label, values, spec, &axes)
+    let edit = edit_components(ui, id, label, values, spec, &axes);
+    // Name the axis alongside the correction, including when the fields
+    // wrap into a column or focus has moved away from the invalid value.
+    if !edit.cancel
+        && let Some((axis, reason)) = axes
+            .iter()
+            .zip(values)
+            .find_map(|((axis, _), value)| spec.parse(value).err().map(|message| (axis, message)))
+    {
+        let group = label.strip_suffix(" XYZ").unwrap_or(label);
+        ui.colored_label(theme::ERROR.color(), format!("{group} {axis} · {reason}"));
+    }
+    edit
 }
 /// Nonspatial groups supply their own neutral component labels, such as R/G/B/A.
 pub fn edit_components(

@@ -13,7 +13,7 @@ use rapier3d::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 mod grid;
 pub(crate) mod headless;
@@ -22,6 +22,7 @@ pub(crate) mod independent;
 pub(crate) mod lighting;
 pub(crate) mod measurement;
 pub(crate) mod modeling_context;
+pub(crate) mod optics;
 mod outlines;
 mod palette;
 pub(crate) mod png;
@@ -65,10 +66,12 @@ fn draw_alignment_hover(editor: Res<Editor>, mut gizmos: Gizmos<AlignmentGizmos>
 pub struct SceneCamera;
 #[derive(Component)]
 pub struct PreviewBody;
+// Both indices refer to ProjectionCache::bodies. The projection owns its
+// entities and replaces them together whenever the visible model changes.
 #[derive(Component)]
-pub struct ProjectedBody(crate::assembly::Address);
+pub struct ProjectedBody(usize);
 #[derive(Component)]
-struct SectionCap(crate::assembly::Address);
+struct SectionCap(usize);
 pub type ProjectedEntities<'w, 's> = Query<
     'w,
     's,
@@ -82,7 +85,7 @@ pub type ProjectedEntities<'w, 's> = Query<
 #[derive(Resource, Default)]
 pub struct ProjectionCache {
     revision: Option<u64>,
-    capture: Option<String>,
+    capture: Option<CapturedModel>,
     pub bodies: Vec<Body>,
     gpu: imported::Cache,
     reference_entities: Vec<Entity>,
@@ -92,6 +95,46 @@ pub struct ProjectionCache {
     section_active: bool,
     section: Option<section::Projection>,
     collision_edges: BTreeMap<crate::assembly::Address, CollisionGuide>,
+}
+
+/// Only poses change between observations of one captured model. A weak
+/// reference lets a closed room release its geometry and program state.
+struct CapturedModel {
+    prepared: Weak<crate::run::Prepared>,
+    scope: Vec<InstanceId>,
+    spawned: BTreeMap<crate::assembly::Address, crate::run::RuntimeBody>,
+}
+
+impl ProjectionCache {
+    fn update_poses(&mut self, editor: &Editor) -> bool {
+        let run = editor.displayed_run();
+        let (Some(model), Some(prepared), Some(observation)) =
+            (&self.capture, &run.prepared, &run.observation)
+        else {
+            return false;
+        };
+        let scope = visible_scope(editor);
+        if !model.prepared.ptr_eq(&Arc::downgrade(prepared))
+            || model.scope != scope
+            || model.spawned != observation.runtime_bodies
+        {
+            return false;
+        }
+        let base = prepared
+            .graph
+            .placements
+            .get(scope)
+            .copied()
+            .unwrap_or_default();
+        for body in &mut self.bodies {
+            let Some(&pose) = observation.poses.get(&body.address) else {
+                // A partial frame needs the same fallback as initial projection.
+                return false;
+            };
+            body.pose = crate::mechanics::relative(base, pose);
+        }
+        true
+    }
 }
 
 #[derive(Default)]
@@ -133,11 +176,19 @@ pub struct Body {
     import_color: Option<[f64; 3]>,
     solid_color: bool,
 }
+impl Body {
+    fn transform(&self) -> Transform {
+        Transform::from_translation(camera::point(self.pose.position))
+            .with_rotation(camera::rotation(self.pose.rotation))
+    }
+}
+
 pub(crate) fn runtime(editor: &Editor) -> bool {
     if crate::scenario_ui::visual_active(editor) {
         editor.displayed_capture().is_some()
     } else {
         crate::run_ui::scene_visible(editor)
+            && !editor.run.editing_start
             && editor.displayed_run().mode != crate::run::Mode::Stopped
     }
 }
@@ -150,6 +201,14 @@ pub(crate) fn captured_ground(editor: &Editor) -> Option<bool> {
             .as_ref()
             .is_some_and(|capture| capture.environment.ground)
     })
+}
+
+fn visible_scope(editor: &Editor) -> &[InstanceId] {
+    if crate::scenario_ui::visual_active(editor) {
+        &[]
+    } else {
+        &editor.occurrence
+    }
 }
 
 pub fn bodies(editor: &Editor) -> Vec<Body> {
@@ -166,14 +225,9 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
     let (Some(graph), Some(active)) = (graph, &editor.active) else {
         return Vec::new();
     };
-    let scope = if crate::scenario_ui::visual_active(editor) {
-        &[][..]
-    } else {
-        &editor.occurrence[..]
-    };
+    let scope = visible_scope(editor);
     let base = graph.placements.get(scope).copied().unwrap_or_default();
     let mut result = Vec::new();
-    let placement_child = crate::assembly_ui::placement_child(editor);
     let visibility = (!runtime)
         .then(|| crate::workbench::solid_visibility::current(editor))
         .flatten();
@@ -214,8 +268,6 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
             .and_then(|poses| poses.get(&body.solid.id))
             .copied()
             .unwrap_or(pose);
-        let placement_preview =
-            !runtime && placement_child.is_some_and(|child| local.first() == Some(child));
         result.push(Body {
             asset: if runtime {
                 editor
@@ -232,18 +284,8 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
             pose,
             geometry: body.solid.geometry.clone(),
             import_color: body.solid.visual.import_color,
-            solid_color: placement_preview,
-            color: if placement_preview {
-                palette::COMPONENT_PLACEMENT
-            } else if !runtime
-                && crate::workbench::spatial::preview_graph(editor).is_some()
-                && crate::workbench::spatial::highlighted(editor, &body.address)
-            {
-                let [r, g, b, _] = body.surface_color();
-                [r, g, b, 0.65]
-            } else {
-                body.surface_color()
-            },
+            solid_color: false,
+            color: body.surface_color(),
         });
     }
     if runtime
@@ -305,8 +347,8 @@ pub fn bodies(editor: &Editor) -> Vec<Body> {
             } else {
                 palette::PLACEMENT
             },
-            import_color: None,
-            solid_color: true,
+            import_color: s.visual.import_color,
+            solid_color: preview.is_some() || !matches!(s.geometry, Geometry::Imported { .. }),
         });
     }
     result
@@ -562,12 +604,12 @@ fn frame(editor: &mut Editor, target: FrameTarget) {
 fn inspecting_capture(editor: &Editor) -> bool {
     runtime(editor) && (crate::scenario_ui::visual_active(editor) || editor.run.inspector.open)
 }
-fn displayed_selection(editor: &Editor, body: &Body) -> bool {
+fn displayed_selection(editor: &Editor, body: &Body, inspecting: bool) -> bool {
     if let Some(selected) =
         crate::workbench::design_setting_geometry::highlighted(editor, &body.address)
     {
         selected
-    } else if inspecting_capture(editor) {
+    } else if inspecting {
         crate::run_ui::highlighted(editor, &body.address)
     } else if let Some(target) = crate::assembly_ui::surface_repick_target(editor) {
         target == &body.address
@@ -729,9 +771,45 @@ fn frame_points(editor: &Editor, target: &FrameTarget, bodies: &[Body]) -> Optio
             .filter(|body| selected.is_none() || authoring_selected(editor, body))
             .collect();
     }
+    // Frame the landing as well as the authored height. Play, Step and Reset
+    // must not need to move the user's camera to keep a falling box in view.
+    let mut falling = BTreeSet::new();
+    let whole_room = matches!(target, FrameTarget::All)
+        || (matches!(target, FrameTarget::Selection)
+            && selected.is_none()
+            && filtered.len() == bodies.len());
+    if whole_room
+        && !runtime(editor)
+        && editor.occurrence.is_empty()
+        && let Some(root) = &editor.resolved
+        && let Some(world) = &root.world
+        && world.environment.ground
+        && world.environment.gravity[2] < 0.
+    {
+        for occurrence in &root.occurrences {
+            if let [id] = occurrence.path.instances.as_slice()
+                && matches!(occurrence.placement, crate::source::Placement::Free)
+            {
+                falling.insert(id);
+            }
+        }
+    }
     for b in filtered {
         if let Some((low, high)) = body_bounds(editor, b) {
-            points.extend(body_corners(b.pose, low, high));
+            let corners = body_corners(b.pose, low, high);
+            points.extend(corners);
+            if b.address
+                .scope
+                .first()
+                .is_some_and(|id| falling.contains(id))
+            {
+                points.extend(
+                    corners
+                        .into_iter()
+                        .filter(|p| p.y > 0.)
+                        .map(|p| p.with_y(0.)),
+                );
+            }
         } else if editor.assets.is_loading() || editor.assets.errors.is_empty() {
             return None;
         }
@@ -909,7 +987,7 @@ fn section_surface(
 
 fn section_cap(
     cut: Option<section::Cut>,
-    address: &crate::assembly::Address,
+    body_index: usize,
     transform: Transform,
     solid_color: Option<[f64; 4]>,
     commands: &mut Commands,
@@ -928,7 +1006,7 @@ fn section_cap(
         };
         commands.spawn((
             PreviewBody,
-            SectionCap(address.clone()),
+            SectionCap(body_index),
             Mesh3d(meshes.add(cap)),
             MeshMaterial3d(materials.add(material)),
             transform,
@@ -958,68 +1036,57 @@ pub fn project(
         return;
     }
     cache.revision = Some(editor.revision);
+    let captured = runtime(&editor) && editor.displayed_run().observation.is_some();
+    let motion = captured
+        && editor.active.is_some()
+        && editor.construction.placing.is_none()
+        && !section_active
+        && coloring.is_none();
+    if motion && cache.collision_visible == editor.view.collisions && cache.update_poses(&editor) {
+        for (_, index, mut transform) in &mut old {
+            let Some(index) = index else { continue };
+            let body = &cache.bodies[index.0];
+            transform.set_if_neq(body.transform());
+        }
+        return;
+    }
     cache.inspection_coloring = coloring;
     cache.section_active = section_active;
     cache.section = section_projection;
     for entity in cache.reference_entities.drain(..) {
         commands.entity(entity).despawn();
     }
-    let capture = if runtime(&editor) {
-        editor
-            .displayed_run()
-            .observation
+    cache.capture = if motion {
+        let run = editor.displayed_run();
+        run.prepared
             .as_ref()
-            .map(|o| format!("run:{}:{}", o.identity.run, o.identity.generation.get()))
+            .zip(run.observation.as_ref())
+            // A newly spawned body may arrive before its first pose. Do not
+            // treat the partial projection as the complete model.
+            .filter(|(_, observation)| {
+                observation
+                    .runtime_bodies
+                    .keys()
+                    .all(|id| observation.poses.contains_key(id))
+            })
+            .map(|(prepared, observation)| CapturedModel {
+                prepared: Arc::downgrade(prepared),
+                scope: visible_scope(&editor).to_vec(),
+                spawned: observation.runtime_bodies.clone(),
+            })
     } else {
         None
     };
-    let projected = bodies(&editor);
-    if capture.is_some()
-        && cache.capture == capture
-        && cache.collision_visible == editor.view.collisions
-        && projected.len() == cache.bodies.len()
-        && projected.iter().zip(&cache.bodies).all(|(a, b)| {
-            a.address == b.address
-                && a.asset == b.asset
-                && a.geometry == b.geometry
-                && a.color == b.color
-                && a.import_color == b.import_color
-                && a.solid_color == b.solid_color
-        })
-    {
-        // A captured world has immutable geometry. Motion must not recreate entities,
-        // ground meshes or materials on every physics observation.
-        let poses = projected
-            .iter()
-            .map(|body| (&body.address, body))
-            .collect::<BTreeMap<_, _>>();
-        for (_, address, mut transform) in &mut old {
-            let Some(body) = address.and_then(|address| poses.get(&address.0)) else {
-                continue;
-            };
-            let pose = Transform::from_translation(camera::point(body.pose.position))
-                .with_rotation(camera::rotation(body.pose.rotation));
-            if *transform != pose {
-                *transform = pose;
-            }
-        }
-        cache.bodies = projected;
-        return;
-    }
-    cache.capture = capture;
     for (entity, _, _) in &old {
         commands.entity(entity).despawn();
     }
-    cache.bodies = projected;
-    let preview = std::mem::take(&mut cache.bodies);
+    let preview = bodies(&editor);
     let components = (coloring == Some(camera::SurfaceStyle::ColorByComponent))
         .then(|| component_colors(&editor, &preview));
     let solids = (coloring == Some(camera::SurfaceStyle::ColorBySolid))
         .then(|| solid_colors(&editor, &preview));
-    let captured = cache.capture.is_some();
-    for body in &preview {
-        let transform = Transform::from_translation(camera::point(body.pose.position))
-            .with_rotation(camera::rotation(body.pose.rotation));
+    for (body_index, body) in preview.iter().enumerate() {
+        let transform = body.transform();
         let solid_color = solids
             .as_ref()
             .and_then(|colors| colors.get(&body.address))
@@ -1102,7 +1169,7 @@ pub fn project(
                     .unwrap_or(&gpu.materials[p.material]);
                 let mut surface = commands.spawn((
                     PreviewBody,
-                    ProjectedBody(body.address.clone()),
+                    ProjectedBody(body_index),
                     Mesh3d(handle),
                     selection::SurfaceMaterial::new(material.clone()),
                     MeshMaterial3d(material.clone()),
@@ -1120,7 +1187,7 @@ pub fn project(
             }
             section_cap(
                 cut,
-                &body.address,
+                body_index,
                 transform,
                 solid_color,
                 &mut commands,
@@ -1139,7 +1206,7 @@ pub fn project(
         let material = materials.add(solid_material(inspection_color.unwrap_or(body.color)));
         let mut surface = commands.spawn((
             PreviewBody,
-            ProjectedBody(body.address.clone()),
+            ProjectedBody(body_index),
             Mesh3d(meshes.add(mesh)),
             selection::SurfaceMaterial::new(material.clone()),
             MeshMaterial3d(material),
@@ -1152,7 +1219,7 @@ pub fn project(
         }
         section_cap(
             cut,
-            &body.address,
+            body_index,
             transform,
             solid_color,
             &mut commands,
@@ -1410,7 +1477,9 @@ pub fn update_camera(
         }
         state.settings = Some(settings);
     }
-    let observation = runtime(&editor)
+    let captured = runtime(&editor);
+    let inspecting = inspecting_capture(&editor);
+    let observation = captured
         .then(|| editor.displayed_run().observation.as_deref())
         .flatten();
     let mark_size = f64::from(editor.view.distance) * 0.016;
@@ -1483,10 +1552,22 @@ pub fn update_camera(
     }
     let section_active = section::active(&editor);
     let displayed = if section_active {
-        Vec::new()
+        &[][..]
     } else {
-        bodies(&editor)
+        cache.bodies.as_slice()
     };
+    let lens = if captured {
+        crate::run_ui::inspector(&editor).lens.as_deref()
+    } else {
+        crate::assembly_ui::placement_lens(&editor)
+    };
+    if let Some(lens) = lens {
+        lens.draw(
+            &mut gizmos,
+            displayed,
+            f64::from(editor.view.distance) * 0.20,
+        );
+    }
     for body in displayed {
         if editor.view.collisions
             && let Some(edges) = cache.collision_edges.get(&body.address)
@@ -1499,9 +1580,8 @@ pub fn update_camera(
                 );
             }
         }
-        let selected = displayed_selection(&editor, &body);
-        if selected
-            && editor.view.mass_centers
+        if editor.view.mass_centers
+            && displayed_selection(&editor, body, inspecting)
             && let Some(state) =
                 observation.and_then(|observation| observation.bodies.get(&body.address))
         {
@@ -1512,95 +1592,84 @@ pub fn update_camera(
                 Color::srgb(0.91, 0.86, 0.3),
             );
         }
-        lighting::lights_on_body(&editor, &body.address, |_, pose, rgb, beam, on| {
-            if beam.is_some() {
-                return;
-            }
-            let [r, g, b] = if on {
-                rgb.map(|v| v as f32)
-            } else {
-                [0.16, 0.18, 0.2]
-            };
-            let frame = crate::mechanics::compose(body.pose, pose);
-            let color = Color::srgb(r, g, b);
-            let point = |segment| {
-                let angle = segment as f64 * std::f64::consts::TAU / 24.;
-                camera::point(crate::mechanics::point(
-                    frame,
-                    [0.008 * angle.cos(), 0.008 * angle.sin(), 0.],
-                ))
-            };
-            let center = camera::point(frame.position);
-            for segment in 0..24 {
-                gizmos.line(point(segment), point(segment + 1), color);
-                if on {
-                    gizmos.line(center, point(segment), color);
+        let Some(component) = lighting::body_assembly(&editor, &body.address, captured) else {
+            continue;
+        };
+        lighting::lights_on_body(
+            component,
+            &body.address,
+            observation,
+            |_, pose, rgb, beam, on| {
+                if beam.is_some() {
+                    return;
                 }
-            }
-        });
-        {
-            let runtime = runtime(&editor);
-            let resolved = if runtime {
-                editor.displayed_run().prepared.as_ref().map(|p| &p.root)
-            } else {
-                editor.resolved.as_ref()
-            };
-            if let Some(root) = resolved
-                && let Some(occurrence) = root
-                    .occurrences
-                    .iter()
-                    .find(|o| o.path.instances == body.address.scope)
-                && let crate::source::Definition::Assembly(component) =
-                    root.definitions[&occurrence.source].document.definition()
-            {
-                for port in component.charge_ports.iter().filter(|p| {
-                    editor.view.capability_frames
-                        && p.body == body.address.object
-                        && selected_capability(&editor, &body, &p.id)
-                }) {
-                    let frame = crate::mechanics::compose(body.pose, port.pose);
-                    let color = if port.role == crate::source::ChargeRole::Source {
-                        Color::srgb(1., 0.6, 0.14)
-                    } else {
-                        Color::srgb(0.1, 0.95, 0.78)
+                let [r, g, b] = if on {
+                    rgb.map(|v| v as f32)
+                } else {
+                    [0.16, 0.18, 0.2]
+                };
+                let frame = crate::mechanics::compose(body.pose, pose);
+                let color = Color::srgb(r, g, b);
+                let point = |segment| {
+                    let angle = segment as f64 * std::f64::consts::TAU / 24.;
+                    camera::point(crate::mechanics::point(
+                        frame,
+                        [0.008 * angle.cos(), 0.008 * angle.sin(), 0.],
+                    ))
+                };
+                let center = camera::point(frame.position);
+                for segment in 0..24 {
+                    gizmos.line(point(segment), point(segment + 1), color);
+                    if on {
+                        gizmos.line(center, point(segment), color);
+                    }
+                }
+            },
+        );
+        if editor.view.capability_frames {
+            for port in component.charge_ports.iter().filter(|p| {
+                p.body == body.address.object && selected_capability(&editor, body, &p.id)
+            }) {
+                let frame = crate::mechanics::compose(body.pose, port.pose);
+                let color = if port.role == crate::source::ChargeRole::Source {
+                    Color::srgb(1., 0.6, 0.14)
+                } else {
+                    Color::srgb(0.1, 0.95, 0.78)
+                };
+                gizmos.line(
+                    camera::point(frame.position),
+                    camera::point(crate::mechanics::point(frame, [0., 0., port.reach])),
+                    color,
+                );
+                for segment in 0..32 {
+                    let point = |n| {
+                        let angle = n as f64 * std::f64::consts::TAU / 32.;
+                        crate::mechanics::point(
+                            frame,
+                            [port.reach * angle.cos(), port.reach * angle.sin(), 0.],
+                        )
                     };
                     gizmos.line(
-                        camera::point(frame.position),
-                        camera::point(crate::mechanics::point(frame, [0., 0., port.reach])),
+                        camera::point(point(segment)),
+                        camera::point(point(segment + 1)),
                         color,
                     );
-                    for segment in 0..32 {
-                        let point = |n| {
-                            let angle = n as f64 * std::f64::consts::TAU / 32.;
-                            crate::mechanics::point(
-                                frame,
-                                [port.reach * angle.cos(), port.reach * angle.sin(), 0.],
-                            )
-                        };
-                        gizmos.line(
-                            camera::point(point(segment)),
-                            camera::point(point(segment + 1)),
-                            color,
-                        );
-                    }
                 }
-                for sensor in component.imus.iter().filter(|s| {
-                    editor.view.capability_frames
-                        && s.body == body.address.object
-                        && selected_capability(&editor, &body, &s.id)
-                }) {
-                    let frame = crate::mechanics::compose(body.pose, sensor.pose);
-                    for (axis, color) in [
-                        ([0.06, 0., 0.], Color::srgb(1., 0.25, 0.25)),
-                        ([0., 0.06, 0.], Color::srgb(0.25, 1., 0.25)),
-                        ([0., 0., 0.06], Color::srgb(0.25, 0.5, 1.)),
-                    ] {
-                        gizmos.line(
-                            camera::point(frame.position),
-                            camera::point(crate::mechanics::point(frame, axis)),
-                            color,
-                        );
-                    }
+            }
+            for sensor in component.imus.iter().filter(|s| {
+                s.body == body.address.object && selected_capability(&editor, body, &s.id)
+            }) {
+                let frame = crate::mechanics::compose(body.pose, sensor.pose);
+                for (axis, color) in [
+                    ([0.06, 0., 0.], Color::srgb(1., 0.25, 0.25)),
+                    ([0., 0.06, 0.], Color::srgb(0.25, 1., 0.25)),
+                    ([0., 0., 0.06], Color::srgb(0.25, 0.5, 1.)),
+                ] {
+                    gizmos.line(
+                        camera::point(frame.position),
+                        camera::point(crate::mechanics::point(frame, axis)),
+                        color,
+                    );
                 }
             }
         }
@@ -2149,7 +2218,7 @@ mod qualification {
             let assets = world.resource::<Assets<StandardMaterial>>();
             query
                 .iter(world)
-                .map(|(body, handle)| (body.0.clone(), assets.get(&handle.0).unwrap().base_color))
+                .map(|(body, handle)| (body.0, assets.get(&handle.0).unwrap().base_color))
                 .collect::<BTreeMap<_, _>>()
         };
         app.update();
@@ -2185,6 +2254,106 @@ mod qualification {
         assert_eq!(authored, colors(&mut app));
         assert_eq!(std::fs::read_to_string(part).unwrap(), part_source);
         assert_eq!(std::fs::read_to_string(system).unwrap(), system_source);
+    }
+
+    #[test]
+    fn projection_follows_spawn_motion_removal_and_review_of_an_earlier_frame() {
+        use crate::run::{Mode, Prepared, Readout, Simulation};
+        use crate::scenario::task::{Phase, Snapshot, Target};
+        use phoxal::model::identity::RunGeneration;
+        use phoxal::scenario::{
+            RuntimeMutation, RuntimeOccurrence, RuntimePose, SpawnTemplateTarget, Stimulus,
+        };
+
+        let folder = crate::scenario::qualification::fixture();
+        let path = folder.path().join("runtime-occurrences.scenario.xml");
+        let capture = Prepared::capture(&path, &Default::default()).unwrap();
+        let mut run = Simulation::new(capture.clone(), RunGeneration::INITIAL).unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(&path).unwrap());
+        editor.scenarios.snapshot = Some(Snapshot {
+            revision: 1,
+            phase: Phase::Paused,
+            owner: editor.active.clone().unwrap(),
+            target: Arc::new(Target::Scenario { seeds: vec![] }),
+            case: None,
+            seed: Some(7),
+            assertions: 0,
+            program_inputs: None,
+            folder_failures: Default::default(),
+            state: Readout {
+                mode: Mode::Paused,
+                prepared: Some(capture),
+                ..Default::default()
+            },
+            results: None,
+        });
+        editor.scenarios.visual = true;
+        let mut app = App::new();
+        app.insert_resource(editor)
+            .init_resource::<ProjectionCache>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, (project, selection::update).chain());
+
+        let mut project_frame = |observation| {
+            let mut editor = app.world_mut().resource_mut::<Editor>();
+            editor
+                .scenarios
+                .snapshot
+                .as_mut()
+                .unwrap()
+                .state
+                .observation = Some(Arc::new(observation));
+            editor.revision += 1;
+            app.update();
+            let world = app.world_mut();
+            let mut query = world.query::<(&ProjectedBody, &Transform)>();
+            let cache = world.resource::<ProjectionCache>();
+            let expected = bodies(world.resource::<Editor>());
+            assert_eq!(cache.bodies.len(), expected.len());
+            assert_eq!(query.iter(world).count(), expected.len());
+            for (index, transform) in query.iter(world) {
+                let body = &expected[index.0];
+                assert_eq!(cache.bodies[index.0].address, body.address);
+                assert_eq!(*transform, body.transform());
+            }
+            expected.len()
+        };
+        let initial = project_frame(run.observation());
+        let occurrence = RuntimeOccurrence {
+            session: run.observation().identity.run.to_string(),
+            sequence: 2,
+            slot: 0,
+        };
+        let spawn = RuntimeMutation::Spawn {
+            template: SpawnTemplateTarget {
+                id: "parcel".into(),
+                definition: "uid://naly7ynisncajidttvfvot6rqu".into(),
+            },
+            occurrence: occurrence.clone(),
+            pose: RuntimePose {
+                position_m: [1., 0., 1.],
+                rotation_xyzw: [0., 0., 0., 1.],
+            },
+        };
+        run.admit_scenario_stimuli(2, &[Stimulus::Runtime(spawn)], 0)
+            .unwrap();
+        let spawned = run.observation();
+        let mut partial = spawned.clone();
+        let address = partial.runtime_bodies.keys().next().unwrap();
+        partial.poses.remove(address);
+        let count = initial + spawned.runtime_bodies.len();
+        assert_eq!(project_frame(partial), count - 1);
+        assert_eq!(project_frame(spawned.clone()), count);
+        run.step().unwrap();
+        assert_eq!(project_frame(run.observation()), count);
+        let now = run.observation().time_ns;
+        let remove = RuntimeMutation::Remove { occurrence };
+        run.admit_scenario_stimuli(3, &[Stimulus::Runtime(remove)], now)
+            .unwrap();
+        assert_eq!(project_frame(run.observation()), initial);
+        assert_eq!(project_frame(spawned), count);
     }
 
     #[test]
@@ -2258,7 +2427,10 @@ mod qualification {
             )
         );
         let world = app.world();
-        let address = world.get::<ProjectedBody>(entity).unwrap().0.clone();
+        let index = world.get::<ProjectedBody>(entity).unwrap().0;
+        let address = world.resource::<ProjectionCache>().bodies[index]
+            .address
+            .clone();
         let original = world
             .get::<selection::SurfaceMaterial>(entity)
             .unwrap()
@@ -2283,7 +2455,11 @@ mod qualification {
             .get::<MeshMaterial3d<StandardMaterial>>(entity)
             .unwrap()
             .0;
-        assert_ne!(selected, &original);
+        assert!(captured.outlined(), "the selected box needs a visible edge");
+        assert_eq!(
+            selected, &original,
+            "selection should preserve the surface color"
+        );
         assert_eq!(captured.original, original);
         let materials = world.resource::<Assets<StandardMaterial>>();
         assert_eq!(
@@ -2306,9 +2482,12 @@ mod qualification {
             .0;
         let materials = world.resource::<Assets<StandardMaterial>>();
         assert_ne!(hovered, &original);
+        assert_ne!(materials.get(hovered).unwrap().base_color, selected_color);
         assert!(
-            materials.get(hovered).unwrap().base_color.to_linear().blue
-                < selected_color.to_linear().blue,
+            !world
+                .get::<selection::SurfaceMaterial>(entity)
+                .unwrap()
+                .outlined()
         );
         app.world_mut().resource_mut::<Editor>().viewport_hover = None;
         app.update();
@@ -2494,7 +2673,12 @@ mod qualification {
         let mut appearance = |world: &World, id: &ObjectId| {
             let (_, surface, material) = surfaces
                 .iter(world)
-                .find(|(body, _, _)| &body.0.object == id)
+                .find(|(body, _, _)| {
+                    &world.resource::<ProjectionCache>().bodies[body.0]
+                        .address
+                        .object
+                        == id
+                })
                 .unwrap();
             (surface.outlined(), surface.original == material.0)
         };
@@ -2579,7 +2763,7 @@ mod qualification {
         let ctx = context();
         frame(&ctx, &mut editor, vec![]);
         editor.new_scenario_from_active();
-        assert!(activity::design_active(&editor));
+        assert!(activity::setup_active(&editor));
         assert!(model_frame_awaits_geometry(&editor));
         click(&ctx, &mut editor, "Play");
         assert!(editor.run.preparing);
@@ -2602,9 +2786,9 @@ mod qualification {
             assert!((0.6..=0.85).contains(&occupancy), "occupancy={occupancy}");
         };
         check_framing(&editor);
-        click(&ctx, &mut editor, "Setup");
+        click(&ctx, &mut editor, "Edit start");
         frame(&ctx, &mut editor, vec![]);
-        assert!(activity::design_active(&editor));
+        assert!(activity::setup_active(&editor));
         check_framing(&editor);
     }
 

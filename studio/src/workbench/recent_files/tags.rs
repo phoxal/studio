@@ -1,4 +1,4 @@
-//! One reviewed welcome preference transaction: global catalog plus selected-work assignments.
+//! Edit tag colors and file assignments as one preference change.
 use super::*;
 use crate::state::{Preferences, TagDefinition};
 use std::collections::BTreeSet;
@@ -197,7 +197,7 @@ impl Draft {
 mod tests {
     use super::*;
     #[test]
-    fn welcome_tags_are_global_colored_and_only_committed_as_one_reviewed_draft() {
+    fn recent_files_tags_are_global_colored_and_only_committed_as_one_reviewed_draft() {
         let a = Path::new("arm/system.xml");
         let b = Path::new("rover/system.xml");
         let mut preferences = Preferences::default();
@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(preferences.tag_catalog["Motion, lab"].color, color);
     }
     #[test]
-    fn welcome_existing_tag_assignments_get_one_stable_global_color_and_names_are_validated() {
+    fn recent_files_existing_tag_assignments_get_one_stable_global_color_and_names_are_validated() {
         let path = Path::new("scene.xml");
         let mut preferences = Preferences::default();
         preferences
@@ -264,7 +264,7 @@ mod tests {
         assert!(draft.create().is_err());
     }
     #[test]
-    fn welcome_tag_task_creates_and_reuses_chips_without_source_writes() {
+    fn recent_files_tag_task_creates_and_reuses_chips_without_source_writes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("system.xml");
         let mut session = crate::documents::DocumentSession::create(

@@ -85,13 +85,26 @@ fn run_scenario(failures: usize) {
 
     let status = if failures == 0 { "Passed" } else { "Failed" };
     assert_eq!(super::super::results_expanded(&editor), failures > 0);
-    let notice = format!("Test run · {status}");
+    let room = frame(&ctx, &mut editor, vec![]);
+    assert!(room.contains_key("Test results"));
+    assert!(!room.contains_key("1/1 passed") && !room.contains_key("0/1 passed"));
+    click(&ctx, &mut editor, "Run options");
+    click(&ctx, &mut editor, "Run Folder Tests…");
+    let folder = frame(&ctx, &mut editor, vec![]);
+    assert!(folder.contains_key("Run Folder Tests"));
+    for label in ["View test state", "View test results"] {
+        assert!(!folder.contains_key(label));
+    }
+    click(&ctx, &mut editor, "Close");
+    click(&ctx, &mut editor, "Run Test…");
+    let notice = format!("Previous test · {status}");
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(
         labels.contains_key(&notice),
         "Expected {notice:?}, got {labels:?}"
     );
 
+    click(&ctx, &mut editor, "Close");
     if failures == 0 {
         click(&ctx, &mut editor, "Results");
     }
@@ -185,6 +198,7 @@ fn fail_resting_height(fixture: &Path) {
 fn run_in_background(ctx: &egui::Context, editor: &mut Editor) {
     click(ctx, editor, "Run Test…");
     click(ctx, editor, "Run in Background");
+    assert!(!editor.scenarios.open);
     until(editor, |editor| {
         editor
             .scenarios
@@ -287,7 +301,7 @@ fn captured_driver_logs_reopen_exact_occurrence_and_restore_the_test() {
         "Driver occurrence",
         "Search captured Driver logs",
         "Severity",
-        "Open Driver in Devices",
+        "Open Driver in Wiring",
         "Wheel feedback captured",
     ] {
         assert!(compact.contains_key(label), "missing {label}");
@@ -295,7 +309,7 @@ fn captured_driver_logs_reopen_exact_occurrence_and_restore_the_test() {
     let drawer = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("scenario-results"))
         .unwrap()
         .outer_rect;
-    assert!(drawer.contains(compact["Open Driver in Devices"]));
+    assert!(drawer.contains(compact["Open Driver in Wiring"]));
 
     click(&ctx, &mut editor, "Driver occurrence");
     let output = ctx.run_ui(
@@ -353,7 +367,7 @@ fn captured_driver_logs_reopen_exact_occurrence_and_restore_the_test() {
     let camera = editor.view.clone();
     let source = fs::read(&right.source).unwrap();
 
-    click(&ctx, &mut editor, "Open Driver in Devices");
+    click(&ctx, &mut editor, "Open Driver in Wiring");
     assert_eq!(editor.occurrence[0].as_str(), "rover");
     let devices = frame(&ctx, &mut editor, vec![]);
     assert_eq!(editor.selected().map(|id| id.as_str()), Some("right"));

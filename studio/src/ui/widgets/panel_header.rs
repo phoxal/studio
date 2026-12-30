@@ -4,15 +4,20 @@ use super::*;
 pub(crate) fn section(ui: &mut egui::Ui, title: &str, actions: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 48.),
-        egui::Layout::left_to_right(egui::Align::Center),
+        egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             ui.spacing_mut().interact_size.y = theme::COMPACT_CONTROL_HEIGHT;
-            ui.label(
-                egui::RichText::new(title)
-                    .font(crate::ui::typography::semibold(14.))
-                    .color(theme::STRUCTURE_HEADING.color()),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+            actions(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(title)
+                            .font(crate::ui::typography::semibold(14.))
+                            .color(theme::STRUCTURE_HEADING.color()),
+                    )
+                    .truncate(),
+                );
+            });
         },
     );
 }

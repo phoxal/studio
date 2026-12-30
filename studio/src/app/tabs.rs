@@ -1,6 +1,6 @@
 //! Documents retain their authoring and execution state when another tab takes the viewport.
 use super::*;
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 macro_rules! document_workspace {
     ($($field:ident: $type:ty),+ $(,)?) => {
@@ -23,13 +23,12 @@ macro_rules! document_workspace {
 
 document_workspace! {
     session: Option<DocumentSession>,
+    suspended_save: Option<Box<NewRoot>>,
     write_owner: Option<AuthoringLease>,
     resolved: Option<ResolvedRoot>,
     active: Option<PathBuf>,
     occurrence: Vec<InstanceId>,
     history: Vec<Visit>,
-    source_return: Option<Visit>,
-    scenario_return: Option<(Visit, crate::run::Controller)>,
     pending_frame: Option<crate::viewport::PendingFrame>,
     project_presentation: Option<ProjectPresentation>,
     recovery: Option<Recovery>,
@@ -50,9 +49,7 @@ document_workspace! {
     measurement: Option<crate::viewport::measurement::State>,
     section: Option<crate::viewport::section::State>,
     system_follow: Option<crate::viewport::system_camera::Follow>,
-    try_system: Option<crate::try_system::Temporary>,
     properties: bool,
-    scenario_save_parent: Option<PathBuf>,
 }
 
 struct Tab {
@@ -60,36 +57,28 @@ struct Tab {
     workspace: Workspace,
     view: camera::View,
     revision: u64,
+    unapplied: bool,
+}
+
+impl Tab {
+    fn needs_review(&self) -> bool {
+        self.unapplied || self.workspace.session.as_ref().is_some_and(state::dirty)
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Tabs {
     parked: Vec<Tab>,
     order: Vec<PathBuf>,
-    simulations: BTreeMap<PathBuf, Simulations>,
-}
-
-#[derive(Default)]
-struct Simulations {
-    entries: BTreeSet<PathBuf>,
-    quick: Option<PathBuf>,
-    selected: Option<PathBuf>,
-    visible: bool,
-}
-
-pub(crate) enum SimulationTarget {
-    Resume,
-    Quick,
-    Saved(PathBuf),
 }
 
 pub(crate) struct TabLabel {
     pub path: PathBuf,
     pub name: String,
+    pub draft: bool,
     pub active: bool,
     pub dirty: bool,
     pub kind: Kind,
-    pub simulation: bool,
     pub run_status: Option<&'static str>,
 }
 
@@ -102,27 +91,21 @@ impl Editor {
             .iter()
             .filter_map(|path| {
                 let session = self.tab_session(path)?;
-                let simulations = self.tabs.simulations.get(path);
                 Some(TabLabel {
                     path: path.clone(),
                     name: session.root().header().name.clone(),
+                    draft: is_untitled_entry(path),
                     active: visible.as_ref() == Some(path),
-                    dirty: state::dirty(session)
-                        || simulations.is_some_and(|group| {
-                            group
-                                .entries
-                                .iter()
-                                .any(|entry| self.tab_session(entry).is_some_and(state::dirty))
-                        }),
-                    kind: session.root().kind(),
-                    simulation: simulations.is_some_and(|group| group.visible),
-                    run_status: self.tab_run_status(path).or_else(|| {
-                        let group = simulations?;
-                        group
-                            .entries
+                    dirty: if visible.as_ref() == Some(path) {
+                        state::dirty(session) || self.has_unapplied_editor_draft()
+                    } else {
+                        self.tabs
+                            .parked
                             .iter()
-                            .find_map(|path| self.tab_run_status(path))
-                    }),
+                            .any(|tab| &tab.entry == path && tab.needs_review())
+                    },
+                    kind: session.root().kind(),
+                    run_status: self.tab_run_status(path),
                 })
             })
             .collect()
@@ -178,202 +161,48 @@ impl Editor {
             })
     }
 
+    pub(super) fn poll_parked_rooms(&mut self) {
+        for tab in &mut self.tabs.parked {
+            tab.workspace.run.poll_parked();
+        }
+    }
+
     fn tab_run_status(&self, path: &Path) -> Option<&'static str> {
-        let run = if self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.entry == path)
-        {
-            &self.run
+        let visible = self.current_tab() == Some(path);
+        let (run, tests) = if visible {
+            (&self.run, &self.scenarios)
         } else {
-            &self
+            let workspace = &self
                 .tabs
                 .parked
                 .iter()
                 .find(|tab| tab.entry == path)?
-                .workspace
-                .run
+                .workspace;
+            (&workspace.run, &workspace.scenarios)
         };
+        if let Some(status) = crate::scenario_ui::task_status(tests) {
+            return Some(status);
+        }
         if run.preparing {
             return Some("Preparing");
         }
-        match run.state.mode {
+        let mode = if visible {
+            run.state.mode
+        } else {
+            run.parked_mode()
+        };
+        match mode {
             crate::run::Mode::Running => Some("Running"),
             crate::run::Mode::Paused => Some("Paused"),
             _ => None,
         }
     }
 
-    fn tab_for(&self, entry: &Path) -> PathBuf {
-        self.tabs
-            .simulations
-            .iter()
-            .find_map(|(parent, group)| group.entries.contains(entry).then(|| parent.clone()))
-            .unwrap_or_else(|| entry.to_owned())
-    }
-
     fn current_tab(&self) -> Option<&Path> {
-        self.simulation_parent()
-            .or_else(|| self.session.as_ref().map(|session| session.entry.as_path()))
+        self.session.as_ref().map(|session| session.entry.as_path())
     }
 
-    pub(crate) fn simulation_parent(&self) -> Option<&Path> {
-        let entry = &self.session.as_ref()?.entry;
-        self.tabs
-            .simulations
-            .iter()
-            .find_map(|(parent, group)| group.entries.contains(entry).then_some(parent.as_path()))
-    }
-
-    pub(crate) fn simulation_parent_kind(&self) -> Option<Kind> {
-        Some(self.tab_session(self.simulation_parent()?)?.root().kind())
-    }
-
-    pub(crate) fn quick_simulation(&self) -> bool {
-        self.simulation_parent().is_some_and(|parent| {
-            self.tabs.simulations[parent].quick.as_ref()
-                == self.session.as_ref().map(|session| &session.entry)
-        })
-    }
-
-    pub(crate) fn simulation_uses_saved_design(&self) -> bool {
-        self.simulation_parent()
-            .and_then(|parent| self.tab_session(parent))
-            .is_some_and(state::source_dirty)
-    }
-
-    pub(crate) fn saved_simulation_entries(&self) -> Vec<(PathBuf, String)> {
-        self.simulation_parent()
-            .into_iter()
-            .flat_map(|parent| {
-                let group = &self.tabs.simulations[parent];
-                group.entries.iter().filter_map(|path| {
-                    let session = self.tab_session(path)?;
-                    (group.quick.as_ref() != Some(path))
-                        .then(|| (path.clone(), session.root().header().name.clone()))
-                })
-            })
-            .collect()
-    }
-
-    pub(crate) fn leave_tab_simulation(&mut self) -> Result<(), String> {
-        let Some(parent) = self.simulation_parent().map(Path::to_owned) else {
-            return Ok(());
-        };
-        self.park_tab()?;
-        let restored = self.restore_tab(&parent);
-        debug_assert!(restored, "a Scenario retains its parent workspace");
-        self.tabs.simulations.get_mut(&parent).unwrap().visible = false;
-        Ok(())
-    }
-
-    pub(crate) fn switch_tab_simulation(&mut self, target: SimulationTarget) {
-        if self.simulation_parent().is_none() && self.untitled() {
-            self.cancel_viewport_command();
-            self.begin_first_save(Some(FirstSaveAction::Simulate));
-            return;
-        }
-        if let Err(error) = self.open_tab_simulation(target) {
-            self.fail(error);
-        }
-    }
-
-    fn open_tab_simulation(&mut self, target: SimulationTarget) -> Result<(), String> {
-        let parent = self
-            .current_tab()
-            .ok_or("Open a Component or System first.")?
-            .to_owned();
-        let group = self.tabs.simulations.get(&parent);
-        let entry = match target {
-            SimulationTarget::Resume => group.and_then(|group| group.selected.clone()),
-            SimulationTarget::Quick => group.and_then(|group| group.quick.clone()),
-            SimulationTarget::Saved(path) => Some(crate::resolution::entry(&path)?),
-        };
-        let previous = self.session.as_ref().map(|session| session.entry.clone());
-        if entry.is_some() && entry == previous {
-            return Ok(());
-        }
-        let origin = if entry.is_none() {
-            let session = self
-                .tab_session(&parent)
-                .ok_or("Open a Component or System first.")?;
-            let document = session.root();
-            let kind = document.kind();
-            if !kind.is_assembly() {
-                return Err("Open a Component or System first.".into());
-            }
-            // The linked Scenario references the saved definition. Keep the parent draft intact.
-            let source = crate::resolution::read_source(&parent)?;
-            Some(ScenarioOrigin {
-                source: parent.clone(),
-                package: None,
-                kind,
-                name: source.header().name.clone(),
-                uid: source
-                    .header()
-                    .uid
-                    .clone()
-                    .ok_or("The definition needs a UID.")?,
-                save_parent: session
-                    .files()
-                    .get(&parent)
-                    .filter(|file| file.editable && !is_untitled_entry(&parent))
-                    .map(|_| parent.with_file_name("scenarios")),
-            })
-        } else {
-            None
-        };
-        if let Some(path) = entry.as_deref() {
-            let tab = self.tab_for(path);
-            if tab != path && tab != parent {
-                return Err("This Scenario is already open under another document.".into());
-            }
-            if self
-                .tab_session(path)
-                .is_some_and(|session| session.root().kind() != Kind::Scenario)
-            {
-                return Err("Choose a Scenario document.".into());
-            }
-        }
-        self.park_tab()?;
-        let result = match entry {
-            Some(path) if self.restore_tab(&path) => Ok(path),
-            Some(path) => self
-                .prepare_definition(&path, None, true)
-                .and_then(|document| {
-                    if document.session.root().kind() != Kind::Scenario {
-                        return Err("Choose a Scenario document.".into());
-                    }
-                    self.adopt_open(document, false);
-                    crate::workbench::activity::show_design(self);
-                    Ok(path)
-                }),
-            None => self
-                .open_scenario_setup(origin, true)
-                .map(|()| self.session.as_ref().unwrap().entry.clone()),
-        };
-        let path = match result {
-            Ok(path) => path,
-            Err(error) => {
-                if let Some(previous) = previous {
-                    self.restore_tab(&previous);
-                }
-                return Err(error);
-            }
-        };
-        self.tabs.order.retain(|entry| entry != &path);
-        let quick = self.untitled();
-        let group = self.tabs.simulations.entry(parent).or_default();
-        if quick {
-            group.quick = Some(path.clone());
-        }
-        group.entries.insert(path.clone());
-        group.selected = Some(path);
-        group.visible = true;
-        Ok(())
-    }
-
-    pub(super) fn tab_leases(&self) -> impl Iterator<Item = &AuthoringLease> {
+    pub(crate) fn tab_leases(&self) -> impl Iterator<Item = &AuthoringLease> {
         self.tabs
             .parked
             .iter()
@@ -381,13 +210,21 @@ impl Editor {
     }
 
     pub(super) fn source_has_parked_draft(&self, path: &Path) -> bool {
-        self.tabs.parked.iter().any(|tab| {
-            tab.workspace
-                .session
-                .as_ref()
-                .and_then(|session| session.files().get(path))
-                .is_some_and(|source| source.is_dirty() || !source.drafts.is_empty())
-        })
+        self.parked_draft_owner(path).is_some()
+    }
+
+    pub(super) fn parked_draft_owner(&self, path: &Path) -> Option<&Path> {
+        self.tabs
+            .parked
+            .iter()
+            .find(|tab| {
+                tab.workspace
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.files().get(path))
+                    .is_some_and(|source| source.is_dirty() || !source.drafts.is_empty())
+            })
+            .map(|tab| tab.entry.as_path())
     }
 
     fn register_active_tab(&mut self) {
@@ -400,18 +237,6 @@ impl Editor {
 
     pub(super) fn replace_tab_entry(&mut self, from: &Path, to: PathBuf) {
         self.navigation.forget(from);
-        for group in self.tabs.simulations.values_mut() {
-            if group.entries.remove(from) {
-                group.entries.insert(to.clone());
-                if group.selected.as_deref() == Some(from) {
-                    group.selected = Some(to.clone());
-                }
-                if group.quick.as_deref() == Some(from) {
-                    group.quick = None;
-                }
-                return;
-            }
-        }
         if let Some(path) = self
             .tabs
             .order
@@ -422,10 +247,21 @@ impl Editor {
         }
     }
 
+    pub(super) fn previous_tab_reviews_test(&self) -> bool {
+        self.navigation.previous_root().is_some_and(|entry| {
+            self.tabs.parked.iter().any(|tab| {
+                tab.entry == entry
+                    && crate::scenario_ui::setup_review_origin(&tab.workspace.scenarios)
+                        == Some(entry)
+            })
+        })
+    }
+
     pub(crate) fn tab_navigation_allowed(&self) -> Result<(), String> {
         crate::workbench::hardware_navigation_allowed(self)?;
         self.require_no_design_draft()?;
-        if self.navigation_has_edit()
+        if crate::workbench::spatial::dragging(self)
+            || self.navigation_has_edit()
             || (self.has_file_drafts() && !self.viewport_command_active())
             || self.recovery.is_some()
             || self.pending.is_some()
@@ -441,7 +277,15 @@ impl Editor {
             return Ok(());
         }
         crate::run_ui::release_viewport(self)?;
-        self.cancel_viewport_command();
+        if self.run.purpose == crate::run::Purpose::Manual {
+            self.run.pause_for_authoring()?;
+        }
+        // A tab owns its unfinished placement or numeric edit. Navigation is
+        // neither Apply nor Cancel, and closing a parked draft still needs review.
+        let unapplied = self.has_unapplied_editor_draft();
+        if !unapplied {
+            self.cancel_viewport_command();
+        }
         self.persist_recovery()?;
         self.register_active_tab();
         let entry = self.session.as_ref().unwrap().entry.clone();
@@ -456,14 +300,16 @@ impl Editor {
             workspace,
             view,
             revision: self.revision,
+            unapplied,
         });
         self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
-    pub(crate) fn home_tab(&mut self) {
-        if let Err(error) = self.park_tab() {
-            self.fail(error);
+    pub(crate) fn browse_recents(&mut self) {
+        match self.park_tab() {
+            Ok(()) => self.recent_files.focus_search = true,
+            Err(error) => self.fail(error),
         }
     }
 
@@ -478,10 +324,10 @@ impl Editor {
         if let Some(session) = &mut self.session {
             session.refresh();
         }
-        if !self.quick_simulation()
+        if !self.untitled()
             && let Some(session) = &self.session
         {
-            self.preferences.opened(session.entry.clone());
+            self.preferences.opened(session);
         }
         if let Err(error) = self.refresh() {
             self.fail(error);
@@ -505,14 +351,7 @@ impl Editor {
 
     /// History replay activates a document without creating another visit.
     pub(crate) fn activate_document(&mut self, intent: Intent) -> Result<(), String> {
-        let entry = intent.open_path().map(|path| {
-            self.tabs
-                .simulations
-                .get(path)
-                .filter(|group| group.visible)
-                .and_then(|group| group.selected.clone())
-                .unwrap_or_else(|| path.clone())
-        });
+        let entry = intent.open_path().cloned();
         let previous = self.session.as_ref().map(|session| session.entry.clone());
         if entry.is_some() && entry == previous {
             return Ok(());
@@ -521,17 +360,11 @@ impl Editor {
         if let Some(path) = entry.as_ref()
             && self.restore_tab(path)
         {
-            self.mark_visible_tab(path);
             return Ok(());
         }
         let result = if let Some(path) = entry.as_deref() {
-            self.prepare_definition(path, None, true).map(|document| {
-                let kind = document.session.root().kind();
-                self.adopt_open(document, false);
-                if kind.is_world() {
-                    crate::workbench::activity::show_design(self);
-                }
-            })
+            self.prepare_definition(path, None, true)
+                .map(|document| self.adopt_definition(document, true))
         } else {
             self.execute(intent)
         };
@@ -548,117 +381,60 @@ impl Editor {
     pub(crate) fn close_document_tab(&mut self, entry: &Path) {
         if self.current_tab() == Some(entry) {
             self.request(Intent::Close);
-        } else if let Some(dirty) = self.dirty_parked_in(entry) {
+        } else if self
+            .tabs
+            .parked
+            .iter()
+            .any(|tab| tab.entry == entry && tab.needs_review())
+        {
             if let Err(error) = self.park_tab() {
                 self.fail(error);
                 return;
             }
-            self.restore_tab(&dirty);
-            self.mark_visible_tab(&dirty);
+            self.restore_tab(entry);
             self.request(Intent::Close);
         } else {
-            self.remove_tab_group(entry);
+            self.tabs.parked.retain(|tab| tab.entry != entry);
+            self.forget_tab(entry);
+            self.trim_history();
         }
     }
 
-    fn dirty_parked_in(&self, parent: &Path) -> Option<PathBuf> {
-        self.tabs
-            .parked
-            .iter()
-            .rev()
-            .find(|tab| {
-                self.tab_for(&tab.entry) == parent
-                    && tab.workspace.session.as_ref().is_some_and(state::dirty)
-            })
-            .map(|tab| tab.entry.clone())
-    }
-
-    fn remove_tab_group(&mut self, parent: &Path) {
-        let group = self.tabs.simulations.remove(parent).unwrap_or_default();
-        self.navigation.forget(parent);
-        for entry in &group.entries {
-            self.navigation.forget(entry);
-        }
-        self.tabs
-            .parked
-            .retain(|tab| tab.entry != parent && !group.entries.contains(&tab.entry));
-        self.tabs.order.retain(|path| path != parent);
-    }
-
-    pub(super) fn focus_scenario_for_close(&mut self) -> Result<(), String> {
-        let Some(parent) = self.current_tab().map(Path::to_owned) else {
-            return Ok(());
-        };
-        if self.simulation_parent().is_none()
-            && let Some(scenario) = self.dirty_parked_in(&parent)
-        {
-            self.park_tab()?;
-            self.restore_tab(&scenario);
-            self.mark_visible_tab(&scenario);
-        }
-        Ok(())
-    }
-
-    fn mark_visible_tab(&mut self, entry: &Path) {
-        let parent = self.tab_for(entry);
-        if let Some(group) = self.tabs.simulations.get_mut(&parent) {
-            group.visible = entry != parent;
-            if group.visible {
-                group.selected = Some(entry.to_owned());
-            }
-        }
+    fn forget_tab(&mut self, entry: &Path) {
+        self.navigation.forget(entry);
+        self.tabs.order.retain(|path| path != entry);
     }
 
     pub(super) fn after_tab_closed(&mut self, path: &Path) {
-        let parent = self.tab_for(path);
-        if let Some(group) = self.tabs.simulations.get_mut(&parent) {
-            group.entries.remove(path);
-            if group.quick.as_deref() == Some(path) {
-                group.quick = None;
-            }
-            if group.selected.as_deref() == Some(path) {
-                group.selected = group
-                    .quick
-                    .clone()
-                    .or_else(|| group.entries.first().cloned());
-            }
-        }
-        if let Some(next) = self.dirty_parked_in(&parent) {
-            self.restore_tab(&next);
-            self.mark_visible_tab(&next);
-            self.pending = Some(Intent::Close);
-            return;
-        }
-        self.remove_tab_group(&parent);
+        self.forget_tab(path);
         if let Some(entry) = self.tabs.parked.last().map(|tab| tab.entry.clone()) {
             self.restore_tab(&entry);
-            self.mark_visible_tab(&entry);
+            self.trim_history();
+        }
+    }
+
+    fn trim_history(&mut self) {
+        if let Some(current) = crate::workbench::activity::EntityVisit::current(self) {
+            self.navigation.trim_current(&current);
         }
     }
 
     pub(super) fn review_parked_tabs_before_quit(&mut self) -> Result<bool, String> {
-        if !self
-            .tabs
-            .parked
-            .iter()
-            .any(|tab| tab.workspace.session.as_ref().is_some_and(state::dirty))
-        {
-            return Ok(false);
-        }
-        if let Some(session) = &self.session {
-            // The active tab has already passed the normal quit review.
-            self.tabs.order.retain(|path| path != &session.entry);
-            drop(Workspace::park(self));
-        }
-        let entry = self
+        let Some(entry) = self
             .tabs
             .parked
             .iter()
             .rev()
-            .find(|tab| tab.workspace.session.as_ref().is_some_and(state::dirty))
-            .unwrap()
-            .entry
-            .clone();
+            .find(|tab| tab.needs_review())
+            .map(|tab| tab.entry.clone())
+        else {
+            return Ok(false);
+        };
+        if let Some(entry) = self.current_tab().map(Path::to_owned) {
+            // The active tab has already passed the normal quit review.
+            self.forget_tab(&entry);
+            drop(Workspace::park(self));
+        }
         self.restore_tab(&entry);
         self.pending = Some(Intent::Quit);
         Ok(true)
@@ -671,102 +447,123 @@ mod tests {
     use crate::source::Geometry;
 
     #[test]
-    fn simulation_stays_under_its_owner_and_saves_only_the_visible_workspace() {
-        let directory = tempfile::tempdir().unwrap();
-        let create = |parent, kind, name| {
-            let path = directory.path().join(parent);
-            std::fs::create_dir_all(&path).unwrap();
-            let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
-            let mut session = DocumentSession::create(&path, kind, uid, name).unwrap();
-            session.save().unwrap();
-            session
-        };
-        let component = create("wheel", Kind::Component, "Wheel");
-        let parent = component.entry.clone();
-        let other = create("bench", Kind::Scene, "Bench").entry;
-        let mut editor = Editor::testing(component);
-        editor
-            .apply(&[Edit::RenameRoot("Edited wheel".into())])
-            .unwrap();
+    fn quitting_clean_starter_and_empty_room_cleans_both_temporary_packages() {
+        let mut editor = Editor::empty(Preferences::default());
+        editor.request(Intent::Starter);
+        let first = editor.session.as_ref().unwrap().entry.clone();
+        editor.request(Intent::ScenarioSetup(None));
+        let second = editor.session.as_ref().unwrap().entry.clone();
+        assert_ne!(first, second);
+        assert!(first.is_file() && second.is_file());
+        assert_eq!(editor.initial_rooms.len(), 2);
+        editor.request(Intent::Quit);
+        assert!(editor.quit, "{:?}", editor.error);
+        assert!(!first.parent().unwrap().exists());
+        assert!(!second.parent().unwrap().exists());
+    }
 
-        editor.switch_tab_simulation(SimulationTarget::Resume);
-        assert!(editor.quick_simulation(), "{:?}", editor.error);
-        assert_eq!(
-            crate::workbench::dashboard::layout_owner(&editor, false),
-            format!("quick/{}", parent.display())
-        );
-        assert!(editor.simulation_uses_saved_design());
-        assert!(!editor.can_save_work());
-        let tabs = editor.document_tabs();
-        assert_eq!(tabs.len(), 1);
-        assert_eq!(tabs[0].path, parent);
-        assert_eq!(tabs[0].name, "Edited wheel");
-        assert!(tabs[0].active && tabs[0].dirty && tabs[0].simulation);
-
+    #[test]
+    fn project_actions_resume_only_after_first_save_in_the_chosen_folder() {
+        use crate::project_settings::Action;
+        let mut editor = Editor::empty(Preferences::default());
+        editor.request(Intent::ScenarioSetup(None));
+        let scratch = editor
+            .session
+            .as_ref()
+            .unwrap()
+            .entry
+            .with_file_name("project.xml");
+        let before = std::fs::read(&scratch).unwrap();
+        Action::Create(Kind::System).open(&mut editor, &scratch);
+        assert!(editor.project_settings.is_none());
+        let form = editor.new_root.as_ref().unwrap();
+        assert!(form.first_save && form.kind == Kind::Scenario);
+        editor.new_root = None;
+        assert!(editor.untitled() && editor.project_settings.is_none());
+        Action::Create(Kind::System).open(&mut editor, &scratch);
+        let destination = tempfile::tempdir().unwrap();
+        let target = destination.path().canonicalize().unwrap().join("desk");
         editor
-            .apply(&[Edit::RenameRoot("Trial setup".into())])
+            .first_save(&target, "Desk".into(), true, false)
             .unwrap();
-        let scenario_directory = parent.with_file_name("scenarios").join("trial");
-        editor
-            .first_save(&scenario_directory, "Trial".into(), true, false)
-            .unwrap();
-        let scenario = scenario_directory.join("scenario.xml");
-        assert!(!editor.quick_simulation());
-        assert_eq!(editor.active.as_ref(), Some(&scenario));
-        editor
-            .apply(&[Edit::RenameRoot("Trial revised".into())])
-            .unwrap();
+        assert!(!editor.untitled());
+        assert!(editor.project_settings.is_some());
+        assert_eq!(
+            editor.session.as_ref().unwrap().project_manifest(),
+            Some(target.join("project.xml").as_path())
+        );
+        assert_eq!(std::fs::read(&scratch).unwrap(), before);
+        assert!(!scratch.with_file_name("system.xml").exists());
+        editor.request(Intent::Quit);
+    }
 
-        editor.request(Intent::Open(other.clone()));
-        editor
-            .apply(&[Edit::RenameRoot("Edited bench".into())])
-            .unwrap();
-        editor.home_tab();
-        editor.request(Intent::Open(parent.clone()));
-        assert_eq!(editor.active.as_ref(), Some(&scenario));
-        editor.save_work().unwrap();
-        assert_eq!(
-            crate::resolution::read_source(&scenario)
-                .unwrap()
-                .header()
-                .name,
-            "Trial revised"
-        );
-        assert_eq!(
-            crate::resolution::read_source(&parent)
-                .unwrap()
-                .header()
-                .name,
-            "Wheel"
-        );
-        assert_eq!(
-            crate::resolution::read_source(&other)
-                .unwrap()
-                .header()
-                .name,
-            "Bench"
-        );
-        assert_eq!(
-            editor.saved_simulation_entries(),
-            [(scenario.clone(), "Trial revised".into())]
-        );
-
-        editor.leave_tab_simulation().unwrap();
-        assert_eq!(editor.active.as_ref(), Some(&parent));
-        assert!(editor.source_dirty());
-        editor.switch_tab_simulation(SimulationTarget::Quick);
-        assert!(editor.quick_simulation());
-        editor.switch_tab_simulation(SimulationTarget::Saved(scenario.clone()));
-        assert_eq!(editor.active.as_ref(), Some(&scenario));
-        assert_eq!(editor.document_tabs().len(), 2);
-
-        editor.close_document_tab(&parent);
-        assert_eq!(editor.active.as_ref(), Some(&parent));
-        assert!(matches!(editor.pending, Some(Intent::Close)));
-        editor.continue_pending(false).unwrap();
-        assert_eq!(editor.active.as_ref(), Some(&other));
+    #[test]
+    fn opening_the_starter_robot_in_its_own_tab_uses_the_saved_member() {
+        let mut editor = Editor::empty(Preferences::default());
+        editor.request(Intent::Starter);
+        let scratch = editor.active.as_ref().unwrap().with_file_name("system.xml");
+        use crate::ui_qualification::{click, context, frame};
+        let ctx = context();
+        click(&ctx, &mut editor, "Show Project");
+        let target = "Save before opening Rover in a new tab";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !frame(&ctx, &mut editor, vec![]).contains_key(target) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Missing Rover in Project"
+            );
+            std::thread::yield_now();
+        }
+        click(&ctx, &mut editor, target);
+        assert!(editor.untitled());
         assert_eq!(editor.document_tabs().len(), 1);
-        assert!(editor.source_dirty());
+        assert!(editor.new_root.as_ref().unwrap().first_save);
+        let destination = tempfile::tempdir().unwrap();
+        let target = destination.path().canonicalize().unwrap().join("desk");
+        editor
+            .first_save(&target, "Desk".into(), true, false)
+            .unwrap();
+        assert_eq!(editor.active.as_ref().unwrap(), &target.join("system.xml"));
+        let tabs = editor.document_tabs();
+        assert_eq!(tabs.len(), 2);
+        assert!(
+            tabs.iter()
+                .all(|tab| !tab.draft && tab.path.starts_with(&target))
+        );
+        editor.request(Intent::Quit);
+        assert!(editor.quit);
+        assert!(!scratch.exists());
+    }
+
+    #[test]
+    fn closing_a_second_starter_never_exposes_scratch_paths_or_an_empty_history_step() {
+        use crate::ui_qualification as ui;
+        let local = state::state_directory().join("untitled");
+        std::fs::create_dir_all(&local).unwrap();
+        let working = tempfile::tempdir_in(local).unwrap();
+        let starter = || {
+            crate::setup::starter::instantiate(working.path())
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+        };
+        let first = starter();
+        let second = starter();
+        let mut editor = Editor::testing(DocumentSession::open_independent(&first).unwrap());
+        editor.open_in_tab(Intent::Open(second.clone())).unwrap();
+        let ctx = ui::context();
+        let labels = ui::frame(&ctx, &mut editor, Vec::new());
+        assert!(labels.contains_key("Close Draft 1 · First room"));
+        assert!(labels.contains_key("Close Draft 2 · First room"));
+        assert!(!labels.keys().any(|label| label.contains("scenario.xml")));
+        crate::workbench::activity::navigate_entity_history(&mut editor, false).unwrap();
+        assert_eq!(editor.active.as_ref(), Some(&first));
+        crate::workbench::activity::navigate_entity_history(&mut editor, true).unwrap();
+        assert_eq!(editor.active.as_ref(), Some(&second));
+        editor.close_document_tab(&second);
+        assert!(editor.navigation.previous_root().is_none());
+        assert_eq!(editor.active.as_ref(), Some(&first));
+        assert!(ui::frame(&ctx, &mut editor, Vec::new()).contains_key("Close First room"));
     }
 
     #[test]
@@ -794,7 +591,7 @@ mod tests {
             "{:?}",
             editor.error
         );
-        editor.home_tab();
+        editor.browse_recents();
         assert!(editor.session.is_none());
         editor.request(Intent::Open(component));
         assert_eq!(editor.session.as_ref().unwrap().root().digest(), revision);
@@ -803,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn home_keeps_an_in_context_design_reachable() {
+    fn browsing_recents_keeps_an_in_context_design_reachable() {
         let directory = tempfile::tempdir().unwrap();
         let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
         let mut system =
@@ -813,10 +610,176 @@ mod tests {
         crate::assembly_ui::create_internal_component(&mut editor);
         assert!(editor.design_draft.is_some(), "{:?}", editor.error);
         let component = editor.active.clone();
-        editor.home_tab();
+        editor.browse_recents();
         assert_eq!(editor.active, component);
         assert!(editor.design_draft.is_some());
         assert!(editor.session.is_some());
+    }
+
+    #[test]
+    fn first_save_identifies_an_unsaved_link_and_returns_to_the_same_room_after_review() {
+        use crate::ui_qualification as ui;
+        let temp = tempfile::tempdir().unwrap();
+        let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
+        let mut component =
+            DocumentSession::create(temp.path(), Kind::Component, uid, "Wheel").unwrap();
+        let wheel = component.entry.clone();
+        component
+            .apply(
+                &wheel,
+                &[Edit::AddSolid(crate::construction::new_solid(
+                    Geometry::Box([0.1; 3]),
+                ))],
+            )
+            .unwrap();
+        component.save().unwrap();
+        let original = component.root().digest();
+        let mut editor = Editor::testing(component);
+        editor.new_scenario_from_active();
+        let room = editor.active.clone().unwrap();
+        assert_ne!(room, wheel);
+        assert!(editor.untitled());
+        editor.apply(&[Edit::RenameRoot("My room".into())]).unwrap();
+        let revision = editor.document().unwrap().digest();
+        editor.view.distance = 2.5;
+        let view = editor.view.clone();
+        editor.open_in_tab(Intent::Open(wheel.clone())).unwrap();
+        editor
+            .apply(&[Edit::RenameRoot("Reviewed wheel".into())])
+            .unwrap();
+        let changed = editor.document().unwrap().digest();
+        assert_ne!(original, changed);
+        editor.open_in_tab(Intent::Open(room.clone())).unwrap();
+        assert_eq!(
+            editor.resolved.as_ref().unwrap().definitions[&wheel]
+                .document
+                .digest(),
+            original
+        );
+        assert!(editor.view == view);
+        editor.save_work().unwrap();
+        let ctx = ui::context();
+        assert!(
+            editor
+                .new_root
+                .as_ref()
+                .unwrap()
+                .saved_links
+                .iter()
+                .any(|link| link.path == wheel && link.review_tab.as_ref() == Some(&wheel))
+        );
+        let labels = ui::frame(&ctx, &mut editor, vec![]);
+        assert!(labels.contains_key("Wheel · Unsaved edits"));
+        assert!(labels.contains_key("Save without linked edits"));
+        let draft = editor.new_root.as_mut().unwrap();
+        draft.name = "Studio session".into();
+        draft.parent_location = temp.path().display().to_string();
+        draft.update_location();
+        let wanted = draft.destination().unwrap();
+        ui::click(&ctx, &mut editor, "Review edits");
+        assert!(editor.new_root.is_none());
+        assert_eq!(editor.active.as_ref(), Some(&wheel));
+        assert_eq!(editor.document().unwrap().digest(), changed);
+        assert!(editor.source_dirty());
+        editor.save().unwrap();
+        editor.open_in_tab(Intent::Open(room.clone())).unwrap();
+        assert!(editor.view == view);
+        assert_eq!(editor.document().unwrap().digest(), revision);
+        assert!(editor.source_dirty());
+        assert_eq!(
+            editor.resolved.as_ref().unwrap().definitions[&wheel]
+                .document
+                .digest(),
+            changed
+        );
+        editor.save_work().unwrap();
+        assert_eq!(
+            editor.new_root.as_ref().unwrap().destination().unwrap(),
+            wanted
+        );
+        assert!(editor.new_root.as_ref().unwrap().focus_name);
+        let labels = ui::frame(&ctx, &mut editor, vec![]);
+        assert!(!labels.contains_key("Review edits"));
+        assert!(!labels.contains_key("Wheel · Unsaved edits"));
+        assert!(!labels.contains_key("Save without linked edits"));
+        assert!(ctx.text_edit_focused());
+        assert!(
+            editor
+                .new_root
+                .as_ref()
+                .unwrap()
+                .saved_links
+                .iter()
+                .any(|link| link.path == wheel && link.review_tab.is_none())
+        );
+        editor.new_root = None;
+        let dest = temp.path().join("saved");
+        assert!(
+            editor
+                .first_save(&dest, "My room".into(), false, false)
+                .is_err()
+        );
+        assert_eq!(editor.active.as_ref(), Some(&room));
+        assert_eq!(editor.document().unwrap().digest(), revision);
+        assert!(editor.source_dirty());
+        editor
+            .first_save(&dest, "My room".into(), true, false)
+            .unwrap();
+        assert_ne!(editor.active.as_ref(), Some(&room));
+        assert_eq!(editor.document_tabs().len(), 2);
+        assert!(editor.view == view);
+        let reopened = crate::resolution::resolve(dest.join("scenario.xml")).unwrap();
+        reopened.require_valid().unwrap();
+        assert_eq!(reopened.definitions[&wheel].document.digest(), changed);
+        assert!(!reopened.definitions[&wheel].editable);
+    }
+
+    #[test]
+    fn linked_rooms_and_successfully_saved_copies_release_their_scratch_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
+        let mut part = DocumentSession::create(temp.path(), Kind::Component, uid, "Wheel").unwrap();
+        let original = part.entry.clone();
+        part.apply(
+            &original,
+            &[Edit::AddSolid(crate::construction::new_solid(
+                Geometry::Box([0.1; 3]),
+            ))],
+        )
+        .unwrap();
+        part.save().unwrap();
+        let mut editor = Editor::testing(part);
+        editor.new_scenario_from_active();
+        let linked = editor.session.as_ref().unwrap().package.clone();
+
+        editor.open_in_tab(Intent::Open(original.clone())).unwrap();
+        editor
+            .apply(&[Edit::RenameRoot("Blue wheel".into())])
+            .unwrap();
+        editor.new_scenario_from_active();
+        let staged = editor.session.as_ref().unwrap().package.clone();
+        assert_ne!(linked, staged);
+        assert!(staged.join("component.xml").is_file(), "{:?}", editor.error);
+        let destination = temp.path().join("independent");
+        editor
+            .first_save(&destination, "Independent".into(), true, false)
+            .unwrap();
+        editor.open_in_tab(Intent::Open(original.clone())).unwrap();
+        assert!(editor.source_dirty());
+        editor.save().unwrap();
+        editor.request(Intent::Quit);
+        assert!(editor.quit, "{:?}", editor.error);
+        assert!(!linked.exists(), "linked setup left a temporary package");
+        assert!(!staged.exists(), "saved copy left a temporary package");
+        assert!(original.is_file());
+        let room = crate::resolution::resolve(destination.join("scenario.xml")).unwrap();
+        room.require_valid().unwrap();
+        assert!(
+            room.definitions
+                .values()
+                .any(|d| d.editable && d.document.header().name == "Blue wheel")
+        );
+        assert!(!room.definitions.contains_key(&original));
     }
 
     #[test]
@@ -825,6 +788,14 @@ mod tests {
         let uid = || DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes()).unwrap();
         let mut component =
             DocumentSession::create(directory.path(), Kind::Component, uid(), "Wheel").unwrap();
+        component
+            .apply(
+                &component.entry.clone(),
+                &[Edit::AddSolid(crate::construction::new_solid(
+                    crate::source::Geometry::Box([0.1; 3]),
+                ))],
+            )
+            .unwrap();
         component.save().unwrap();
         let mut scene =
             DocumentSession::create(directory.path(), Kind::Scene, uid(), "Bench").unwrap();
@@ -852,6 +823,40 @@ mod tests {
         resolved.require_valid().unwrap();
         assert!(resolved.root().source().contains("schema=\"1\""));
         assert_eq!(resolved.world.unwrap().environment_source, scene.entry);
+        let room = phoxal_tooling::project::Project::open(&target)
+            .expect("A linked room must support placing Library parts on an owned chassis");
+        assert_eq!(room.entry, resolved.entry);
+        assert_eq!(room.definitions, std::slice::from_ref(&room.entry));
+        assert!(room.library.is_none());
+    }
+
+    #[test]
+    fn a_standalone_camera_check_owns_its_board_in_the_new_room_only() {
+        let path =
+            crate::test_data::path("library/components/sensing/realsense-d435/component.xml");
+        let before = std::fs::read(&path).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
+        editor.new_scenario_from_active();
+        let root = editor.resolved.as_ref().unwrap();
+        assert_eq!(root.root().kind(), Kind::Scenario, "{:?}", editor.error);
+        root.require_valid().unwrap();
+        let board = root
+            .root()
+            .definition()
+            .children()
+            .iter()
+            .find(|child| child.id.as_str() == "camera_target")
+            .expect("temporary target");
+        assert!(matches!(
+            board.placement,
+            crate::source::Placement::Fixed(_)
+        ));
+        let crate::source::Reference::Owned(file) = &board.reference else {
+            panic!("target must be local")
+        };
+        let project = phoxal_tooling::project::Project::open(&root.package).unwrap();
+        assert!(project.definitions.contains(&root.package.join(file)));
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 
     #[test]
@@ -866,6 +871,22 @@ mod tests {
         let plan =
             crate::resources::Plan::resolve(root, root.world.as_ref().unwrap().environment.step_ns);
         plan.require_valid().unwrap();
+        let project = phoxal_tooling::project::Project::open(&root.package)
+            .expect("The room must own its simulation-only files");
+        let owned = root
+            .definitions
+            .values()
+            .filter(|source| source.editable)
+            .map(|source| source.path.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            project
+                .definitions
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            owned
+        );
+        assert!(owned.len() >= 3);
         let driver = plan.drivers.first().expect("expected the DDSM115 Driver");
         assert!(plan.execution.contains_key(&driver.scope));
         let target = tempfile::tempdir().unwrap();

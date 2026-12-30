@@ -49,6 +49,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(8);
 const VIEWPORT_TIMEOUT: Duration = Duration::from_secs(16);
 const LIVE_TIMEOUT: Duration = Duration::from_secs(6);
+const HOLD_TIMEOUT: Duration = Duration::from_secs(12);
 const GEOMETRY_TIMEOUT: Duration = Duration::from_secs(42);
 const REPLACEMENT_TIMEOUT: Duration = Duration::from_secs(330);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(48);
@@ -67,8 +68,7 @@ struct Session {
     dirty: bool,
     recovery_pending: bool,
     run_status: RunStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    preview_world: Option<PathBuf>,
+    untitled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,33 +98,21 @@ impl RunStatus {
 impl Session {
     fn from_editor(id: Uuid, editor: &Editor) -> Option<Self> {
         let session = editor.live_authoring_session()?;
-        if editor.quit || editor.untitled() || crate::try_system::owns_session(editor) {
+        if editor.quit || editor.untitled() {
             return None;
         }
         Some(Self::from_document(id, editor, session))
     }
 
-    fn preview(id: Uuid, editor: &Editor) -> Option<Self> {
-        if editor.quit || !crate::try_system::active(editor) {
+    fn for_run(id: Uuid, editor: &Editor) -> Option<Self> {
+        if editor.quit {
             return None;
         }
-        let preview = editor.try_system.as_ref()?;
-        let session = editor.session.as_ref()?;
-        let mut result = Self::from_document(id, editor, session);
-        result.preview_world = Some(std::mem::replace(&mut result.entry, preview.origin.clone()));
-        result.package = preview.entry.parent()?.to_path_buf();
-        result.project = phoxal_tooling::project::directory(&preview.entry)
-            .unwrap_or(&result.package)
-            .to_path_buf();
-        Some(result)
-    }
-
-    fn for_run(id: Uuid, editor: &Editor) -> Option<Self> {
-        Self::preview(id, editor).or_else(|| Self::from_editor(id, editor))
-    }
-
-    fn run_entry(&self) -> &Path {
-        self.preview_world.as_deref().unwrap_or(&self.entry)
+        Some(Self::from_document(
+            id,
+            editor,
+            editor.live_authoring_session()?,
+        ))
     }
 
     fn from_document(
@@ -148,7 +136,7 @@ impl Session {
             dirty: crate::state::dirty(session),
             recovery_pending: editor.recovery.is_some(),
             run_status,
-            preview_world: None,
+            untitled: editor.untitled(),
         }
     }
 }
@@ -183,6 +171,7 @@ enum Operation {
         request: measurement::Request,
     },
     Run(run_control::Request),
+    Hold(run_control::Hold),
     PublicPort(run_control::PublicPort),
     Observe(run_observation::Request),
 }
@@ -207,6 +196,7 @@ enum Response {
     Authoring(AuthoringReport),
     GeometryMeasurement(measurement::Report),
     Run(run_control::Outcome),
+    Held(crate::run::input::Receipt),
     PublicPort(crate::powered::live::Receipt),
     Observation(run_observation::Report),
 }
@@ -280,27 +270,25 @@ fn authoring_root<'a>(
 #[derive(Serialize, Deserialize)]
 struct Advertisement {
     session: Option<Session>,
-    // A preview can be controlled without advertising its temporary document for authoring.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    preview: Option<Session>,
-    reserved_package: Option<PathBuf>,
+    // Retained tab leases also exclude detached writers.
+    reserved_packages: Vec<PathBuf>,
 }
 
 impl Advertisement {
     fn from_editor(id: Uuid, editor: &Editor) -> Self {
-        let reserved_package = if crate::try_system::owns_session(editor) {
-            editor
-                .try_system
-                .as_ref()
-                .and_then(|preview| preview.entry.parent())
-                .map(Path::to_path_buf)
-        } else {
-            None
-        };
+        let session = Session::for_run(id, editor);
+        let reserved_packages = editor
+            .tab_leases()
+            .map(|lease| lease.owner().to_owned())
+            .filter(|path| {
+                session
+                    .as_ref()
+                    .is_none_or(|active| active.project != *path && active.package != *path)
+            })
+            .collect();
         Self {
-            session: Session::from_editor(id, editor),
-            preview: Session::preview(id, editor),
-            reserved_package,
+            session,
+            reserved_packages,
         }
     }
 }
@@ -345,6 +333,11 @@ enum UiRequest {
         request: run_control::Request,
         expires: Instant,
         reply: oneshot::Sender<Result<run_control::Outcome, String>>,
+    },
+    Hold {
+        request: run_control::Hold,
+        expires: Instant,
+        reply: oneshot::Sender<Result<crate::run::input::Receipt, String>>,
     },
     PublicPort {
         request: run_control::PublicPort,
@@ -614,6 +607,16 @@ fn answer(
                     let _ = reply.send(result);
                 }
             }
+            UiRequest::Hold {
+                request,
+                expires,
+                reply,
+            } => {
+                let session = Session::for_run(endpoint.id, &editor);
+                endpoint
+                    .run
+                    .hold(&mut editor, session, request, expires, reply);
+            }
             UiRequest::PublicPort {
                 request,
                 expires,
@@ -847,6 +850,21 @@ async fn reply_to_operation(
             .await?;
             let result = match outcome {
                 Ok(run) => Response::Run(run),
+                Err(error) => Response::Error(error),
+            };
+            (result, Vec::new(), None)
+        }
+        Operation::Hold(request) => {
+            let outcome = live_reply(&mut stream, &requests, HOLD_TIMEOUT, |expires, reply| {
+                UiRequest::Hold {
+                    request,
+                    expires,
+                    reply,
+                }
+            })
+            .await?;
+            let result = match outcome {
+                Ok(receipt) => Response::Held(receipt),
                 Err(error) => Response::Error(error),
             };
             (result, Vec::new(), None)
@@ -1085,11 +1103,7 @@ async fn query(path: &Path, id: Uuid, uid: u32) -> io::Result<Option<Advertiseme
     match request(path, id, uid, Operation::Inspect).await? {
         None => Ok(None),
         Some((Response::Session(advertisement), _))
-            if advertisement
-                .session
-                .iter()
-                .chain(&advertisement.preview)
-                .all(|session| session.id == id) =>
+            if advertisement.session.iter().all(|session| session.id == id) =>
         {
             Ok(Some(advertisement))
         }
@@ -1100,13 +1114,13 @@ async fn query(path: &Path, id: Uuid, uid: u32) -> io::Result<Option<Advertiseme
 #[derive(Default)]
 struct Discovery {
     sessions: Vec<Session>,
-    previews: Vec<Session>,
+    drafts: Vec<Session>,
     reserved_packages: Vec<PathBuf>,
 }
 
 impl Discovery {
     fn for_runs(mut self) -> Vec<Session> {
-        self.sessions.append(&mut self.previews);
+        self.sessions.append(&mut self.drafts);
         self.sessions.sort_by(|left, right| {
             (&left.project, &left.entry, left.id).cmp(&(&right.project, &right.entry, right.id))
         });
@@ -1188,11 +1202,17 @@ fn discover(id: Option<Uuid>) -> Result<Discovery, String> {
         let mut result = Discovery::default();
         while let Some(reply) = requests.join_next().await {
             if let Some(advertisement) = reply.map_err(|error| error.to_string())?? {
-                result.sessions.extend(advertisement.session);
-                result.previews.extend(advertisement.preview);
+                if let Some(session) = advertisement.session {
+                    if session.untitled {
+                        result.reserved_packages.push(session.package.clone());
+                        result.drafts.push(session);
+                    } else {
+                        result.sessions.push(session);
+                    }
+                }
                 result
                     .reserved_packages
-                    .extend(advertisement.reserved_package);
+                    .extend(advertisement.reserved_packages);
             }
         }
         result.sessions.sort_by(|left, right| {
@@ -1242,22 +1262,7 @@ fn print_json(value: &impl Serialize) -> Result<(), String> {
 }
 
 pub(super) fn list() -> Result<(), String> {
-    #[derive(Serialize)]
-    struct Row {
-        #[serde(flatten)]
-        session: Session,
-        temporary_preview: bool,
-    }
-
-    let rows = discover(None)?
-        .for_runs()
-        .into_iter()
-        .map(|mut session| Row {
-            temporary_preview: session.preview_world.take().is_some(),
-            session,
-        })
-        .collect::<Vec<_>>();
-    print_json(&rows)
+    print_json(&discover(None)?.for_runs())
 }
 
 pub(super) fn edit_schema(grouped: bool) -> Result<(), String> {
@@ -1298,7 +1303,7 @@ fn exchange(
     operation: Operation,
     cancel: Option<&AtomicBool>,
 ) -> Result<Response, String> {
-    let public_port = matches!(&operation, Operation::PublicPort(_));
+    let public_port = matches!(&operation, Operation::PublicPort(_) | Operation::Hold(_));
     let uid = geteuid().as_raw();
     let directory = registry(uid, false).map_err(|error| error.to_string())?;
     let path = socket_path(&directory, session.id);
@@ -1307,6 +1312,7 @@ fn exchange(
         .build()
         .map_err(|error| error.to_string())?;
     let budget = match &operation {
+        Operation::Hold(_) => HOLD_TIMEOUT + IO_TIMEOUT,
         Operation::MeasureGeometry { .. } => GEOMETRY_TIMEOUT + IO_TIMEOUT,
         Operation::EditProject(request) => edit_budget(&request.group) + IO_TIMEOUT,
         _ => CAPTURE_TIMEOUT,
@@ -1559,7 +1565,7 @@ pub(super) fn run(
         .build()
         .map_err(|error| error.to_string())?;
     let operation = Operation::Run(run_control::Request {
-        entry: session.run_entry().to_path_buf(),
+        entry: session.entry.clone(),
         control: control.map(|(action, expected_state)| run_control::Control {
             action,
             expected_state,
@@ -1576,6 +1582,26 @@ pub(super) fn run(
     }
 }
 
+pub(super) fn hold(
+    devices: Vec<crate::run::input::Device>,
+    duration_ms: u64,
+    expected_state: String,
+    project: Option<&Path>,
+    id: Option<&str>,
+) -> Result<(), String> {
+    let session = resolve_run(project, id)?;
+    let request = run_control::Hold {
+        entry: session.entry.clone(),
+        expected_state,
+        duration_ms,
+        devices,
+    };
+    match project_exchange(session, Operation::Hold(request))? {
+        Response::Held(receipt) => print_json(&receipt),
+        _ => Err("Expected a manual input receipt from Studio.".into()),
+    }
+}
+
 pub(super) fn public_port(
     call: crate::powered::live::Call,
     expected_state: String,
@@ -1584,7 +1610,7 @@ pub(super) fn public_port(
 ) -> Result<(), String> {
     let session = resolve_run(project, id)?;
     let request = run_control::PublicPort {
-        entry: session.run_entry().to_path_buf(),
+        entry: session.entry.clone(),
         expected_state,
         call,
     };
@@ -1612,7 +1638,7 @@ pub(super) fn observe(
         .build()
         .map_err(|error| error.to_string())?;
     let operation = Operation::Observe(run_observation::Request {
-        entry: session.run_entry().to_path_buf(),
+        entry: session.entry.clone(),
         query,
     });
     let data = runtime
@@ -1758,7 +1784,7 @@ async fn timeout_capture(
             session.id,
             uid,
             Operation::CaptureViewport {
-                entry: session.run_entry().to_path_buf(),
+                entry: session.entry.clone(),
                 view: view.clone(),
             },
         )

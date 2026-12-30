@@ -408,13 +408,13 @@ pub(super) fn show(ctx: &egui::Context, editor: &mut Editor, mut form: Form) {
         });
     let delete = form.driver_view.confirm_delete && deletion(ctx, editor, &mut form);
     if open_source {
-        editor.request(crate::app::Intent::OpenResourceEditor {
-            path: form.source,
-            joint: None,
-            issue: None,
-            driver_limits: true,
-            timing_context: None,
-        });
+        match editor.open_independent_source(form.source.clone()) {
+            Ok(()) => open_current(editor, None, true),
+            Err(error) => {
+                editor.integration.form = Some(form);
+                editor.fail(error);
+            }
+        }
         return;
     }
     if save {
@@ -461,9 +461,9 @@ fn configuration_fields(ui: &mut egui::Ui, editor: &Editor, form: &mut Form) {
             })
     });
     if current {
-        ui.weak("Rust metadata from the current captured Run. Changes affect authored source and require Restart with changes.");
+        ui.weak("Rust metadata from the current captured Run. Changes affect authored source and require Play changes.");
     } else if metadata.is_some() {
-        ui.weak("Last captured configuration. Start a simulation or choose Restart with changes to validate edits.");
+        ui.weak("Last captured configuration. Start a simulation or choose Play changes to validate edits.");
     }
     let Some(metadata) = metadata else {
         ui.weak("Rust configuration is discovered during the first Scene capture.");

@@ -46,19 +46,6 @@ impl Stage {
 }
 
 impl Preview {
-    pub(crate) fn show(&mut self, ui: &mut egui::Ui, path: &Path) {
-        self.show_with_placeholder(ui, path, None);
-    }
-
-    pub(crate) fn show_home(
-        &mut self,
-        ui: &mut egui::Ui,
-        path: &Path,
-        icon: crate::ui::icons::Icon,
-    ) {
-        self.show_with_placeholder(ui, path, Some(icon));
-    }
-
     pub(crate) fn update(&mut self, ctx: &egui::Context, path: &Path) {
         let theme = if ctx.theme() == egui::Theme::Dark {
             egui::Theme::Dark
@@ -102,12 +89,7 @@ impl Preview {
             .map(egui::TextureHandle::id)
     }
 
-    fn show_with_placeholder(
-        &mut self,
-        ui: &mut egui::Ui,
-        path: &Path,
-        icon: Option<crate::ui::icons::Icon>,
-    ) {
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, path: &Path) {
         self.update(ui.ctx(), path);
 
         let width = ui.available_width().min(416.);
@@ -150,17 +132,6 @@ impl Preview {
                 None,
                 stage.label(),
                 14.,
-            );
-        } else if let Some(icon) = icon {
-            let center = rect.center();
-            ui.painter()
-                .circle_filled(center, 28., theme::INPUT.color());
-            crate::ui::icons::paint_sized(
-                ui.painter(),
-                center,
-                icon,
-                theme::SECONDARY.color(),
-                26.,
             );
         } else {
             ui.painter().text(

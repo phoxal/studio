@@ -4,24 +4,48 @@ mod picker;
 
 pub(super) use picker::show as add_to_plot;
 
-use super::{Selection, inspection::capture, inspector};
+use super::{Selection, inspection::capture, inspector, inspector_mut};
 use crate::{
-    analysis_ui::{self, PlotLane},
+    analysis_ui::{self, Pins, charts::TimelineWindow},
     app::Editor,
     run::Prepared,
     ui::{icons::Icon, theme, widgets},
 };
 use bevy_egui::egui;
+use phoxal::model::identity::ExecutionIdentity;
 
 pub(crate) fn available(editor: &Editor) -> bool {
     capture(editor).is_some_and(|(_, observation)| observation.trace.is_some())
 }
 
-#[derive(Clone)]
 struct Source {
-    identity: phoxal::model::identity::ExecutionIdentity,
     selection: Option<Selection>,
     entity: String,
+}
+
+#[derive(Default)]
+pub(crate) struct Plot {
+    identity: Option<ExecutionIdentity>,
+    source: Option<Source>,
+    pub(crate) pins: Pins,
+    pub(crate) window: TimelineWindow,
+}
+
+impl Plot {
+    pub(crate) fn for_capture(&mut self, capture: &ExecutionIdentity) -> &mut Self {
+        if self.identity.as_ref() != Some(capture) {
+            // Reset clears the time axis, but preserves the user's choice of signals.
+            if self.identity.as_ref().is_some_and(|id| {
+                id.run != capture.run || id.configuration != capture.configuration
+            }) {
+                self.pins = Pins::default();
+                self.source = None;
+            }
+            self.window = TimelineWindow::default();
+            self.identity = Some(capture.clone());
+        }
+        self
+    }
 }
 
 pub(crate) fn title(prepared: &Prepared, entity: &str) -> String {
@@ -45,24 +69,25 @@ pub(crate) fn picker(ui: &mut egui::Ui, editor: &mut Editor) -> Option<String> {
         .recent
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .frames
-        .iter()
-        .rev()
-        .find(|f| !f.signals.is_empty())?
-        .clone();
-    let lane = lane(editor);
-    let pins = editor.analysis.plot_pins(lane, &identity).items().len();
+        .signals_at(obs.time_ns)?;
+    let pins = inspector_mut(editor)
+        .plot
+        .for_capture(&identity)
+        .pins
+        .items()
+        .len();
     if pins > 0 {
         ui.weak(format!("{pins} pinned"));
         return None;
     }
     let (prepared, _) = capture(editor)?;
     let selection = inspector(editor).selection.clone();
-    let key = ui.ctx().viewport_id().0.with("simulation-chart-source");
-    let mut entity = ui
-        .data(|d| d.get_temp::<Source>(key))
-        .filter(|s| s.identity == identity && s.selection == selection)
-        .map(|s| s.entity)
+    let mut entity = inspector(editor)
+        .plot
+        .source
+        .as_ref()
+        .filter(|s| s.selection == selection)
+        .map(|s| s.entity.clone())
         .or_else(|| {
             selection
                 .as_ref()
@@ -110,15 +135,9 @@ pub(crate) fn picker(ui: &mut egui::Ui, editor: &mut Editor) -> Option<String> {
                 }
             });
     });
-    ui.data_mut(|d| {
-        d.insert_temp(
-            key,
-            Source {
-                identity,
-                selection,
-                entity: entity.clone(),
-            },
-        )
+    inspector_mut(editor).plot.source = Some(Source {
+        selection,
+        entity: entity.clone(),
     });
     Some(entity)
 }
@@ -126,7 +145,7 @@ pub(crate) fn picker(ui: &mut egui::Ui, editor: &mut Editor) -> Option<String> {
 pub(crate) fn tray(ui: &mut egui::Ui, editor: &mut Editor, entity: Option<String>) {
     ui.spacing_mut().scroll = theme::solid_scroll_style();
     egui::ScrollArea::vertical()
-        .id_salt(("test-charts-scroll", &entity))
+        .id_salt(("chart-scroll", &editor.active, &entity))
         .auto_shrink([false, false])
         .show(ui, |ui| display(ui, editor, true, entity));
 }
@@ -151,27 +170,24 @@ fn display(ui: &mut egui::Ui, editor: &mut Editor, show_pins: bool, entity: Opti
             .map(|selection| signal_entity(selection, prepared))
     });
     let identity = observation.identity.clone();
-    let mut frames = trace
+    let frames: Vec<_> = trace
         .recent
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .frames
-        .clone();
-    frames.retain(|f| f.time_ns <= observation.time_ns);
-    if show_pins {
-        let lane = lane(editor);
-        let pins = editor.analysis.plot_pins(lane, &identity).items().to_vec();
-        if !pins.is_empty() {
-            if let Some(key) = analysis_ui::pinned_charts(
-                ui,
-                frames.iter().map(AsRef::as_ref),
-                &pins,
-                editor.analysis.chart_window(&identity),
-            ) {
-                editor.analysis.plot_pins(lane, &identity).remove(&key);
-            }
-            return;
+        .through(observation.time_ns)
+        .cloned()
+        .collect();
+    let plot = inspector_mut(editor).plot.for_capture(&identity);
+    if show_pins && !plot.pins.items().is_empty() {
+        if let Some(key) = analysis_ui::pinned_charts(
+            ui,
+            frames.iter().map(AsRef::as_ref),
+            plot.pins.items(),
+            &mut plot.window,
+        ) {
+            plot.pins.remove(&key);
         }
+        return;
     }
     let Some(entity) = entity else {
         ui.weak("Waiting for simulation signals…");
@@ -183,16 +199,8 @@ fn display(ui: &mut egui::Ui, editor: &mut Editor, show_pins: bool, entity: Opti
         &entity,
         None,
         true,
-        editor.analysis.chart_window(&identity),
+        &mut plot.window,
     );
-}
-
-fn lane(editor: &Editor) -> PlotLane {
-    if crate::scenario_ui::visual_active(editor) {
-        PlotLane::Scenario
-    } else {
-        PlotLane::Free
-    }
 }
 
 fn exact_entity(selection: &Selection) -> Option<String> {

@@ -124,6 +124,7 @@ fn toggle(ui: &mut egui::Ui, icon: Icon, label: &str) -> bool {
 pub(super) fn toolbar<R>(
     ui: &mut egui::Ui,
     editor: &mut Editor,
+    browser: bool,
     tools: impl FnOnce(&mut egui::Ui, &mut Editor) -> R,
 ) -> R {
     egui::Panel::top("development-toolbar")
@@ -141,7 +142,8 @@ pub(super) fn toolbar<R>(
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 4.;
-                    if !work_area_maximized(editor)
+                    if browser
+                        && !work_area_maximized(editor)
                         && editor.preferences.structure_collapsed
                         && toggle(ui, Icon::PanelLeft, "Show Browser")
                     {
@@ -252,6 +254,12 @@ pub(super) fn tab_button(
 ) -> bool {
     let (icon, label, help) = if existing {
         (Icon::Forward, "Go to tab", format!("Go to {name} tab"))
+    } else if editor.untitled() {
+        (
+            Icon::Save,
+            "Save and open in a new tab…",
+            format!("Save before opening {name} in a new tab"),
+        )
     } else {
         (
             Icon::Plus,

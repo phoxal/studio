@@ -101,7 +101,7 @@ pub(crate) fn sampling_name(editor: &Editor, issue: &Issue, target: &SamplingTar
     }
 }
 
-pub(crate) fn issue_label(editor: &Editor, issue: &Issue) -> String {
+fn issue_label(editor: &Editor, issue: &Issue) -> String {
     let name = scope_name(editor, &issue.scope);
     if let IssueKind::Sampling(target, _) = &issue.kind {
         let capability = sampling_name(editor, issue, target);
@@ -168,11 +168,11 @@ pub(crate) fn issue_label(editor: &Editor, issue: &Issue) -> String {
     }
     format!("{name} · {need}")
 }
-pub(crate) fn issue_action(issue: &Issue) -> &'static str {
+fn issue_action(issue: &Issue) -> &'static str {
     match issue.kind {
         IssueKind::ChargingStorage(_) => "Choose charging Battery…",
         IssueKind::RequiredExecution => "Choose System Host…",
-        IssueKind::Execution => "Open Component in Devices…",
+        IssueKind::Execution => "Open Component in Wiring…",
         IssueKind::ComputingCapacity(_) => "Review Computing…",
         IssueKind::PerceptionBudget(_) => "Review sensor…",
         IssueKind::VacuumEnergy(_) => "Review Vacuum…",
@@ -330,10 +330,6 @@ pub(super) fn resume_assignment(
     }
     Ok(())
 }
-pub(crate) fn open_issue(editor: &mut Editor, issue: &Issue) {
-    open_issue_with_context(editor, issue, None);
-}
-
 pub(super) fn open_system_host(editor: &mut Editor, scope: &[InstanceId]) -> Result<(), String> {
     let owner = editor
         .resolved
@@ -345,15 +341,11 @@ pub(super) fn open_system_host(editor: &mut Editor, scope: &[InstanceId]) -> Res
         .clone();
     cancel(editor);
     enter_scope(editor, &owner)?;
-    crate::workbench::select_devices_hardware(editor);
+    crate::workbench::open_wiring_hardware(editor);
     Ok(())
 }
 
-pub(crate) fn open_issue_with_context(
-    editor: &mut Editor,
-    issue: &Issue,
-    timing_context: Option<timing::Context>,
-) {
+pub(crate) fn open_issue(editor: &mut Editor, issue: &Issue) {
     if has_draft(editor)
         || crate::construction::has_draft(editor)
         || crate::mechanism_edit::has_draft(editor)
@@ -370,7 +362,7 @@ pub(crate) fn open_issue_with_context(
     if issue.kind == IssueKind::Execution {
         cancel(editor);
         match enter_scope(editor, &issue.scope) {
-            Ok(()) => crate::workbench::select_devices_activity(editor),
+            Ok(()) => crate::workbench::open_wiring(editor),
             Err(error) => editor.fail(error),
         }
         return;
@@ -384,7 +376,7 @@ pub(crate) fn open_issue_with_context(
     }
     let timing_review = if let IssueKind::Sampling(_, sampling) = &issue.kind {
         Some(timing::Review::new(
-            timing_context.unwrap_or_else(|| timing::Context::for_editor(editor)),
+            timing::Context::for_editor(editor),
             **sampling,
         ))
     } else {
@@ -402,29 +394,26 @@ pub(crate) fn open_issue_with_context(
         scope.truncate(usize::from(inside_world));
     }
     cancel(editor);
-    let entry = editor.session.as_ref().map(|s| s.entry.clone());
-    let mut relative = issue.clone();
-    relative.scope = issue
-        .scope
-        .strip_prefix(scope.as_slice())
-        .unwrap_or(&issue.scope)
-        .to_vec();
     let inspect_read_only = matches!(issue.kind, IssueKind::BatteryCapacity(_))
         || matches!(&issue.kind,IssueKind::ComputingCapacity(id) if editor.resolved.as_ref().and_then(|r|r.definitions.get(&issue.source)).is_some_and(|d|matches!(d.document.definition(),Definition::Assembly(c) if c.computing.iter().any(|v|&v.id==id && crate::resources::virtual_profile(&v.profile).is_ok()))));
-    if let Err(error) = review(
-        editor,
-        &scope,
-        joint.clone(),
-        Some(relative),
-        inspect_read_only,
-        timing_review.map(|review| review.context),
-    ) {
-        editor.fail(error);
-        return;
-    }
-    if editor.pending.is_some() || editor.session.as_ref().map(|s| &s.entry) != entry.as_ref() {
-        return;
-    }
+    let independent = match visit_owner(editor, &scope, inspect_read_only) {
+        Ok(independent) => independent,
+        Err(error) => {
+            editor.fail(error);
+            return;
+        }
+    };
+    let relative = independent.then(|| {
+        let mut relative = issue.clone();
+        relative.scope = issue
+            .scope
+            .strip_prefix(scope.as_slice())
+            .unwrap_or(&issue.scope)
+            .to_vec();
+        relative
+    });
+    let issue = relative.as_ref().unwrap_or(issue);
+    open_current(editor, joint.as_ref(), false);
     if let Some(joint) = joint {
         if let Some(timing) = timing_review {
             crate::mechanism_edit::review_sampling(editor, &joint, timing);
@@ -467,14 +456,9 @@ pub(super) fn open_driver_configuration(editor: &mut Editor, scope: &[InstanceId
         return;
     }
     cancel(editor);
-    if let Err(error) = review(editor, scope, None, None, false, None) {
-        editor.fail(error);
-    } else if let Some(crate::app::Intent::OpenResourceEditor { driver_limits, .. }) =
-        &mut editor.pending
-    {
-        *driver_limits = true;
-    } else {
-        open_current(editor, None, true);
+    match visit_owner(editor, scope, false) {
+        Err(error) => editor.fail(error),
+        Ok(_) => open_current(editor, None, true),
     }
 }
 pub(super) fn review_assignment(
@@ -801,7 +785,7 @@ fn candidate(
     );
     let consumer = resource_path(editor, &form.document, &task.requirement, false)
         .1
-        .ok_or("This port is no longer available. Reopen Devices and choose a charging port.")?;
+        .ok_or("This port is no longer available. Reopen Wiring and choose a charging port.")?;
     let battery = resource_path(editor, &form.document, provider, true)
         .1
         .ok_or("This battery is no longer available. Choose a different one.")?;
@@ -1611,7 +1595,7 @@ mod qualification {
     }
 
     #[test]
-    fn try_timing_review_preserves_temporary_placement_and_world_step() {
+    fn timing_review_preserves_the_setup_placement_and_step() {
         let folder = tempfile::tempdir().unwrap();
         let entry = folder.path().join("component.xml");
         std::fs::copy(
@@ -1622,15 +1606,28 @@ mod qualification {
         )
         .unwrap();
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(&entry).unwrap());
-        editor
-            .execute(crate::app::Intent::OpenSimulationPreview)
+        editor.new_scenario_from_active();
+        let setup = editor.active.clone().unwrap();
+        let mut environment = crate::documents::DocumentSession::create(
+            folder.path(),
+            Kind::Scene,
+            phoxal::model::identity::DefinitionUid::from_bytes([151; 16]).unwrap(),
+            "Bench",
+        )
+        .unwrap();
+        let mut options = environment
+            .root()
+            .definition()
+            .world()
+            .unwrap()
+            .environment
+            .clone();
+        options.step_ns = 4_000_000;
+        environment
+            .apply(&environment.entry.clone(), &[Edit::SetEnvironment(options)])
             .unwrap();
-        let preview = editor.active.clone().unwrap();
-        let document = editor.document().unwrap();
-        let mut environment = document.definition().world().unwrap().environment.clone();
-        environment.step_ns = 4_000_000;
-        editor.apply(&[Edit::SetEnvironment(environment)]).unwrap();
-        crate::scene_ui::place_on_ground(&mut editor).unwrap();
+        environment.save().unwrap();
+        crate::scenario_ui::link_template(&mut editor, &environment.entry).unwrap();
         let pose = editor.document().unwrap().definition().children()[0].pose;
 
         let plan = Plan::resolve(editor.resolved.as_ref().unwrap(), step(&editor));
@@ -1640,7 +1637,7 @@ mod qualification {
         open_issue(&mut editor, button);
         assert!(editor.pending.is_none() && editor.error.is_none());
         assert_eq!(editor.active, Some(entry.canonicalize().unwrap()));
-        assert!(editor.has_preview_return());
+        assert!(editor.has_document_tab(&setup));
         let review = editor
             .integration
             .form
@@ -1650,8 +1647,8 @@ mod qualification {
             .unwrap();
         assert_eq!(review.context.step_ns, 4_000_000);
 
-        editor.request(crate::app::Intent::ReturnToScene);
-        assert_eq!(editor.active, Some(preview));
+        editor.request(crate::app::Intent::Open(setup.clone()));
+        assert_eq!(editor.active, Some(setup));
         assert_eq!(
             editor.document().unwrap().definition().children()[0].pose,
             pose
@@ -1807,7 +1804,7 @@ mod qualification {
             Editor::testing(crate::documents::DocumentSession::open(&assembly).unwrap());
         let original = editor.document().unwrap().digest();
         let ctx = context();
-        click(&ctx, &mut editor, "Devices");
+        click(&ctx, &mut editor, "Wiring");
         click(&ctx, &mut editor, "Hardware");
         click(&ctx, &mut editor, "System resources");
         let overview = frame(&ctx, &mut editor, vec![]);
@@ -1923,7 +1920,8 @@ mod qualification {
             let before = editor.document().unwrap().source().to_owned();
             let child = std::fs::read(dir.path().join("battery.xml")).unwrap();
             let ctx = crate::ui_qualification::context();
-            crate::ui_qualification::click(&ctx, &mut editor, "Devices");
+            crate::ui_qualification::click(&ctx, &mut editor, "Wiring");
+            crate::ui_qualification::click(&ctx, &mut editor, "System resources");
             crate::ui_qualification::click(&ctx, &mut editor, "Choose charging Battery…");
             assert!(editor.occurrence.is_empty());
             frame(&ctx, &mut editor, vec![]);
@@ -1965,7 +1963,12 @@ mod qualification {
             editor.error = None;
             let labels = frame(&ctx, &mut editor, vec![]);
             click(&ctx, &mut editor, &labels, "Cancel draft");
-            assert!(editor.integration.form.is_none());
+            assert!(matches!(
+                editor.integration.form.as_ref().map(|form| &form.task),
+                Some(Task::Overview)
+            ));
+            assert!(!has_draft(&editor));
+            cancel(&mut editor);
             assert_eq!(editor.document().unwrap().source(), before);
             charging_task(&mut editor);
             frame(&ctx, &mut editor, vec![]);
@@ -2031,7 +2034,8 @@ mod qualification {
         let mut editor = Editor::testing(crate::documents::DocumentSession::open(&system).unwrap());
         let before = editor.document().unwrap().digest();
         let ctx = crate::ui_qualification::context();
-        crate::ui_qualification::click(&ctx, &mut editor, "Devices");
+        crate::ui_qualification::click(&ctx, &mut editor, "Wiring");
+        crate::ui_qualification::click(&ctx, &mut editor, "System resources");
         crate::ui_qualification::click(&ctx, &mut editor, "Choose charging Battery…");
         frame(&ctx, &mut editor, vec![]);
         let labels = frame(&ctx, &mut editor, vec![]);

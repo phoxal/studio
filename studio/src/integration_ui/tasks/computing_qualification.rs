@@ -274,9 +274,7 @@ fn linked_computing_capacity_review_retains_allocation_context_and_the_paused_ru
     );
     assert!(editor.integration.form.is_none());
     assert!(!editor.editable());
-    editor
-        .execute(crate::app::Intent::OpenSource(system.clone()))
-        .unwrap();
+    editor.open_independent_source(system.clone()).unwrap();
     assert!(editor.editable());
     assert_eq!(
         editor.session.as_ref().unwrap().entry,
@@ -284,7 +282,7 @@ fn linked_computing_capacity_review_retains_allocation_context_and_the_paused_ru
     );
     assert!(!editor.dirty());
     assert_eq!(std::fs::read_to_string(&system).unwrap(), original_system);
-    editor.execute(crate::app::Intent::ReturnToScene).unwrap();
+    crate::workbench::activity::navigate_entity_history(&mut editor, false).unwrap();
     editor.run.poll();
     assert!(std::sync::Arc::ptr_eq(
         &capture,

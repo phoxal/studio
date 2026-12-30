@@ -193,6 +193,23 @@ pub(super) fn placement_pair(
     scope: &[InstanceId],
     child: &InstanceId,
 ) -> Option<(Endpoint, Endpoint)> {
+    let parent = physical_parent(graph, scope, Some(child))?;
+    let parent = body_endpoint(scope, &parent)?;
+    if parent.child()? == child {
+        return None;
+    }
+    let moving = graph
+        .primary(&crate::assembly::child_scope(scope, child))
+        .ok()?;
+    Some((parent, body_endpoint(scope, &moving.body)?))
+}
+
+/// A drop target and its staged attachment must agree about the fixed body.
+pub(super) fn physical_parent(
+    graph: &Graph,
+    scope: &[InstanceId],
+    exclude: Option<&InstanceId>,
+) -> Option<Address> {
     let owner = graph.assembly(scope)?;
     let parent = if owner.primary.is_some() {
         graph.primary(scope).ok()?
@@ -204,7 +221,7 @@ pub(super) fn placement_pair(
             .children
             .iter()
             .filter(|part| {
-                &part.id != child
+                Some(&part.id) != exclude
                     && !owner
                         .integration
                         .attachments
@@ -225,14 +242,7 @@ pub(super) fn placement_pair(
         }
         graph.primary(&root).ok()?
     };
-    let parent = body_endpoint(scope, &parent.body)?;
-    if parent.child()? == child {
-        return None;
-    }
-    let moving = graph
-        .primary(&crate::assembly::child_scope(scope, child))
-        .ok()?;
-    Some((parent, body_endpoint(scope, &moving.body)?))
+    Some(parent.body)
 }
 
 pub(crate) fn task_active(editor: &Editor) -> bool {

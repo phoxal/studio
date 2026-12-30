@@ -2227,6 +2227,42 @@ pub(crate) struct Track {
 
 #[cfg(test)]
 #[test]
+fn returning_from_a_test_keeps_the_room_zoom_until_reset() {
+    use phoxal::model::identity::{ConfigurationDigest, ExecutionIdentity, RunGeneration, RunId};
+    let capture = |id| ExecutionIdentity {
+        run: RunId::new(id).unwrap(),
+        configuration: ConfigurationDigest::capture(b"same layout"),
+        generation: RunGeneration::INITIAL,
+    };
+    let room = capture("room");
+    let test = capture("test");
+    let mut simulation = crate::run_ui::Inspection::default();
+    let mut checks = crate::run_ui::Inspection::default();
+    simulation
+        .plot
+        .for_capture(&room)
+        .window
+        .zoom_by(0..=100, 100, true);
+    assert_eq!(
+        checks.plot.for_capture(&test).window.range(0, 100, 100),
+        0..=100
+    );
+    assert_eq!(
+        simulation.plot.for_capture(&room).window.range(0, 100, 100),
+        50..=100
+    );
+    let next = ExecutionIdentity {
+        generation: room.generation.successor().unwrap(),
+        ..room
+    };
+    assert_eq!(
+        simulation.plot.for_capture(&next).window.range(0, 100, 100),
+        0..=100
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn shared_detail_follows_time_until_manually_panned() {
     let mut w = TimelineWindow::default();
     w.zoom_by(0..=100, 100, true);

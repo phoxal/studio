@@ -13,6 +13,58 @@ use std::{
 pub const MANIFEST: &str = "project.xml";
 pub const DEPENDENCY_LOCKS: &str = "dependency-locks";
 
+/// New packages declare their own files. A relocated design can retain the
+/// original display unit, Library release and exact dependency identities.
+pub fn manifest_source<'a>(
+    uid: &DefinitionUid,
+    name: &str,
+    entry: &Path,
+    files: impl Iterator<Item = &'a PathBuf>,
+    settings: Option<&Project>,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let directory = entry.parent().ok_or("Missing destination directory.")?;
+    let relative = |path: &Path| -> Result<String, String> {
+        let local = path
+            .strip_prefix(directory)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or("Only local definitions can be declared in a new Project.")?;
+        definition_path(local)?;
+        Ok(local.to_owned())
+    };
+    let mut xml = format!(
+        r#"<project schema="{}" uid="{}" name="{}" entry="{}""#,
+        SCHEMA_VERSION,
+        uid,
+        escape(name),
+        escape(&relative(entry)?)
+    );
+    if let Some(unit) = settings.and_then(|project| project.length_unit) {
+        write!(xml, " length_unit=\"{}\"", unit.as_str()).unwrap();
+    }
+    xml.push_str(">\n");
+    for path in files {
+        let local = relative(path)?;
+        writeln!(xml, "  <definition path=\"{}\"/>", escape(&local)).unwrap();
+    }
+    if let Some(library) = settings.and_then(|project| project.library.as_ref()) {
+        writeln!(
+            xml,
+            "  <library release=\"{}\" commit=\"{}\">",
+            library.release.tag(),
+            library.release.commit()
+        )
+        .unwrap();
+        for (alias, uid) in &library.definitions {
+            writeln!(xml, "    <dependency id=\"{alias}\" uid=\"{uid}\"/>").unwrap();
+        }
+        xml.push_str("  </library>\n");
+    }
+    xml.push_str("</project>\n");
+    Ok(xml)
+}
+
 /// Effective application locks belong to the Project, outside individual Cargo packages.
 pub fn is_dependency_lock_directory(path: &Path) -> bool {
     path.file_name()

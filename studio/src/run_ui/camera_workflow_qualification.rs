@@ -22,6 +22,8 @@ fn camera_inspection_preserves_full_resolution_and_stopped_capture() {
     let mut editor = Editor::testing(crate::documents::DocumentSession::open(&scene).unwrap());
     let ctx = context();
 
+    click(&ctx, &mut editor, "Run options");
+    click(&ctx, &mut editor, "Installed programs");
     click(&ctx, &mut editor, "Play");
     let deadline = Instant::now() + Duration::from_secs(180);
     while editor
@@ -39,6 +41,10 @@ fn camera_inspection_preserves_full_resolution_and_stopped_capture() {
     click(&ctx, &mut editor, "Pause");
     assert_eq!(editor.run.state.mode, Mode::Paused);
     assert_eq!(editor.run.host_mode(), HostMode::LinuxVm);
+    assert_eq!(
+        editor.run.state.prepared.as_ref().unwrap().purpose,
+        crate::run::Purpose::Programs
+    );
     assert!(
         editor
             .run

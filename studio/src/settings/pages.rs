@@ -52,7 +52,7 @@ impl Page {
             Self::General => (
                 "General",
                 Icon::Settings,
-                "Choose what to open at startup and how Home displays your work.",
+                "Choose what opens at startup and how recent work appears.",
             ),
             Self::Build => (
                 "Build & Execution",
@@ -222,10 +222,10 @@ pub(super) fn content(
         }
         Page::General => {
             ui.checkbox(&mut values.reopen_last, "Reopen last document on startup");
-            ui.checkbox(&mut values.show_recents, "Show recent documents on Home");
+            ui.checkbox(&mut values.show_recents, "Show recent files in Open");
             choice(
                 ui,
-                "Sort recent documents",
+                "Sort recent files",
                 &mut values.sort,
                 &[
                     (WorkSort::LastOpened, "Last opened"),

@@ -1,4 +1,4 @@
-//! Public Controller for the captured free simulation.
+//! Public Controller for the captured program run.
 
 use super::*;
 use crate::{
@@ -62,7 +62,7 @@ pub(crate) fn visible(editor: &Editor) -> bool {
 
 pub(crate) fn prepare(editor: &mut Editor) {
     if !visible(editor) {
-        editor.run.live_controls.deck.release();
+        editor.run.live_controls.release();
         return;
     }
     let run = &editor.run.state;
@@ -125,6 +125,14 @@ pub(crate) fn prepare(editor: &mut Editor) {
 }
 
 impl LiveControls {
+    pub(crate) fn holding(&self) -> bool {
+        self.deck.holding()
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.deck.release();
+    }
+
     fn set_owner(&mut self, index: usize, prepared: &crate::run::Prepared) {
         let Some((id, _, owner)) = self.targets.get(index) else {
             return;
@@ -211,6 +219,9 @@ pub(super) fn browser(ui: &mut egui::Ui, editor: &mut Editor, query: &str) -> us
         if panel.deck.output != panel.output {
             panel.reset_output();
         }
+        if panel.deck.input.is_some() && !editor.run.replay.active() {
+            crate::workbench::show_controller_commands(editor);
+        }
         crate::workbench::show_controller_data(editor);
     }
     ui.separator();
@@ -225,7 +236,12 @@ pub(crate) fn has_outputs(editor: &Editor) -> bool {
     !editor.run.live_controls.outputs.is_empty()
 }
 
-pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor, rect: egui::Rect) {
+pub(crate) fn panel(
+    root: &mut egui::Ui,
+    editor: &mut Editor,
+    rect: egui::Rect,
+    data: Option<&mut egui::Rect>,
+) {
     if !visible(editor) {
         return;
     }
@@ -298,6 +314,7 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor, rect: egui::Rect) 
         let (reply, receive) = oneshot::channel();
         editor.run.queue_public_port(
             identity.clone(),
+            crate::powered::live::Source::Desktop,
             live::Call { target, action },
             Instant::now() + Duration::from_millis(300),
             reply,
@@ -313,7 +330,7 @@ pub(crate) fn panel(root: &mut egui::Ui, editor: &mut Editor, rect: egui::Rect) 
         .unwrap_or_default();
     if editor.run.replay.active()
         || panel.commands.is_empty()
-        || !controller::floating(root, rect, &system, |ui| {
+        || !controller::floating(root, rect, data, &system, |ui| {
             if let Some(command) = panel.deck.show(
                 ui,
                 &panel.commands,

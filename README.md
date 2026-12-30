@@ -1,56 +1,137 @@
 # Phoxal Studio
 
-We are redesigning Studio around teaching robots in simulation and checking how well they work independently.
-The Phase 1 preview lets you assemble a robot, try individual devices together in simulation, and run repeatable tests.
-It does not yet teach or train a neural network.
-The instructions here describe this checkout and may differ from the latest published alpha.
-The included `phoxal-studio` CLI uses the same authored Projects, Scenes, and Scenarios.
+The viewport preview opens a simulated room where you can drive a rover, see through its camera, move objects and build a second robot.
+You can operate the devices directly without writing code, compiling a program or connecting hardware.
+Teaching a neural network and checking what it has learned are future work.
+The instructions here describe this checkout and may differ from the [published Apple silicon macOS builds](https://studio.phoxal.com/download/).
+
+## Drive the rover
+
+1. Press and hold **Hold to drive** at the bottom left of the viewport.
+   The simulation starts and both wheels turn.
+   Release to coast or hold a direction to turn or reverse.
+   On a fresh launch, the forward button has keyboard focus, so you can also hold Space to drive.
+   Compare the two encoder readings with the view from the front camera.
+2. Choose **Edit start** and drag the orange crate to the other side of the rover’s path.
+   A drag moves it at its current height and counts as one undoable edit.
+   Drag **Lift** or **Turn** beside the crate to change its height or angle.
+   For a precise move, choose **Exact placement**, enter `-390` mm for Y and choose **Apply**.
+3. Choose **Play changes** and look at the new camera image before driving.
+   Click the image to inspect the simulated D435’s color and depth samples.
+   Move the pointer across the picture to read individual pixels.
+   **Reset run** always returns to the start captured by that run.
+   Press Escape to release a command.
+   Pausing, changing robots and switching tabs also release held commands.
+   Press again after resuming.
+4. Press **Command-S** on macOS and choose a name and a folder.
+   The first save ends the current run.
+   Keep the whole folder, including its project file, robot and parts.
+   Opening the room again restores the starting arrangement at rest.
+   To keep the current simulated positions instead, choose **Use current poses as start** in **Run options** before saving.
+
+Each fresh starter has its own editable copies.
+Driving alone creates no entry in Recent and needs no save decision.
+Use **Open** and choose **Open starter room** for another fresh copy.
+An explicit file, an interrupted draft or an enabled preference to reopen the last document can take precedence at startup.
+
+## Build in an empty room
+
+1. Choose **Start empty** and drag **Place a box** onto the floor.
+   You can also click the tile to preview the box and adjust **Height above floor**.
+   Choose **On floor** to remove the gap or leave a gap and press **Play** after placement to watch it fall.
+   Choose **Stop** to return to the starting arrangement.
+2. Right-click a clear patch of floor and choose **Build robot here**.
+   Place the chassis, then drag a **DDSM115** from **Fit a device** onto a side face.
+   You can also click the motor to preview a free side.
+   Check the fit and choose **Place Component**.
+   Repeat on the opposite side and add a **D435** on top.
+   Drag a fitted device along its face or use **Offset** and **Turn** to adjust it.
+   In a saved room, placing a new device records its Library version, even if you later undo the placement.
+   Save the room to keep the arrangement.
+3. Choose **Return to room**, then **Play**.
+   If several robots are present, choose which one to control.
+   Try each motor and look at the encoder readings before running the pair together.
+   A positive speed is relative to that motor’s axis.
+   For the mirrored fittings above, try `2` rad/s on the left and `-2` rad/s on the right.
+   Select both motors, then press and hold **Hold to run together**.
+   Release to coast.
+   Only the supplied rover has preset steering directions.
 
 ## Open a document
 
-Use [Phoxal Studio downloads](https://studio.phoxal.com/download/) for published Apple silicon macOS builds.
-Studio is currently in V1 alpha development.
-Clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Document**.
+Choose **Open** for files, recent work, the starter and settings.
+For more examples, clone [Phoxal Examples](https://github.com/phoxal/examples) and choose **Open Document…**.
 Open `robotics/controlled-rover/system.xml` to explore a System or `getting-started/scenario-basics/scenario.xml` to run a repeatable test.
-Home keeps recent documents and opens each definition in its own tab.
-Home stays fixed while the document tabs scroll.
-Use the close button inside a tab to close that document.
-The Back and Forward arrows beside Home retrace document and activity changes.
+Choose **All recent files…** from **Open** to find a saved room by name, location or tag.
+Use the arrow keys to highlight an available file and Return to open it.
+If you moved the folder, choose **Locate…** to reconnect its entry.
+Each document has its own tab.
+Opening it again returns to the existing tab.
+Use the close button inside the tab to close the document.
+The Back and Forward arrows retrace document and activity changes.
 Closing a document removes its visits from history.
 In **Project**, click a definition to inspect its location, then use **+ Tab** or double-click to open it.
 If the definition is already open, **→ Tab** returns to its current view.
+While editing a robot in a room, double-click the room in **Project** or choose **Return to room** to get back to the same arrangement and camera angle.
 A filename distinguishes documents of the same type with identical names.
 Click a collection name to inspect its contents and use its chevron to expand or collapse the list.
 The **+** in **Project** creates a reusable definition.
 The **+** in the **Browser** works on the current document.
-The icons in the left activity rail change with the document type.
+Robots and parts have a left activity rail for design, wiring and hardware testing.
 Hover over an icon to see its activity name.
 The docked browser lists the current activity’s contents, and the tools sit above the viewport.
 Drag the browser divider to resize it, or collapse the browser for more drawing space.
-Use the disk icon next to Undo and Redo, or press **Command-S** on macOS, to save the document or named Scenario on screen.
+Use the disk icon or press **Command-S** on macOS to save the current document.
 The amber dot marks applied changes that still need to be saved.
 On macOS, the native **File** menu also offers document commands.
 Click a unit in the status bar to open the settings that control it.
-Open **Settings** from Home or press **Command-,** on macOS to change Studio preferences across documents.
+Choose **Settings…** from **Open** or press **Command-,** on macOS to change Studio preferences across documents.
 Use the sidebar for appearance, navigation, snapping, external tools, build output, simulation overlays, diagnostics, and new work locations.
 **Apply** saves changes and keeps Settings open, **OK** saves and closes, and **Cancel** discards changes made since the last Apply.
 **Restore Defaults** can reset the selected page or the full Settings draft.
 
-Choose **Simulate** from a Component or System to open Quick simulation in its tab.
-Use the caret in the tab to choose a local Scenario, a Project Scenario that includes this definition, or Quick simulation.
-Use **Save as Scenario…** to keep a Quick simulation setup for reuse.
-Open a standalone Scenario from Home, or use **Use in new Scenario** from a Scene to start with that environment.
-Use **Setup** to choose an environment, place participants, and add an optional Rust test program.
-To move a participant, choose **Move**, select the participant in the browser or viewport, and drag a handle or enter an exact position.
-Choose **Apply** to keep the new starting pose.
-Choosing another tool, activity, document tab, or Home cancels an unapplied Move.
-Choose **Play** to interact with the simulation, or **Run Test** to execute the assertions in the Rust program.
+### Rooms, links and starting poses
+
+A room uses an ordinary Scenario in a local Project.
+New rooms use default ground until you choose a Scene.
 A Scenario keeps its own participant placements and overrides for its linked Scene.
-A new Scenario uses default ground until you choose a Scene.
-The viewport marks the built-in ground with 20 cm checkerboard squares for judging distance and motion.
-The pattern does not change physical contact or simulated sensor data.
-Scenarios created from Home use `~/phoxal/scenarios` as the default save location.
-In **Simulate** and **HW Test**, use the Browser to inspect public Controller inputs, state and events.
+You can also open and play a Scene directly.
+The floor grid helps judge distances without changing physical contact or sensor data.
+Drag empty space to orbit or choose **Pan on empty drag** to move the view sideways.
+Use **Snap movement** to snap moves and turns, and right-click it to set the increments.
+
+To add a whole robot or a part, choose **Add to room** and **From Library…**.
+Search by name, then choose **Preview placement** or press Return for a single match.
+Studio suggests a position beside the existing objects.
+Move it or enter a position, then choose **Place System** or **Place Component**.
+Cancel leaves the room and the project file unchanged.
+Confirming a new Library choice records its version in the project file.
+Save the room to keep the placement.
+
+Choose **Place in a room** from a Component or System.
+A saved design stays linked to its file.
+The room keeps its own project file for any parts or robots you add.
+Studio anchors a standalone fixed triangle mesh such as the Library ramp during play.
+You can still move it in the starting arrangement.
+If a linked mesh goes missing, restore the named file and press **Play changes** to retry from your edits.
+**Back to run** returns to the previous capture while the file is unavailable.
+A new or edited design contributes an independent copy including applied edits.
+A linked file uses the version saved on disk, even when a separate tab has unsaved changes.
+On first save, choose **Review edits** to visit a changed source, then save the edits there if you want to share them.
+**Save without linked edits** keeps the link and leaves those changes in the other tab.
+The link will follow future saves to the source file.
+Keep linked files available when moving a room to another computer.
+The initial save location defaults to `~/phoxal/rooms`.
+
+### Measurements and controls
+
+Select an object during playback to see its simulated state.
+In manual playback, select a wheel to try its motor independently.
+Drag a loose object to pull it through the simulation without editing its starting pose.
+Choose **Edit start** to move the corresponding object in the starting arrangement.
+In manual playback, open **Run options** and choose **Camera views and plots** to arrange additional feeds and measurements.
+Select **Close extra views** to return to the outside view and the onboard camera.
+During programmed simulation and hardware testing, use the browser to inspect public Controller inputs, state and events.
 The floating **Controller** lists commands declared by the selected System, using the same port names, types and units in both modes.
 A System without public commands has no command panel.
 Drag the header to move it, resize from the lower right, or collapse it independently of **Robot data**.
@@ -62,21 +143,26 @@ Use **Run** for a command without a payload and **Apply** for other discrete pay
 For Controllers with several inputs, choose **Inputs** to show several commands together or hide a command with its × button.
 Studio remembers the visible input names for this Controller.
 Command fields and history are local to the session.
-Select an input or its **History** button to inspect staged commands.
-Staging confirms acceptance for delivery, not execution by the robot.
+Select an input or its **History** button to see commands accepted for delivery.
+Check the feedback to see what the robot did.
 Continuous commands renew only while held.
-Release the control to stop renewing it.
+Release the original key or mouse button to stop sending.
+Pause or loss of focus ends the hold and requires a fresh press.
+**Last input** shows when a program input was last accepted for delivery.
+A command that the program already received can still have an effect until its lifetime ends, and the robot can coast.
 Simulation timestamps use simulation time and hardware command receipts use local elapsed supervision time.
 
-In **Simulate** and **HW Test**, choose **Views** to add or hide panels.
+Choose **Views** to add or hide panels.
 Drag a panel title onto another panel to swap them, or drop it near an edge to split that space.
 Drag the divider to resize the views.
 Double-click a title to maximize or restore a view.
 Open charts, camera feeds or Robot data in separate windows and close them to dock them again.
 Studio remembers the layout separately for each document and target.
 Use **Layout** to balance panels or restore the defaults.
-Use **Controller** to show the floating command panel over any layout.
-With three or more views it starts hidden so you can see your plots.
+During programmed simulation, choose **Controller** or an input in the browser to open the command panel.
+It starts hidden so you can see the robot and its readings.
+When there is room above the readings, the panel opens there.
+Right-click its header to reset a position or size you changed.
 
 In the simulation, **3D view** is optional.
 You can keep it small beside multiple plots or hide it.
@@ -87,10 +173,10 @@ Collapse the bottom panel to make room for the robot again.
 Drag within a chart to pan, use the arrows to step through samples, and use **+** and **−** to change the time span.
 **Follow** tracks the current time and **All** fits the available history.
 
-Scrub the bottom timeline to inspect recent simulation frames without changing the running world.
+Open **Timeline** and scrub to inspect recent simulation frames without changing the running world.
 Use **Events** to jump to recorded actions and messages.
 Replay catches up at twice the running speed or plays a paused recording at normal speed.
-Robot inputs, grabs and simulation overrides are unavailable until you return to the latest frame.
+Choose **Back to live** to use robot inputs, grabs and simulation overrides again.
 The rolling recording retains up to 30 seconds or 900 observations, with an estimated 128 MiB budget.
 Large images shorten that interval.
 Select a body in the viewport for **Simulation only** controls.
@@ -101,44 +187,41 @@ Expand **Simulation settings** to adjust the selected device.
 Changes apply immediately and survive a playback reset.
 The heading shows **Changed** until those settings return to their defaults.
 **Reset to defaults** restores the selected model's authored values.
-When a program controls the outputs, return to **Devices → Capabilities → Try manually** to operate the components with programs off.
-Choose **HW Test** on the activity rail to test a saved System on an authorized Development Host.
+To operate the devices directly again, stop playback, choose **Manual** in **Run options** and press **Play**.
+
+### Hardware
+
+Choose **Hardware Test** on the activity rail to test a saved System on an authorized Development Host.
 Hardware inspection shows Controller feedback.
 The current Host interface supplies neither a live 3D pose nor a camera stream.
 Use **Test setup** to review the connection and **Inspect robot** to return to the Controller.
 A Component can choose a bench System that references it and supplies the Host and device configuration.
 
-The first managed run may prepare an isolated Linux environment.
-Progress and failures appear in the startup view and Build Output.
-Later runs reuse the prepared environment.
-
-## Try a robot without writing code
+## Check individual devices
 
 Open `robotics/differential-drive/system.xml` in Phoxal Examples.
-Choose **Devices** and select **Left wheel**.
-**Capabilities** shows the motor limits, response model, encoder units and timing.
+Select **Left wheel** to inspect the model, output limits, encoder units and timing.
 Check the approximation notes before using a result to predict hardware behavior.
-For your own assembly, use **Add from Library…** to place a model.
-When a device needs a resource, review the issue on the Capabilities page and choose a compatible provider.
-Use **Hardware** on a System for physical interfaces, wiring and Host configuration, or **Setup** on a Component for its capabilities.
 
-1. Choose **Try manually** to put a temporary copy of the assembly on the ground.
-   Applied edits are included even before saving.
-   The simulation leaves robot programs off and sends no commands to physical hardware.
+1. Choose **Place in a room**, then **Play**.
+   In manual simulation Studio leaves the robot programs off and sends no commands to physical hardware.
 2. Select both wheels and set their signed speeds.
    Try +2 rad/s on the left and -2 rad/s on the right for the mirrored axles in this example.
 3. Choose **Check motion** to test a 0.4 second command in a separate copy of the starting scene.
    Compare simulated axis speed with encoder feedback.
    The check measures primary body travel and watches for rest for up to two seconds after release.
    A warning means the measured travel is only the distance observed so far.
+   Changing the commands or simulation settings clears the previous result.
    With the motors unselected, use **Check alignment** to verify sensor direction and freshness.
-   Use **Views** to choose which camera feeds appear alongside the 3D view.
+   Choose **Camera views and plots** in **Run options** to arrange additional feeds.
    Live encoder readings appear by each motor, separate from the recorded check results.
    Try the RealSense D435 on its own to see a temporary target, compare color and depth images, and check how many pixels returned depths.
-4. Hold **Hold to run** for continuous control in the live simulation.
+4. Use **Hold to run** for an individual device or **Hold to run together** for the selected group.
+   Select a joint to inspect its actuator limits, encoder readings and the settings used for this run.
+   For a single motor, fold **Device controls** away to use the hold control in the inspector.
    Releasing, pressing Escape or losing focus ends the command.
    Wheels may coast.
-   Use **Stop** to end simulation and **Back to devices** to return to the original assembly.
+   Use **Stop** to end simulation and select the original tab to return to the assembly.
    Replay is read-only.
 
 The short checks are for simulated devices.
@@ -146,11 +229,20 @@ They do not change the robot, train a policy or certify a physical device.
 
 ## Inspect existing software
 
-Existing examples can still run their Drivers, Controllers and Behaviors through **Simulate**.
-Differential Drive and its odometry provide temporary reference results for motion and feedback.
-In **Devices → Diagnostics**, inspect existing programs, settings, connections and compatible inputs, or validate the System.
-**Try manually** and a programmed run have separate control paths so they cannot issue competing commands.
-Use a saved Scenario and choose **Run Test…** in Setup for repeatable assertions.
+With playback stopped, choose **Installed programs** in **Run options**, then **Play**.
+This runs the existing Drivers, Controllers and Behaviors.
+The first managed run may prepare an isolated Linux environment.
+Progress and failures appear in the startup view and Build Output.
+Later runs reuse the prepared environment.
+Differential drive and computed odometry provide temporary comparisons for motion and feedback.
+Use **Wiring** and **Diagnostics** on a System to inspect programs, settings, connections and compatible inputs, or to validate the System.
+Choose **Run Test…** in a saved room with a Rust test.
+Run in the viewport to watch, or run in the background and keep working.
+Choose **Run options → Run Folder Tests…** to run all tests in the same folder and its subfolders.
+Starting a test saves the changes applied to that room.
+Results identify the seed, checks and whether the source has changed since the run.
+A folder report counts cases across all selected tests and seeds.
+Select a case to review its individual checks.
 
 ### Working with Rust outside Studio
 
@@ -181,7 +273,7 @@ The first physical Component provides the base of an empty assembly.
 Later Components with a primary body move with that base by default.
 A rigid offset can span empty space without adding a collider, and joints inside the Component retain their motion.
 Move the placed part to adjust its offset or move the base to carry the assembly.
-Clear **Move with** before placing to leave a part independent for a different connection.
+Clear **Attach to** before placing to leave a part independent for a different connection.
 Use **Connections** to join two bodies at their current positions or align two surfaces.
 Connect a motor housing to the chassis and its rotating shaft to the wheel so the joint stays free.
 Scene participants remain independent.
@@ -229,7 +321,14 @@ Undo restores the previous parts in one step.
 
 ### Work with meshes
 
-Use **Import GLB…** for a chassis or other part created outside Studio.
+Drop one GLB into a room or choose **Import GLB…**.
+Choose **Chassis** to fit devices to the model or **Object** to place a prop.
+Review the dimensions, floor clearance and collision shape in the preview.
+Studio estimates mass from the simulation material.
+Drag the mass field or enter grams to scale the inertia for a uniform mass distribution.
+If Studio cannot verify a closed volume, **Use convex hull** fills gaps and recesses for contact.
+Accept that approximation only if it suits the task, or cancel and revise the mesh.
+Confirm the placement and save the room to keep its copy of the mesh.
 Check the units, orientation, physical material, mass, inertia and collision geometry before simulation.
 Keep detailed construction work and the original design in your external tool.
 Export a GLB before bringing a STEP design into Studio.
@@ -272,8 +371,65 @@ phoxal-studio run perception/native-camera/scene.xml --steps 17
 phoxal-studio test getting-started/scenario-basics/scenario.xml --seed 7,11 --report settle.json
 ~~~
 
-Use `phoxal-studio run component.xml --steps 40` or `phoxal-studio run system.xml --steps 40` to preview a saved definition on default ground.
-Build, Run, and Test resolve the environment from the authored Host.
+Use `phoxal-studio run component.xml --steps 40` or `phoxal-studio run system.xml --steps 40` to try a saved definition on default ground.
+The detached `run` command uses saved input and runs installed programs by default.
+Use `phoxal-studio run scenario.xml --manual --steps 350` for direct simulation without executing project programs.
+The desktop starts in manual mode.
+Program builds, programmed runs and tests resolve the environment from the authored Host.
+
+To interact with an open room, use `phoxal-studio studio list` and select the matching entry and session ID.
+Use `phoxal-studio studio run inspect --session "$session"` to read its current `state_revision`.
+For a stopped room, start manual playback with the following command using that revision.
+
+~~~sh
+phoxal-studio studio run start --session "$session" --if-state "$revision" --manual
+~~~
+
+Wait for inspection to report a running manual simulation.
+`manual_participants` lists the occurrence IDs and names of the robots and devices you can control or inspect.
+When there is more than one, select an ID explicitly in Studio or use the following command with a fresh revision.
+
+~~~sh
+phoxal-studio studio run select --session "$session" --if-state "$revision" --participant rover
+~~~
+
+Selection changes the active robot in the app.
+An attached client cannot change it during a hold.
+Check `selected_participant` and use the current device addresses for that instance.
+For the original starter rover, save the following as `drive.json`.
+
+~~~json
+[
+  { "target": "rover/left/axle", "command": { "velocity": 1.4 } },
+  { "target": "rover/right/axle", "command": { "velocity": -1.4 } }
+]
+~~~
+
+Read the latest revision into `revision` before issuing the command.
+
+~~~sh
+phoxal-studio studio run hold --session "$session" --if-state "$revision" --duration-ms 1200 --input drive.json
+~~~
+
+A hold requests all listed outputs together for 50 to 10000 milliseconds of wall time.
+Use **Release control** in the app or press Escape to end a hold early.
+Disconnection, pause, replay, reset or a change of robot also ends the request.
+The receipt identifies requested commands and simulation times.
+A competing control or a stale revision is rejected.
+Review the current state before trying again.
+
+To see what happened during a hold, read the motor targets, measured encoder speeds and chassis pose at the same tick from another terminal.
+
+~~~sh
+phoxal-studio studio run observe --session "$session" \
+  --target rover/left/axle --target rover/right/axle --target rover/frame/chassis
+~~~
+
+One address returns one object in `observation`.
+Repeating `--target` returns an array in the order requested, with up to 32 distinct addresses.
+Check the sample time and validity on each sensor reading.
+The robot’s sensors can update at different rates even when read together.
+
 Simulation evidence applies to the modeled world.
 Verify actual hardware separately through authorized physical development tests.
 
@@ -323,21 +479,28 @@ Author programs with the [Phoxal Rust SDK](https://github.com/phoxal/phoxal), wh
 Studio generates source bindings in its build cache.
 
 A Run captures validated source and steps on a logical clock.
-The **Restart** arrow resets the world and simulation hosts from the retained capture without compiling code.
+**Reset run** restores the starting positions and any simulation hosts from the retained capture without compiling code.
 **Stop** followed by **Play** checks current inputs and reuses a matching application build.
 Starting a fresh simulation host can take a few seconds even when no code is compiled.
-**Restart from current source** checks the current files and preserves the previous capture if preparation fails.
+**Play changes** checks the edited setup and preserves the previous capture if preparation fails.
 Scenario results show assertions, bounded diagnostics, and candidate identity and can be exported as JSON.
 
 ## Build from source
 
-Use Rust 1.99.0 and run these commands from the repository root.
+Use Rust 1.99.0 in the repository root.
+A source build needs the rover’s pinned Library before the first launch.
+The packaged app already includes it.
 
 ~~~sh
 cargo fetch --locked
+. .github/library-release.env
+cargo run --release --locked -- library fetch --tag "$LIBRARY_TAG" --commit "$LIBRARY_COMMIT"
 cargo run --release --locked --offline
-cargo run --release --locked -- library fetch
 ~~~
+
+If you already have the Library repository beside Studio, append `--repository ../library` to the Library fetch command to use that local copy.
+If Studio is already open, choose **Open** and then **Open starter room** after fetching the parts.
+You can also use **Start empty** to try a falling box while the Library is unavailable.
 
 The application lives in [studio/](studio/) and builds one binary, `phoxal-studio`.
 [crates/project](crates/project/) owns source sessions and recovery, [crates/geometry](crates/geometry/) mechanical geometry, [crates/tooling](crates/tooling/) source resolution and binding preparation, and [crates/runtime](crates/runtime/) managed execution and supervision.
@@ -365,6 +528,7 @@ sh scripts/check-macos-bundle.sh target/release/Phoxal.app "$STUDIO_TAG" "$LIBRA
 ~~~
 
 The bundle includes the pinned Library and SDK, managed Linux preparation tools and the boolmesh source and license.
+The bundle check runs the [starter room](studio/assets/starter/scenario.xml) with empty caches and verifies a fresh camera frame with both motors idle.
 [The release workflow](.github/workflows/release.yml) validates the archive and prepares a draft GitHub Release.
 Qualify first launch, native prototyping and a managed Scenario on the extracted candidate before publishing.
 Studio and its CLI ship together through GitHub Releases.

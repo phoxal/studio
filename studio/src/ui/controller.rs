@@ -16,7 +16,7 @@ use super::{theme, widgets};
 #[derive(Default)]
 pub(crate) struct CommandForm {
     payload: Option<payload::Payload>,
-    held: Option<Value>,
+    held: Option<(PressSource, Value)>,
     renew: Option<Instant>,
 }
 
@@ -30,6 +30,7 @@ pub(crate) struct Command<'a> {
 pub(crate) fn floating(
     root: &egui::Ui,
     canvas: egui::Rect,
+    data: Option<&mut egui::Rect>,
     system: &str,
     content: impl FnOnce(&mut egui::Ui),
 ) -> bool {
@@ -40,7 +41,11 @@ pub(crate) fn floating(
     let ctx = root.ctx();
     let key = root.id().with("controller-folded");
     let mut folded = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or_default();
-    let (rect, shown) = WorkspacePanel::Controller { folded }.show(
+    let (rect, shown) = WorkspacePanel::Controller {
+        folded,
+        data: data.as_deref().copied(),
+    }
+    .show(
         ctx,
         canvas,
         egui::Id::new(("controller", system)),
@@ -97,6 +102,12 @@ pub(crate) fn floating(
             !folded
         },
     );
+    if let Some(column) = data
+        && column.contains_rect(rect)
+        && rect.bottom() <= column.bottom() - 120.
+    {
+        column.min.y = rect.bottom() + 4.;
+    }
     super::annotations::protect(ctx, rect);
     shown
 }
@@ -185,38 +196,28 @@ impl CommandForm {
                 ui.available_width(),
             )
         };
-        feedback(
-            ui,
-            unavailable,
-            status,
-            if continuous {
-                "Continuous · Release to end"
-            } else {
-                "One-time command"
-            },
-        );
         let response =
             response.on_disabled_hover_text(reason.unwrap_or("Waiting for a command receipt."));
         let send = if continuous {
+            let previous = self.held.as_ref().map(|(source, _)| *source);
+            let Some(source) = held_input(ui, &response, previous).filter(|_| reason.is_none())
+            else {
+                self.release();
+                feedback(ui, reason, status, "Release to stop sending.");
+                return None;
+            };
+            ui.weak("Holding · Release to stop sending");
+            let (_, held) = self.held.get_or_insert((source, value?));
+            ui.ctx().request_repaint_after(Duration::from_millis(32));
             let now = Instant::now();
-            let held = reason.is_none() && holding(ui, &response);
-            if !held {
-                self.held = None;
-                self.renew = None;
-                None
+            if !pending && self.renew.is_none_or(|next| now >= next) {
+                self.renew = Some(now + Duration::from_millis(65));
+                Some(held.clone())
             } else {
-                if self.held.is_none() {
-                    self.held = value;
-                }
-                ui.ctx().request_repaint_after(Duration::from_millis(32));
-                if !pending && self.renew.is_none_or(|next| now >= next) {
-                    self.renew = Some(now + Duration::from_millis(65));
-                    self.held.clone()
-                } else {
-                    None
-                }
+                None
             }
         } else {
+            feedback(ui, reason, status, "One-time command");
             value.filter(|_| response.clicked())
         };
         send.map(|value| Command {
@@ -231,30 +232,60 @@ fn feedback(ui: &mut egui::Ui, unavailable: Option<&str>, status: Option<&str>, 
     if let Some(message) = unavailable {
         ui.weak(message);
     } else if let Some(status) = status {
-        ui.weak(status)
-            .on_hover_text("Staging confirms acceptance for delivery, not execution.");
+        ui.weak(status).on_hover_text(
+            "The input was accepted for delivery. Check the robot’s readings for its response.",
+        );
     } else {
         ui.weak(hint);
     }
 }
 
-/// A held action must own the press and have keyboard or pointer focus.
-pub(crate) fn holding(ui: &egui::Ui, response: &egui::Response) -> bool {
-    let keyboard_focus = response.has_focus();
-    let pointer_focus = response.is_pointer_button_down_on();
-    let (held, cancel) = ui.input(|input| {
-        let held = (pointer_focus && input.pointer.primary_down())
-            || (keyboard_focus
-                && (input.key_down(egui::Key::Space) || input.key_down(egui::Key::Enter)));
-        (held, !input.focused || input.key_pressed(egui::Key::Escape))
-    });
-    let key = response.id.with("hold-cancelled");
-    let cancelled = ui.data_mut(|data| {
-        let cancelled = held && (cancel || data.get_temp::<bool>(key).unwrap_or_default());
-        data.insert_temp(key, cancelled);
-        cancelled
-    });
-    response.enabled() && held && !cancelled
+/// A held control ends when the initiating input is released. Another key,
+/// keyboard repeat, or focus returning to the same button cannot take it over.
+#[derive(Clone, Copy)]
+pub(crate) enum PressSource {
+    Pointer,
+    Key(egui::Key),
+}
+
+pub(crate) fn held_input(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    previous: Option<PressSource>,
+) -> Option<PressSource> {
+    if !response.enabled()
+        || !ui.is_rect_visible(response.rect)
+        || egui::Popup::is_any_open(ui.ctx())
+    {
+        return None;
+    }
+    let pointer = response.is_pointer_button_down_on();
+    let focused = response.has_focus();
+    ui.input(|input| {
+        if !input.focused || input.key_pressed(egui::Key::Escape) {
+            return None;
+        }
+        let source = previous.or_else(|| {
+            if pointer && input.pointer.primary_pressed() {
+                return Some(PressSource::Pointer);
+            }
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Key {
+                    key: key @ (egui::Key::Space | egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } if focused && modifiers.is_none() => Some(PressSource::Key(*key)),
+                _ => None,
+            })
+        })?;
+        let held = match source {
+            PressSource::Pointer => pointer && input.pointer.primary_down(),
+            PressSource::Key(key) => focused && input.modifiers.is_none() && input.key_down(key),
+        };
+        held.then_some(source)
+    })
 }
 
 pub(crate) fn value(ui: &mut egui::Ui, schema: &Value, value: &Value) {
@@ -484,7 +515,8 @@ mod tests {
     fn held_action_captures_a_stationary_press_across_the_click_timeout() {
         let ctx = egui::Context::default();
         crate::ui::typography::install(&ctx);
-        let frame = |time, events| {
+        let mut held = None;
+        let mut frame = |time, events| {
             let mut observed = None;
             ctx.run_ui(
                 egui::RawInput {
@@ -501,7 +533,8 @@ mod tests {
                         true,
                         0.,
                     );
-                    observed = Some((response.rect.center(), holding(ui, &response)));
+                    held = held_input(ui, &response, held);
+                    observed = Some((response.rect.center(), held.is_some()));
                 },
             )
             .drop_without_applying_deltas();

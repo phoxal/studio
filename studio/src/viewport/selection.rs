@@ -1,7 +1,5 @@
 //! Highlights attached to the visible model surfaces in the engineering view.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use bevy::{
     color::{LinearRgba, Mix, Oklaba, color_difference::EuclideanDistance},
     prelude::*,
@@ -16,7 +14,7 @@ use crate::workbench::design_setting_geometry::{self, BodyRole};
 use crate::{app::Editor, assembly::Address};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Style {
+pub(crate) enum Style {
     #[default]
     Original,
     Hovered,
@@ -108,6 +106,7 @@ pub(crate) fn update(
     editor: Res<Editor>,
     cache: Res<ProjectionCache>,
     mut hover: Local<Hover>,
+    mut styles: Local<Vec<Style>>,
     outlines: Query<&ProjectedBody, With<outlines::Outline>>,
     mut surfaces: Query<(
         &ProjectedBody,
@@ -121,46 +120,52 @@ pub(crate) fn update(
     }
     let hovered = hover.update(&editor, &cache);
     let appearance_target = crate::construction::appearance_target(&editor);
-    let outlined: BTreeSet<_> = if outlines::enabled(&editor) {
-        outlines.iter().map(|body| &body.0).collect()
-    } else {
-        BTreeSet::new()
-    };
-    let mut styles = BTreeMap::new();
-    for body in &cache.bodies {
+    let captured = runtime(&editor);
+    let inspecting = super::inspecting_capture(&editor);
+    let placing = crate::assembly_ui::placement_child(&editor);
+    styles.clear();
+    styles.resize(cache.bodies.len(), Style::Original);
+    for (body, style) in cache.bodies.iter().zip(styles.iter_mut()) {
         if body.address.scope == editor.occurrence
             && appearance_target == Some(&body.address.object)
         {
             // The selected Solid's RGB preview should show its material without the selection fill.
             continue;
         }
-        let selected = displayed_selection(&editor, body)
-            || (!runtime(&editor)
-                && crate::workbench::spatial::highlighted(&editor, &body.address));
-        let style = if let Some(role) = design_setting_geometry::body_role(&editor, &body.address) {
+        // Preview the real finish on the moving part. An edge highlight identifies
+        // the whole occurrence without turning its hidden faces into visual noise.
+        let selected = if let Some(child) = placing {
+            body.address.scope.get(editor.occurrence.len()) == Some(child)
+        } else {
+            displayed_selection(&editor, body, inspecting)
+                || (!captured && crate::workbench::spatial::highlighted(&editor, &body.address))
+        };
+        *style = if let Some(role) = design_setting_geometry::body_role(&editor, &body.address) {
             match role {
                 BodyRole::Focused => Style::SettingFocus,
                 BodyRole::Eligible => Style::SettingCandidate,
                 BodyRole::Context => Style::SettingContext,
             }
         } else if selected {
-            if outlined.contains(&body.address) {
-                Style::Outlined
-            } else {
-                Style::Selected
-            }
+            Style::Selected
         } else if hovered.is_some_and(|target| match target {
             HoverTarget::Solid(address) => address == &body.address,
             HoverTarget::Owner(id) => id == &body.selection,
         }) {
             Style::Hovered
         } else {
-            continue;
+            Style::Original
         };
-        styles.insert(&body.address, style);
+    }
+    if outlines::enabled(&editor) {
+        for body in &outlines {
+            if styles[body.0] == Style::Selected {
+                styles[body.0] = Style::Outlined;
+            }
+        }
     }
     for (body, mut surface, mut material) in &mut surfaces {
-        let style = styles.get(&body.0).copied().unwrap_or_default();
+        let style = styles[body.0];
         if surface.style == style {
             continue;
         }

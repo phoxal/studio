@@ -17,8 +17,6 @@ pub(crate) use design_context::reference_toggle;
 mod design_targets;
 mod devices;
 pub(crate) mod file_actions;
-mod free_simulation;
-pub(crate) use free_simulation::select_scene as select_simulation_scene;
 mod header;
 pub(crate) fn clear_inspection(editor: &mut Editor) {
     editor.activity.panels.preview = None;
@@ -28,8 +26,10 @@ pub(crate) use header::{work_name, work_name_matches};
 #[cfg(test)]
 mod history_qualification;
 pub(crate) mod object_editor;
+mod object_tools;
 mod scene;
 pub(crate) mod search;
+mod shelf;
 mod simulation_startup;
 mod simulation_tools;
 pub(crate) mod solid_visibility;
@@ -49,10 +49,10 @@ mod system;
 mod test_hardware;
 #[cfg(unix)]
 pub(crate) use test_hardware::stop_reason as hardware_stop_reason;
-mod test_targets;
-mod test_tray;
+mod analysis_tray;
+pub(crate) mod recent_files;
 mod viewport_tools;
-pub(crate) mod welcome;
+
 use crate::{
     app::{Editor, Intent, PickerPurpose, UiAction},
     state::Recovery,
@@ -64,6 +64,22 @@ use crate::{
 };
 use bevy_egui::egui;
 use phoxal::model::identity::ObjectId;
+
+fn document_kind(kind: Kind) -> &'static str {
+    if kind == Kind::Scenario {
+        "Room"
+    } else {
+        kind.label()
+    }
+}
+
+fn document_icon(kind: Kind) -> Icon {
+    if kind == Kind::Scenario {
+        Icon::Scene
+    } else {
+        Icon::definition(kind)
+    }
+}
 
 fn workspace(editor: &Editor) -> bool {
     system::active(editor) || scene::active(editor)
@@ -122,12 +138,12 @@ pub(crate) fn open_project_entity(
     activity::open_entity(editor, path, kind)
 }
 
-pub(crate) fn select_devices_activity(editor: &mut Editor) {
-    activity::Activity::Devices.select(editor);
+pub(crate) fn open_wiring(editor: &mut Editor) {
+    activity::Activity::Wiring.select(editor);
 }
 
-pub(crate) fn select_devices_hardware(editor: &mut Editor) {
-    select_devices_activity(editor);
+pub(crate) fn open_wiring_hardware(editor: &mut Editor) {
+    open_wiring(editor);
     devices::reveal_hardware(editor);
 }
 
@@ -184,24 +200,28 @@ pub(crate) fn toggle_console(editor: &mut Editor) {
     }
 }
 
+pub(crate) fn show_controller_commands(editor: &mut Editor) {
+    editor.activity.dashboard.commands = Some(true);
+}
+
 pub(crate) fn show_controller_data(editor: &mut Editor) {
     editor.activity.dashboard.reveal = true;
-    test_tray::select(editor, test_tray::View::Controller);
+    analysis_tray::select(editor, analysis_tray::View::Controller);
 }
-pub(crate) fn show_test_charts(editor: &mut Editor) {
+pub(crate) fn show_charts(editor: &mut Editor) {
     restore_work_area(editor);
-    test_tray::select(editor, test_tray::View::Charts);
+    analysis_tray::select(editor, analysis_tray::View::Charts);
 }
 
 pub(crate) fn select_test_results(editor: &mut Editor) {
-    test_tray::select(editor, test_tray::View::Results);
+    analysis_tray::select(editor, analysis_tray::View::Results);
 }
 
 pub(crate) fn test_results_selected(editor: &Editor) -> bool {
-    test_tray::selected(editor, test_tray::View::Results)
+    analysis_tray::selected(editor, analysis_tray::View::Results)
 }
 
-pub(crate) fn collapse_test_auxiliary(editor: &mut Editor) -> bool {
+pub(crate) fn collapse_auxiliary(editor: &mut Editor) -> bool {
     if editor.console
         && !work_area_maximized(editor)
         && !editor.preferences.panel_layouts.get("console").detached
@@ -209,7 +229,7 @@ pub(crate) fn collapse_test_auxiliary(editor: &mut Editor) -> bool {
         editor.console = false;
         true
     } else {
-        test_tray::collapse_auxiliary(editor)
+        analysis_tray::collapse_auxiliary(editor)
     }
 }
 
@@ -232,13 +252,10 @@ fn viewport_toolbar_overlay(
     show_transport: bool,
 ) -> egui::Rect {
     let show_transport = show_transport
-        && (crate::scenario_ui::visual_active(editor)
-            || crate::run_ui::scene_visible(editor)
-            || (activity::test_active(editor)
-                && scene::active(editor)
-                && crate::run_ui::other_simulation(editor).is_some()));
-    let task =
-        !crate::construction::viewport_task_active(editor) && viewport_tools::task_active(editor);
+        && (crate::scenario_ui::visual_active(editor) || crate::run_ui::scene_visible(editor));
+    let task = editor.construction.room_part.is_none()
+        && !crate::construction::viewport_task_active(editor)
+        && viewport_tools::task_active(editor);
     if !task && !show_transport {
         return egui::Rect::NOTHING;
     }
@@ -276,40 +293,31 @@ fn viewport_toolbar_overlay(
 fn viewport_transport(ui: &mut egui::Ui, editor: &mut Editor) {
     if crate::scenario_ui::visual_active(editor) {
         crate::scenario_ui::visual_transport(ui, editor);
-    } else if activity::test_active(editor)
-        && scene::active(editor)
-        && let Some(source) = crate::run_ui::other_simulation(editor)
-        && let Some(path) = crate::run_ui::simulation_owner(editor).map(std::path::Path::to_owned)
-    {
-        let name = source.header().name.clone();
-        let kind = source.kind();
-        widgets::transport::panel(ui, "retained-simulation", |ui| {
-            if widgets::button::icon_action(
-                ui,
-                Icon::Play,
-                &format!("Return to simulation · {name}"),
-                widgets::Action::Ordinary,
-                activity::can_browse(editor),
-            )
-            .clicked()
-            {
-                match activity::open_entity(editor, &path, kind) {
-                    Ok(()) => activity::Activity::Test.switch_here(editor),
-                    Err(error) => editor.fail(error),
-                }
-            }
-            crate::scenario_ui::setup_runner_action(ui, editor);
-        });
     } else {
         crate::run_ui::transport(ui, editor);
     }
 }
 
 pub fn show(ctx: &egui::Context, editor: &mut Editor, clipboard: &mut bevy_egui::EguiClipboard) {
+    crate::run_ui::interrupt_hold(ctx, editor);
+    crate::construction::file_drop(ctx, editor);
     show_workspace(ctx, editor, clipboard);
+    crate::run_ui::finish_frame(ctx, editor);
     if let Some(path) = editor.activity.panels.destination.take() {
         clear_inspection(editor);
-        editor.request(crate::app::Intent::Open(path));
+        if editor
+            .session
+            .as_ref()
+            .is_some_and(|session| session.entry == path)
+        {
+            if let Err(error) = activity::open_root(editor) {
+                editor.fail(error);
+            }
+        } else if editor.untitled() && !editor.has_document_tab(&path) {
+            editor.begin_first_save(Some(crate::app::FirstSaveAction::OpenMember(path)));
+        } else {
+            editor.request(crate::app::Intent::Open(path));
+        }
         ctx.request_repaint();
     }
 }
@@ -331,7 +339,6 @@ fn show_workspace(
     editor.sync_project_presentation();
     ui::measurements(ctx, editor);
     ui::panels::install(ctx, &editor.preferences.panel_layouts);
-    ui::frosted::begin(ctx);
     // A single-line field can surrender focus on Return while leaving the event unconsumed.
     // Preserve its ownership through this frame so the same key cannot also open an object.
     // A popup can close during this frame. Its Escape must not also cancel the source task below it.
@@ -384,7 +391,7 @@ fn show_workspace(
     if editor.session.is_none() {
         editor.canvas = egui::Rect::NOTHING;
         crate::run_ui::input_lifecycle(ctx, editor);
-        welcome::show(&mut root, editor);
+        recent_files::show(&mut root, editor);
         crate::library_ui::show(ctx, editor);
         crate::reuse_ui::show(ctx, editor);
         dialogs(ctx, editor);
@@ -406,7 +413,7 @@ fn show_workspace(
         console::show(&mut root, editor);
     }
     activity::activity_rail(&mut root, editor);
-    // Keep Home and the rail continuous. The document boundary starts
+    // Keep the file controls and the rail continuous. The document boundary starts
     // at the workspace edge, even when either side panel is hidden.
     let workspace_rect = root.available_rect_before_wrap();
     root.painter().hline(
@@ -452,20 +459,26 @@ fn show_workspace(
     let structure_visible =
         model_visible && !setting_geometry && !maximized && !structure::collapsed(editor);
     activity::explorer::show(&mut root, editor);
-    let test_workspace = activity == activity::Activity::Test && !hardware;
-    let transport_docked = test_workspace && model_visible;
-    if test_workspace {
+    let room_workspace = activity == activity::Activity::Setup && !hardware;
+    let transport_docked = room_workspace && model_visible;
+    if room_workspace {
         crate::run_ui::live_controls::prepare(editor);
     }
-    if structure_visible {
+    if spatial::room_move(editor)
+        && editor.pending.is_none()
+        && editor.recovery.is_none()
+        && editor.error.is_none()
+    {
+        structure::panel(&mut root, editor, spatial::move_task);
+    } else if crate::construction::mesh::active(editor) {
+        structure::panel(&mut root, editor, crate::construction::mesh::panel);
+    } else if structure_visible {
         structure::sidebar(&mut root, editor);
     }
-    header::simulation_context(&mut root, editor);
     if !devices::active(editor, activity) && editor.activity.panels.preview.is_some() {
         workspace::inspector(&mut root, editor, |_, _| {});
     }
-    let design_toolbar = activity == activity::Activity::Design
-        && (system::active(editor) || editor.document().is_some_and(|doc| doc.kind().is_world()));
+    let design_toolbar = activity == activity::Activity::Design && system::active(editor);
     if setting_geometry {
         design_setting_geometry::toolbar(&mut root, editor);
     } else if !devices::active(editor, activity)
@@ -473,12 +486,12 @@ fn show_workspace(
     {
         command_bar(&mut root, editor, activity, hardware);
     }
-    if test_workspace {
+    if room_workspace {
         if transport_docked && root.available_height() >= 44. {
             viewport_transport(&mut root, editor);
         }
         if !maximized {
-            test_tray::show(&mut root, editor);
+            analysis_tray::show(&mut root, editor);
         }
         if crate::scenario_ui::visual_active(editor) {
             crate::analysis_ui::panel(&mut root, editor);
@@ -508,7 +521,7 @@ fn show_workspace(
                     .inner_margin(egui::Margin::same(24))
                     .show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
-                        activity::content(ui, editor, activity);
+                        activity::behavior(ui, editor);
                     });
                 return;
             }
@@ -522,34 +535,16 @@ fn show_workspace(
                     system::design_toolbar(ui, editor);
                 }
             });
-            let board = test_workspace && dashboard::active(editor) && !maximized;
-            let area = model;
+            let board = room_workspace && dashboard::active(editor) && !maximized;
             let model = if board { dashboard::simulation(ui, editor, model) } else { model };
             editor.canvas = model;
-            let view_tools = simulation_tools::show(ui, editor);
-            if test_workspace {
-                let mut palette = if board {
-                    area.with_min_y(area.top() + 37.)
-                } else {
-                    model
-                };
-                if board && !editor.activity.dashboard.commands_visible {
-                    palette = egui::Rect::NOTHING;
-                } else if view_tools.is_positive() && view_tools.left() < palette.left() + 64. {
-                    if view_tools.height() > view_tools.width() {
-                        palette.min.x = view_tools.right();
-                    } else {
-                        palette.min.y = view_tools.bottom();
-                    }
-                }
-                crate::run_ui::live_controls::panel(ui, editor, palette);
-                if !crate::scenario_ui::visual_active(editor) {
-                    crate::analysis_ui::panel(ui, editor);
-                }
+            simulation_tools::truth(ui, editor);
+            if room_workspace && !board {
+                crate::run_ui::live_controls::panel(ui, editor, model, None);
             }
             if !model.is_positive() { return; }
             if !maximized
-                && activity != activity::Activity::Test
+                && activity != activity::Activity::Setup
                 && editor.console
                 && !ui::panels::layout(ctx, "console").detached
             {
@@ -600,7 +595,7 @@ fn show_workspace(
                     editor.activity.design_overlay.panel_rect = panel_rect;
                 }
                 let over_panel = ctx.input(|input| input.pointer.interact_pos()).is_some_and(|position| {
-                    panel_rect.contains(position) || toolbar_rect.contains(position) || view_tools.contains(position) || (test_workspace && ctx.layer_id_at(position).is_some_and(|id|id.order>ui.layer_id().order))
+                    panel_rect.contains(position) || toolbar_rect.contains(position) || (room_workspace && ctx.layer_id_at(position).is_some_and(|id|id.order>ui.layer_id().order))
                 });
                 let mut canvas_input = editor.canvas;
                 if structure_visible {
@@ -613,7 +608,19 @@ fn show_workspace(
                 let response = ui.allocate_rect(canvas_input, egui::Sense::click_and_drag());
                 let preparing = crate::construction::import_progress(ui, editor, editor.canvas)
                     || simulation_startup::show(ui, editor);
-                if !preparing && crate::run_ui::scene_visible(editor) && crate::try_system::empty_world(editor) {
+                // Keep the initiating control in place while the worker starts.
+                editor.run.inspector.lens = None;
+                let over_controls = !viewport_tools::task_active(editor)
+                    && !spatial::move_task_active(editor)
+                    && !spatial::dragging(editor)
+                    && !crate::assembly_ui::tentative_active(editor)
+                    && crate::run_ui::drive_panel(ui, editor);
+                // The inspector offers direct control only if the viewport
+                // has no visible control for that device in this pass.
+                if room_workspace && !crate::scenario_ui::visual_active(editor) {
+                    crate::analysis_ui::panel(ui, editor);
+                }
+                if !preparing && editor.run.purpose != crate::run::Purpose::Manual && crate::run_ui::scene_visible(editor) && editor.graph.as_ref().is_some_and(|graph| graph.bodies.is_empty() && !graph.placements.is_empty()) {
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .max_rect(editor.canvas.shrink(24.))
@@ -693,7 +700,7 @@ fn show_workspace(
                     let attaching_surfaces = crate::assembly_ui::surface_attachment::active(editor);
                     let capturing = measuring || sectioning || aligning || manipulating || picking_parent || attaching_bodies || attaching_surfaces;
                     let controls_blocked =
-                        (workspace(editor) && viewport_tools::canvas_controls(ui, editor)) || over_panel;
+                        (workspace(editor) && viewport_tools::canvas_controls(ui, editor)) || over_controls || over_panel;
                     let section_handle = sectioning && crate::viewport::section::handle(
                         ui,
                         editor,
@@ -713,6 +720,7 @@ fn show_workspace(
                         && !view_menu_owned_input
                         && !viewport_tools::view_menu_open(ctx)
                         && !crate::assembly_ui::picking_surfaces(editor)
+                        && editor.construction.placing.is_none()
                     {
                         if scene::active(editor) {
                             scene::canvas_context(&response, editor);
@@ -727,7 +735,17 @@ fn show_workspace(
                         && ui.is_enabled()
                         && ctx.input(|i| i.focused)
                         && !egui::Popup::is_any_open(ctx);
+                    // An open menu, a panel or leaving the canvas ends a pull.
+                    // Crossing back over the model cannot resume a released command.
+                    if editor.run.grabbed.is_some()
+                        && (!input_allowed || capturing
+                            || !ctx.input(|i|i.pointer.interact_pos().is_some_and(|p|canvas_input.contains(p)))) {
+                        crate::run_ui::release_grab(editor);
+                    }
                     let move_handles = spatial::move_task_active(editor) && !crate::construction::picking_placement_target(editor);
+                    let placing_part=shelf::drag(ui,editor,input_allowed && !capturing);
+                    let input_allowed=input_allowed && !placing_part;
+                    let orbit = spatial::pointer::primary(editor, &response,workspace(editor) && input_allowed && !capturing);
                     let spatial = (!capturing || move_handles) && spatial::canvas(ui, editor, input_allowed);
                     if measuring {
                         crate::viewport::measurement::indicators(ui, editor);
@@ -741,8 +759,7 @@ fn show_workspace(
                     }
                     // The View menu owns picking and keyboard input while the exposed canvas
                     // still accepts camera gestures.
-                    let camera_allowed = !controls_blocked && !section_handle && camera_popup_clear;
-                    navigation::viewport_scroll(ui, editor, camera_allowed);
+                    let camera_allowed = !placing_part && !controls_blocked && !section_handle && camera_popup_clear;
                     navigation::viewport_drag(ui, editor, &response, camera_allowed && !markers_blocked);
                     let placement_pick = crate::construction::placement_input(ui, editor, &response, input_allowed);
                     if aligning {
@@ -762,14 +779,13 @@ fn show_workspace(
                     let primitive = crate::construction::primitive::canvas(ui, editor, &response, input_allowed)
                         || crate::construction::primitive::duplicate_canvas(ui, editor, input_allowed);
                     if !primitive && !joint_editing && input_allowed && (response.hovered() || response.dragged()) {
-                        let mods = ctx.input(|i| i.modifiers);
                         if measuring {
                             crate::viewport::measurement::pick(editor, &response, ctx);
                         }
                         if sectioning {
                             crate::viewport::section::pick(editor, &response);
                         }
-                        let grab = capturing || spatial || crate::run_ui::canvas(editor, &response, ctx);
+                        let grab = capturing || spatial || orbit || crate::run_ui::canvas(editor, &response, ctx);
                         let assembly = grab || crate::assembly_ui::canvas(editor, &response, ctx);
                         let construction = assembly
                             || placement_pick
@@ -778,63 +794,18 @@ fn show_workspace(
                             &response,
                             !construction && !editor.edit_in_progress(),
                         );
-                        if !construction
-                            && response.clicked()
-                            && !mods.alt
-                            && !crate::ui::click_modifiers(ctx, &response).shift
-                            && let Some(position) = response.interact_pointer_pos()
-                            && crate::viewport::pick(editor, position).is_none()
-                        {
-                            if let Some(session) = &mut editor.session {
-                                session.selection = None;
-                            }
-                            editor.construction.clear_selection();
-                            if crate::run_ui::scene_visible(editor) {
-                                editor.run.inspector.selection = None;
-                                if crate::viewport::runtime(editor){crate::run_ui::close_inspection(editor);}
-                            }
-                            editor.revision += 1;
-                            follow_selection(ctx, editor);
-                        }
-                        if !construction
-                            && response.clicked()
-                            && (!mods.alt || scene::active(editor))
-                            && let Some(position) = response.interact_pointer_pos()
-                            && let Some(hit) = crate::viewport::surface(editor, position)
-                        {
-                            let click_mods = crate::ui::click_modifiers(ctx, &response);
-                            if crate::viewport::runtime(editor) {
-                                crate::run_ui::select_body(editor,hit.body,click_mods.alt);
-                                return;
-                            }
-                            let id=hit.id.clone();
-                            let viewport_selection = (!click_mods.alt && !response.double_clicked())
-                                .then(|| crate::construction::capture_viewport_selection(editor, hit))
-                                .flatten();
-                            crate::construction::select(editor, id.clone(), click_mods.shift);
-                            object_editor::selection_clicked(editor);
-                            if response.double_clicked() && scene::active(editor) {
-                                scene::open_selected(editor);
-                            }
-                            if response.double_clicked()
-                                && let Some(doc) = editor.document()
-                                && let Definition::Assembly(c) = doc.definition()
-                                && c.solids.iter().any(|s| s.id == id)
-                            {
-                                restore_work_area_for_panel(editor, "transform-editor");
-                                spatial::open_exact(editor);
-                            }
-                            follow_selection(ctx, editor);
-                            if let Some(selection) = viewport_selection
-                                && crate::construction::selected(editor, &id)
-                            {
-                                editor.construction.remember_viewport_selection(selection);
-                            }
+                        if !construction && response.clicked() {
+                            object_tools::pick(editor, &response);
                         }
                     }
                     if workspace(editor) && scene::active(editor) {
                         scene::labels(ui, editor);
+                    } else if workspace(editor) && !capturing {
+                        object_tools::design(ui, editor);
                     }
+                    // Projected controls share the canvas layer and are only
+                    // positioned once selection and all panels have settled.
+                    navigation::viewport_scroll(ui, editor, camera_allowed);
                 }
             }
         });
@@ -843,7 +814,7 @@ fn show_workspace(
     }
     ui::panels::suppress_docked_properties(ctx, work_area_maximized(editor));
     object_editor::decorate_panel(ctx, editor);
-    if activity != activity::Activity::Devices && !hardware {
+    if activity != activity::Activity::Wiring && !hardware {
         spatial::exact_window(ctx, editor);
         crate::construction::show(ctx, editor);
         crate::assembly_ui::show(ctx, editor);
@@ -851,7 +822,7 @@ fn show_workspace(
     }
     component_properties::show(ctx, editor);
     crate::ui::material::show(ctx, editor);
-    if activity == activity::Activity::Test
+    if activity == activity::Activity::Setup
         && !hardware
         && !crate::scenario_ui::visual_active(editor)
     {
@@ -860,14 +831,14 @@ fn show_workspace(
     crate::run_ui::camera_view::reconcile(
         ctx,
         editor,
-        activity == activity::Activity::Test && !hardware,
+        activity == activity::Activity::Setup && !hardware,
     );
     if !hardware {
         crate::scenario_ui::show(ctx, editor);
     }
     crate::software_check::build::show_output(ctx, editor);
     crate::library_ui::show(ctx, editor);
-    if activity != activity::Activity::Devices && !hardware {
+    if activity != activity::Activity::Wiring && !hardware {
         crate::scene_ui::show(ctx, editor);
     }
     crate::integration_ui::show(ctx, editor);
@@ -896,11 +867,9 @@ fn command_bar(
     activity: activity::Activity,
     hardware: bool,
 ) {
-    let capture = activity == activity::Activity::Test && crate::scenario_ui::visual_active(editor);
-    let model_tools = !hardware
-        && activity != activity::Activity::Devices
-        && !activity.needs_project_target(editor)
-        && workspace(editor);
+    let capture =
+        activity == activity::Activity::Setup && crate::scenario_ui::visual_active(editor);
+    let model_tools = !hardware && activity != activity::Activity::Wiring && workspace(editor);
     egui::Panel::top("workbench-command-bar")
         .frame(
             widgets::surface::Surface::Canvas
@@ -908,7 +877,13 @@ fn command_bar(
                 .inner_margin(egui::Margin::symmetric(8, if capture { 0 } else { 5 })),
         )
         .show(root, |ui| {
-            if capture {
+            if let Some(part) = editor.construction.room_part {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 38.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| scene::parts::placement_toolbar(ui, editor, part),
+                );
+            } else if capture {
                 crate::scenario_ui::header(ui, editor);
             } else if activity == activity::Activity::Design && editor.design_draft.is_some() {
                 system::draft_bar(ui, editor);
@@ -951,6 +926,7 @@ fn history(editor: &mut Editor, redo: bool) {
         }
         return;
     }
+    let on_canvas = spatial::pointer::enabled(editor) && properties_route(editor).is_none();
     if let Some(session) = &mut editor.session {
         let result = if redo { session.redo() } else { session.undo() };
         if let Err(e) = result {
@@ -969,6 +945,9 @@ fn history(editor: &mut Editor, redo: bool) {
                     if !editor.back() {
                         break;
                     }
+                }
+                if on_canvas && spatial::pointer::enabled(editor) {
+                    object_editor::keep_on_canvas(editor);
                 }
                 editor.persist_recovery()
             });
@@ -1020,7 +999,7 @@ fn source_conflict(ui: &mut egui::Ui, editor: &mut Editor) {
     );
 }
 fn properties(ctx: &egui::Context, editor: &mut Editor) {
-    if editor.welcome.busy()
+    if editor.recent_files.busy()
         || (editor.native_modal.is_some()
             && editor.native_modal.as_deref() != Some("definition-editor"))
     {
@@ -1180,11 +1159,11 @@ pub(crate) fn native_dialogs(
 ) {
     native_actions(ctx, editor, clipboard);
     dialogs(ctx, editor);
-    welcome::native_dialogs(ctx, editor);
+    recent_files::native_dialogs(ctx, editor);
     settings(ctx, editor);
     crate::cache_ui::show(ctx, editor);
     if editor.pending.is_none() && editor.error.is_none() && editor.recovery.is_none() {
-        if activity::Activity::current(editor) != activity::Activity::Devices
+        if activity::Activity::current(editor) != activity::Activity::Wiring
             && !activity::hardware_active(editor)
         {
             spatial::exact_window(ctx, editor);
@@ -1277,121 +1256,118 @@ pub(crate) fn cancel_native_dialog(editor: &mut Editor, id: &str) {
             editor.recovery = None;
             let _ = editor.execute(Intent::Close);
         }
-        _ => welcome::cancel_native_dialog(editor, id),
+        _ => recent_files::cancel_native_dialog(editor, id),
     }
 }
+fn linked_files(ui: &mut egui::Ui, links: &[crate::app::SavedLink]) -> Option<std::path::PathBuf> {
+    if links.is_empty() {
+        return None;
+    }
+    let mut review = None;
+    ui.add_space(theme::GAP);
+    ui.strong("Files that stay linked");
+    ui.weak("Keep these files in place. The room uses their saved versions.");
+    for link in links.iter().filter(|link| link.review_tab.is_some()) {
+        ui.push_id(&link.path, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    theme::WARNING.color(),
+                    format!("{} · Unsaved edits", link.name),
+                )
+                .on_hover_text(link.path.display().to_string());
+                if widgets::action(ui, "Review edits", widgets::Action::Ordinary, true).clicked() {
+                    review.clone_from(&link.review_tab);
+                }
+            });
+        });
+    }
+    if links.iter().any(|link| link.review_tab.is_some()) {
+        ui.weak("To include these edits, save them in their tab first.");
+    }
+    let clean: Vec<_> = links
+        .iter()
+        .filter(|link| link.review_tab.is_none())
+        .map(|link| link.name.as_str())
+        .collect();
+    if !clean.is_empty() {
+        let names = clean.join(", ");
+        ui.add(egui::Label::new(&names).truncate())
+            .on_hover_text(names);
+    }
+    widgets::dialog::disclosure(
+        ui,
+        "File locations",
+        ui.id().with("saved-links"),
+        false,
+        |ui| {
+            for link in links {
+                ui.strong(&link.name);
+                ui.add(egui::Label::new(link.path.display().to_string()).wrap());
+            }
+        },
+    );
+    review
+}
+
 fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
     if crate::assembly_ui::design::confirming_discard(editor) {
         crate::assembly_ui::design::show_discard(ctx, editor);
-    } else if let Some(intent) = editor
-        .pending
-        .as_ref()
-        .filter(|intent| crate::try_system::review_close(editor, intent))
-    {
-        let free_simulation = crate::try_system::free_simulation(editor);
-        let (title, confirm) = match intent {
-            Intent::Quit if free_simulation => ("Close setup and quit?", "Quit Studio"),
-            Intent::Quit => ("Close preview and quit?", "Quit Studio"),
-            Intent::Open(_) => ("Open another document?", "Open and close preview"),
-            Intent::Untitled(_) | Intent::New { .. } => {
-                ("Create another document?", "Create and close preview")
-            }
-            _ if free_simulation => ("Close setup?", "Close setup"),
-            _ => ("Close preview?", "Close preview"),
-        };
-        let destination = match intent {
-            Intent::Open(path) => Some(path.clone()),
-            _ => None,
-        };
-        let context = if free_simulation {
-            "Free simulation"
-        } else {
-            crate::try_system::PREVIEW_LABEL
-        };
-        widgets::dialog::show(ctx, "unsaved-root", context, |ui| {
-            widgets::dialog::header(ui, Icon::Scene, title, context);
-            crate::ui::modal::body(ui, "preview-confirmation-details", |ui| {
-                if let Some(path) = &destination {
-                    ui.strong(selection_name(path))
-                        .on_hover_text(path.display().to_string());
-                    if let Some(folder) = path.parent() {
-                        ui.weak(folder.display().to_string());
-                    }
-                    ui.add_space(8.);
-                }
-                ui.label(if free_simulation {
-                    "Closing the setup clears its placements and run data."
-                } else {
-                    "Closing the preview clears its temporary setup and run data."
-                });
-                ui.weak("Use Save as Scenario to keep the setup.");
-                if let Some(error) = &editor.error {
-                    ui.colored_label(theme::ERROR.color(), error);
-                }
-            });
-            let actions = widgets::dialog::Footer {
-                accept: confirm,
-                enabled: true,
-                dismiss: if free_simulation {
-                    "Keep setup"
-                } else {
-                    "Keep preview"
-                },
-                remove: None,
-            }
-            .show(ui);
-            if actions.accept {
-                if let Err(error) = editor.continue_pending(false) {
-                    editor.fail(error);
-                    widgets::dialog::refit(ui.ctx());
-                }
-            } else if actions.dismiss {
-                editor.pending = None;
-                editor.error = None;
-            }
-        });
     } else if editor.pending.is_some() {
         widgets::dialog::show(ctx, "unsaved-root", "Unsaved changes", |ui| {
-            let draft = editor.has_unapplied_editor_draft() || editor.welcome.busy();
-            let owner = editor
-                .document()
-                .map(|doc| doc.header().name.clone())
-                .unwrap_or_else(|| "Studio".into());
-            widgets::dialog::header(ui, Icon::Save, "Save changes?", &owner);
+            let draft = editor.has_unapplied_editor_draft() || editor.recent_files.busy();
+            let returning = editor
+                .pending
+                .as_ref()
+                .is_some_and(Intent::returns_to_owner);
+            let owner = editor.session.as_ref().map(|session| session.root());
+            let room = owner.is_some_and(|doc| doc.kind().is_world());
+            let name = owner.map_or("Studio", |doc| doc.header().name.as_str());
+            let unfinished_only =
+                draft && !editor.source_dirty() && (room || editor.untitled()) && !returning;
+            let question = if unfinished_only {
+                "Discard this edit?"
+            } else {
+                "Save changes?"
+            };
+            widgets::dialog::header(ui, Icon::Save, question, name);
             crate::ui::modal::body(ui, "source-confirmation-details", |ui| {
-                if draft {
+                if unfinished_only {
+                    ui.label(
+                        "The current edit hasn’t been applied. Return to editing to finish it.",
+                    );
+                } else if draft {
                     widgets::dialog::notice(
                         ui,
                         widgets::dialog::Tone::Warning,
                         "Unapplied edits",
-                        "Save Source keeps applied changes. Return to editing to apply the open draft first.",
+                        if room || editor.untitled() {
+                            "Save only the changes already applied, or return to editing to finish the current edit."
+                        } else {
+                            "Save Source keeps applied changes. Return to editing to apply the open draft first."
+                        },
                     );
+                } else if returning {
+                    ui.label("Save to include these changes. Using the saved version keeps your edits open in this tab.");
+                } else if room {
+                    ui.label("Save the parts and their starting positions. The room will reopen at rest.");
                 } else {
                     ui.label(match editor.pending.as_ref() {
                         Some(Intent::Quit) => "Save changes before quitting Studio.",
-                        Some(Intent::Close) => "Save changes before closing this definition.",
-                        _ => "Save changes before leaving this definition.",
+                        Some(Intent::Close) => "Save changes before closing this file.",
+                        _ => "Save changes before leaving this file.",
                     });
-                }
-                if editor.has_preview_return()
-                    && editor
-                        .pending
-                        .as_ref()
-                        .is_some_and(crate::try_system::leaves_preview)
-                {
-                    ui.weak("Leaving this definition also closes its retained simulation preview.");
                 }
                 if let Some(error) = &editor.error {
                     ui.colored_label(theme::ERROR.color(), error);
                 }
             });
             let actions = widgets::dialog::Footer {
-                accept: if draft {
+                accept: if unfinished_only {
+                    ""
+                } else if draft && (room || editor.untitled()) {
+                    "Save applied changes"
+                } else if draft {
                     "Save Source"
-                } else if editor.quick_simulation() {
-                    "Save as Scenario…"
-                } else if editor.untitled() {
-                    "Keep Draft"
                 } else {
                     "Save"
                 },
@@ -1402,16 +1378,17 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
             .show_with_secondary(
                 ui,
                 Some(widgets::dialog::Secondary {
-                    label: "Don't save",
+                    label: if unfinished_only {
+                        "Discard edit"
+                    } else if returning {
+                        "Use saved version"
+                    } else {
+                        "Don't save"
+                    },
                     enabled: true,
                 }),
             );
-            if actions.accept && editor.quick_simulation() && !draft {
-                if let Some(intent) = editor.pending.take() {
-                    editor
-                        .begin_first_save(Some(crate::app::FirstSaveAction::FinishPending(intent)));
-                }
-            } else if actions.accept || actions.secondary {
+            if actions.accept || actions.secondary {
                 if let Err(error) = editor.continue_pending(actions.accept) {
                     editor.fail(error);
                     widgets::dialog::refit(ui.ctx());
@@ -1421,42 +1398,17 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 editor.error = None;
             }
         });
-    } else if editor.scenario_save_prompt {
-        let response =
-            widgets::dialog::show(ctx, "save-and-simulate", "Save and open Scenario", |ui| {
-                widgets::dialog::header(
-                    ui,
-                    Icon::Save,
-                    "Save and open Scenario",
-                    "The setup will reference this saved definition.",
-                );
-                let actions = widgets::dialog::Footer {
-                    accept: "Save and open Scenario",
-                    enabled: true,
-                    dismiss: "Cancel",
-                    remove: None,
-                }
-                .show(ui);
-                if actions.accept {
-                    editor.scenario_save_prompt = false;
-                    match editor.save() {
-                        Ok(()) => editor.new_scenario_from_active(),
-                        Err(error) => editor.fail(error),
-                    }
-                } else if actions.dismiss {
-                    editor.scenario_save_prompt = false;
-                }
-            });
-        if response.should_close() {
-            editor.scenario_save_prompt = false;
-        }
     } else if let Some(new) = &mut editor.new_root {
         let mut intent = None;
         let mut cancel = false;
         let mut browse = false;
+        let mut review_link = None;
         let mut choose_primary = false;
         let project_scenario = new.scenario_project.is_some();
-        let subject = if new.project {
+        let saving_room = new.first_save && new.kind == Kind::Scenario;
+        let subject = if saving_room {
+            "room"
+        } else if new.project {
             "Project"
         } else {
             new.kind.label()
@@ -1468,20 +1420,23 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
         };
         widgets::dialog::show(ctx, "new-root", &task_title, |ui| {
             let context = if new.first_save {
+                use crate::app::FirstSaveAction;
                 match &new.after_save {
-                    Some(crate::app::FirstSaveAction::OpenCode { .. }) => {
-                        "Choose a permanent location to save before opening code"
+                    Some(FirstSaveAction::OpenCode { .. }) => "Save before opening code.",
+                    Some(FirstSaveAction::EditProject(action)) => action.reason(),
+                    Some(FirstSaveAction::OpenMember(_)) => {
+                        "Save before opening a project file in its own tab."
                     }
-                    Some(crate::app::FirstSaveAction::CreateScenario) => {
-                        "Save this definition to a permanent location before creating its Scenario"
+                    Some(FirstSaveAction::AddTest { .. }) => {
+                        "Save before adding a test to this room."
                     }
-                    Some(crate::app::FirstSaveAction::Simulate) => {
-                        "Save this definition to a permanent location before opening Simulate"
+                    _ if saving_room && editor.run.state.mode != crate::run::Mode::Stopped => {
+                        "Saves the starting positions and ends this run."
                     }
-                    Some(crate::app::FirstSaveAction::FinishPending(_)) => {
-                        "Choose a permanent location for this Scenario"
+                    _ if saving_room => {
+                        "Saves the starting positions. Reopen the room to play from there."
                     }
-                    None => "Choose a permanent location for this draft",
+                    _ => "Choose a permanent location for this draft",
                 }
             } else if let Some(project) = &new.scenario_project {
                 project.name.as_str()
@@ -1496,12 +1451,15 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                     Kind::Behavior => "Reusable Rust logic",
                 }
             };
-            let icon = if new.project {
+            let icon = if saving_room {
+                Icon::Scene
+            } else if new.project {
                 Icon::Folder
             } else {
                 Icon::definition(new.kind)
             };
             widgets::dialog::header(ui, icon, &task_title, context);
+            let mut last_field = None;
             let destination = crate::ui::modal::body(ui, "new-root-form", |ui| {
                 if new.project {
                     let previous = new.kind;
@@ -1519,11 +1477,17 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                         new.error = None;
                     }
                 }
-                let field =
-                    widgets::text_field::labeled(ui, &format!("{subject} name"), &mut new.name);
-                if new.focus_name {
-                    field.request_focus();
+                let field_label = if saving_room {
+                    "Room name".to_owned()
+                } else {
+                    format!("{subject} name")
+                };
+                let field = widgets::text_field::labeled(ui, &field_label, &mut new.name);
+                if new.focus_name && ui.is_enabled() && ui.input(|input| input.focused) {
+                    widgets::tree::select_name(&field, &new.name);
                     new.focus_name = false;
+                } else if field.lost_focus() {
+                    last_field = Some(field.id);
                 }
                 if field.changed() {
                     new.update_location();
@@ -1569,6 +1533,9 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                         "Choose folder…",
                     );
                     let location_field = location.field.labelled_by(label.id);
+                    if location_field.lost_focus() {
+                        last_field = Some(location_field.id);
+                    }
                     if location_field.changed() {
                         new.custom_location = false;
                         new.update_location();
@@ -1599,6 +1566,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 {
                     ui.colored_label(theme::WARNING.color(), error);
                 }
+                review_link = linked_files(ui, &new.saved_links);
                 if !project_scenario {
                     widgets::dialog::disclosure(
                         ui,
@@ -1634,18 +1602,36 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 destination
             });
             crate::ui::modal::footer(ui, |ui| {
-                if widgets::action(
-                    ui,
-                    &format!(
-                        "{} {subject}",
-                        if new.first_save { "Save" } else { "Create" }
-                    ),
-                    widgets::Action::Primary,
-                    destination.is_ok()
-                        && (new.first_save || new.kind != Kind::Scenario || new.primary.is_some())
-                        && widgets::numeric::form_valid(ctx),
-                )
-                .clicked()
+                let ready = destination.is_ok()
+                    && (new.first_save || new.kind != Kind::Scenario || new.primary.is_some())
+                    && widgets::numeric::form_valid(ctx);
+                let linked_edits = new.saved_links.iter().any(|link| link.review_tab.is_some());
+                let action = if linked_edits {
+                    "Save without linked edits".to_owned()
+                } else if new.first_save {
+                    task_title.clone()
+                } else {
+                    format!("Create {subject}")
+                };
+                // Return from a room field accepts the same destination as Save.
+                // Keep explicit decisions about unsaved linked files on the buttons.
+                let mut submit = false;
+                if saving_room
+                    && let Some(field) = last_field
+                    && ui.is_enabled()
+                    && editor.picker.is_none()
+                    && !egui::Popup::is_any_open(ctx)
+                    && ui.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    })
+                {
+                    if ready && !linked_edits {
+                        submit = true;
+                    } else {
+                        ui.memory_mut(|memory| memory.request_focus(field));
+                    }
+                }
+                if widgets::action(ui, &action, widgets::Action::Primary, ready).clicked() || submit
                 {
                     intent = Some(Intent::New {
                         kind: new.kind,
@@ -1660,6 +1646,19 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 cancel = widgets::action(ui, "Cancel", widgets::Action::Ordinary, true).clicked();
             });
         });
+        if let Some(owner) = review_link {
+            editor.suspended_save = editor.new_root.take().map(Box::new);
+            match editor.open_in_tab(Intent::Open(owner)) {
+                Ok(()) => widgets::dialog::close(ctx, "new-root"),
+                Err(error) => {
+                    editor.new_root = editor.suspended_save.take().map(|mut form| {
+                        form.error = Some(error);
+                        *form
+                    });
+                }
+            }
+            return;
+        }
         if let Some(intent) = intent {
             if editor.new_root.as_ref().is_some_and(|form| form.first_save) {
                 let Intent::New {
@@ -1672,27 +1671,8 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 else {
                     unreachable!()
                 };
-                let resume = editor
-                    .new_root
-                    .as_ref()
-                    .and_then(|form| form.after_save.clone());
                 match editor.first_save(&directory, name, create_folder, git_metadata) {
-                    Ok(()) => {
-                        editor.new_root = None;
-                        widgets::dialog::close(ctx, "new-root");
-                        match resume {
-                            Some(crate::app::FirstSaveAction::CreateScenario) => {
-                                editor.new_scenario_from_active();
-                            }
-                            Some(crate::app::FirstSaveAction::Simulate) => {
-                                editor.switch_tab_simulation(crate::app::SimulationTarget::Resume);
-                            }
-                            Some(crate::app::FirstSaveAction::FinishPending(intent)) => {
-                                editor.request(intent);
-                            }
-                            _ => {}
-                        }
-                    }
+                    Ok(()) => widgets::dialog::close(ctx, "new-root"),
                     Err(error) => editor.new_root.as_mut().unwrap().error = Some(error),
                 }
                 return;
@@ -1743,8 +1723,17 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                 .document()
                 .map(|doc| doc.header().name.clone())
                 .unwrap_or_else(|| "Studio".into());
-            widgets::dialog::header(ui, Icon::Undo, "Restore the previous session", &owner);
-            ui.label("Recover source edits and field drafts. Studio will flag conflicts with changes on disk.");
+            let room = editor
+                .session
+                .as_ref()
+                .is_some_and(|session| session.root().kind().is_world());
+            if room {
+                widgets::dialog::header(ui, Icon::Undo, "Recover this room?", &owner);
+                ui.label("Restore your unsaved changes. The room will open at rest so you can check it before pressing Play.");
+            } else {
+                widgets::dialog::header(ui, Icon::Undo, "Restore the previous session", &owner);
+                ui.label("Recover edits and unfinished fields. Studio will flag conflicts with changes on disk.");
+            }
             if let Some(recovery) = editor.recovery.as_ref()
                 && recovery.source_drafts().next().is_some()
             {
@@ -1801,7 +1790,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
             widgets::dialog::body(ui, "action-error", |ui| {
                 ui.add(egui::Label::new(&error).selectable(true).wrap());
                 if !opening {
-                    crate::try_system::correction(ui, editor, &error);
+                    crate::setup::correction(ui, editor, &error);
                 }
             });
             let actions = widgets::dialog::Footer {
@@ -1811,13 +1800,7 @@ fn dialogs(ctx: &egui::Context, editor: &mut Editor) {
                     ""
                 },
                 enabled: editor.picker.is_none(),
-                dismiss: if opening
-                    && (crate::try_system::owns_session(editor) || editor.has_preview_return())
-                {
-                    "Keep preview"
-                } else {
-                    "Close"
-                },
+                dismiss: "Close",
                 remove: None,
             }
             .show(ui);
@@ -1891,7 +1874,7 @@ fn keyboard(
         }
         return;
     }
-    if editor.welcome.busy()
+    if editor.recent_files.busy()
         || (editor.native_modal.is_some()
             && editor.native_modal.as_deref() != Some("definition-editor"))
     {
@@ -2012,7 +1995,7 @@ fn keyboard(
         {
             editor.fail(error);
         }
-    } else if activity::Activity::current(editor) == activity::Activity::Devices
+    } else if activity::Activity::current(editor) == activity::Activity::Wiring
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
         && let Some(id) = editor.selected().cloned()
         && let Some(doc) = editor.document()
@@ -2161,12 +2144,7 @@ mod selection_qualification {
         });
         out.textures_delta.clear();
         let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
-        for label in [
-            "Settings",
-            "New Document…",
-            "Open Document…",
-            "Find in Folder…",
-        ] {
+        for label in ["Open", "Start empty", "New Document…", "Find in Folder…"] {
             let node = &nodes
                 .iter()
                 .find(|(_, n)| n.label() == Some(label))

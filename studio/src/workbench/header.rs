@@ -54,33 +54,32 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
                     let blocker = editor.tab_navigation_allowed().err();
                     let enabled = blocker.is_none();
                     let (logo, tint) = crate::ui::wordmark(ui.ctx());
-                    let home = widgets::button::toolbar_glyph(
-                        ui,
-                        "Home",
-                        "Home",
-                        Some(editor.session.is_none()),
-                        enabled,
-                        egui::vec2(126., TAB_HEIGHT),
-                        |p, c, color| {
-                            let rect = egui::Rect::from_center_size(
-                                c - egui::vec2(14., 0.),
-                                egui::vec2(88., 17.),
-                            );
-                            p.image(
-                                logo.id(),
-                                rect,
-                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                                tint,
-                            );
-                            ui::icons::paint(p, c + egui::vec2(48., 0.), Icon::Home, color);
-                        },
-                    );
-                    let home = home.on_disabled_hover_text(blocker.as_deref().unwrap_or_default());
-                    theme::focus(ui, &home);
-                    if home.clicked() {
-                        editor.home_tab();
-                        return;
-                    }
+                    ui.add(egui::Image::new((logo.id(), egui::vec2(88., 17.))).tint(tint));
+                    ui.add_space(8.);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        let open = widgets::button::chrome_menu(
+                            ui,
+                            Icon::Folder,
+                            "Open",
+                            "Open a file, recent work or a fresh starter room.",
+                        );
+                        widgets::submenu::popup(&open, |ui| open_menu(ui, editor));
+                        if widgets::button::icon_action(
+                            ui,
+                            Icon::Plus,
+                            "Start empty",
+                            widgets::Action::Toolbar,
+                            true,
+                        )
+                        .on_hover_text("Open an empty room. Your current work stays in this tab.")
+                        .clicked()
+                        {
+                            FileAction::EmptyRoom.invoke(editor);
+                        }
+                    })
+                    .response
+                    .on_disabled_hover_text(blocker.as_deref().unwrap_or_default());
+                    ui.separator();
                     if editor.session.is_some() {
                         activity::scoped_history(ui, editor);
                     }
@@ -120,18 +119,7 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing.x = 5.;
                                 for tab in &labels {
-                                    let suffix = super::workspace::distinguishing_path(
-                                        &tab.path,
-                                        labels
-                                            .iter()
-                                            .filter(|other| {
-                                                other.path != tab.path
-                                                    && other.name == tab.name
-                                                    && other.kind == tab.kind
-                                            })
-                                            .map(|other| other.path.as_path()),
-                                    );
-
+                                    let suffix = tab_suffix(tab, &labels);
                                     ui.push_id(&tab.path, |ui| {
                                         document_tab(
                                             ui,
@@ -150,6 +138,76 @@ pub(super) fn document_tabs(root: &mut egui::Ui, editor: &mut Editor) {
         });
 }
 
+fn open_menu(ui: &mut egui::Ui, editor: &mut Editor) {
+    use widgets::submenu::{command, section, separator};
+    FileAction::Open.row(ui, editor);
+    FileAction::Starter.row(ui, editor);
+    if editor.session.is_some()
+        && editor.preferences.show_recents
+        && !editor.preferences.recents.is_empty()
+    {
+        separator(ui);
+        section(ui, "Recent");
+        super::file_actions::recent_menu(ui, editor, 5);
+        if command(
+            ui,
+            Icon::Search,
+            "All recent files…",
+            "",
+            true,
+            "Search, tag and organize recent work.",
+        ) {
+            editor.browse_recents();
+        }
+    } else if editor.session.is_some()
+        && command(
+            ui,
+            Icon::Search,
+            "Find files…",
+            "",
+            true,
+            "Find saved work in a folder.",
+        )
+    {
+        editor.browse_recents();
+    }
+    separator(ui);
+    FileAction::Library.row(ui, editor);
+    if command(
+        ui,
+        Icon::Settings,
+        "Settings…",
+        "",
+        true,
+        "Adjust Studio preferences.",
+    ) {
+        editor.settings = true;
+    }
+}
+
+fn tab_suffix(tab: &crate::app::TabLabel, labels: &[crate::app::TabLabel]) -> String {
+    let peers = labels
+        .iter()
+        .filter(|other| other.name == tab.name && other.kind == tab.kind);
+    if tab.draft {
+        if peers.clone().count() == 1 {
+            return String::new();
+        }
+        let number = peers
+            .take_while(|other| other.path != tab.path)
+            .filter(|other| other.draft)
+            .count()
+            + 1;
+        return format!("Draft {number}");
+    }
+    super::workspace::distinguishing_path(
+        &tab.path,
+        peers
+            .filter(|other| other.path != tab.path && !other.draft)
+            .map(|other| other.path.as_path()),
+    )
+}
+
 fn document_tab(
     ui: &mut egui::Ui,
     editor: &mut Editor,
@@ -158,7 +216,8 @@ fn document_tab(
     blocker: Option<&str>,
     reveal_active: bool,
 ) {
-    let icon = Icon::definition(tab.kind);
+    let kind_label = super::document_kind(tab.kind);
+    let icon = super::document_icon(tab.kind);
     let accent = theme::document(tab.kind).color();
     let name = if suffix.is_empty() {
         tab.name.clone()
@@ -169,11 +228,9 @@ fn document_tab(
     let title = ui
         .painter()
         .layout_no_wrap(name.clone(), title_font.clone(), theme::TEXT.color());
-    let kind = ui.painter().layout_no_wrap(
-        tab.kind.label().into(),
-        egui::FontId::proportional(11.),
-        accent,
-    );
+    let kind =
+        ui.painter()
+            .layout_no_wrap(kind_label.into(), egui::FontId::proportional(11.), accent);
     let name_width = title.size().x.min(205.).ceil();
     let title = if title.size().x > name_width {
         let mut layout = egui::text::LayoutJob::simple(
@@ -189,10 +246,10 @@ fn document_tab(
         title
     };
     let run_width = if tab.run_status.is_some() { 16. } else { 0. };
-    let text_width = name_width + 8. + kind.size().x;
+    let show_kind = tab.kind != Kind::Scenario || !tab.name.to_lowercase().ends_with("room");
+    let text_width = name_width + if show_kind { 8. + kind.size().x } else { 0. };
     let select_width = 36. + text_width + run_width + if tab.dirty { 11. } else { 0. };
-    let chooser = tab.active && tab.simulation;
-    let width = select_width + TAB_ACTION * if chooser { 2. } else { 1. } + 4.;
+    let width = select_width + TAB_ACTION + 4.;
     let (rect, group) = ui.allocate_exact_size(egui::vec2(width, TAB_HEIGHT), egui::Sense::hover());
     if tab.active && reveal_active {
         group.scroll_to_me(Some(egui::Align::Center));
@@ -212,7 +269,7 @@ fn document_tab(
     let select_rect = rect.with_max_x(rect.left() + select_width);
     let label = format!(
         "{} · {}{}",
-        tab.kind.label(),
+        kind_label,
         name,
         if tab.dirty { ", unsaved" } else { "" },
     );
@@ -259,11 +316,15 @@ fn document_tab(
             theme::SECONDARY.color()
         },
     );
-    painter.galley(kind_origin, kind, accent);
+    if show_kind {
+        painter.galley(kind_origin, kind, accent);
+    }
     if let Some(status) = tab.run_status {
         let (glyph, color) = match status {
-            "Paused" => (Icon::Pause, theme::WARNING),
-            "Preparing" => (Icon::Settings, theme::SECONDARY),
+            "Paused" | "Test paused" => (Icon::Pause, theme::WARNING),
+            "Preparing" | "Preparing test" | "Cancelling test" => {
+                (Icon::Settings, theme::SECONDARY)
+            }
             _ => (Icon::Play, theme::SUCCESS),
         };
         let x = origin.x + text_width + 9.;
@@ -287,12 +348,21 @@ fn document_tab(
         editor
             .document()
             .map(|document| super::design_context::breadcrumb(editor, &document.header().name))
-            .unwrap_or_else(|| tab.kind.label().into())
+            .unwrap_or_else(|| kind_label.into())
     } else {
-        tab.kind.label().into()
+        kind_label.into()
+    };
+    let subtitle = if let Some(status) = tab.run_status {
+        format!("{subtitle} · {status}")
+    } else {
+        subtitle
     };
     if response
-        .on_hover_text(format!("{} · {subtitle}\n{}", tab.name, tab.path.display()))
+        .on_hover_text(if tab.draft {
+            format!("{name} · {subtitle}\nLocal draft")
+        } else {
+            format!("{} · {subtitle}\n{}", tab.name, tab.path.display())
+        })
         .on_disabled_hover_text(blocker.unwrap_or_default())
         .clicked()
         && !tab.active
@@ -309,28 +379,6 @@ fn document_tab(
     );
     let ui = &mut buttons;
     ui.spacing_mut().item_spacing.x = 0.;
-    if chooser {
-        let name = format!("Choose Scenario for {}", tab.name);
-        let button = widgets::button::toolbar_glyph(
-            ui,
-            &name,
-            &name,
-            None,
-            blocker.is_none(),
-            egui::Vec2::splat(TAB_ACTION),
-            |painter, center, color| {
-                painter.line(
-                    vec![
-                        center + egui::vec2(-4., -2.),
-                        center + egui::vec2(0., 2.),
-                        center + egui::vec2(4., -2.),
-                    ],
-                    egui::Stroke::new(1.5, color),
-                );
-            },
-        );
-        super::test_targets::scenario_picker(&button, editor);
-    }
     let close = format!("Close {name}");
     if widgets::button::toolbar_glyph(
         ui,
@@ -402,24 +450,15 @@ pub(super) fn context_actions(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 pub(super) fn save(ui: &mut egui::Ui, editor: &mut Editor) {
-    let quick = editor.quick_simulation();
-    let label = if quick {
-        "Save"
-    } else {
-        FileAction::Save.label(editor)
-    };
-    let help = if quick {
-        String::from("Use Save as Scenario to keep this setup.")
-    } else {
-        format!(
-            "{} ({})",
-            SAVE.detail,
-            ui.ctx().format_shortcut(&SAVE.shortcut.unwrap()),
-        )
-    };
+    let label = FileAction::Save.label(editor);
+    let help = format!(
+        "{} ({})",
+        SAVE.detail,
+        ui.ctx().format_shortcut(&SAVE.shortcut.unwrap())
+    );
     let response =
         widgets::button::toolbar_icon(ui, SAVE.icon, label, &help, None, SAVE.available(editor));
-    if editor.source_dirty() && !quick && !crate::try_system::active(editor) {
+    if editor.source_dirty() {
         let center = response.rect.right_top() + egui::vec2(-4., 5.);
         ui.painter()
             .circle_filled(center, 2.5, theme::WARNING.color());
@@ -438,74 +477,16 @@ pub(super) fn save(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
-pub(super) fn simulation_context(root: &mut egui::Ui, editor: &mut Editor) {
-    if editor.simulation_parent().is_none() {
-        return;
-    }
-    egui::Panel::top("tab-simulation-context")
-        .frame(
-            widgets::surface::Surface::Chrome
-                .frame()
-                .inner_margin(egui::Margin::symmetric(10, 5)),
-        )
-        .show(root, |ui| {
-            ui.horizontal(|ui| {
-                let quick = editor.quick_simulation();
-                ui.weak(if quick { "Preview" } else { "Scenario" });
-                if let Some(session) = &editor.session {
-                    let title = if quick {
-                        "Quick simulation"
-                    } else {
-                        &session.root().header().name
-                    };
-                    let width = ui
-                        .painter()
-                        .layout_no_wrap(
-                            title.to_owned(),
-                            ui::typography::semibold(13.),
-                            theme::TEXT.color(),
-                        )
-                        .size()
-                        .x
-                        .ceil()
-                        .min(225.);
-                    ui.add_sized(
-                        [width + 4., 25.],
-                        egui::Label::new(
-                            egui::RichText::new(title).font(ui::typography::semibold(13.)),
-                        )
-                        .truncate()
-                        .halign(egui::Align::Min),
-                    )
-                    .on_hover_text(title);
-                }
-                ui.separator();
-                activity::simulation_phases(ui, editor);
-                if editor.simulation_uses_saved_design() {
-                    ui.colored_label(theme::WARNING.color(), "Using saved design")
-                        .on_hover_text("Save the Component or System to use its latest changes.");
-                }
-            });
-        });
-}
-
 pub(super) fn workspace_actions(ui: &mut egui::Ui, editor: &mut Editor) {
     document_actions(ui, editor);
     context_actions(ui, editor);
-    if editor.quick_simulation()
-        && widgets::button::icon_action(
-            ui,
-            Icon::Experiment,
-            "Save as Scenario…",
-            widgets::Action::Ordinary,
-            editor.editable()
-                && !editor.has_unapplied_editor_draft()
-                && !crate::scenario_ui::visual_active(editor),
+    if editor.editing_in_room()
+        && matches!(
+            activity::Activity::current(editor),
+            activity::Activity::Wiring | activity::Activity::Hardware
         )
-        .clicked()
     {
-        editor.cancel_viewport_command();
-        editor.begin_first_save(None);
+        super::system::return_actions(ui, editor);
     }
 }
 
@@ -514,6 +495,41 @@ pub(super) fn viewport_left_actions(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 pub(super) fn use_scene(ui: &mut egui::Ui, editor: &mut Editor) {
+    if !editor.occurrence.is_empty()
+        && editor
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root().kind().is_world())
+    {
+        return;
+    }
+    if editor
+        .document()
+        .is_some_and(|doc| doc.kind().is_assembly())
+    {
+        let blocker = crate::setup::placement_blocker(editor);
+        let place = widgets::button::icon_action(
+            ui,
+            Icon::Scene,
+            "Place in a room",
+            widgets::Action::Primary,
+            blocker.is_none(),
+        )
+        .on_disabled_hover_text(blocker.unwrap_or_default())
+        .on_hover_text(if editor.source_dirty() || editor.untitled() {
+            "Create a setup with a copy of the current design, including applied edits."
+        } else {
+            "Create a setup linked to this saved design."
+        });
+        if let Some(reason) = blocker {
+            ui.ctx()
+                .accesskit_node_builder(place.id, |node| node.set_description(reason));
+        }
+        if place.clicked() {
+            editor.new_scenario_from_active();
+        }
+        return;
+    }
     if editor
         .document()
         .is_some_and(|doc| doc.kind() == Kind::Scene)
@@ -570,14 +586,14 @@ pub(super) fn reveal(path: &Path) -> std::io::Result<()> {
 
 pub(super) fn execution_status(editor: &Editor) -> Option<(&'static str, egui::Color32)> {
     use crate::run::Mode;
-    if !super::activity::test_active(editor) {
-        return None;
-    }
     #[cfg(unix)]
     if super::activity::hardware_active(editor)
         && let Some(status) = super::test_hardware::header_status(&editor.activity.hardware)
     {
         return Some(status);
+    }
+    if !super::activity::setup_active(editor) {
+        return None;
     }
     let mode = if crate::scenario_ui::visual_active(editor) {
         if !crate::scenario_ui::visual_executing(editor) {
@@ -596,8 +612,14 @@ pub(super) fn execution_status(editor: &Editor) -> Option<(&'static str, egui::C
             None
         };
         if let Some(progress) = progress {
-            return (!super::simulation_startup::free_play_visible(editor))
+            return (!super::simulation_startup::simulation_visible(editor))
                 .then(|| (progress, theme::ACCENT.color()));
+        }
+        // The playback strip already shows the manual clock and state.
+        if editor.run.purpose == crate::run::Purpose::Manual
+            && editor.run.state.mode != Mode::Faulted
+        {
+            return None;
         }
         editor.run.state.mode
     };

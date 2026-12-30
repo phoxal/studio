@@ -266,9 +266,7 @@ impl Destination {
 }
 
 fn blocked(editor: &Editor) -> Option<&'static str> {
-    if crate::try_system::active(editor) {
-        Some("Open the saved System to export its GPIO requirements.")
-    } else if editor.activity.devices.cable.is_some()
+    if editor.activity.devices.cable.is_some()
         || editor.has_unapplied_editor_draft()
         || editor.edit_in_progress_except_occurrence_inspection()
     {

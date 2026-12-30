@@ -51,7 +51,7 @@ fn read_limited(reader: impl Read, maximum: usize) -> io::Result<Vec<u8>> {
 }
 
 /// Identity of a canonical ordinary file checked during authoring review.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileStamp {
     device: u64,
     inode: u64,
@@ -62,8 +62,13 @@ pub(crate) struct FileStamp {
 
 impl FileStamp {
     pub(crate) fn read(path: &Path) -> Option<Self> {
-        let stamp = Self::ordinary(&path.symlink_metadata().ok()?)?;
+        let stamp = Self::of_canonical_path(path)?;
         (path.canonicalize().ok().as_deref() == Some(path)).then_some(stamp)
+    }
+
+    /// The caller has already canonicalized this path while resolving a reference.
+    pub(crate) fn of_canonical_path(path: &Path) -> Option<Self> {
+        Self::ordinary(&path.symlink_metadata().ok()?)
     }
 
     pub(crate) fn from_file(file: &fs::File) -> Option<Self> {

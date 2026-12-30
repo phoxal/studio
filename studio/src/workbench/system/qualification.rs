@@ -92,97 +92,31 @@ fn click(ctx: &egui::Context, editor: &mut Editor, label: &str) {
     }
 }
 #[test]
-fn standalone_system_offers_simulation_and_create_scenario() {
+fn place_in_a_room_opens_a_stationary_setup_without_a_wizard() {
     let (_dir, mut editor) = fixture();
     let ctx = context();
+    let source = editor.active.clone().unwrap();
     let nodes = draw(&ctx, &mut editor);
-    assert!(!nodes.contains_key("Create Scenario"));
-    assert!(!nodes.contains_key("Open Simulation"));
-    crate::workbench::activity::show_test(&mut editor);
-    let nodes = draw(&ctx, &mut editor);
-    assert!(!nodes["Set up simulation"].is_disabled());
-    click(&ctx, &mut editor, "Create Scenario");
-    assert_eq!(editor.new_root.as_ref().unwrap().kind, Kind::Scenario);
-    assert_eq!(editor.new_root.as_ref().unwrap().primary, editor.active);
-}
-
-#[test]
-fn simulation_preview_header_names_the_subject_at_compact_width() {
-    use phoxal::model::identity::InstanceId;
-
-    for (component, subject) in [(false, "System · Robot"), (true, "Component · Drive")] {
-        let (dir, initial) = fixture();
-        drop(initial);
-        std::fs::write(
-            dir.path().join("project.xml"),
-            r#"<project schema="1" uid="uid://aeaqcaibaeaqcaibaeaqcaibae" name="Robot" entry="system.xml">
-  <definition path="system.xml"/>
-  <definition path="part.xml"/>
-</project>"#,
-        )
-        .unwrap();
-        let mut editor = Editor::testing(
-            crate::documents::DocumentSession::open(dir.path().join("system.xml")).unwrap(),
-        );
-        if component {
-            editor.enter(&InstanceId::new("left").unwrap()).unwrap();
-        }
-        let ctx = context();
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                egui::Id::new("system-test-window-size"),
-                egui::vec2(1024., 640.),
-            );
-        });
-        crate::workbench::activity::show_test(&mut editor);
-        click(&ctx, &mut editor, "Set up simulation");
-        let labels = draw(&ctx, &mut editor);
-        assert!(labels.contains_key("Default ground"));
-        assert!(labels.contains_key(subject), "{:?}", labels.keys());
-        assert!(labels.contains_key("Simulation preview · changes affect this setup"));
-        assert!(labels.contains_key("Close setup"));
-        assert!(labels.contains_key("Save as Scenario…"));
-        assert!(!labels.contains_key("Simulation preview"));
-    }
-}
-
-#[test]
-fn short_native_preview_confirmation_shows_both_lines_and_actions() {
-    let (_dir, mut editor) = fixture();
-    crate::try_system::begin(&mut editor).unwrap();
-    editor.request(Intent::Quit);
-    let ctx = context();
-    ctx.data_mut(|data| {
-        data.insert_temp(egui::Id::new("native-tool-window"), true);
-        data.insert_temp(egui::Id::new("native-modal-id"), "unsaved-root".to_string());
-        data.insert_temp(egui::Id::new("native-modal-measuring"), false);
-    });
-    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560., 220.));
-    let output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(viewport),
-            ..Default::default()
-        },
-        |ui| super::super::dialogs(ui.ctx(), &mut editor),
+    assert!(!nodes["Place in a room"].is_disabled());
+    click(&ctx, &mut editor, "Place in a room");
+    assert_eq!(
+        editor.document().unwrap().kind(),
+        Kind::Scenario,
+        "{:?}",
+        editor.error
     );
-    for label in [
-        "Closing the preview clears its temporary setup and run data.",
-        "Use Save as Scenario to keep the setup.",
-        "Keep preview",
-        "Quit Studio",
-    ] {
-        assert!(
-            output.shapes.iter().any(|entry| {
-                let egui::Shape::Text(text) = &entry.shape else {
-                    return false;
-                };
-                text.galley.text() == label
-                    && entry.clip_rect.contains_rect(text.visual_bounding_rect())
-            }),
-            "{label} was clipped"
-        );
-    }
-    output.drop_without_applying_deltas();
+    assert!(editor.untitled() && editor.new_root.is_none());
+    assert_eq!(editor.document_tabs().len(), 2);
+    assert!(!editor.run.preparing);
+    assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
+    let room = editor.active.clone().unwrap();
+    editor.request(Intent::Open(source));
+    editor.request(Intent::Open(room.clone()));
+    assert_eq!(editor.active, Some(room));
+    assert_eq!(editor.document_tabs().len(), 2);
+    editor.request(Intent::Close);
+    assert_eq!(editor.document_tabs().len(), 1);
+    assert!(editor.pending.is_none());
 }
 
 #[test]
@@ -228,17 +162,15 @@ fn connection_guidance_uses_the_active_assembly_during_in_context_design() {
         }
     };
     assert_guidance(&mut editor, true);
-    crate::workbench::activity::show_test(&mut editor);
     let nodes = draw(&ctx, &mut editor);
-    assert!(nodes["Set up simulation"].is_disabled());
+    assert!(nodes["Place in a room"].is_disabled());
     assert_eq!(
-        nodes["Set up simulation"].description(),
-        Some("Connect the loose parts before opening the simulation.")
+        nodes["Place in a room"].description(),
+        Some("Connect the loose parts before placing the robot.")
     );
-    click(&ctx, &mut editor, "Set up simulation");
-    assert!(!crate::try_system::active(&editor));
+    click(&ctx, &mut editor, "Place in a room");
+    assert_eq!(editor.document_tabs().len(), 1);
     assert!(editor.error.is_none());
-    click(&ctx, &mut editor, "Assemble");
 
     crate::assembly_ui::design::begin(&mut editor, "Raven Offset Bracket").unwrap();
     assert!(modeling_context::visible(&editor));
@@ -670,38 +602,6 @@ fn mapped_contact_sensor_shows_its_button_port_and_paired_contact_choices() {
     assert!(!choices.contains_key("Force range"));
 }
 
-#[test]
-fn desktop_minimum_shows_the_full_system_name_beside_retained_preview_actions() {
-    let (_dir, mut editor) = fixture();
-    let name = "Driver preparation review";
-    let session = editor.session.as_mut().unwrap();
-    session
-        .apply(&session.entry.clone(), &[Edit::RenameRoot(name.into())])
-        .unwrap();
-    session.save().unwrap();
-    editor.refresh().unwrap();
-    editor.execute(Intent::OpenSimulationPreview).unwrap();
-    let preview = editor.active.as_ref().unwrap();
-    editor.run.state.prepared = Some(
-        crate::run::Prepared::capture(preview, &std::sync::atomic::AtomicBool::new(false)).unwrap(),
-    );
-    editor.execute(Intent::ReturnFromTry).unwrap();
-    assert!(editor.has_preview_return());
-
-    let ctx = context();
-    let size = egui::vec2(1280., 800.);
-    let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
-    let definition = labels[&format!("System · {name}")];
-    let assemble = labels["Assemble"];
-    let save = labels["Save"];
-    let simulation = labels["Return to simulation · Stopped"];
-    assert!(assemble.x < definition.x && definition.x < save.x);
-    assert!(definition.y < save.y);
-    assert!((simulation.y - save.y).abs() <= 1.);
-    assert!(simulation.x < save.x);
-    assert!(save.x + 15. < size.x);
-}
-
 fn rename(ctx: &egui::Context, editor: &mut Editor, value: &str) {
     draw(ctx, editor);
     let current = editor
@@ -811,8 +711,7 @@ fn a_powered_capability_exposes_supply_setup_without_a_driver() {
     let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
     let ctx = context();
     ctx.style_mut_of(ctx.theme(), |style| style.animation_time = 0.);
-    click(&ctx, &mut editor, "Devices");
-    click(&ctx, &mut editor, "Setup");
+    click(&ctx, &mut editor, "Wiring");
     let nodes = draw(&ctx, &mut editor);
     assert_eq!(nodes["Resources"].description(), Some("Set up Power"));
     click(&ctx, &mut editor, "Resources");
@@ -962,7 +861,8 @@ fn linked_component_keeps_read_only_visible_in_compact_design() {
         )
     });
     let nodes = draw(&ctx, &mut editor);
-    let mode = nodes["Assemble"].bounds().unwrap();
+    let mode = nodes["Solid"].bounds().unwrap();
+    assert!(nodes["Solid"].is_disabled());
     let status = nodes["Read-only definition"].bounds().unwrap();
     assert!(mode.y1 < status.y0 && mode.x1 <= 1024.);
     assert!(!nodes.contains_key("Open Simulation"));

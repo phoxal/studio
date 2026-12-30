@@ -1,5 +1,7 @@
 //! One set of typed inputs per captured Controller. Only the visible names persist.
-use super::{Command, CommandForm, PublicControllerPort, Value, egui, theme, widgets};
+use super::{
+    Command, CommandForm, ControllerDelivery, PublicControllerPort, Value, egui, theme, widgets,
+};
 use crate::{state::Preferences, ui::icons::Icon};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -21,6 +23,10 @@ pub(crate) struct Deck {
 }
 
 impl Deck {
+    pub fn holding(&self) -> bool {
+        self.rows.values().any(|row| row.form.held.is_some())
+    }
+
     pub fn release(&mut self) {
         for row in self.rows.values_mut() {
             row.form.release();
@@ -36,13 +42,14 @@ impl Deck {
         let Some((name, value)) = &self.pending else {
             return false;
         };
-        commands.iter().any(|port| {
-            port.name == *name && port.delivery == Some(super::ControllerDelivery::Continuous)
-        }) && self
-            .rows
-            .get(name)
-            .and_then(|row| row.history.back())
-            .is_some_and(|(last, old)| old == value && now.saturating_sub(*last) < 250_000_000)
+        commands
+            .iter()
+            .any(|port| port.name == *name && port.delivery == Some(ControllerDelivery::Continuous))
+            && self
+                .rows
+                .get(name)
+                .and_then(|row| row.history.back())
+                .is_some_and(|(last, old)| old == value && now.saturating_sub(*last) < 250_000_000)
     }
 
     pub fn resolve(&mut self, result: Result<u64, String>) {
@@ -162,9 +169,9 @@ impl Deck {
         else {
             return false;
         };
-        ui.weak(format!("Staged commands · {clock}"));
+        ui.weak(format!("Accepted inputs · {clock}"));
         let Some(row) = self.rows.get(&port.name).filter(|r| !r.history.is_empty()) else {
-            ui.weak("No command has been staged in this run.");
+            ui.weak("No inputs yet.");
             return true;
         };
         let history = row
@@ -183,7 +190,7 @@ impl Deck {
             };
             let mut first = last;
             let mut count = 1;
-            if port.delivery == Some(super::ControllerDelivery::Continuous) {
+            if port.delivery == Some(ControllerDelivery::Continuous) {
                 while let Some((stamp, _)) = entries
                     .next_if(|(stamp, v)| v == value && first.saturating_sub(*stamp) < 250_000_000)
                 {
@@ -307,7 +314,7 @@ impl Deck {
                         widgets::Action::Toolbar,
                         true,
                     )
-                    .on_hover_text("Inspect staged commands. Staging does not confirm execution.")
+                    .on_hover_text("Show the inputs accepted for delivery.")
                     .clicked()
                     {
                         self.input = Some(port.name.clone());
@@ -333,7 +340,14 @@ impl Deck {
                 let status = if queued.is_some() {
                     Some("Awaiting receipt…".into())
                 } else {
-                    last.map(|(ns, _)| format!("Staged · {:.3} s", *ns as f64 / 1e9))
+                    last.map(|(ns, _)| {
+                        let time = *ns as f64 / 1e9;
+                        if port.delivery == Some(ControllerDelivery::Continuous) {
+                            format!("Released · Last input at {time:.3} s")
+                        } else {
+                            format!("Accepted at {time:.3} s")
+                        }
+                    })
                 };
                 let staged = queued.map(|(_, v)| v).or_else(|| last.map(|(_, v)| v));
                 if let Some(command) = row.form.show(
@@ -367,7 +381,95 @@ impl Deck {
 mod tests {
     use super::*;
     use egui::accesskit::{Action, ActionRequest, TreeId};
-    use phoxal_host::management::hardware::{ControllerDelivery, ControllerPortKind};
+    use phoxal_host::management::hardware::ControllerPortKind;
+
+    #[test]
+    fn paused_or_released_program_commands_require_a_new_unmodified_press() {
+        let ctx = crate::ui_qualification::context();
+        let ports = [PublicControllerPort {
+            name: "actuate".into(),
+            kind: ControllerPortKind::Command,
+            delivery: Some(ControllerDelivery::Continuous),
+            payload: serde_json::json!({"type":"unit"}),
+        }];
+        let mut deck = Deck::default();
+        let mut preferences = Preferences::default();
+        let mut draw = |deck: &mut Deck, enabled: bool, events| {
+            let mut sent = false;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let blocked = (!enabled).then_some("Paused");
+                    sent |= deck
+                        .show(ui, &ports, &mut preferences, "test", blocked, 250)
+                        .is_some();
+                },
+            );
+            let nodes = out.platform_output.accesskit_update.take().unwrap().nodes;
+            out.drop_without_applying_deltas();
+            let expected = if !enabled {
+                "Paused"
+            } else if deck.holding() {
+                "Holding · Release to stop sending"
+            } else if deck.rows["actuate"].history.is_empty() {
+                "Release to stop sending."
+            } else {
+                "Released · Last input at 1.250 s"
+            };
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(expected) || n.value() == Some(expected)),
+                "{expected}"
+            );
+            let id = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Hold to apply"))
+                .unwrap()
+                .0;
+            (sent, id)
+        };
+        let (sent, target_node) = draw(&mut deck, true, vec![]);
+        assert!(!sent);
+        let focus = || {
+            egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Focus,
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        let space = |pressed, modifiers| egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let press = || space(true, egui::Modifiers::NONE);
+        let release = || space(false, egui::Modifiers::NONE);
+        draw(&mut deck, true, vec![focus()]);
+        assert!(draw(&mut deck, true, vec![press()]).0);
+        deck.submitted("actuate", &Value::Null);
+        deck.resolve(Ok(1_250_000_000));
+        assert!(!draw(&mut deck, false, vec![]).0);
+        assert!(
+            !draw(&mut deck, true, vec![focus()]).0,
+            "resumed a paused command"
+        );
+        assert!(!draw(&mut deck, true, vec![]).0);
+        draw(&mut deck, true, vec![release()]);
+        assert!(draw(&mut deck, true, vec![press()]).0);
+        deck.release();
+        assert!(!draw(&mut deck, true, vec![]).0, "rearmed after release");
+        draw(&mut deck, true, vec![release()]);
+        assert!(!draw(&mut deck, true, vec![space(true, egui::Modifiers::COMMAND)]).0);
+        assert!(!draw(&mut deck, true, vec![]).0);
+    }
 
     #[test]
     fn expanding_a_continuous_command_keeps_its_fields_and_action_in_the_palette() {
@@ -382,9 +484,10 @@ mod tests {
                 }},"Release":null
             }}),
         }];
-        for width in [950., 1130.] {
+        for (width, has_data) in [(950., false), (1130., false), (1024., true)] {
             let ctx = crate::ui_qualification::context();
-            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 390.));
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 444.));
+            let column = has_data.then(|| rect.with_min_x(625.));
 
             let mut deck = Deck::default();
             let mut preferences = Preferences::default();
@@ -397,12 +500,19 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
-                        super::super::floating(ui, rect, "Test System", |ui| {
+                        let mut readings = column;
+                        super::super::floating(ui, rect, readings.as_mut(), "Test System", |ui| {
                             assert!(
                                 deck.show(ui, &ports, &mut preferences, "test", None, 250)
                                     .is_none()
                             );
                         });
+                        if let Some(readings) = readings {
+                            assert!(
+                                readings.top() > 100. && readings.height() >= 120.,
+                                "{readings:?}"
+                            );
+                        }
                     },
                 );
                 let nodes = out.platform_output.accesskit_update.take().unwrap().nodes;
@@ -439,8 +549,10 @@ mod tests {
             assert!(angular.x1 < linear.x0);
             for b in [angular, linear, bounds("History"), bounds("Hold to apply")] {
                 assert!(
-                    b.x0 >= 0. && b.x1 <= 350. && b.y1 <= rect.bottom() as f64,
-                    "{b:?} outside palette"
+                    b.x0 >= column.unwrap_or(rect).left() as f64
+                        && b.x1 <= column.map_or(350., |c| c.right()) as f64
+                        && b.y1 <= rect.bottom() as f64,
+                    "{b:?} outside palette in {column:?}"
                 );
             }
         }

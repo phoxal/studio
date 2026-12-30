@@ -97,6 +97,9 @@ fn browser_search_reports_empty_and_escape_restores_each_document() {
                 .iter()
                 .any(|(_, n)| n.label() == Some(text) || n.value() == Some(text))
         };
+        if Activity::current(editor) == Activity::Wiring {
+            activate(&ctx, editor, "Diagnostics");
+        }
         activate(&ctx, editor, "Search Browser");
         frame(&ctx, editor, Some(egui::Event::Text("nomatch999".into())));
         assert!(contains(editor, "No matching objects"), "{entry:?}");
@@ -118,7 +121,7 @@ fn browser_search_reports_empty_and_escape_restores_each_document() {
     }
     let (dir, mut editor) = fixture();
     verify(&mut editor);
-    Activity::Devices.select(&mut editor);
+    Activity::Wiring.select(&mut editor);
     verify(&mut editor);
     drop(editor);
     let mut component =
@@ -127,7 +130,7 @@ fn browser_search_reports_empty_and_escape_restores_each_document() {
     let worlds = crate::scenario::qualification::fixture();
     for file in ["scene.xml", "scenario.xml"] {
         let mut world = Editor::testing(DocumentSession::open(worlds.path().join(file)).unwrap());
-        Activity::Design.select(&mut world);
+        assert_eq!(Activity::current(&world), Activity::Setup);
         verify(&mut world);
     }
 }
@@ -146,9 +149,9 @@ fn component_devices_leaves_its_solid_inspector_in_design() {
             .any(|(_, node)| node.label() == Some(label))
     };
     assert!(has(&mut editor, "Position & Rotation"));
-    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Wiring");
     assert!(!has(&mut editor, "Position & Rotation"));
-    activate(&ctx, &mut editor, "Setup");
+    assert!(!has(&mut editor, "Setup"));
     assert!(has(&mut editor, "Configure Driver"));
     activate(&ctx, &mut editor, "Design");
     assert!(has(&mut editor, "Position & Rotation"));
@@ -167,7 +170,7 @@ fn simulation_only_hardware_test_offers_configuration_before_starting_a_build() 
             .any(|(_, n)| n.label() == Some("Build Candidate"))
     );
     activate(&ctx, &mut editor, "Configure Host");
-    assert_eq!(Activity::current(&editor), Activity::Devices);
+    assert_eq!(Activity::current(&editor), Activity::Wiring);
     assert_eq!(editor.activity.devices.page, Page::Hardware);
     assert!(!editor.dirty());
 }
@@ -176,7 +179,7 @@ fn simulation_only_hardware_test_offers_configuration_before_starting_a_build() 
 fn system_host_platform_edit_writes_only_the_owning_component_and_undoes() {
     let (directory, mut editor) = fixture();
     let ctx = crate::ui_qualification::context();
-    for action in ["Devices", "Hardware", "Open Host Component…"] {
+    for action in ["Wiring", "Hardware", "Open Host Component…"] {
         activate(&ctx, &mut editor, action);
     }
     let system = directory.path().join("system.xml");
@@ -233,7 +236,7 @@ fn linked_setting_reveals_its_solids_and_only_applies_an_eligible_pick_on_confir
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Wiring");
     activate(&ctx, &mut editor, "Diagnostics");
     activate(&ctx, &mut editor, "Motion");
     activate(&ctx, &mut editor, "Reveal Track width geometry");
@@ -310,7 +313,7 @@ fn track_width_summary_identifies_both_wheels_when_their_regions_have_the_same_n
     let source = crate::test_data::path("examples/robotics/differential-drive/hub/system.xml");
     let mut editor = Editor::testing(DocumentSession::open(source).unwrap());
     let ctx = crate::ui_qualification::context();
-    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Wiring");
     activate(&ctx, &mut editor, "Diagnostics");
     activate(&ctx, &mut editor, "Motion");
 
@@ -351,7 +354,7 @@ fn behavior_settings_use_compiled_fields_and_preserve_edit_undo() {
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Wiring");
     activate(&ctx, &mut editor, "Diagnostics");
     activate(&ctx, &mut editor, "Motion");
     activate(&ctx, &mut editor, "Validate");
@@ -617,7 +620,7 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Wiring");
     let selection = editor.activity.devices.selection.clone();
 
     activate(&ctx, &mut editor, "Hardware");
@@ -704,29 +707,27 @@ fn hardware_shows_authored_host_resources_and_wires_without_changing_software_se
     assert!(bounds("Bench board").any(|name| {
         (name.x0 - endpoint.x0).abs() <= 1. && name.y0 < endpoint.y0 && endpoint.y0 - name.y0 < 24.
     }));
-    for label in ["Capabilities", "Diagnostics", "Hide Browser"] {
+    for label in ["Hardware", "Diagnostics"] {
         assert!(has(label), "missing persistent control {label}");
     }
-    for label in ["Graph", "Table", "Add connection", "Play", "Stop"] {
+    for label in [
+        "Graph",
+        "Table",
+        "Add connection",
+        "Play",
+        "Stop",
+        "Capabilities",
+        "Hide Browser",
+    ] {
         assert!(!has(label), "{label} belongs to a different view");
     }
     assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
     assert!(!editor.run.preparing);
 
-    activate(&ctx, &mut editor, "Capabilities");
-    let nodes = frame(&ctx, &mut editor, None);
-    assert!(!nodes.iter().any(|(_, node)| node.label() == Some("Graph")));
-    assert!(
-        !nodes
-            .iter()
-            .any(|(_, node)| node.value() == Some("System Host")
-                || node.label() == Some("Check compilation"))
-    );
     assert_eq!(editor.activity.devices.selection, selection);
     assert_eq!(editor.document().unwrap().digest(), original);
     assert!(!editor.source_dirty());
 
-    activate(&ctx, &mut editor, "Hardware");
     // The interface inventory is below Host setup and virtualizes its rows.
     let scroll_to_interfaces = |editor: &mut Editor| {
         frame(
@@ -952,19 +953,33 @@ fn hardware_check_reports_applied_source_requirements_and_freshness() {
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Wiring");
     activate(&ctx, &mut editor, "Hardware");
 
+    let visible = |editor: &mut Editor| {
+        frame(&ctx, editor, None)
+            .into_iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
     let wait_for = |editor: &mut Editor, expected: &str| {
         let deadline = Instant::now() + Duration::from_secs(90);
         loop {
             crate::software_check::poll(editor);
-            let labels = frame(&ctx, editor, None)
-                .into_iter()
-                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
-                .collect::<Vec<_>>();
+            let labels = visible(editor);
             if labels.iter().any(|label| label == expected) {
                 return labels;
+            }
+            if labels
+                .iter()
+                .any(|label| label == "Compilation check failed")
+                && let Some(details) = ["Check diagnostics", "Compiler diagnostics"]
+                    .into_iter()
+                    .find(|heading| labels.iter().any(|label| label == heading))
+            {
+                activate(&ctx, editor, details);
+                let messages = visible(editor);
+                panic!("Expected {expected}. {details}: {messages:?}");
             }
             assert!(
                 Instant::now() < deadline,
@@ -1106,7 +1121,7 @@ fn hardware_check_does_not_read_rust_inputs_outside_the_project_packages() {
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, None);
-    activate(&ctx, &mut editor, "Devices");
+    activate(&ctx, &mut editor, "Wiring");
     activate(&ctx, &mut editor, "Hardware");
     activate(&ctx, &mut editor, "Check compilation");
 

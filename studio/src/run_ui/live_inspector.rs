@@ -9,7 +9,6 @@ use crate::{
     },
     source::JointKind,
 };
-use std::time::{Duration, Instant};
 
 pub(super) fn selection_header(ui: &mut egui::Ui, editor: &mut Editor, prepared: &Prepared) {
     let Some(selection) = inspector(editor).selection.as_ref() else {
@@ -166,19 +165,36 @@ pub(super) fn show(
         _ => return false,
     };
     let can_control = interactive
+        && !editor.run.attached()
         && !editor.run.replay.active()
         && matches!(editor.run.state.mode, Mode::Running | Mode::Paused)
         && !editor.run.state.resetting
         && !editor.run.preparing;
-    let direct_available = prepared.allows_direct() && !prepared.devices_only;
-    if can_control
-        && !prepared.devices_only
-        && !direct_available
-        && matches!(selection, Selection::Light(_) | Selection::Actuation(_))
-    {
-        ui.weak("Program active · Use Devices → Try manually.");
+    let selected = address.scope.first() == editor.run.subject.as_ref();
+    let direct_available = can_control
+        && prepared.allows_direct()
+        && selected
+        && !editor
+            .run
+            .inspector
+            .manual
+            .shows_single_control(ui, address);
+    if can_control && matches!(selection, Selection::Light(_) | Selection::Actuation(_)) {
+        if !prepared.allows_direct() {
+            ui.weak("Stop and choose Manual in Run options to control this device.");
+        } else if !selected && let Some(participant) = address.scope.first() {
+            let name = prepared.graph.scope_name(std::slice::from_ref(participant));
+            if ui
+                .button(format!("Control {name}"))
+                .on_hover_text(format!("Switch manual control to {participant}"))
+                .clicked()
+                && let Err(error) = editor.run.select_subject(participant.clone())
+            {
+                editor.fail(error);
+            }
+        }
     }
-    let light_control = can_control && direct_available && matches!(selection, Selection::Light(_));
+    let light_control = direct_available && matches!(selection, Selection::Light(_));
     if light_control {
         direct_command(
             ui,
@@ -205,43 +221,8 @@ pub(super) fn show(
         let speed = if rotational { "rad/s" } else { "m/s" };
         let direct = if direct_available && matches!(selection, Selection::Actuation(_)) {
             joint
-                .and_then(|joint| joint.actuation.as_ref())
-                .map(|model| {
-                    let (setting, default, unit) = if model.servo.is_some() {
-                        (MaximumSpeed, model.maximum_speed, speed)
-                    } else {
-                        (MaximumEffort, model.maximum_effort, effort)
-                    };
-                    let limit = observation.tuning.get(address, setting, default);
-                    let key = ui.id().with(("direct-command-value", address));
-                    let mut value = ui
-                        .data_mut(|data| data.get_temp::<f64>(key))
-                        .unwrap_or(limit * 0.25)
-                        .clamp(-limit, limit);
-                    widgets::form::control_row(
-                        ui,
-                        if model.servo.is_some() {
-                            "Target speed"
-                        } else {
-                            "Target effort"
-                        },
-                        |ui, id| {
-                            ui.add(
-                                egui::DragValue::new(&mut value)
-                                    .range(-limit..=limit)
-                                    .speed(limit * 0.015)
-                                    .suffix(format!(" {unit}")),
-                            )
-                            .labelled_by(id);
-                        },
-                    );
-                    ui.data_mut(|data| data.insert_temp(key, value));
-                    if model.servo.is_some() {
-                        (Direct::Velocity(value), "Hold to drive actuator")
-                    } else {
-                        (Direct::Effort(value), "Hold to apply effort")
-                    }
-                })
+                .and_then(|joint| manual::Motor::from_joint(joint, observation, address))
+                .map(|motor| motor.control(ui, &mut editor.run.inspector.manual, address))
         } else {
             None
         };
@@ -346,6 +327,27 @@ fn direct_command(
     (command, label): (Direct, &str),
 ) {
     let running = editor.run.state.mode == Mode::Running;
+    let held = hold_control(ui, editor, observation, address, (command, label));
+    ui.weak(if !running {
+        "Resume playback to send a direct simulation command."
+    } else if matches!(command, Direct::Illuminate) {
+        "Release to end direct control."
+    } else if held {
+        "Direct command held"
+    } else {
+        "Release to end the command. The device may coast."
+    });
+    ui.separator();
+}
+
+pub(super) fn hold_control(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    observation: &Observation,
+    address: &Address,
+    (command, label): (Direct, &str),
+) -> bool {
+    let running = editor.run.state.mode == Mode::Running;
     let light = matches!(command, Direct::Illuminate);
     let output = observation.powered.lights.get(address).filter(|_| light);
     let unpowered = output.is_some_and(|output| !output.powered);
@@ -377,40 +379,12 @@ fn direct_command(
     } else {
         "Resume playback to apply this command."
     });
-    let now = Instant::now();
-    let key = response.id.with(&observation.identity);
-    let held = crate::ui::controller::holding(ui, &response);
-    let sent = ui.data_mut(|data| data.get_temp::<Instant>(key));
-    if held
-        && sent.is_none_or(|sent| now.saturating_duration_since(sent) >= Duration::from_millis(32))
-    {
-        if let Err(error) = editor.run.direct(
-            observation.identity.clone(),
-            Some((address.clone(), command, now + Duration::from_millis(150))),
-        ) {
-            editor.fail(error);
-        } else if sent.is_none() {
-            editor
-                .run
-                .replay
-                .mark(observation.time_ns, format!("Override · {address}"));
-        }
-        ui.data_mut(|data| data.insert_temp(key, now));
-    } else if !held && sent.is_some() {
-        let _ = editor.run.direct(observation.identity.clone(), None);
-        ui.data_mut(|data| data.remove::<Instant>(key));
-    }
-    if held {
-        ui.ctx().request_repaint_after(Duration::from_millis(32));
-    }
-    ui.weak(if !running {
-        "Resume playback to send a direct simulation command."
-    } else if light {
-        "Release to end direct control."
-    } else if held {
-        "Direct command held"
-    } else {
-        "Release to end the command. The device may coast."
-    });
-    ui.separator();
+    super::direct::hold(
+        ui,
+        editor,
+        &response,
+        || [(address.clone(), command)].into(),
+        &format!("Override · {address}"),
+        false,
+    )
 }

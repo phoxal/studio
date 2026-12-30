@@ -102,7 +102,9 @@ pub(super) fn reviewed_destination(project: &Project, folder: &str) -> Result<Pa
         return Err("Recover the unfinished Project save before creating a Scenario.".into());
     }
     if phoxal_tooling::project::revision(manifest)? != project.revision {
-        return Err("The Project manifest changed. Reopen Save as Scenario and try again.".into());
+        return Err(
+            "The Project manifest changed. Reopen the Project before creating a Scenario.".into(),
+        );
     }
     let system = project.require_system()?;
     if system != owner.join(Kind::System.entry()) || !ordinary_file(system) {

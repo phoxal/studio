@@ -75,6 +75,8 @@ pub struct ResolvedRoot {
     system_hosts: BTreeMap<Vec<InstanceId>, Origin>,
     pub spawn_templates: BTreeMap<InstanceId, Vec<Occurrence>>,
     pub assets: BTreeSet<PathBuf>,
+    // Keep unavailable paths out of the verified inputs, but notice when they return.
+    unavailable: BTreeSet<PathBuf>,
     pub project_manifests: BTreeMap<PathBuf, SourceDigest>,
     pub behavior_sources: BTreeMap<(PathBuf, ObjectId), PathBuf>,
     pub diagnostics: Vec<Diagnostic>,
@@ -279,6 +281,14 @@ impl ResolvedRoot {
         Ok(occurrence)
     }
 
+    /// Re-resolve the definition before using a restored path. The path may now
+    /// lead to a different file or outside the owning package.
+    pub fn has_restored_reference(&self) -> bool {
+        self.unavailable
+            .iter()
+            .any(|path| path.canonicalize().is_ok())
+    }
+
     pub fn is_valid(&self) -> bool {
         self.diagnostics.is_empty()
     }
@@ -435,28 +445,50 @@ pub fn resolve_project_sources(
     project: &crate::project::Project,
     mut inspect: impl FnMut(ResolvedRoot) -> Result<(), String>,
 ) -> Result<(), String> {
-    let owner = project
-        .manifest
-        .parent()
-        .ok_or("Project has no directory.")?;
     let mut releases = LibraryIndexes::new();
     let overlay = Overlay::new();
     for source in &project.definitions {
-        let entry = entry(source)?;
-        if &entry != source || crate::project::directory(&entry) != Some(owner) {
-            return Err(format!(
-                "{} is no longer owned by this Project.",
-                source.display()
-            ));
-        }
-        inspect(resolve_entry(
-            entry,
+        inspect(resolve_project_source(
+            project,
+            source,
             &overlay,
-            Some(project),
             &mut releases,
         )?)?;
     }
     Ok(())
+}
+
+/// Inspect edits to one declared Project source against a candidate manifest.
+/// Independent Projects keep their own saved dependencies.
+pub fn resolve_project_overlay(
+    project: &crate::project::Project,
+    source: &Path,
+    overlay: &Overlay,
+) -> Result<ResolvedRoot, String> {
+    if !project.definitions.iter().any(|entry| entry == source) {
+        return Err("Choose a definition declared in this Project.".into());
+    }
+    resolve_project_source(project, source, overlay, &mut LibraryIndexes::new())
+}
+
+fn resolve_project_source(
+    project: &crate::project::Project,
+    source: &Path,
+    overlay: &Overlay,
+    releases: &mut LibraryIndexes,
+) -> Result<ResolvedRoot, String> {
+    let owner = project
+        .manifest
+        .parent()
+        .ok_or("Project has no directory.")?;
+    let entry = entry(source)?;
+    if entry != source || crate::project::directory(&entry) != Some(owner) {
+        return Err(format!(
+            "{} is no longer owned by this Project.",
+            source.display()
+        ));
+    }
+    resolve_entry(entry, overlay, Some(project), releases)
 }
 
 /// Resolve a staged definition against the candidate Project manifest before either is saved.
@@ -535,6 +567,7 @@ fn resolve_entry(
             system_hosts: BTreeMap::new(),
             spawn_templates: BTreeMap::new(),
             assets: BTreeSet::new(),
+            unavailable: BTreeSet::new(),
             project_manifests: BTreeMap::new(),
             behavior_sources: BTreeMap::new(),
             diagnostics: Vec::new(),
@@ -906,7 +939,7 @@ impl Resolver<'_> {
     ) -> Option<(PathBuf, PathBuf)> {
         // Only an explicitly owned, staged Component can resolve before its
         // ordinary file and directories are created by the save journal.
-        let staged = (scope.document.kind().is_assembly() || scope.document.kind() == Kind::Scene)
+        let staged = (scope.document.kind().is_assembly() || scope.document.kind().is_world())
             .then(|| relative_reference_candidate(scope.source, relative))
             .flatten()
             .filter(|path| {
@@ -917,6 +950,7 @@ impl Resolver<'_> {
                         .is_some_and(|document| document.kind() == Kind::Component)
                     && absent_component_path(path)
             });
+        let staged_component = staged.is_some();
         let path = match staged {
             Some(path) => path,
             None => self.local_path(scope, element, "path", relative, false)?,
@@ -937,11 +971,10 @@ impl Resolver<'_> {
                 return None;
             }
             let owned = self.declared_project(scope.source).and_then(|project| {
-                let project =
-                    project.ok_or("Declare this Scenario in the Project that owns its System.")?;
-                if project.system.as_deref() != Some(path.as_path()) {
+                let project = project.ok_or("Declare the setup in its owning Project.")?;
+                if !staged_component && !project.definitions.contains(&path) {
                     return Err(
-                        "A Scenario may place only the Project's declared root system.xml.".into(),
+                        "Declare this participant in the Project or link it as external.".into(),
                     );
                 }
                 Ok(project.manifest.parent().unwrap().to_path_buf())
@@ -1373,13 +1406,18 @@ impl Resolver<'_> {
         }) {
             Ok(p) => p,
             Err(e) => {
-                self.error(
-                    source,
-                    doc,
-                    i,
-                    Some(field),
-                    &format!("missing or inaccessible dependency: {e}"),
-                );
+                self.result.unavailable.insert(joined);
+                let name = &doc.header().name;
+                let message = match e.kind() {
+                    std::io::ErrorKind::NotFound => format!(
+                        "“{value}” is missing from {name}. Restore the file at that location or update the link."
+                    ),
+                    std::io::ErrorKind::PermissionDenied => format!(
+                        "Cannot open “{value}” for {name}. Check access to the file and its folder."
+                    ),
+                    _ => format!("Cannot open “{value}” for {name}. {e}"),
+                };
+                self.error(source, doc, i, Some(field), &message);
                 return None;
             }
         };
@@ -1417,7 +1455,7 @@ impl Resolver<'_> {
         }
         Some(canonical)
     }
-    /// Optional test code is prepared by its test session, never by free Scene admission.
+    /// Only the independent test session prepares optional test code.
     /// Still reject escaping paths and existing links outside the owning package.
     fn scenario_path(&mut self, scope: &SourceScope<'_>, i: usize, value: &str) {
         let SourceScope {

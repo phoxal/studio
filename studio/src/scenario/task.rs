@@ -260,6 +260,14 @@ impl Task {
         }
     }
 
+    pub(crate) fn phase(&self) -> Phase {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .snapshot
+            .phase
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         self.state
             .lock()

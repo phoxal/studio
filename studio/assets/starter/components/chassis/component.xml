@@ -1,0 +1,10 @@
+<component schema="1" uid="uid://cyvfyxsmxwerb5mkzvs44slp74" version="0.1.0" name="Rover chassis">
+  <physical_material id="chassis_material" name="Lightweight composite chassis" density="400" friction="0.7" restitution="0"/>
+  <physical_material id="skid_material" name="Low-friction polymer" density="500" friction="0.02" restitution="0"/>
+  <solid id="chassis" label="Chassis" geometry="box" size="0.6 0.36 0.08" collider="exact" color="0.18 0.30 0.37 1" physical_material="chassis_material"/>
+  <solid id="front_skid" label="Front skid" geometry="sphere" radius="0.015" position="0.22 0 -0.055" collider="exact" color="0.61 0.68 0.73 1" physical_material="skid_material"/>
+  <solid id="rear_skid" label="Rear skid" geometry="sphere" radius="0.015" position="-0.22 0 -0.055" collider="exact" color="0.61 0.68 0.73 1" physical_material="skid_material"/>
+  <joint id="front_fixed" label="Front skid joint" kind="fixed" a="chassis" b="front_skid" frame_a="0.22 0 -0.04" frame_b="0 0 0.015"/>
+  <joint id="rear_fixed" label="Rear skid joint" kind="fixed" a="chassis" b="rear_skid" frame_a="-0.22 0 -0.04" frame_b="0 0 0.015"/>
+  <primary body="chassis"/>
+</component>

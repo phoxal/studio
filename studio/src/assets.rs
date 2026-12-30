@@ -8,13 +8,13 @@ pub(crate) use surface::{PlanarFace, pick_planar_face, pick_surface_point, plana
 pub(crate) mod measurement;
 use crate::imported;
 
+use crate::file_io::FileStamp;
 use crate::preparation::Job;
 use crate::{
     model::GltfSettings,
     resolution::ResolvedRoot,
     source::{Definition, Geometry},
 };
-use std::time::SystemTime;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -68,7 +68,11 @@ pub(crate) fn decode_file(
     imported::decode(bytes, settings, cancel)
 }
 
-type Stamp = (Key, Option<(u64, SystemTime)>);
+struct Published {
+    key: Key,
+    stamp: FileStamp,
+    asset: std::sync::Weak<imported::Asset>,
+}
 
 #[derive(Debug)]
 pub(crate) struct LoadFailure {
@@ -98,7 +102,8 @@ impl std::fmt::Display for LoadFailure {
 pub struct Preview {
     pub ready: Prepared,
     pub(crate) errors: Vec<LoadFailure>,
-    stamp: Vec<Stamp>,
+    stamps: BTreeMap<Key, Option<FileStamp>>,
+    published: Vec<Published>,
     job: Option<Job<(Prepared, Vec<LoadFailure>)>>,
 }
 pub fn key(source: &Path, g: &Geometry) -> Option<Key> {
@@ -218,29 +223,52 @@ impl Preview {
             attachment_reviews(graph, &self.ready)
         }
     }
+    /// The authoring worker already decoded these bytes with these import settings.
+    /// Only the next resolution can reuse them, and only for the same file.
+    pub(crate) fn reuse_verified<'a>(
+        &mut self,
+        verified: impl IntoIterator<Item = (&'a Key, &'a FileStamp, &'a Arc<imported::Asset>)>,
+    ) {
+        self.published.clear();
+        for (key, stamp, asset) in verified {
+            if self
+                .ready
+                .get(key)
+                .is_some_and(|ready| Arc::ptr_eq(ready, asset))
+                && self.stamps.get(key).and_then(Option::as_ref) == Some(stamp)
+            {
+                continue;
+            }
+            self.published.push(Published {
+                key: key.clone(),
+                stamp: stamp.clone(),
+                asset: Arc::downgrade(asset),
+            });
+        }
+    }
+
     pub fn refresh(&mut self, root: &ResolvedRoot) -> bool {
         let requests = requests(root);
-        let stamp = requests
+        let stamps = requests
             .keys()
-            .map(|key| {
-                (
-                    key.clone(),
-                    std::fs::metadata(&key.path)
-                        .ok()
-                        .and_then(|m| Some((m.len(), m.modified().ok()?))),
-                )
-            })
-            .collect::<Vec<_>>();
-        if self.stamp == stamp {
+            .map(|key| (key.clone(), FileStamp::of_canonical_path(&key.path)))
+            .collect::<BTreeMap<_, _>>();
+        let published = std::mem::take(&mut self.published);
+        if self.stamps == stamps {
             return false;
         }
         self.ready.retain(|key, _| {
-            let previous = self
-                .stamp
-                .binary_search_by(|(candidate, _)| candidate.cmp(key));
-            let current = stamp.binary_search_by(|(candidate, _)| candidate.cmp(key));
-            matches!((previous, current), (Ok(a), Ok(b)) if self.stamp[a] == stamp[b])
+            stamps
+                .get(key)
+                .is_some_and(|stamp| stamp.is_some() && self.stamps.get(key) == Some(stamp))
         });
+        for publication in published {
+            if stamps.get(&publication.key).and_then(Option::as_ref) == Some(&publication.stamp)
+                && let Some(asset) = publication.asset.upgrade()
+            {
+                self.ready.insert(publication.key, asset);
+            }
+        }
         if self
             .ready
             .values()
@@ -250,7 +278,7 @@ impl Preview {
         {
             self.ready.clear();
         }
-        self.stamp = stamp;
+        self.stamps = stamps;
         self.errors.clear();
         self.job = (self.ready.len() != requests.len()).then(|| {
             let ready = self.ready.clone();

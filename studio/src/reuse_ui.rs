@@ -10,7 +10,7 @@ use crate::{
 };
 use bevy_egui::egui;
 use phoxal::model::identity::{DefinitionUid, InstanceId, ObjectId};
-use phoxal_tooling::project::{self, LibraryPin, Project};
+use phoxal_tooling::project::LibraryPin;
 use std::path::PathBuf;
 
 pub(crate) const SEPARATE_COPY: &str = "Use Separate Copy…";
@@ -23,7 +23,6 @@ pub struct State {
     publishing: Option<(Form, Job<PublishedCopy>)>,
     show_progress: bool,
     notice: Option<Notice>,
-    pub(crate) saved_scenario: bool,
 }
 #[derive(Clone)]
 struct Notice {
@@ -34,17 +33,7 @@ struct Notice {
 #[derive(Clone, Copy)]
 enum NoticeKind {
     Source,
-    Scenario,
     Project,
-}
-impl NoticeKind {
-    fn source(scenario: bool) -> Self {
-        if scenario {
-            Self::Scenario
-        } else {
-            Self::Source
-        }
-    }
 }
 #[derive(Clone)]
 struct Request {
@@ -53,9 +42,7 @@ struct Request {
     selected: Option<Vec<InstanceId>>,
     name: String,
     kind: Kind,
-    save_scenario: bool,
     published: Option<LibraryPin>,
-    scenario_project: Option<Project>,
 }
 struct Form {
     request: Request,
@@ -82,7 +69,6 @@ impl State {
     pub fn close_root(&mut self) {
         self.form = None;
         self.notice = None;
-        self.saved_scenario = false;
     }
 }
 fn request(editor: &Editor, unique: bool) -> Result<Request, String> {
@@ -133,27 +119,8 @@ fn request(editor: &Editor, unique: bool) -> Result<Request, String> {
         selected: unique.then_some(scope),
         name,
         kind,
-        save_scenario: false,
         published: None,
-        scenario_project: None,
     })
-}
-pub(crate) fn save_scenario(editor: &mut Editor) {
-    if editor.try_system.as_ref().is_some_and(|preview| {
-        preview.origin_draft.is_some() || crate::app::is_untitled_entry(&preview.origin)
-    }) {
-        editor.fail(
-            "Save the original System or Component before saving a Scenario from this preview."
-                .into(),
-        );
-        return;
-    }
-    // Copy the whole preview Scene even when its primary System is selected.
-    let selection = editor.session.as_mut().and_then(|s| s.selection.take());
-    begin_copy(editor, false, true);
-    if let Some(session) = &mut editor.session {
-        session.selection = selection;
-    }
 }
 fn working_parent() -> PathBuf {
     std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from)
@@ -171,7 +138,7 @@ pub(crate) fn begin_definition(editor: &mut Editor) {
 }
 
 pub(crate) fn begin(editor: &mut Editor, unique: bool) {
-    begin_copy(editor, unique, false);
+    begin_copy(editor, unique);
 }
 
 pub(crate) fn begin_published_system(
@@ -195,9 +162,7 @@ pub(crate) fn begin_published_system(
             selected: None,
             name,
             kind: Kind::System,
-            save_scenario: false,
             published: Some(pin),
-            scenario_project: None,
         },
         parent,
         folder,
@@ -210,7 +175,7 @@ pub(crate) fn begin_published_system(
     Ok(())
 }
 
-fn begin_copy(editor: &mut Editor, unique: bool, save_scenario: bool) {
+fn begin_copy(editor: &mut Editor, unique: bool) {
     if let Err(error) = editor.require_no_design_draft() {
         editor.fail(error);
         return;
@@ -224,38 +189,8 @@ fn begin_copy(editor: &mut Editor, unique: bool, save_scenario: bool) {
         return;
     }
     let result = (|| -> Result<Form, String> {
-        let mut request = request(editor, unique)?;
-        request.save_scenario = save_scenario;
-        let (parent, folder) = if save_scenario {
-            request.kind = Kind::Scenario;
-            request.name = format!("{} Scenario", request.name);
-            let parent = if let Some(preview) = &editor.try_system {
-                let project = project::directory(&preview.origin);
-                if preview.visit.kind == Kind::System
-                    && let Some(directory) = project
-                    && let Some(lease) = &preview.origin_owner
-                    && lease.owner() == directory
-                {
-                    lease.verify_current()?;
-                    let captured = Project::open(directory)?;
-                    if captured.system.as_deref() == Some(preview.origin.as_path()) {
-                        request.scenario_project = Some(captured);
-                    }
-                }
-                if request.scenario_project.is_some() {
-                    project.unwrap().join("scenarios")
-                } else {
-                    project
-                        .map_or_else(|| preview.origin.parent(), std::path::Path::parent)
-                        .filter(|origin| !crate::documents::catalog_source(origin))
-                        .map(std::path::Path::to_path_buf)
-                        .unwrap_or_else(working_parent)
-                }
-            } else {
-                working_parent()
-            };
-            (parent, crate::app::folder_name(&request.name))
-        } else {
+        let request = request(editor, unique)?;
+        let (parent, folder) = {
             let package = &editor.session.as_ref().unwrap().package;
             let parent = if crate::documents::catalog_source(package) {
                 working_parent()
@@ -375,43 +310,14 @@ pub fn poll(editor: &mut Editor) {
     if !same_root {
         editor.reuse.notice = Some(Notice {
             path: entry,
-            kind: NoticeKind::source(request.save_scenario),
-            message: if request.save_scenario {
-                "The Scenario was saved. You can open it when you finish your current work."
-            } else {
-                "Copy created. Its original root was closed, so no reference was changed."
-            }
-            .into(),
+            kind: NoticeKind::Source,
+            message: "Copy created. Its original root was closed, so no reference was changed."
+                .into(),
         });
         return;
     }
     match publication.apply(editor.session.as_mut().unwrap()) {
         Ok(_) => {
-            if request.save_scenario {
-                let mut message =
-                    "The Scenario was saved. You can open it after finishing the current edit."
-                        .into();
-                // The copy already validated and saved the applied preview edits.
-                if crate::try_system::active(editor) && !editor.has_editor_draft() {
-                    match editor.execute(Intent::Open(entry.clone())) {
-                        Ok(()) => {
-                            editor.reuse.saved_scenario = true;
-                            return;
-                        }
-                        Err(error) => {
-                            message = format!(
-                                "The Scenario was saved, but Studio could not open it. {error}"
-                            )
-                        }
-                    }
-                }
-                editor.reuse.notice = Some(Notice {
-                    path: entry,
-                    kind: NoticeKind::Scenario,
-                    message,
-                });
-                return;
-            }
             if let Some(scope) = request.selected {
                 while !editor.history.is_empty() {
                     if !editor.back() {
@@ -444,7 +350,7 @@ pub fn poll(editor: &mut Editor) {
         Err(error) => {
             editor.reuse.notice = Some(Notice {
                 path: entry,
-                kind: NoticeKind::source(request.save_scenario),
+                kind: NoticeKind::Source,
                 message: format!("Copy retained without changing a reference: {error}"),
             });
         }
@@ -461,26 +367,15 @@ pub(crate) fn show_progress(editor: &mut Editor) {
 }
 
 pub fn show(ctx: &egui::Context, editor: &mut Editor) {
-    if editor.reuse.show_progress
-        && let Some((task, _)) = &editor.reuse.publishing
-    {
-        let scenario = task.request.save_scenario;
-        let title = if scenario {
-            "Saving Scenario"
-        } else {
-            "Copying source"
-        };
+    if editor.reuse.show_progress && editor.reuse.publishing.is_some() {
+        let title = "Copying source";
         widgets::dialog::task_window(ctx, title)
             .route("source-progress")
             .show(ctx, |ui| {
                 widgets::dialog::header(ui, Icon::Duplicate, title, "Saving reviewed files");
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(if scenario {
-                        "Saving the reviewed Scenario…"
-                    } else {
-                        "Publishing the reviewed source copy…"
-                    });
+                    ui.label("Publishing the reviewed source copy…");
                 });
                 ui.weak(
                     "Scene execution and the current source remain independent of this operation.",
@@ -504,7 +399,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         let mut open = false;
         let (title, context, open_label) = match kind {
             NoticeKind::Project => ("Project created", "Saved to disk", "Open Project"),
-            NoticeKind::Scenario => ("Scenario saved", "Saved to disk", "Open Scenario"),
             NoticeKind::Source => ("Source copy ready", "Independent package", "Open copy"),
         };
         widgets::dialog::task_window(ctx, title)
@@ -534,13 +428,10 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     };
     let mut visible = true;
     let mut actions = widgets::dialog::FooterResponse::default();
-    let saving_scenario = form.request.save_scenario;
     let creating_project = form.request.published.is_some();
     let reviewed = form.plan.is_some();
     let title = if creating_project {
         "Create Project from System"
-    } else if saving_scenario {
-        "Save as Scenario"
     } else if form.request.selected.is_some() {
         "Use Separate Copy"
     } else if crate::documents::catalog_source(&form.request.source) {
@@ -548,14 +439,12 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     } else {
         "Create Independent Copy"
     };
-    let accept = match (reviewed, saving_scenario, creating_project) {
-        (true, _, true) => "Create Project",
-        (true, true, false) => "Save Scenario",
-        (true, false, false) if form.request.selected.is_some() => "Create and use copy",
-        (true, false, false) => "Create reviewed copy",
-        (false, true, _) => "Review destination",
-        (false, false, true) => "Review Project",
-        (false, false, false) => "Review copy",
+    let accept = match (reviewed, creating_project) {
+        (true, true) => "Create Project",
+        (true, false) if form.request.selected.is_some() => "Create and use copy",
+        (true, false) => "Create reviewed copy",
+        (false, true) => "Review Project",
+        (false, false) => "Review copy",
     };
     widgets::dialog::task_window(ctx, title)
         .route("source-editor")
@@ -563,12 +452,6 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         .show(ctx, |ui| {
             let context = if let Some(pin) = &form.request.published {
                 format!("Library {}", pin.release.tag())
-            } else if saving_scenario {
-                if crate::try_system::free_simulation(editor) {
-                    "From this simulation setup".into()
-                } else {
-                    "From the simulation preview".into()
-                }
             } else if let Some(scope) = &form.request.selected {
                 let path = scope
                     .iter()
@@ -579,16 +462,12 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             } else {
                 format!("{} source copy", form.request.kind.name())
             };
-            let heading = if (saving_scenario || creating_project) && !reviewed {
+            let heading = if creating_project && !reviewed {
                 "Name and destination"
             } else {
                 &form.request.name
             };
-            let icon = if saving_scenario {
-                Icon::Experiment
-            } else {
-                Icon::Duplicate
-            };
+            let icon = Icon::Duplicate;
             widgets::dialog::header(ui, icon, heading, &context);
             let body = if reviewed {
                 "source-copy-review"
@@ -611,7 +490,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             .show_with_secondary(
                 ui,
                 reviewed.then_some(widgets::dialog::Secondary {
-                    label: if saving_scenario || creating_project {
+                    label: if creating_project {
                         "Edit name or folder"
                     } else {
                         "Edit destination"
@@ -630,9 +509,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     if actions.accept && !reviewed {
         let path = std::path::Path::new(&form.folder);
         let name = form.request.name.trim();
-        if (saving_scenario || creating_project)
-            && (name.is_empty() || name.chars().any(char::is_control))
-        {
+        if creating_project && (name.is_empty() || name.chars().any(char::is_control)) {
             form.error = Some(FormError::InvalidName);
         } else if path.components().count() != 1
             || !matches!(
@@ -663,44 +540,13 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
             }));
         } else if let Some(session) = &editor.session {
             let mut captured = session.clone();
-            if saving_scenario {
-                form.request.name = name.to_owned();
-            }
             let request = form.request.clone();
             let destination = form.parent.join(&form.folder);
-            let folder = form.folder.clone();
             let uid = form.uid.clone();
-            let preview_subject = editor
-                .try_system
-                .as_ref()
-                .map(|setup| setup.subject.clone());
             form.error = None;
             form.preparing = Some(Job::spawn(move |_| {
                 if let Some(scope) = request.selected {
                     captured.plan_make_unique(&scope, &destination, uid)
-                } else if request.save_scenario {
-                    let scene_uid = DefinitionUid::from_bytes(*uuid::Uuid::new_v4().as_bytes())
-                        .map_err(|error| error.to_string())?;
-                    let subject =
-                        preview_subject.ok_or("The simulation setup is no longer open.")?;
-                    if let Some(project) = request.scenario_project {
-                        captured.plan_project_scenario_from_scene(
-                            &project,
-                            &folder,
-                            uid,
-                            scene_uid,
-                            request.name,
-                            subject,
-                        )
-                    } else {
-                        captured.plan_scenario_from_scene(
-                            &destination,
-                            uid,
-                            scene_uid,
-                            request.name,
-                            subject,
-                        )
-                    }
                 } else {
                     captured.plan_extract(&request.source, &destination, uid)
                 }
@@ -722,37 +568,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         if let Err(error) = result {
             form.error = Some(FormError::Destination(error));
         } else {
-            let lease = plan
-                .scenario_project_owner()
-                .map(|owner| {
-                    editor
-                        .try_system
-                        .as_ref()
-                        .and_then(|preview| preview.origin_owner.as_ref())
-                        .filter(|lease| lease.owner() == owner)
-                        .cloned()
-                        .ok_or("Return to the owning Project and review the Scenario again.")
-                })
-                .transpose();
-            match lease {
-                Ok(lease) => {
-                    editor.reuse.publishing = Some((
-                        form,
-                        Job::spawn(move |_| {
-                            if let Some(lease) = lease {
-                                plan.publish_project_scenario(&lease)
-                            } else {
-                                plan.publish()
-                            }
-                        }),
-                    ));
-                }
-                Err(error) => {
-                    form.error = Some(FormError::Destination(error.into()));
-                    editor.reuse.form = Some(form);
-                    return;
-                }
-            }
+            editor.reuse.publishing = Some((form, Job::spawn(move |_| plan.publish())));
             editor.reuse.show_progress = true;
             return;
         }
@@ -777,12 +593,8 @@ fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
     };
     let can_edit = form.preparing.is_none();
     let project = form.request.published.is_some();
-    if form.request.save_scenario || project {
-        let label = if project {
-            "Project name"
-        } else {
-            "Scenario name"
-        };
+    if project {
+        let label = "Project name";
         let suggested = crate::app::folder_name(&form.request.name);
         if ui
             .add_enabled_ui(can_edit, |ui| {
@@ -797,12 +609,7 @@ fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
             form.error = None;
         }
         if matches!(form.error, Some(FormError::InvalidName)) {
-            let error = if project {
-                "Enter a Project name."
-            } else {
-                "Enter a Scenario name."
-            };
-            validation(ui, error);
+            validation(ui, "Enter a Project name.");
         }
         ui.add_space(theme::GAP);
     }
@@ -814,13 +621,8 @@ fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
         ui.add_space(theme::GAP);
     }
     ui.horizontal(|ui| {
-        if form.request.scenario_project.is_some() {
-            ui.label("Project Scenarios");
-        } else {
-            ui.label("Parent folder");
-        }
+        ui.label("Parent folder");
         if form.request.selected.is_none()
-            && form.request.scenario_project.is_none()
             && widgets::action(
                 ui,
                 "Choose parent folder…",
@@ -831,28 +633,16 @@ fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
         {
             let prompt = if project {
                 "Choose a parent folder for the Project"
-            } else if form.request.save_scenario {
-                "Choose a parent folder for the Scenario"
             } else {
                 "Choose a parent folder for the copy"
             };
             form.picker = Some(crate::dialogs::pick_folder(prompt));
         }
     });
-    if let Some(project) = &form.request.scenario_project {
-        ui.weak(if project.library.is_some() {
-            "The Scenario uses this Project’s System and pinned Library."
-        } else {
-            "The Scenario uses this Project’s System."
-        });
-    } else {
-        destination_path(ui, &form.parent, None);
-    }
+    destination_path(ui, &form.parent);
     ui.add_space(theme::GAP);
     let label = if project {
         "Project folder"
-    } else if form.request.save_scenario {
-        "Scenario folder"
     } else {
         "New package folder"
     };
@@ -869,14 +659,6 @@ fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
     if let Some(FormError::Destination(error)) = &form.error {
         validation(ui, error);
     }
-    if let Some(project) = &form.request.scenario_project {
-        ui.label("Scenario file");
-        destination_path(
-            ui,
-            &form.parent.join(&form.folder).join(Kind::Scenario.entry()),
-            Some(project),
-        );
-    }
     if form.preparing.is_some() {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -886,28 +668,14 @@ fn edit_destination(ui: &mut egui::Ui, form: &mut Form) {
 }
 
 fn review_copy(ui: &mut egui::Ui, editor: &Editor, request: &Request, plan: &CopyPlan) {
-    if request.save_scenario {
-        ui.label(if request.scenario_project.is_some() {
-            "Uses the existing Project System and saves its initial placement in this Scenario."
-        } else {
-            "Creates a local copy of the System and saves its initial placement in this Scenario."
-        });
-        ui.weak("The environment is saved as a separate Scene.");
-        ui.add_space(theme::GAP);
-    }
     ui.label("Destination");
     if request.published.is_some() {
-        destination_path(ui, plan.destination(), None);
+        destination_path(ui, plan.destination());
     } else {
-        destination_path(ui, plan.entry(), request.scenario_project.as_ref());
+        destination_path(ui, plan.entry());
     }
     ui.add_space(theme::GAP);
-    if request.scenario_project.is_some() {
-        return;
-    }
-    if !request.save_scenario {
-        copy_size(ui, plan);
-    }
+    copy_size(ui, plan);
     if let Some(selected) = &request.selected {
         if plan.copied_from().len() < selected.len() {
             let name = editor
@@ -954,7 +722,7 @@ fn review_copy(ui: &mut egui::Ui, editor: &Editor, request: &Request, plan: &Cop
             false,
             |ui| {
                 for path in plan.external_references() {
-                    destination_path(ui, path, None);
+                    destination_path(ui, path);
                 }
             },
         );
@@ -965,9 +733,6 @@ fn review_copy(ui: &mut egui::Ui, editor: &Editor, request: &Request, plan: &Cop
         egui::Id::new("source-copy-technical"),
         false,
         |ui| {
-            if request.save_scenario {
-                copy_size(ui, plan);
-            }
             if let Some(pin) = &request.published {
                 widgets::inspector::readout(ui, "Library commit", pin.release.commit(), "");
             }
@@ -995,18 +760,12 @@ fn copy_size(ui: &mut egui::Ui, plan: &CopyPlan) {
     ));
 }
 
-fn destination_path(ui: &mut egui::Ui, path: &std::path::Path, project: Option<&Project>) {
-    let display = project
-        .and_then(|project| path.strip_prefix(project.manifest.parent()?).ok())
-        .unwrap_or(path);
-    let label = ui.add(
-        egui::Label::new(egui::RichText::new(display.display().to_string()).monospace())
+fn destination_path(ui: &mut egui::Ui, path: &std::path::Path) {
+    ui.add(
+        egui::Label::new(egui::RichText::new(path.display().to_string()).monospace())
             .wrap()
             .selectable(true),
     );
-    if display != path {
-        label.on_hover_text(path.display().to_string());
-    }
 }
 
 pub fn cancel(editor: &mut Editor) -> bool {

@@ -16,20 +16,28 @@ use phoxal_tooling::project::{self, LibraryPin, Project};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod devices;
 pub(crate) mod preview;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
     Open,
     AddComponent,
-    AddSystem,
+    AddToRoom,
     SceneTemplate,
-    SimulationScene,
 }
 
 impl Mode {
+    fn places_object(self) -> bool {
+        matches!(self, Self::AddComponent | Self::AddToRoom)
+    }
+
     fn picks_scene(self) -> bool {
-        matches!(self, Self::SceneTemplate | Self::SimulationScene)
+        matches!(self, Self::SceneTemplate)
+    }
+
+    fn has_kind_filter(self) -> bool {
+        matches!(self, Self::Open | Self::AddToRoom)
     }
 }
 struct Entry {
@@ -53,6 +61,7 @@ impl Entry {
 pub(crate) struct Library {
     mode: Mode,
     query: String,
+    focus_search: bool,
     kind_filter: Option<Kind>,
     category: Option<String>,
     selected: Option<PathBuf>,
@@ -62,7 +71,7 @@ pub(crate) struct Library {
     catalog: Catalog,
     project: Option<Project>,
     destination: Option<(PathBuf, SourceDigest)>,
-    component_destination: Option<ComponentDestination>,
+    placement_destination: Option<PlacementDestination>,
     owned_copies: Vec<(DefinitionOrigin, PathBuf)>,
     importing: Option<Job<Imported>>,
     error: Option<String>,
@@ -70,7 +79,7 @@ pub(crate) struct Library {
 
 pub(crate) const SCENE_PICKER_ROUTE: &str = "scenario-library-scene";
 
-struct ComponentDestination {
+struct PlacementDestination {
     source: PathBuf,
     occurrence: Vec<InstanceId>,
     revision: SourceDigest,
@@ -89,6 +98,15 @@ enum Imported {
 }
 
 impl Library {
+    fn select(&mut self, index: usize) {
+        let path = &self.catalog.entries[index].path;
+        if self.selected.as_ref() != Some(path) {
+            self.selected = Some(path.clone());
+            self.details = Some(Details::read(path));
+            self.preview = preview::Preview::default();
+        }
+    }
+
     fn selected_entry(&self) -> Option<&Entry> {
         let selected = self.selected.as_ref()?;
         self.catalog
@@ -192,8 +210,6 @@ fn can_open_project_copy(editor: &Editor, project: &Project) -> bool {
         .as_ref()
         .is_some_and(|session| session.project_manifest() == Some(project.manifest.as_path()))
         && !editor.edit_in_progress()
-        && !editor.has_scene_return()
-        && !crate::try_system::owns_session(editor)
         && !crate::scenario_ui::visual_active(editor)
         && editor.recovery.is_none()
 }
@@ -722,12 +738,15 @@ fn model_quality(readme: &str) -> Vec<(String, String)> {
         .collect()
 }
 pub(crate) fn open(editor: &mut Editor, mode: Mode) {
-    let component_destination = if matches!(mode, Mode::AddComponent) {
+    if mode.places_object() {
+        crate::assembly_ui::dismiss_clean_occurrence(editor);
+    }
+    let placement_destination = if mode.places_object() {
         editor
             .active
             .as_ref()
             .zip(editor.document())
-            .map(|(source, document)| ComponentDestination {
+            .map(|(source, document)| PlacementDestination {
                 source: source.clone(),
                 occurrence: editor.occurrence.clone(),
                 revision: document.digest(),
@@ -740,22 +759,18 @@ pub(crate) fn open(editor: &mut Editor, mode: Mode) {
             Ok(destination) => Some(destination),
             Err(error) => return editor.fail(error),
         },
-        Mode::SimulationScene => editor
-            .active
-            .clone()
-            .zip(editor.document().map(|document| document.digest())),
         _ => None,
     };
     let manifest = matches!(
         mode,
-        Mode::AddComponent | Mode::AddSystem | Mode::SceneTemplate
+        Mode::AddComponent | Mode::AddToRoom | Mode::SceneTemplate
     )
     .then(|| editor.active.as_deref().and_then(project_manifest))
     .flatten();
     open_browser(editor, mode, manifest.as_deref());
     if let Some(library) = editor.library.as_mut() {
         library.destination = destination;
-        library.component_destination = component_destination;
+        library.placement_destination = placement_destination;
     }
 }
 
@@ -815,6 +830,7 @@ fn open_browser(editor: &mut Editor, mode: Mode, manifest: Option<&Path>) {
         catalog,
         error,
         query: String::new(),
+        focus_search: true,
         category: None,
         kind_filter: None,
         selected: None,
@@ -823,7 +839,7 @@ fn open_browser(editor: &mut Editor, mode: Mode, manifest: Option<&Path>) {
         detail_open: false,
         project,
         destination: None,
-        component_destination: None,
+        placement_destination: None,
         owned_copies,
         importing: None,
     });
@@ -875,6 +891,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
         }
     }
     let importing = library.importing.is_some();
+    let in_robot = matches!(library.mode, Mode::AddComponent) && editor.editing_in_room();
     let mut open = true;
     let mut complete = false;
     let scene_picker = library.mode.picks_scene();
@@ -905,10 +922,10 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                     .project
                     .as_ref()
                     .map_or("Reusable definitions", |project| project.name.as_str()),
+                Mode::AddComponent if in_robot => "Choose a part for the robot",
                 Mode::AddComponent => "Choose a reusable Component",
-                Mode::AddSystem => "Choose a reusable Component or System",
+                Mode::AddToRoom => "Choose a part or robot for this room",
                 Mode::SceneTemplate => &scenario_context,
-                Mode::SimulationScene => "Free simulation",
             };
             let context = library.catalog.release.as_ref().map_or_else(
                 || context.to_owned(),
@@ -923,7 +940,6 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 },
                 match library.mode {
                     Mode::SceneTemplate => "Link a Library Scene",
-                    Mode::SimulationScene => "Choose a Library Scene",
                     _ => "Library",
                 },
                 &context,
@@ -939,9 +955,10 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
             }
             let wide = ui.available_width() >= if scene_picker { 640. } else { 806. };
             let compact_detail = !wide && library.detail_open;
+            let mut submitted = false;
             ui.add_enabled_ui(!importing, |ui| {
                 if wide {
-                    browser_panes(ui, &mut library);
+                    submitted = browser_panes(ui, &mut library);
                 } else if compact_detail {
                     if widgets::button::icon_action(
                         ui,
@@ -953,6 +970,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                     .clicked()
                     {
                         library.detail_open = false;
+                        library.focus_search = true;
                     }
                     ui.push_id(library.selected.clone(), |ui| {
                         widgets::dialog::body(ui, "library-details", |ui| {
@@ -960,17 +978,19 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                         });
                     });
                 } else {
-                    browser_search(ui, &mut library);
-                    if !scene_picker {
+                    let search = browser_search(ui, &mut library);
+                    if library.mode.has_kind_filter() {
                         ui.collapsing("Filters", |ui| filters(ui, &mut library));
                     }
                     let matches = matching_entries(&mut library);
+                    submitted = search_result(&search, &mut library, &matches);
                     widgets::dialog::body(ui, "library-entries", |ui| {
                         catalog_rows(ui, &mut library, &matches)
                     });
                 }
             });
-            let show_actions = wide || compact_detail;
+            let show_actions = wide || compact_detail
+                || (library.mode.places_object() && library.selected.is_some());
             let pin = library.selected_pin();
             let alias = pin
                 .as_ref()
@@ -982,12 +1002,15 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 matches!(library.mode, Mode::Open) && (pin.is_some() || bundle.is_some());
             let available = match library.mode {
                 Mode::AddComponent => {
-                    (pin.is_some() || bundle.is_some()) && library.component_destination.is_some()
+                    (pin.is_some() || bundle.is_some()) && library.placement_destination.is_some()
                 }
                 Mode::SceneTemplate => pin.is_some(),
                 _ => true,
             };
             let added = has_project_copy || alias.is_some();
+            let preview = matches!(library.mode, Mode::AddToRoom)
+                || (matches!(library.mode, Mode::AddComponent) && library.catalog.release.is_some());
+            let preview_from_search = submitted && preview && available && !importing;
             let details_ready = library.details.as_ref().is_some_and(Result::is_ok);
             if show_actions
                 && matches!(library.mode, Mode::Open)
@@ -1052,20 +1075,18 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                     "Linking adds a Project dependency. Save the Scenario to keep the link."
                 });
             }
-            if show_actions && details_ready && matches!(library.mode, Mode::AddComponent) {
-                if let Some(alias) = alias {
-                    ui.weak(format!(
-                        "Added to Project as {alias}. The dependency stays if you cancel placement."
-                    ));
+            if show_actions && details_ready && library.mode.places_object() {
+                ui.weak(if preview && !available {
+                    "This standalone file cannot record a Library version. Choose From File… for a local part."
+                } else if preview {
+                    "Check the placement before adding it. Cancel leaves your files unchanged."
                 } else if has_project_copy {
-                    ui.weak("The editable Project copy stays if you cancel placement.");
+                    "The editable Project copy stays if you cancel placement."
                 } else if bundle.is_some() && available {
-                    ui.weak("Add an editable copy to this Project before placing it.");
-                } else if available {
-                    ui.weak("Add an exact Library dependency to this Project before placing it.");
+                    "Add an editable copy to this Project before placing it."
                 } else {
-                    ui.weak("Create or open an editable saved Project to use this Component.");
-                }
+                    "Create or open an editable saved Project to use this Component."
+                });
             }
             let actions = ui
                 .add_enabled_ui(!importing, |ui| {
@@ -1075,17 +1096,21 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                                 Mode::Open if project_action && added => "Added to Project",
                                 Mode::Open if project_action => "Add to Project",
                                 Mode::Open => "Open Read-only",
+                                Mode::AddComponent if preview => "Preview fit",
                                 Mode::AddComponent if added => "Place Component",
                                 Mode::AddComponent => "Add to Project",
-                                Mode::AddSystem => "Review selection",
+                                Mode::AddToRoom => "Preview placement",
                                 Mode::SceneTemplate => "Link Scene",
-                                Mode::SimulationScene => "Use Scene",
                             }
                         } else {
                             ""
                         },
                         enabled: details_ready && available && !(project_action && added),
-                        dismiss: if scene_picker { "Cancel" } else { "Close" },
+                        dismiss: if scene_picker || library.mode.places_object() {
+                            "Cancel"
+                        } else {
+                            "Close"
+                        },
                         remove: None,
                     }
                     .show_with_secondary(
@@ -1106,7 +1131,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
             }
             if !complete
                 && library.importing.is_none()
-                && (actions.accept || actions.secondary)
+                && (actions.accept || actions.secondary || (preview_from_search && details_ready))
                 && let Some(path) = library.selected.clone()
             {
                 match activate(editor, &mut library, path, actions.secondary) {
@@ -1132,26 +1157,12 @@ fn activate(
         ));
         return Ok(true);
     }
-    if matches!(library.mode, Mode::AddComponent) {
-        return activate_component(editor, library, path);
-    }
-    if matches!(library.mode, Mode::SimulationScene) {
-        let (owner, revision) = library.destination.as_ref().ok_or("Open a System first.")?;
-        if editor
-            .document()
-            .is_none_or(|document| document.digest() != *revision)
-        {
-            return Err("The System changed. Choose a Scene again from Test.".into());
-        }
-        crate::workbench::select_simulation_scene(editor, owner, path)?;
-        return Ok(true);
+    if library.mode.places_object() {
+        return activate_placement(editor, library, path);
     }
     let pin = library.selected_pin();
     if matches!(library.mode, Mode::SceneTemplate) {
-        let destination = library
-            .destination
-            .as_ref()
-            .ok_or("Open the Scenario setup first.")?;
+        let destination = library.destination.as_ref().ok_or("Open the room first.")?;
         if let Some(project) = &library.project
             && project_manifest(&destination.0).as_ref() != Some(&project.manifest)
         {
@@ -1176,9 +1187,7 @@ fn activate(
     if let Some(pin) = &pin
         && let Some(project) = library.project.as_mut()
     {
-        let _owner =
-            editor.authoring_lease(project.manifest.parent().expect("Project directory"))?;
-        alias = Some(crate::documents::ensure_library_pin(project, pin, &path)?);
+        alias = Some(editor.pin_library_definition(project, pin, &path)?);
         if matches!(library.mode, Mode::Open) {
             library.error = None;
             return Ok(false);
@@ -1193,31 +1202,44 @@ fn activate(
     }
     match library.mode {
         Mode::Open => editor.request(Intent::Open(path)),
-        Mode::AddComponent => unreachable!("handled by activate_component"),
-        Mode::SimulationScene => unreachable!("handled by the simulation Scene picker"),
-        Mode::AddSystem => {
-            let source = library.project_copy().map_or(path, Path::to_path_buf);
-            crate::assembly_ui::use_catalog(editor, source)?;
-        }
+        Mode::AddComponent | Mode::AddToRoom => unreachable!("handled by activate_placement"),
         Mode::SceneTemplate => {
             let alias = alias.ok_or("The Library Scene dependency could not be saved.")?;
             let uid = pin.ok_or("The selected Library Scene is unavailable.")?.uid;
-            if let Some(project) = &library.project {
-                editor.update_project_presentation(project);
-            }
             crate::scenario_ui::link_library_template(editor, alias, uid)?;
         }
     }
     Ok(true)
 }
 
-fn activate_component(
+#[cfg(test)]
+pub(crate) fn pick_part(editor: &mut Editor, relative: &str) -> Result<(), String> {
+    let source = crate::documents::library_directory()
+        .ok_or("Install the test Library.")?
+        .join("components")
+        .join(relative)
+        .join("component.xml");
+    let mut library = editor.library.take().ok_or("Open the Library first.")?;
+    library.selected = Some(source.clone());
+    library.details = Some(Details::read(&source));
+    if !activate(editor, &mut library, source, false)? {
+        return Err("The part did not enter placement.".into());
+    }
+    Ok(())
+}
+
+fn activate_placement(
     editor: &mut Editor,
     library: &mut Library,
     path: PathBuf,
 ) -> Result<bool, String> {
+    if matches!(library.mode, Mode::AddToRoom) && library.selected_pin().is_none() {
+        let source = library.project_copy().map_or(path, Path::to_path_buf);
+        crate::assembly_ui::use_catalog(editor, source)?;
+        return Ok(true);
+    }
     let destination = library
-        .component_destination
+        .placement_destination
         .as_ref()
         .ok_or("Open an editable assembly in a saved Project.")?;
     let project = library
@@ -1229,7 +1251,7 @@ fn activate_component(
         .parent()
         .ok_or("The Project has no folder.")?;
     if !editor.editable()
-        || editor.edit_in_progress()
+        || editor.edit_in_progress_except_occurrence_inspection()
         || editor.active.as_ref() != Some(&destination.source)
         || editor.occurrence != destination.occurrence
         || editor
@@ -1238,48 +1260,31 @@ fn activate_component(
         || project::directory(&destination.source) != Some(owner)
         || project::revision(&project.manifest)? != project.revision
     {
-        return Err("The destination or Project changed. Open the Library again.".into());
+        return Err("The destination changed. Open the Library and choose the item again.".into());
     }
 
-    let entry = library.selected_entry().ok_or("Choose a Component.")?;
+    let entry = library.selected_entry().ok_or("Choose a part or robot.")?;
     let revision = library
         .details
         .as_ref()
         .and_then(|details| details.as_ref().ok())
-        .ok_or("Review the Component details first.")?
+        .ok_or("Review the selected item first.")?
         .revision;
     if entry.path != path || path.canonicalize().ok().as_ref() != Some(&path) {
-        return Err("The Component source changed. Open the Library again.".into());
+        return Err("The selected file changed. Open the Library again.".into());
     }
     let document = crate::resolution::read_source(&path)?;
     if document.digest() != revision
-        || document.kind() != Kind::Component
+        || !eligible(library.mode, document.kind())
+        || document.kind() != entry.kind
         || document.header().uid.as_ref() != Some(&entry.uid)
         || document.header().version != entry.version
     {
-        return Err("The Component source changed. Open the Library again.".into());
+        return Err("The selected file changed. Open the Library again.".into());
     }
     if let Some(pin) = library.selected_pin() {
-        if let Some(alias) = library.pinned_alias(&pin) {
-            if pin.source()? != path {
-                return Err("The Project dependency does not resolve to this Component.".into());
-            }
-            crate::assembly_ui::use_project_component_reference(
-                editor,
-                path,
-                Some(alias.clone()),
-                project.manifest.clone(),
-                project.revision,
-                revision,
-            )?;
-            return Ok(true);
-        }
-
-        let _lease = editor.authoring_lease(owner)?;
-        let project = library.project.as_mut().ok_or("Open a saved Project.")?;
-        crate::documents::ensure_library_pin(project, &pin, &path)?;
-        library.error = None;
-        return Ok(false);
+        crate::assembly_ui::place_library_definition(editor, path, Some(&pin), project, revision)?;
+        return Ok(true);
     }
 
     let (_, origin) = library
@@ -1300,12 +1305,11 @@ fn activate_component(
         {
             return Err("The Project copy changed. Open the Library again.".into());
         }
-        crate::assembly_ui::use_project_component_reference(
+        crate::assembly_ui::place_library_definition(
             editor,
             copy.to_path_buf(),
             None,
-            project.manifest.clone(),
-            project.revision,
+            project,
             document.digest(),
         )?;
         return Ok(true);
@@ -1355,37 +1359,39 @@ fn begin_bundled_import(
     Ok(())
 }
 
-fn browser_panes(ui: &mut egui::Ui, library: &mut Library) {
+fn browser_panes(ui: &mut egui::Ui, library: &mut Library) -> bool {
     const CATEGORY_WIDTH: f32 = 184.;
     const DETAIL_WIDTH: f32 = 320.;
     const FOOTER_HEIGHT: f32 = 80.;
     let gap = ui.spacing().item_spacing;
-    let scene_picker = library.mode.picks_scene();
+    let separate_filters = library.mode.has_kind_filter();
     let action_space = match library.mode {
         Mode::Open if library.catalog.release.is_some() => ui::theme::CONTROL_HEIGHT + gap.y,
-        Mode::AddComponent | Mode::SceneTemplate => {
+        Mode::AddComponent | Mode::AddToRoom | Mode::SceneTemplate => {
             ui.text_style_height(&egui::TextStyle::Small) + gap.y
         }
         _ => 0.,
     };
     let height = (ui.available_height() - FOOTER_HEIGHT - action_space - 2. * gap.y).max(24.);
-    let category_space = if scene_picker {
-        0.
-    } else {
+    let category_space = if separate_filters {
         CATEGORY_WIDTH + gap.x
+    } else {
+        0.
     };
+    let mut submitted = false;
     let detail_gap = 10.;
     let results_width = ui.available_width() - category_space - DETAIL_WIDTH - gap.x - detail_gap;
     ui.horizontal_top(|ui| {
-        if !scene_picker {
+        if separate_filters {
             pane(ui, CATEGORY_WIDTH, height, |ui| {
                 scroll(ui, "library-categories", height, |ui| filters(ui, library));
             });
         }
         pane(ui, results_width, height, |ui| {
             let top = ui.cursor().top();
-            browser_search(ui, library);
+            let search = browser_search(ui, library);
             let matches = matching_entries(library);
+            submitted = search_result(&search, library, &matches);
             scroll(
                 ui,
                 "library-entries",
@@ -1401,13 +1407,49 @@ fn browser_panes(ui: &mut egui::Ui, library: &mut Library) {
             scroll(ui, detail_id, height, |ui| details_panel(ui, library));
         });
     });
+    submitted
 }
 
-fn browser_search(ui: &mut egui::Ui, library: &mut Library) {
-    search(ui, library);
-    if library.mode.picks_scene() {
+fn browser_search(ui: &mut egui::Ui, library: &mut Library) -> egui::Response {
+    let field = if library.mode.has_kind_filter() {
+        search(ui, library)
+    } else if ui.available_width() >= 500. {
+        ui.horizontal(|ui| {
+            pane(ui, 184., 28., |ui| filters(ui, library));
+            search(ui, library)
+        })
+        .inner
+    } else {
+        let field = search(ui, library);
         filters(ui, library);
+        field
+    };
+    if library.focus_search && ui.is_enabled() && ui.input(|input| input.focused) {
+        field.request_focus();
+        library.focus_search = false;
     }
+    field
+}
+
+fn search_result(field: &egui::Response, library: &mut Library, matches: &[usize]) -> bool {
+    let enter = field.lost_focus()
+        && field
+            .ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let [index] = matches else {
+        if enter {
+            field.request_focus();
+        }
+        return false;
+    };
+    if library.query.trim().is_empty() {
+        return false;
+    }
+    if enter || library.mode.places_object() {
+        library.select(*index);
+        library.detail_open |= enter;
+    }
+    enter
 }
 
 fn pane(ui: &mut egui::Ui, width: f32, height: f32, contents: impl FnOnce(&mut egui::Ui)) {
@@ -1439,8 +1481,8 @@ fn eligible(mode: Mode, kind: Kind) -> bool {
     match mode {
         Mode::Open => true,
         Mode::AddComponent => kind == Kind::Component,
-        Mode::AddSystem => kind.is_assembly(),
-        Mode::SceneTemplate | Mode::SimulationScene => kind == Kind::Scene,
+        Mode::AddToRoom => kind.is_assembly(),
+        Mode::SceneTemplate => kind == Kind::Scene,
     }
 }
 
@@ -1477,7 +1519,7 @@ fn passes_filter(library: &Library, entry: &Entry) -> bool {
             .is_none_or(|category| category == &entry.category)
 }
 
-fn search(ui: &mut egui::Ui, library: &mut Library) {
+fn search(ui: &mut egui::Ui, library: &mut Library) -> egui::Response {
     let (label, placeholder) = if library.mode.picks_scene() {
         ("Search Scenes", "Search Scene names or categories")
     } else {
@@ -1486,7 +1528,7 @@ fn search(ui: &mut egui::Ui, library: &mut Library) {
             "Search names, categories, or capabilities",
         )
     };
-    widgets::text_field::search_at_height(ui, &mut library.query, label, placeholder, 28.);
+    widgets::text_field::search_at_height(ui, &mut library.query, label, placeholder, 28.)
 }
 
 fn filters(ui: &mut egui::Ui, library: &mut Library) {
@@ -1497,12 +1539,7 @@ fn filters(ui: &mut egui::Ui, library: &mut Library) {
         (Kind::System, "Systems"),
         (Kind::Scene, "Scene templates"),
     ];
-    if kinds
-        .iter()
-        .filter(|(kind, _)| eligible(library.mode, *kind))
-        .count()
-        > 1
-    {
+    if library.mode.has_kind_filter() {
         ui.selectable_value(&mut library.kind_filter, None, "All resources");
         for (kind, name) in kinds {
             if eligible(library.mode, kind) {
@@ -1551,7 +1588,7 @@ fn filters(ui: &mut egui::Ui, library: &mut Library) {
 fn catalog_rows(ui: &mut egui::Ui, library: &mut Library, matches: &[usize]) {
     for &index in matches {
         let entry = &library.catalog.entries[index];
-        let show_kind = library.kind_filter.is_none() && !library.mode.picks_scene();
+        let show_kind = library.kind_filter.is_none() && library.mode.has_kind_filter();
         let category = &entry.category;
         let tags = entry.tags.join(", ");
         let subtitle = if show_kind && category == entry.kind.label() {
@@ -1581,11 +1618,7 @@ fn catalog_rows(ui: &mut egui::Ui, library: &mut Library, matches: &[usize]) {
             })
             .inner;
         if response.clicked() {
-            if library.selected.as_ref() != Some(&entry.path) {
-                library.selected = Some(entry.path.clone());
-                library.details = Some(Details::read(&entry.path));
-                library.preview = preview::Preview::default();
-            }
+            library.select(index);
             library.detail_open = true;
         }
     }
@@ -1621,6 +1654,8 @@ fn details_panel(ui: &mut egui::Ui, library: &mut Library) {
     else {
         ui.weak(if library.mode.picks_scene() {
             "Select a Scene to review its environment."
+        } else if matches!(library.mode, Mode::AddComponent) {
+            "Search by name or choose a part to inspect it."
         } else {
             "Select a resource to review its model and details."
         });
@@ -1755,13 +1790,14 @@ mod tests {
         });
         for size in [egui::vec2(820., 520.), egui::vec2(560., 420.)] {
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(viewport),
                     ..Default::default()
                 },
                 |ui| show(ui.ctx(), &mut editor),
             );
+            output.textures_delta.clear();
             let visible = output
                 .shapes
                 .iter()
@@ -1823,9 +1859,13 @@ mod tests {
                 "system-library".to_owned(),
             );
         });
-        for (size, minimum_rows) in [(egui::vec2(1120., 752.), 5), (egui::vec2(860., 520.), 3)] {
+        for (size, minimum_rows) in [
+            (egui::vec2(1120., 752.), 5),
+            (egui::vec2(1120., 672.), 5),
+            (egui::vec2(860., 520.), 3),
+        ] {
             let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(viewport),
                     ..Default::default()
@@ -1834,6 +1874,7 @@ mod tests {
                     show(ui.ctx(), &mut editor);
                 },
             );
+            output.textures_delta.clear();
             let visible = output
                 .shapes
                 .iter()
@@ -1849,7 +1890,7 @@ mod tests {
             let count = visible
                 .iter()
                 .filter(|(rect, label)| {
-                    rect.left() > 208. && rect.right() < size.x - 344. && titles.contains(*label)
+                    rect.left() < 150. && rect.right() < size.x - 344. && titles.contains(*label)
                 })
                 .count();
             assert!(
@@ -1857,7 +1898,7 @@ mod tests {
                 "only {count} visible results at {size:?}"
             );
             assert!(
-                visible.iter().any(|(_, label)| *label == "Close"),
+                visible.iter().any(|(_, label)| *label == "Cancel"),
                 "Library footer clipped at {size:?}"
             );
             assert!(
@@ -1928,7 +1969,7 @@ mod tests {
     }
 
     #[test]
-    fn library_component_placement_saves_the_pin_before_preview() {
+    fn library_component_placement_defers_the_pin_until_confirmation() {
         use crate::documents::DocumentSession;
 
         let folder = tempfile::tempdir().unwrap();
@@ -1948,14 +1989,11 @@ mod tests {
         library.selected = Some(source.clone());
         library.details = Some(Details::read(&source));
 
-        assert!(!activate(&mut editor, &mut library, source.clone(), false).unwrap());
-        assert!(!crate::assembly_ui::placing_reference(&editor));
         let pin = library.selected_pin().unwrap();
-        let stored = Project::open(&manifest).unwrap().library.unwrap();
-        assert_eq!(stored.release, release);
-        assert!(stored.definitions.values().any(|uid| uid == &pin.uid));
+        assert_eq!(pin.release, release);
         assert_eq!(pin.source().unwrap(), source);
         assert!(activate(&mut editor, &mut library, source, false).unwrap());
+        assert!(Project::open(&manifest).unwrap().library.is_none());
         assert!(crate::assembly_ui::placing_reference(&editor));
         assert!(
             editor

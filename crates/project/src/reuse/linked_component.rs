@@ -94,11 +94,11 @@ pub(super) fn plan(
             .map(|(path, source)| (path.clone(), source.document.digest()))
             .collect(),
         inputs: original.project_manifests.clone(),
+        absent_inputs: Vec::new(),
         files: BTreeMap::from([(entry, bytes)]),
         executable_files: Default::default(),
         retarget: None,
         project_manifest: None,
-        scenario_project: None,
     };
     Ok((
         copy,

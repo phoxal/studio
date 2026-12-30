@@ -65,9 +65,8 @@ fn apply_choice(editor: &mut Editor, manifest: &Path, choice: Option<Choice>) {
     match choice {
         Some(Choice::Inspect(preview)) => workspace::inspect(editor, preview),
         Some(Choice::Open(path)) => editor.activity.panels.destination = Some(path),
-        Some(Choice::Create(Kind::Scenario)) => editor.begin_project_scenario(manifest),
         Some(Choice::Create(kind)) => {
-            crate::project_settings::create_resource(editor, manifest, kind)
+            crate::project_settings::Action::Create(kind).open(editor, manifest)
         }
         None => {}
     }
@@ -86,7 +85,7 @@ pub(crate) fn visible(editor: &Editor) -> bool {
 }
 
 pub(crate) fn available(editor: &Editor) -> bool {
-    editor.simulation_parent().is_none() && navigation::project_manifest(editor).is_some()
+    navigation::project_manifest(editor).is_some()
 }
 
 pub(crate) fn toggle_visibility(editor: &mut Editor) {
@@ -247,7 +246,11 @@ pub(in crate::workbench) fn inspect(
         );
         ui.add_space(theme::GAP);
         if editor.session.as_ref().is_some_and(|s| s.entry == path) {
-            ui.weak("Current document");
+            ui.weak(if editor.editing_in_room() {
+                "Double-click the room in Project to return."
+            } else {
+                "Current document"
+            });
         } else if workspace::tab_button(ui, editor, editor.has_document_tab(&path), &name, None) {
             editor.activity.panels.destination = Some(path);
             super::super::clear_inspection(editor);

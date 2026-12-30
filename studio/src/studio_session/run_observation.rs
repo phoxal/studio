@@ -17,7 +17,7 @@ use crate::{
     resources::Origin,
     run::{Observation, Prepared},
     run_observation::{
-        Diagnostic, Entry, actuation_report, battery_report, camera, system_power_report,
+        Diagnostic, Entry, Frame, actuation_report, battery_report, camera, system_power_report,
     },
 };
 
@@ -26,7 +26,7 @@ const DIAGNOSTIC_BYTES: usize = 40 * 1024;
 #[derive(Deserialize, Serialize)]
 pub(crate) enum Query {
     Observe {
-        target: String,
+        targets: Vec<String>,
     },
     Diagnostics {
         host: Option<String>,
@@ -66,13 +66,13 @@ impl Published {
         entry: &std::path::Path,
     ) -> Result<Self, String> {
         let session = session
-            .filter(|session| session.run_entry() == entry)
+            .filter(|session| session.entry.as_path() == entry)
             .ok_or("The Studio session changed its open document. Select it again.")?;
         let run = editor.displayed_run();
         let prepared = run
             .prepared
             .as_ref()
-            .filter(|prepared| prepared.root.entry == session.run_entry())
+            .filter(|prepared| prepared.root.entry == session.entry.as_path())
             .cloned()
             .ok_or("Open a simulation or Scenario test capture before reading observations.")?;
         let observation = run
@@ -95,7 +95,7 @@ impl Published {
 
     pub(super) fn answer(&self, query: Query) -> Result<(Report, Vec<u8>), String> {
         let (observation, png) = match query {
-            Query::Observe { target } => (self.observe(&target)?, Vec::new()),
+            Query::Observe { targets } => (self.observe(&targets)?, Vec::new()),
             Query::Diagnostics {
                 host,
                 port,
@@ -114,7 +114,7 @@ impl Published {
                 data: json!({
                     "session": self.session.id,
                     "entry": self.session.entry,
-                    "temporary_preview": self.session.preview_world.is_some(),
+                    "untitled": self.session.untitled,
                     "origin": "simulation",
                     "run": current.identity.run.to_string(),
                     "generation": current.identity.generation.get(),
@@ -130,17 +130,23 @@ impl Published {
         ))
     }
 
-    fn observe(&self, target: &str) -> Result<Value, String> {
-        let address = address(target)?;
+    fn observe(&self, targets: &[String]) -> Result<Value, String> {
+        // Bound the work per read on the shared Studio socket. The complete response
+        // must still fit one message, even when a target includes a full power report.
+        if !(1..=32).contains(&targets.len()) {
+            return Err("Choose between 1 and 32 addresses for one observation.".into());
+        }
         let current = &self.observation;
+        // The socket answers on a blocking task. Wait for a concurrent sample
+        // to finish publishing instead of making the caller race the recorder.
         let frame = current
             .trace
             .as_ref()
             .map(|trace| {
                 let recent = trace
                     .recent
-                    .try_lock()
-                    .map_err(|_| "Studio is updating recent observations. Retry.")?;
+                    .lock()
+                    .map_err(|_| "Could not read the recent observations.")?;
                 Ok::<_, String>(
                     recent
                         .frames
@@ -152,8 +158,25 @@ impl Published {
             })
             .transpose()?
             .flatten();
+        // Preserve the single-address reply. Multiple addresses are ordered and
+        // all refer to this immutable publication, including the same trace frame.
+        if let [target] = targets {
+            return self.target(target, frame.as_deref());
+        }
+        let mut results = Vec::with_capacity(targets.len());
+        for (index, target) in targets.iter().enumerate() {
+            if targets[..index].contains(target) {
+                return Err(format!("Choose each address once. {target} is repeated."));
+            }
+            results.push(self.target(target, frame.as_deref())?);
+        }
+        Ok(Value::Array(results))
+    }
+
+    fn target(&self, target: &str, frame: Option<&Frame>) -> Result<Value, String> {
+        let address = address(target)?;
+        let current = &self.observation;
         let signals = frame
-            .as_ref()
             .into_iter()
             .flat_map(|frame| &frame.signals)
             .filter(|signal| signal.entity == target)
@@ -209,7 +232,7 @@ impl Published {
             "target": target,
             "pose": pose,
             "reading": reading,
-            "signals_time_ns": frame.as_ref().map(|frame| frame.time_ns),
+            "signals_time_ns": frame.map(|frame| frame.time_ns),
             "signals": signals,
         });
         if let Some(power) = system_power {
@@ -246,8 +269,8 @@ impl Published {
         let (mut entries, evicted, evicted_ports) = {
             let recent = trace
                 .recent
-                .try_lock()
-                .map_err(|_| "Studio is updating recent diagnostics. Retry.")?;
+                .lock()
+                .map_err(|_| "Could not read the recent diagnostics.")?;
             (
                 recent.entries(),
                 recent.evicted_entries(),
@@ -470,7 +493,7 @@ mod tests {
         editor.scenarios.visual = true;
         let session = Session::for_run(uuid::Uuid::new_v4(), &editor);
         let published = Published::read(&editor, session, &scenario).unwrap();
-        let report = published.observe("subject/motor/axle").unwrap();
+        let report = published.observe(&["subject/motor/axle".into()]).unwrap();
         let actuation = &report["actuation"];
         assert_eq!(actuation["occurrence"], "subject/motor/axle");
         assert_eq!(actuation["started_at_ns"], 0);
@@ -510,7 +533,7 @@ mod tests {
                 dirty: false,
                 recovery_pending: false,
                 run_status: RunStatus::Paused,
-                preview_world: None,
+                untitled: false,
             },
             status: RunStatus::Paused,
             prepared,

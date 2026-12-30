@@ -1,9 +1,9 @@
-//! Presentation-only framing and tracking of an independent System in a simulation capture.
+//! Camera framing and tracking follow one captured robot without changing the simulation.
 
 use super::{FrameTarget, frame, runtime};
 use crate::app::Editor;
 use crate::assembly::Address;
-use crate::resolution::{Occurrence, ResolvedRoot};
+use crate::resolution::Occurrence;
 use crate::run::Prepared;
 use crate::run_ui::{Selection, inspector};
 use crate::ui::{icons::Icon, widgets};
@@ -17,37 +17,44 @@ pub(crate) struct Follow {
     position: [f64; 3],
 }
 
-fn systems(root: &ResolvedRoot) -> impl Iterator<Item = &Occurrence> {
+fn robots(prepared: &Prepared) -> impl Iterator<Item = &Occurrence> {
+    let root = &prepared.root;
     root.occurrences.iter().filter(|occurrence| {
-        occurrence.path.instances.len() <= 1
-            && root
-                .system_owner(&occurrence.path.instances)
+        let scope = &occurrence.path.instances;
+        scope.len() <= 1
+            && (root
+                .system_owner(scope)
                 .is_some_and(|owner| owner.path == occurrence.path)
+                || scope
+                    .first()
+                    .is_some_and(|id| prepared.subjects.contains(id)))
     })
 }
 
 fn target<'a>(editor: &Editor, prepared: &'a Prepared) -> Option<&'a [InstanceId]> {
-    let root = &prepared.root;
     let selected = inspector(editor)
         .selection
         .as_ref()
-        .filter(|selection| !matches!(selection, Selection::Environment))
+        .filter(|s| !matches!(s, Selection::Environment))
         .map(Selection::scope);
-    let primary = root
+    let primary = prepared
+        .root
         .world
         .as_ref()
-        .and_then(|world| world.primary.as_ref())
-        .or_else(|| editor.try_system.as_ref().map(|setup| &setup.subject))
+        .and_then(|w| w.primary.as_ref())
+        .or(editor.run.subject.as_ref())
         .map(std::slice::from_ref);
+    let owner =
+        |scope: &[InstanceId]| robots(prepared).find(|o| scope.starts_with(&o.path.instances));
     selected
-        .and_then(|scope| root.system_owner(scope))
-        .or_else(|| primary.and_then(|scope| root.system_owner(scope)))
+        .and_then(owner)
+        .or_else(|| primary.and_then(owner))
         .or_else(|| {
-            let mut systems = systems(root);
-            let only = systems.next()?;
-            systems.next().is_none().then_some(only)
+            let mut candidates = robots(prepared);
+            let first = candidates.next()?;
+            candidates.next().is_none().then_some(first)
         })
-        .map(|occurrence| occurrence.path.instances.as_slice())
+        .map(|o| o.path.instances.as_slice())
 }
 
 fn follow(editor: &mut Editor, scope: Vec<InstanceId>) {
@@ -102,12 +109,47 @@ pub(crate) fn following_name(editor: &Editor) -> Option<&str> {
     prepared.graph.named_scope(&follow.scope)
 }
 
+pub(crate) fn follow_available(editor: &Editor, id: &InstanceId) -> bool {
+    runtime(editor)
+        && editor.displayed_capture().is_some_and(|(prepared, obs)| {
+            let scope = std::slice::from_ref(id);
+            prepared.subjects.contains(id)
+                && prepared
+                    .graph
+                    .primary(scope)
+                    .is_ok_and(|primary| obs.poses.contains_key(&primary.body))
+        })
+}
+
+/// Follow the explicitly controlled robot even if a different body is selected.
+pub(crate) fn follow_control(ui: &mut egui::Ui, editor: &mut Editor, id: &InstanceId) {
+    let active = editor
+        .system_follow
+        .as_ref()
+        .is_some_and(|f| f.scope == std::slice::from_ref(id));
+    let (label, help) = if active {
+        ("Stop tracking", "Keep this view as the robot moves away.")
+    } else {
+        (
+            "Track controlled robot",
+            "Follow this robot while you drive. Orbit, zoom and pan still work.",
+        )
+    };
+    if widgets::button::toolbar_icon(ui, Icon::Locate, label, help, Some(active), true).clicked() {
+        if active {
+            editor.system_follow = None;
+        } else {
+            follow(editor, vec![id.clone()]);
+        }
+    }
+}
+
 pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some((prepared, observation)) = editor.displayed_capture().filter(|_| runtime(editor))
     else {
         return;
     };
-    if systems(&prepared.root).next().is_none() {
+    if robots(prepared).next().is_none() {
         return;
     }
     let target = target(editor, prepared).map(|scope| {
@@ -127,11 +169,11 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     let label = if following.is_some() {
         "Following"
     } else {
-        "System"
+        "Robot view"
     };
     let help = following.as_ref().map_or_else(
-        || "Frame or follow a System in the simulation.".to_owned(),
-        |(_, name)| format!("Following {name}. Open System camera actions."),
+        || "Frame a robot or follow it as it moves.".to_owned(),
+        |(_, name)| format!("Following {name}. Change the outside view."),
     );
     let contents = |ui: &mut egui::Ui| {
         use widgets::submenu as menu;
@@ -140,10 +182,10 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
             if menu::command(
                 ui,
                 Icon::Focus,
-                "Frame System",
+                "Frame robot",
                 "",
                 true,
-                "Fit this System in the viewport and stop following.",
+                "Fit this robot in the viewport and stop following.",
             ) {
                 editor.system_follow = None;
                 frame(editor, FrameTarget::System(scope.clone()));
@@ -154,20 +196,20 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                 && menu::command(
                     ui,
                     Icon::Navigation,
-                    "Follow System",
+                    "Follow robot",
                     "",
                     *can_follow,
                     if *can_follow {
-                        "Keep this System in view while you orbit, pan or zoom."
+                        "Keep this robot in view while you orbit, pan or zoom."
                     } else {
-                        "Following requires a primary body in the captured System."
+                        "Choose a robot with a primary body to follow."
                     },
                 )
             {
                 follow(editor, scope.clone());
             }
         } else {
-            menu::section(ui, "Select a System in the Scene Browser.");
+            menu::section(ui, "Select a robot in the room.");
         }
         if let Some((_, name)) = &following
             && menu::command(

@@ -39,7 +39,9 @@ pub(crate) fn viewport(
         .constrain_to(bounds)
         .enabled(ui.is_enabled())
         .show(ui.ctx(), |ui| {
-            widgets::surface::Surface::Frosted
+            widgets::surface::Surface::Viewport
+                .frame()
+                .inner_margin(24.)
                 .show(ui, |ui| {
                     ui.set_width((bounds.width() - 50.).min(320.));
                     ui.spacing_mut().item_spacing.y = 10.;

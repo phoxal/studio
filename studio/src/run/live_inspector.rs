@@ -68,7 +68,8 @@ impl Setting {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Direct {
     Velocity(f64),
     Effort(f64),
@@ -132,6 +133,7 @@ pub(crate) struct Lease {
     pub until: Instant,
 }
 
+#[cfg(test)]
 impl Lease {
     pub(crate) fn single(address: Address, command: Direct, until: Instant) -> Self {
         Self {
@@ -143,16 +145,13 @@ impl Lease {
 
 impl super::Prepared {
     pub(crate) fn allows_direct(&self) -> bool {
-        self.powered.hosts.is_empty()
+        self.purpose == super::Purpose::Manual
+            && self.powered.hosts.is_empty()
             && self.powered.plan.drivers.is_empty()
             && self.powered.plan.programs.is_empty()
     }
-}
-
-impl Simulation {
     fn captured_joint(&self, address: &Address) -> Option<&Joint> {
-        self.prepared
-            .graph
+        self.graph
             .constraints
             .iter()
             .find(|c| &c.address == address)?
@@ -161,14 +160,62 @@ impl Simulation {
     }
 
     fn captured_light(&self, address: &Address) -> Option<&Light> {
-        self.prepared
-            .graph
+        self.graph
             .assembly(&address.scope)?
             .lights
             .iter()
             .find(|light| light.id == address.object)
     }
 
+    /// Rechecked at the worker boundary against the effective device limits.
+    pub(super) fn validate_commands(
+        &self,
+        commands: &BTreeMap<Address, Direct>,
+        tuning: &Tuning,
+    ) -> Result<(), String> {
+        if !self.allows_direct() {
+            return Err(
+                "Programs control this run. Stop it and choose Manual in Run options.".into(),
+            );
+        }
+        let Some(subject) = commands.keys().next().and_then(|a| a.scope.first()) else {
+            return Err("Select devices before sending a command.".into());
+        };
+        if commands.keys().any(|a| a.scope.first() != Some(subject)) {
+            return Err("A manual command can target only one robot at a time.".into());
+        }
+        for (address, &action) in commands {
+            let allowed = match action {
+                Direct::Illuminate => self.captured_light(address).is_some(),
+                Direct::Grip => self
+                    .graph
+                    .assembly(&address.scope)
+                    .is_some_and(|model| model.vacuums.iter().any(|cup| cup.id == address.object)),
+                Direct::Velocity(value) | Direct::Effort(value) => self
+                    .captured_joint(address)
+                    .and_then(|joint| {
+                        let tuned = tuning.joint(address, joint);
+                        let model = tuned.as_ref().unwrap_or(joint).actuation.as_ref()?;
+                        let maximum = match action {
+                            Direct::Velocity(_) if model.servo.is_some() => model.maximum_speed,
+                            Direct::Effort(_) => model.maximum_effort,
+                            _ => return None,
+                        };
+                        Some((-maximum..=maximum).contains(&value))
+                    })
+                    .unwrap_or(false),
+            };
+            if !allowed {
+                return Err(format!(
+                    "The manual command for {address} exceeds the captured device limits."
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Simulation {
     pub(super) fn tune(
         &mut self,
         address: Address,
@@ -176,10 +223,12 @@ impl Simulation {
     ) -> Result<(), String> {
         for &(setting, value) in &changes {
             let default = self
+                .prepared
                 .captured_joint(&address)
                 .and_then(|joint| setting.joint_default(joint))
                 .or_else(|| {
-                    self.captured_light(&address)
+                    self.prepared
+                        .captured_light(&address)
                         .and_then(|light| setting.light_default(light))
                 })
                 .ok_or("This setting is unavailable on the captured capability.")?;
@@ -228,40 +277,8 @@ impl Simulation {
         {
             return Ok(());
         }
-        if !self.prepared.allows_direct() {
-            return Err(
-                "Programs own this simulation. Use Try manually in Devices to control components."
-                    .into(),
-            );
-        }
-        for (address, &action) in &lease.commands {
-            let allowed = match action {
-                Direct::Illuminate => self.captured_light(address).is_some(),
-                Direct::Grip => self
-                    .prepared
-                    .graph
-                    .assembly(&address.scope)
-                    .is_some_and(|model| model.vacuums.iter().any(|cup| cup.id == address.object)),
-                Direct::Velocity(value) | Direct::Effort(value) => self
-                    .captured_joint(address)
-                    .and_then(|joint| {
-                        let tuned = self.powered.live_tuning.joint(address, joint);
-                        let model = tuned.as_ref().unwrap_or(joint).actuation.as_ref()?;
-                        let maximum = match action {
-                            Direct::Velocity(_) if model.servo.is_some() => model.maximum_speed,
-                            Direct::Effort(_) => model.maximum_effort,
-                            _ => return None,
-                        };
-                        Some((-maximum..=maximum).contains(&value))
-                    })
-                    .unwrap_or(false),
-            };
-            if !allowed {
-                return Err(format!(
-                    "The manual command for {address} exceeds the captured device limits."
-                ));
-            }
-        }
+        self.prepared
+            .validate_commands(&lease.commands, &self.powered.live_tuning)?;
         self.powered.direct = Some(lease);
         Ok(())
     }
@@ -367,8 +384,13 @@ mod tests {
         drop(editor);
         let reopened = crate::documents::DocumentSession::open(&system).unwrap();
         assert_eq!(reopened.root().digest(), connected);
-        let prepared =
-            Prepared::capture(&package.join("scene.xml"), &AtomicBool::new(false)).unwrap();
+        let prepared = Prepared::capture_saved(
+            crate::resolution::resolve(package.join("scene.xml")).unwrap(),
+            crate::run::Purpose::Manual,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
         assert!(prepared.powered.hosts.is_empty());
         let shaft: Address = "bench/motor/axle".parse().unwrap();
         let housing: Address = "bench/motor/housing".parse().unwrap();
@@ -419,9 +441,15 @@ mod tests {
 
         let document = crate::documents::DocumentSession::open(&path).unwrap();
         let mut editor = crate::app::Editor::testing(document);
-        crate::try_system::begin(&mut editor).unwrap();
-        let prepared =
-            Prepared::capture(editor.active.as_ref().unwrap(), &AtomicBool::new(false)).unwrap();
+        editor.new_scenario_from_active();
+        assert!(editor.untitled(), "{:?}", editor.error);
+        let prepared = Prepared::capture_saved(
+            crate::resolution::resolve(editor.active.as_ref().unwrap()).unwrap(),
+            crate::run::Purpose::Manual,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
         assert!(prepared.powered.hosts.is_empty());
         let addr = Address {
             scope: ["subject", "component"]

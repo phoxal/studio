@@ -74,9 +74,6 @@ pub(super) fn browser(ui: &mut egui::Ui, editor: &mut Editor, reveal_current: bo
         return;
     }
     heading(ui, editor, false);
-    if super::activity::design_active(editor) {
-        super::component_properties::button(ui, editor);
-    }
     if crate::construction::shaping_active(editor) {
         ui.disable();
     }
@@ -117,7 +114,21 @@ pub(super) fn browser_header(
     let key = key(editor);
     let mut state = ui.data_mut(|d| d.get_temp_mut_or_default::<State>(key).clone());
     let mut focus = false;
-    widgets::panel_header::section(ui, "Browser", |ui| {
+    let design = super::activity::design_active(editor);
+    let title = if design && editor.editing_in_room() {
+        editor
+            .graph
+            .as_ref()
+            .and_then(|graph| graph.named_scope(&editor.occurrence))
+            .map(str::to_owned)
+            .or_else(|| editor.document().map(|doc| doc.header().name.clone()))
+            .unwrap_or_else(|| "Parts".into())
+    } else if super::scene::active(editor) && !crate::scenario_ui::visual_active(editor) {
+        "Room".into()
+    } else {
+        "Browser".into()
+    };
+    widgets::panel_header::section(ui, &title, |ui| {
         if widgets::button::toolbar_icon(
             ui,
             Icon::PanelLeft,
@@ -143,6 +154,9 @@ pub(super) fn browser_header(
         {
             state.searching = !state.searching;
             focus = state.searching;
+        }
+        if design {
+            super::component_properties::button(ui, editor);
         }
     });
     let was_filtered = !state.query.is_empty();
@@ -219,9 +233,7 @@ pub(super) fn collection(
                     .filter(|battery| battery.body.is_none())
                     .count(),
         ),
-        ("Components" | "Systems" | "Participants", definition) => {
-            Some(definition.children().len())
-        }
+        ("Components" | "Systems" | "Objects", definition) => Some(definition.children().len()),
         ("Connections", definition) => definition.integration().map(|i| i.attachments.len()),
         ("Frames", Definition::Scene(scene)) => Some(scene.frames.len()),
         _ => None,
@@ -618,7 +630,7 @@ pub(super) fn group_contains(
             .joints
             .iter()
             .any(|joint| owns(doc, &joint.id, selected)),
-        ("Components" | "Systems" | "Participants", definition) => definition
+        ("Components" | "Systems" | "Objects", definition) => definition
             .children()
             .iter()
             .any(|child| owns(doc, &ObjectId::new(child.id.as_str()).unwrap(), selected)),
@@ -788,7 +800,7 @@ r#"<solid id="section-{number}" label="Section {number}" geometry="box" size="0.
         assert!(solid.contains_key("Section 1"));
 
         let tools = frame(&ctx, &mut editor, vec![]);
-        assert!(tools["Joint"].y < tools["Assemble"].y);
+        assert!((tools["Joint"].y - tools["Solid"].y).abs() <= 1.);
         click(&ctx, &mut editor, "Solid");
         let shapes = frame(&ctx, &mut editor, vec![]);
         assert!(shapes.contains_key("Box"));

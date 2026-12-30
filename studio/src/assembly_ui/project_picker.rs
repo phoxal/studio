@@ -207,7 +207,6 @@ pub(super) fn available(editor: &Editor) -> bool {
 fn can_choose_component(editor: &Editor) -> bool {
     editor.editable()
         && !editor.untitled()
-        && !crate::try_system::active(editor)
         && editor.document().is_some_and(|document| {
             document.kind().is_assembly() && document.can_include_components()
         })
@@ -492,8 +491,8 @@ fn review(
         editor,
         entry.path.clone(),
         entry.alias.clone(),
-        project.manifest.clone(),
-        project.revision,
+        project,
+        None,
         entry.revision,
     )
 }

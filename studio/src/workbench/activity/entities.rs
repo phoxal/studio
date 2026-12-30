@@ -4,9 +4,6 @@ use super::*;
 use phoxal::model::identity::InstanceId;
 
 pub(super) fn current_kind(editor: &Editor) -> Option<Kind> {
-    if crate::try_system::active(editor) {
-        return editor.try_system.as_ref().map(|preview| preview.visit.kind);
-    }
     editor.document().map(|document| document.kind())
 }
 
@@ -17,8 +14,6 @@ pub(in crate::workbench) fn navigation_blocker(editor: &Editor) -> Option<&'stat
         Some(crate::app::DESIGN_DRAFT_FINISH)
     } else if crate::construction::import_active(editor) {
         Some("Finish or cancel the geometry import.")
-    } else if crate::try_system::owns_session(editor) || editor.has_scene_return() {
-        Some("Return to the owning definition before opening another entity.")
     } else if editor.navigation_has_edit()
         || super::super::devices::has_cable_draft(editor)
         || crate::scenario_ui::has_draft(editor)
@@ -31,163 +26,44 @@ pub(in crate::workbench) fn navigation_blocker(editor: &Editor) -> Option<&'stat
 }
 
 pub(in crate::workbench) fn can_browse(editor: &Editor) -> bool {
-    editor.simulation_parent().is_none()
-        && navigation_blocker(editor).is_none()
-        && navigation::project_manifest(editor).is_some()
+    navigation_blocker(editor).is_none() && navigation::project_manifest(editor).is_some()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::workbench) enum Phase {
-    Assemble,
-    Design,
-    Devices,
-    Source,
-    Test,
-    Simulate,
-    PreviewScene,
-    Configure,
-    Hardware,
-    Run,
-}
+impl Activity {
+    pub(in crate::workbench) fn available(self, editor: &Editor) -> bool {
+        navigation_blocker(editor).is_none()
+            && self != Self::current(editor)
+            && current_kind(editor).is_some_and(|kind| activities(kind).contains(&self))
+            && (self != Self::Hardware || cfg!(unix))
+    }
 
-impl Phase {
-    fn label(self) -> &'static str {
+    fn label(self, kind: Kind) -> &'static str {
         match self {
-            Self::Assemble => "Assemble",
+            Self::Design if kind == Kind::System => "Assemble",
             Self::Design => "Design",
-            Self::Devices => "Devices",
-            Self::Source => "Source",
-            Self::Test => "Test",
-            Self::Simulate => "Simulate",
-            Self::PreviewScene => "Preview Scene",
-            Self::Configure => "Setup",
-            Self::Run => "Play",
+            Self::Wiring => "Wiring",
+            Self::Setup => "Room",
             Self::Hardware => "Hardware Test",
         }
     }
 
     fn icon(self) -> Icon {
         match self {
-            Self::Assemble => Icon::System,
             Self::Design => Icon::Design,
-            Self::Devices => Icon::Hardware,
-            Self::Source => Icon::FileCode,
-            Self::Test => Icon::Experiment,
-            Self::Simulate | Self::PreviewScene | Self::Run => Icon::Play,
-            Self::Configure => Icon::Settings,
+            Self::Wiring => Icon::Driver,
+            Self::Setup => Icon::Scene,
             Self::Hardware => Icon::Hardware,
         }
     }
-
-    fn enabled(self, editor: &Editor) -> bool {
-        self != Self::Hardware || cfg!(unix) && editor.session.is_some()
-    }
-
-    fn activity(self) -> Activity {
-        match self {
-            Self::Assemble | Self::Design | Self::Configure => Activity::Design,
-            Self::Devices | Self::Source => Activity::Devices,
-            Self::Test | Self::Simulate | Self::PreviewScene | Self::Run | Self::Hardware => {
-                Activity::Test
-            }
-        }
-    }
-
-    pub(in crate::workbench) fn available(self, editor: &Editor) -> bool {
-        navigation_blocker(editor).is_none()
-            && self.enabled(editor)
-            && if matches!(self, Self::Configure | Self::Run) {
-                current_kind(editor) == Some(Kind::Scenario)
-                    && active_phase(editor, Kind::Scenario) != self
-            } else {
-                rail_kind(editor).is_some_and(|kind| {
-                    phases(editor, kind).contains(&self) && rail_phase(editor, kind) != self
-                })
-            }
-    }
-
-    pub(in crate::workbench) fn select(self, editor: &mut Editor) {
-        if navigation_blocker(editor).is_some() {
-            return;
-        }
-        editor.cancel_viewport_command();
-        if self == Self::Simulate {
-            editor.switch_tab_simulation(crate::app::SimulationTarget::Resume);
-            return;
-        }
-        if matches!(
-            self,
-            Self::Assemble | Self::Design | Self::Devices | Self::Hardware
-        ) && let Err(error) = editor.leave_tab_simulation()
-        {
-            editor.fail(error);
-            return;
-        }
-        if self == Self::Configure
-            && let Err(error) = editor.run.stop()
-        {
-            editor.fail(error);
-            return;
-        }
-        self.activity().switch_here(editor);
-        if Activity::current(editor) != self.activity() {
-            return;
-        }
-        #[cfg(unix)]
-        {
-            editor.activity.in_hardware = self == Self::Hardware;
-        }
-        if self == Self::Run
-            && editor.run.state.mode == crate::run::Mode::Stopped
-            && !editor.run.preparing
-            && let Err(error) = crate::run_ui::start_scenario_play(editor)
-        {
-            editor.fail(error);
-        }
-    }
 }
 
-fn phases(editor: &Editor, kind: Kind) -> &'static [Phase] {
-    use Phase::*;
-    if crate::try_system::active(editor) {
-        return &[Test];
-    }
+/// The first activity is the default when entering this kind of definition.
+pub(super) fn activities(kind: Kind) -> &'static [Activity] {
+    use Activity::*;
     match kind {
-        Kind::System => &[Assemble, Devices, Simulate, Hardware],
-        Kind::Component => &[Design, Devices, Simulate, Hardware],
-        Kind::Scene => &[Design, PreviewScene],
-        Kind::Scenario => &[Configure, Run],
-        Kind::Behavior => &[Source],
-    }
-}
-
-fn active_phase(editor: &Editor, kind: Kind) -> Phase {
-    if super::hardware_active(editor) {
-        return Phase::Hardware;
-    }
-    match (kind, Activity::current(editor)) {
-        (Kind::Scene, Activity::Test) => Phase::PreviewScene,
-        (Kind::Scenario, Activity::Test) => Phase::Run,
-        (Kind::Scenario, Activity::Design) => Phase::Configure,
-        (Kind::System, Activity::Design) => Phase::Assemble,
-        (_, Activity::Design) => Phase::Design,
-        (Kind::Behavior, Activity::Devices) => Phase::Source,
-        (_, Activity::Devices) => Phase::Devices,
-        (_, Activity::Test) => Phase::Test,
-    }
-}
-
-fn rail_kind(editor: &Editor) -> Option<Kind> {
-    editor
-        .simulation_parent_kind()
-        .or_else(|| current_kind(editor))
-}
-
-fn rail_phase(editor: &Editor, kind: Kind) -> Phase {
-    if editor.simulation_parent().is_some() {
-        Phase::Simulate
-    } else {
-        active_phase(editor, kind)
+        Kind::System | Kind::Component => &[Design, Wiring, Hardware],
+        Kind::Scene | Kind::Scenario => &[Setup],
+        Kind::Behavior => &[Wiring],
     }
 }
 
@@ -196,13 +72,13 @@ pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Edit
     const SIDE_PADDING: i8 = 3;
     const ICON_SIZE: f32 = 21.;
 
-    let Some(kind) = rail_kind(editor) else {
+    let Some(kind) = current_kind(editor) else {
         return;
     };
-    if phases(editor, kind).len() < 2 {
+    if activities(kind).len() < 2 {
         return;
     }
-    let phase = rail_phase(editor, kind);
+    let current = Activity::current(editor);
     egui::Panel::left("document-activity-rail")
         .show_separator_line(false)
         .exact_size(BUTTON_SIZE + 2. * f32::from(SIDE_PADDING))
@@ -214,10 +90,10 @@ pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Edit
         .show(root, |ui| {
             ui.spacing_mut().item_spacing.y = 5.;
             let blocker = navigation_blocker(editor);
-            for &option in phases(editor, kind) {
-                let active = option == phase;
-                let enabled = active || (blocker.is_none() && option.enabled(editor));
-                let label = option.label();
+            for &option in activities(kind) {
+                let active = option == current;
+                let enabled = active || option.available(editor);
+                let label = option.label(kind);
                 let response = widgets::button::toolbar_glyph_button(
                     ui,
                     label,
@@ -225,25 +101,29 @@ pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Edit
                     enabled,
                     egui::Vec2::splat(BUTTON_SIZE),
                     |painter, center, color| {
-                        let caption = match option {
-                            Phase::Hardware => "HW Test",
-                            Phase::PreviewScene => "Preview",
-                            _ => label,
-                        };
+                        let physical = option == Activity::Hardware;
                         ui::icons::paint_sized(
                             painter,
-                            center - egui::vec2(0., 8.),
+                            center - egui::vec2(0., if physical { 13. } else { 8. }),
                             option.icon(),
                             color,
                             ICON_SIZE,
                         );
-                        painter.text(
-                            center + egui::vec2(0., 13.),
-                            egui::Align2::CENTER_CENTER,
-                            caption,
-                            egui::FontId::proportional(11.),
-                            color,
-                        );
+                        let caption = |text, offset| {
+                            painter.text(
+                                center + egui::vec2(0., offset),
+                                egui::Align2::CENTER_CENTER,
+                                text,
+                                egui::FontId::proportional(11.),
+                                color,
+                            );
+                        };
+                        if physical {
+                            caption("Hardware", 5.);
+                            caption("Test", 18.);
+                        } else {
+                            caption(label, 13.);
+                        }
                     },
                 );
                 let mut tooltip = if enabled {
@@ -267,29 +147,10 @@ pub(in crate::workbench) fn activity_rail(root: &mut egui::Ui, editor: &mut Edit
                     }
                 });
                 if response.clicked() && !active {
-                    option.select(editor);
+                    option.switch_here(editor);
                 }
             }
         });
-}
-
-pub(in crate::workbench) fn simulation_phases(ui: &mut egui::Ui, editor: &mut Editor) {
-    let active = active_phase(editor, Kind::Scenario);
-    for phase in [Phase::Configure, Phase::Run] {
-        let selected = active == phase;
-        if widgets::tabs::workspace(
-            ui,
-            phase.icon(),
-            phase.label(),
-            selected,
-            selected || navigation_blocker(editor).is_none(),
-        )
-        .clicked()
-            && !selected
-        {
-            phase.select(editor);
-        }
-    }
 }
 
 fn selected_occurrence(editor: &Editor) -> Option<&crate::resolution::Occurrence> {
@@ -311,10 +172,7 @@ fn selected_occurrence(editor: &Editor) -> Option<&crate::resolution::Occurrence
 }
 
 pub(in crate::workbench) fn related_entities(ui: &mut egui::Ui, editor: &mut Editor) {
-    if editor.simulation_parent().is_some()
-        || crate::try_system::active(editor)
-        || crate::scenario_ui::visual_active(editor)
-    {
+    if crate::scenario_ui::visual_active(editor) {
         return;
     }
     let child = selected_occurrence(editor).and_then(|occurrence| {
@@ -328,16 +186,7 @@ pub(in crate::workbench) fn related_entities(ui: &mut egui::Ui, editor: &mut Edi
         Some((id, document.kind(), document.header().name.clone()))
     });
     let scene = super::super::scene::linked_scene(editor);
-    let simulation = crate::run_ui::other_simulation(editor)
-        .and_then(|document| {
-            Some((
-                crate::run_ui::simulation_owner(editor)?.to_owned(),
-                document.kind(),
-                document.header().name.clone(),
-            ))
-        })
-        .filter(|_| can_browse(editor) && !(super::test_active(editor) && kind_is_world(editor)));
-    if child.is_none() && scene.is_none() && simulation.is_none() {
+    if child.is_none() && scene.is_none() {
         return;
     }
     let button = widgets::button::toolbar_icon(
@@ -378,29 +227,8 @@ pub(in crate::workbench) fn related_entities(ui: &mut egui::Ui, editor: &mut Edi
         {
             super::super::scene::open_linked_scene(editor, path);
             ui.close();
-            return;
-        }
-        if let Some((path, kind, name)) = simulation
-            && widgets::submenu::command(
-                ui,
-                Icon::Play,
-                &format!("Return to simulation · {name}"),
-                "",
-                true,
-                "Open the retained simulation in its own workspace.",
-            )
-        {
-            match navigation::open_entity(editor, &path, kind) {
-                Ok(()) => Activity::Test.switch_here(editor),
-                Err(error) => editor.fail(error),
-            }
-            ui.close();
         }
     });
-}
-
-fn kind_is_world(editor: &Editor) -> bool {
-    current_kind(editor).is_some_and(Kind::is_world)
 }
 
 pub(in crate::workbench) fn scoped_history(ui: &mut egui::Ui, editor: &mut Editor) {

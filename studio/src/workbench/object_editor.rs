@@ -35,6 +35,18 @@ pub fn renaming(editor: &Editor) -> Option<&ObjectId> {
 pub fn selection_clicked(editor: &mut Editor) {
     editor.object_editor.last = None;
 }
+
+/// Keep a pointer selection in the viewport. A tree pick or a request for
+/// properties can still open the detailed editor for the same object.
+pub(crate) fn keep_on_canvas(editor: &mut Editor) {
+    if editor.edit_in_progress_except_occurrence_inspection() {
+        return;
+    }
+    cancel_clean(editor);
+    editor.object_editor.last = target(editor);
+    editor.object_editor.pending = None;
+    editor.object_editor.rename_at = None;
+}
 /// Highlight the object within the task that already owns the interaction.
 pub(crate) fn select_for_task(editor: &mut Editor, id: ObjectId) {
     editor.select(id);
@@ -286,6 +298,11 @@ pub fn follow_selection(ctx: &egui::Context, editor: &mut Editor) {
     {
         return;
     }
+    // The captured tree and the viewport share a readout while playing.
+    // A pick may highlight the corresponding object but must never edit it.
+    if scene::active(editor) && !scene::authoring_setup(editor) {
+        return;
+    }
     let next = target(editor);
     if crate::assembly_ui::placement_child(editor).is_some_and(|child| {
         next.as_ref()
@@ -308,7 +325,7 @@ pub fn follow_selection(ctx: &egui::Context, editor: &mut Editor) {
         return;
     }
     if super::activity::design_active(editor)
-        && editor.spatial.transform_enabled
+        && editor.spatial.tool == spatial::Tool::Handles
         && next.is_some()
         && editor.object_editor.last != next
         && editor.object_editor.relationship != next

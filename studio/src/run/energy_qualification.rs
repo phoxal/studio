@@ -3782,3 +3782,72 @@ fn stalled_ideal_motor_debits_effort_losses_without_mechanical_work() {
     assert_eq!(funded.electrical_j, 1.);
     assert_eq!(funded.impulse, 0.5);
 }
+
+#[test]
+fn manual_room_keeps_selected_batteries_and_external_supplies_per_participant() {
+    use crate::resources::Consumer;
+    let folder = tempfile::tempdir().unwrap();
+    let sensor = r#"<solid id="body" geometry="box" size="0.1 0.1 0.1"/><primary body="body"/>
+<contact_sensor id="touch" body="body" period_ns="2000000" freshness_ns="6000000" power_w="1"/>"#;
+    let battery = r#"<battery id="cell" body="body" capacity_j="1" initial_j="0.001" max_w="2" voltage="12"/>"#;
+    let selected = format!(
+        r#"{sensor}{battery}
+<battery id="reserve" body="body" capacity_j="3" initial_j="3" max_w="2" voltage="12"/>
+<power battery="cell"/>"#
+    );
+    source(
+        &folder.path().join("selected.xml"),
+        "component",
+        1,
+        &selected,
+    );
+    source(
+        &folder.path().join("powered.xml"),
+        "component",
+        2,
+        &format!("{sensor}{battery}"),
+    );
+    source(&folder.path().join("bare.xml"), "component", 3, sensor);
+    for (name, id) in [("powered", 4), ("bare", 5)] {
+        source(
+            &folder.path().join(format!("robot-{name}.xml")),
+            "component",
+            id,
+            &format!(
+                r#"<include id="part" ownership="owned" path="{name}.xml"/><primary child="part"/>"#
+            ),
+        );
+    }
+    let scene = folder.path().join("scene.xml");
+    source(
+        &scene,
+        "scene",
+        6,
+        r#"
+<include id="selected" ownership="owned" path="selected.xml"/>
+<include id="powered" ownership="owned" path="robot-powered.xml" position="1 0 0"/>
+<include id="bare" ownership="owned" path="robot-bare.xml" position="2 0 0"/>"#,
+    );
+    let root = crate::resolution::resolve(&scene).unwrap();
+    root.require_valid().unwrap();
+    let plan = crate::resources::Plan::devices(&root, 2_000_000);
+    assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+    let load = |path: &str| {
+        Consumer::Physical(
+            path.split('/')
+                .map(|s| InstanceId::new(s).unwrap())
+                .collect(),
+        )
+    };
+    for name in ["selected", "powered/part"] {
+        let consumer = load(name);
+        let supply = &plan.power[&consumer];
+        assert_eq!(supply.capability.as_str(), "cell");
+        assert_eq!(Some(&supply.scope), consumer.simulation_scope());
+        assert!(!plan.has_external_power(&consumer));
+    }
+    assert!(plan.has_external_power(&load("bare/part")));
+    assert!(!plan.power.contains_key(&load("bare/part")));
+    let programmed = crate::resources::Plan::resolve(&root, 2_000_000);
+    assert!(!programmed.has_external_power(&load("bare/part")));
+}

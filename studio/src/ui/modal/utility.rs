@@ -61,7 +61,7 @@ fn sync(
                 .preferences
                 .panel_layouts
                 .update(route, |layout| layout.detached = false);
-            if route == "console" && crate::workbench::activity::test_active(&editor) {
+            if route == "console" && crate::workbench::activity::setup_active(&editor) {
                 crate::workbench::open_console(&mut editor);
             }
         }

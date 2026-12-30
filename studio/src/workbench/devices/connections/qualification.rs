@@ -12,7 +12,7 @@ fn connection_discloses_payload_fields_without_editing_the_system() {
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    super::super::Activity::Devices.select(&mut editor);
+    super::super::Activity::Wiring.select(&mut editor);
     for action in ["Validate", "Table"] {
         let nodes = frame(&ctx, &mut editor, None);
         click(
@@ -80,7 +80,7 @@ fn connect_two_graph_routes_without_revalidating_between_them() {
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    super::super::Activity::Devices.select(&mut editor);
+    super::super::Activity::Wiring.select(&mut editor);
     frame(&ctx, &mut editor, None);
     let validate = control(&frame(&ctx, &mut editor, None), "Validate")
         .1
@@ -176,7 +176,7 @@ fn selected_input_review_survives_compatibility_recheck_in_the_inspector() {
     let ctx = egui::Context::default();
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
-    super::super::Activity::Devices.select(&mut editor);
+    super::super::Activity::Wiring.select(&mut editor);
     frame(&ctx, &mut editor, None);
 
     // Seed the same Inspector draft that dropping the graph connection creates.

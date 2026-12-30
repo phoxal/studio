@@ -312,9 +312,9 @@ fn open(editor: &mut Editor, ctx: &egui::Context, entry: &Entry) -> Result<(), S
         return Err("This search result belongs to a different Project.".into());
     }
     let (destination, scope) = match &entry.focus {
-        Focus::Software(_) => (Activity::Devices, &[][..]),
-        _ if site.kind.is_world() => (Activity::Test, site.scope.as_slice()),
-        _ if site.kind == Kind::Behavior => (Activity::Devices, site.scope.as_slice()),
+        Focus::Software(_) => (Activity::Wiring, &[][..]),
+        _ if site.kind.is_world() => (Activity::Setup, site.scope.as_slice()),
+        _ if site.kind == Kind::Behavior => (Activity::Wiring, site.scope.as_slice()),
         _ => (Activity::Design, site.scope.as_slice()),
     };
     activity::open_authored_target(editor, destination, &site.root, scope, |root| {
@@ -430,10 +430,10 @@ mod tests {
             .apply(&[Edit::RenameRoot("Applied renamed geometry".into())])
             .unwrap();
         assert!(reveal(&mut editor, &ctx, scenario_row));
-        assert_eq!(Activity::current(&editor), Activity::Test);
+        assert_eq!(Activity::current(&editor), Activity::Setup);
         assert_eq!(editor.active.as_deref(), Some(scenario.as_path()));
         assert!(!reveal(&mut editor, &ctx, left));
-        assert_eq!(Activity::current(&editor), Activity::Test);
+        assert_eq!(Activity::current(&editor), Activity::Setup);
         assert_eq!(editor.active.as_deref(), Some(scenario.as_path()));
         assert!(editor.project_tabs().any(crate::state::source_dirty));
         let refreshed = collect(&editor);

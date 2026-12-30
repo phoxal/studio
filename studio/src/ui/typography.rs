@@ -15,15 +15,38 @@ pub fn install(ctx: &egui::Context) {
         "Inter Semibold".into(),
         FontData::from_static(include_bytes!("../../assets/Inter-SemiBold.ttf")).into(),
     );
-    fonts
-        .families
-        .get_mut(&FontFamily::Proportional)
-        .unwrap()
-        .insert(0, "Inter".into());
+    let labels = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
+    labels.insert(0, "Inter".into());
+    // egui ships Hack for readouts. Use it last for symbols that the
+    // proportional faces lack, including arrows and inverse seconds.
+    labels.push("Hack".into());
     let mut heading = vec!["Inter Semibold".into()];
-    heading.extend(fonts.families[&FontFamily::Proportional].clone());
+    heading.extend_from_slice(labels);
     fonts
         .families
         .insert(FontFamily::Name("Inter Semibold".into()), heading);
     ctx.set_fonts(fonts);
+}
+
+#[test]
+fn studio_symbols_survive_in_headings_labels_and_readouts() {
+    let ctx = egui::Context::default();
+    install(&ctx);
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        ui.fonts_mut(|fonts| {
+            for family in [
+                FontFamily::Proportional,
+                semibold(14.).family,
+                FontFamily::Monospace,
+            ] {
+                let mut font = fonts.fonts.font(&family);
+                let supported = font.characters();
+                for ch in "·…’°↔²×›→“”±−⁻¹–Δ³µπé⌘★↑↓≈".chars()
+                {
+                    assert!(supported.contains_key(&ch), "{family:?} lacks {ch}");
+                }
+            }
+        });
+    })
+    .drop_without_applying_deltas();
 }

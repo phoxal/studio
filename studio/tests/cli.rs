@@ -1639,7 +1639,7 @@ fn saved_components_and_systems_run_on_temporary_default_ground() {
         );
         let progress = String::from_utf8_lossy(&output.stderr);
         assert!(progress.starts_with("Resolving the saved simulation source…\n"));
-        assert!(progress.contains("Preparing the preview on Default ground…"));
+        assert!(progress.contains("Placing the design on the ground…"));
         assert!(progress.contains("Running simulation for 2 steps…"));
         assert!(progress.ends_with("Collecting simulation results…\n"));
         assert!(!progress.contains('\x1b'));
@@ -1663,7 +1663,10 @@ fn saved_components_and_systems_run_on_temporary_default_ground() {
         .output()
         .unwrap();
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Create or add a Component"));
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("Add a component before placing this robot")
+    );
     assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 3);
     assert_eq!(
@@ -4062,11 +4065,11 @@ impl Program {
         (
             "relay",
             r#"#![no_std]
-use phoxal::{api::Error, behavior::Context, port::{Command, CommandIn, CommandOut}};
+use phoxal::{api::Error, behavior::Context, port::{Command, CommandIn, ContinuousCommandIn, CommandOut}};
 #[phoxal::ports]
 pub struct Ports {
     pub once: CommandIn<bool>,
-    pub held: CommandIn<bool>,
+    pub held: ContinuousCommandIn<bool>,
     pub stale: CommandIn<bool>,
     pub send_once: CommandOut<bool>,
     pub send_held: CommandOut<bool>,
@@ -4103,13 +4106,13 @@ impl Program {
             r#"#![no_std]
 use phoxal::{
     api::Error, behavior::Context, capabilities::light::{LightClient, SetLight},
-    port::{CommandIn, StateIn},
+    port::{CommandIn, ContinuousCommandIn, StateIn},
 };
 #[phoxal::ports]
 pub struct Ports {
     pub light: LightClient,
     pub once: CommandIn<bool>,
-    pub held: CommandIn<bool>,
+    pub held: ContinuousCommandIn<bool>,
     pub state: StateIn<u32>,
 }
 pub struct Program { ports: Ports, authorized: bool }

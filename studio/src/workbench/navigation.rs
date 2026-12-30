@@ -4,6 +4,7 @@ use crate::state::NavigationInput;
 
 #[derive(Default)]
 pub(super) struct History {
+    pub(super) pan: bool,
     previous: Option<PreviousView>,
     gesture: Option<Gesture>,
 }
@@ -54,7 +55,7 @@ pub(crate) fn remember(editor: &mut Editor, before: crate::camera::View) {
 }
 
 fn record(editor: &mut Editor, before: crate::camera::View, gesture: Option<Gesture>) {
-    if !super::activity::design_active(editor)
+    if !(super::activity::design_active(editor) || super::activity::setup_active(editor))
         || crate::construction::shaping_active(editor)
         || before == editor.view
     {
@@ -95,6 +96,28 @@ pub(super) fn restore_previous(editor: &mut Editor) {
 }
 
 pub fn menu(ui: &mut egui::Ui, editor: &mut Editor) {
+    if super::activity::design_active(editor) || super::scene::active(editor) {
+        let pan = &mut editor.activity.camera_history.pan;
+        widgets::submenu::section(ui, "Drag empty space");
+        for (active, icon, name, help) in [
+            (
+                false,
+                Icon::Rotate,
+                "Orbit",
+                "Rotate around the current focus.",
+            ),
+            (
+                true,
+                Icon::Navigation,
+                "Pan",
+                "Slide the view without turning it.",
+            ),
+        ] {
+            if widgets::submenu::choice(ui, icon, name, *pan == active, help) {
+                *pan = active;
+            }
+        }
+    }
     widgets::submenu::section(ui, "Navigation input");
     for value in NavigationInput::ALL {
         if widgets::submenu::choice(
@@ -122,7 +145,7 @@ pub fn menu(ui: &mut egui::Ui, editor: &mut Editor) {
             Icon::Mouse,
             "Mouse",
             "Wheel to zoom · Shift + wheel to pan",
-            "Middle drag to pan · Right drag to orbit",
+            "Right-drag to orbit · Middle drag to pan",
         );
     }
     if selected != NavigationInput::Mouse {
@@ -167,7 +190,9 @@ pub fn viewport_scroll(ui: &egui::Ui, editor: &mut Editor, allowed: bool) {
         && !popup_blocks_camera(ui.ctx())
         && !spatial::dragging(editor)
         && ui.ctx().pointer_hover_pos().is_some_and(|at| {
-            editor.canvas.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id())
+            editor.canvas.contains(at)
+                && ui.ctx().layer_id_at(at) == Some(ui.layer_id())
+                && !crate::ui::annotations::covered(ui.ctx(), at)
         })
     {
         scroll(ui.ctx(), editor, true);
@@ -203,14 +228,32 @@ pub(super) fn drag(
     modifiers: egui::Modifiers,
 ) {
     if let Some(motion) = drag_motion(response, modifiers) {
-        if response.drag_started() {
-            editor.activity.camera_history.gesture = None;
-        }
-        if delta != egui::Vec2::ZERO {
-            let before = editor.view.clone();
-            apply_motion(editor, motion, delta);
-            record(editor, before, Some(Gesture::Drag(response.id, motion)));
-        }
+        drag_camera(editor, response, delta, motion);
+    }
+}
+
+pub(super) fn drag_blank(editor: &mut Editor, response: &egui::Response) {
+    drag_camera(
+        editor,
+        response,
+        response.ctx.input(|i| i.pointer.delta()),
+        if editor.activity.camera_history.pan {
+            Motion::Pan
+        } else {
+            Motion::Orbit
+        },
+    );
+    response.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+}
+
+fn drag_camera(editor: &mut Editor, response: &egui::Response, delta: egui::Vec2, motion: Motion) {
+    if response.drag_started() {
+        editor.activity.camera_history.gesture = None;
+    }
+    if delta != egui::Vec2::ZERO {
+        let before = editor.view.clone();
+        apply_motion(editor, motion, delta);
+        record(editor, before, Some(Gesture::Drag(response.id, motion)));
     }
 }
 

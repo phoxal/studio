@@ -20,16 +20,8 @@ pub(crate) use features::add_feature_menu;
 use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
 use std::{collections::BTreeMap, path::PathBuf};
 use tasks::Task;
-pub(crate) use tasks::exposure::{LinkedExposureOpen, LinkedExposureReturn};
-pub(crate) use tasks::{
-    issue_action, issue_label, open_issue, open_issue_with_context, sampling_name, scope_name,
-};
-pub(crate) fn open_linked_exposure(
-    editor: &mut Editor,
-    open: LinkedExposureOpen,
-) -> Result<(), String> {
-    tasks::exposure::open_linked_root(editor, open)
-}
+pub(crate) use tasks::exposure::LinkedExposureReturn;
+pub(crate) use tasks::{open_issue, sampling_name, scope_name};
 pub(crate) fn return_linked_exposure(
     editor: &mut Editor,
     back: LinkedExposureReturn,
@@ -239,31 +231,23 @@ fn enter_scope(
     Ok(())
 }
 
-fn review(
+/// Keep the containing document and its unsaved edits in their own tab.
+/// A linked repair edits the independent definition, never its read-only occurrence.
+fn visit_owner(
     editor: &mut Editor,
-    scope: &[phoxal::model::identity::InstanceId],
-    joint: Option<ObjectId>,
-    issue: Option<crate::resources::Issue>,
+    scope: &[InstanceId],
     inspect_read_only: bool,
-    timing_context: Option<timing::Context>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     enter_scope(editor, scope)?;
     if editor.editable() || inspect_read_only {
-        open_current(editor, joint.as_ref(), false);
-    } else {
-        let path = editor
-            .active
-            .clone()
-            .ok_or("Resource source is unresolved")?;
-        editor.request(crate::app::Intent::OpenResourceEditor {
-            path,
-            joint,
-            issue,
-            driver_limits: false,
-            timing_context,
-        });
+        return Ok(false);
     }
-    Ok(())
+    let path = editor
+        .active
+        .clone()
+        .ok_or("Resource source is unresolved")?;
+    editor.open_independent_source(path)?;
+    Ok(true)
 }
 fn driver_configuration_target(
     root: &crate::resolution::ResolvedRoot,

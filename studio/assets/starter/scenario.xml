@@ -1,0 +1,4 @@
+<scenario schema="1" version="0.1.0" uid="uid://33ywf5o6sod7wpbekr7issunei" name="First room">
+  <include id="rover" label="Rover" path="system.xml" ownership="owned" uid="uid://jc27br37x5bhvx555zbekpotmm" position="-0.52 0 0.072" placement="free"/>
+  <include id="crate" label="Orange crate" path="components/crate/component.xml" ownership="owned" uid="uid://swdyfbvz3r5w62mmdq3h7dg2qu" position="0.58 0.06 0.15" placement="free"/>
+</scenario>

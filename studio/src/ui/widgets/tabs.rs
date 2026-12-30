@@ -40,56 +40,6 @@ pub(crate) fn inline(
     )
 }
 
-pub(crate) const WORKSPACE_WIDTH: f32 = 104.;
-pub(crate) const WORKSPACE_HEIGHT: f32 = 36.;
-
-pub(crate) fn workspace(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    selected: bool,
-    enabled: bool,
-) -> egui::Response {
-    ui.spacing_mut().item_spacing.x = 0.;
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new("")
-            .frame(false)
-            .min_size(egui::vec2(WORKSPACE_WIDTH, WORKSPACE_HEIGHT)),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, label)
-    });
-    let rect = response.rect.shrink2(egui::vec2(2., 0.));
-    let painter = ui.painter();
-    let ink = if selected {
-        painter.rect_filled(rect, 6., theme::SELECTED.color());
-        let mark = egui::Rect::from_center_size(
-            egui::pos2(rect.center().x, rect.bottom() - 2.),
-            egui::vec2(24., 2.),
-        );
-        painter.rect_filled(mark, 1., theme::ACCENT.color());
-        theme::ACCENT.color()
-    } else if response.hovered() {
-        painter.rect_filled(rect, 6., theme::HOVER.color());
-        theme::TEXT.color()
-    } else if !enabled {
-        theme::DISABLED.color()
-    } else {
-        theme::SECONDARY.color()
-    };
-    let galley =
-        painter.layout_no_wrap(label.to_owned(), crate::ui::typography::semibold(13.), ink);
-    let start = rect.center().x - (galley.size().x + 24.) / 2.;
-    icons::paint(painter, egui::pos2(start + 8., rect.center().y), icon, ink);
-    let y = rect.center().y - galley.size().y / 2.;
-    painter.galley(egui::pos2(start + 24., y), galley, ink);
-    if response.has_focus() {
-        theme::focus_field(ui, rect, 6);
-    }
-    response
-}
-
 pub(crate) fn row(
     ui: &mut egui::Ui,
     id: egui::Id,

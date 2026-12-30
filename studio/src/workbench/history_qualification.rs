@@ -251,10 +251,7 @@ fn structure_add_accessible_names_identify_the_owner_group_and_preserve_menu_act
             vec![("Solids", "Box"), ("Components", "From File…")],
         ),
         (Kind::System, vec![("Components", "From File…")]),
-        (
-            Kind::Scene,
-            vec![("Participants", "From File…"), ("Participants", "Box")],
-        ),
+        (Kind::Scene, vec![("room", "From File…"), ("room", "Box")]),
     ] {
         let folder = tempfile::tempdir().unwrap();
         let mut session = crate::documents::DocumentSession::create(
@@ -329,7 +326,7 @@ fn structure_add_accessible_names_identify_the_owner_group_and_preserve_menu_act
 }
 
 #[test]
-fn native_copy_copies_selected_welcome_text_without_an_editable_field() {
+fn native_copy_copies_selected_recent_files_text_without_an_editable_field() {
     let directory = tempfile::tempdir().unwrap();
     let mut session = crate::documents::DocumentSession::create(
         directory.path(),
@@ -342,7 +339,6 @@ fn native_copy_copies_selected_welcome_text_without_an_editable_field() {
     let mut editor = Editor::testing(session);
     editor.execute(Intent::Close).unwrap();
     let ctx = egui::Context::default();
-    crate::ui::install(&ctx);
     crate::ui::install(&ctx);
     ctx.enable_accesskit();
     let mut clipboard = bevy_egui::EguiClipboard::default();
@@ -362,7 +358,7 @@ fn native_copy_copies_selected_welcome_text_without_an_editable_field() {
     };
     draw(&mut editor, vec![]).drop_without_applying_deltas();
     let output = draw(&mut editor, vec![]);
-    let text = "Opened documents appear here.";
+    let text = "Files you open or save will appear here.";
     let bounds = output
         .platform_output
         .accesskit_update

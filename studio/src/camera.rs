@@ -63,6 +63,27 @@ pub struct View {
     #[serde(skip_serializing)]
     pub pointer_zoom: bool,
 }
+/// Restore a temporary zoom on cancel, unless the user took control of the view.
+pub(crate) struct AutoFrame {
+    before: View,
+    framed: View,
+}
+
+impl AutoFrame {
+    pub(crate) fn changed(before: View, after: &View) -> Option<Self> {
+        (before != *after).then(|| Self {
+            before,
+            framed: after.clone(),
+        })
+    }
+
+    pub(crate) fn restore(self, current: &mut View) {
+        if *current == self.framed {
+            *current = self.before;
+        }
+    }
+}
+
 impl Default for View {
     fn default() -> Self {
         Self {

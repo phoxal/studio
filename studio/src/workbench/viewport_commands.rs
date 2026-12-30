@@ -14,12 +14,6 @@ use crate::{
 use bevy_egui::egui;
 
 pub(crate) const TOOL_ICON_SIZE: f32 = 18.;
-const TOOL_HEIGHT: f32 = 38.;
-const CATEGORY_HEIGHT: f32 = 20.;
-pub(super) const TOOLBAR_HEIGHT: f32 = TOOL_HEIGHT + CATEGORY_HEIGHT;
-const CATEGORY_SPACING: f32 = 5.;
-const TOOL_SPACING: f32 = 2.;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Extrude,
@@ -30,8 +24,7 @@ enum Tool {
     Move,
     PhysicalMaterial,
     Component,
-    SceneParticipant,
-    SceneFrame,
+    LibraryPart,
     Joint,
     Connections,
     Align,
@@ -55,24 +48,12 @@ const COMPONENT_CATEGORIES: &[Category] = &[
 ];
 
 const ASSEMBLY_CATEGORIES: &[Category] = &[
-    ("Placement", &[Component, Move, Align, Connections]),
+    (
+        "Placement",
+        &[Component, LibraryPart, Move, Align, Connections],
+    ),
     ("Inspect", &[Measure, Clearance, Section]),
 ];
-
-const SCENE_CATEGORIES: &[Category] = &[
-    ("Scene", &[SceneParticipant, Move, SceneFrame]),
-    ("Inspect", &[Measure, Clearance, Section]),
-];
-
-fn categories(editor: &Editor) -> &[Category] {
-    match editor.document().as_deref() {
-        Some(doc) if doc.kind() == Kind::Component && !doc.is_composite_component() => {
-            COMPONENT_CATEGORIES
-        }
-        Some(doc) if doc.kind().is_world() => SCENE_CATEGORIES,
-        _ => ASSEMBLY_CATEGORIES,
-    }
-}
 
 impl Tool {
     fn presentation(self) -> (&'static str, Mark, &'static str) {
@@ -109,20 +90,15 @@ impl Tool {
                 Glyph(Icon::Material),
                 "Assign a physical material to a Solid in this Component.",
             ),
+            LibraryPart => (
+                "Add from Library…",
+                Glyph(Icon::Plus),
+                "Choose a motor, camera or other part to fit to the robot.",
+            ),
             Component => (
                 "Component",
                 Glyph(Icon::definition(Kind::Component)),
                 "Design a new Component or place an existing one.",
-            ),
-            SceneParticipant => (
-                "Add",
-                Glyph(Icon::Plus),
-                "Place a System, Component, or test object.",
-            ),
-            SceneFrame => (
-                "Frame",
-                Glyph(Icon::Transform),
-                "Define a named frame in the Scene.",
             ),
             Joint => (
                 "Joint",
@@ -184,17 +160,15 @@ impl Tool {
         match self {
             Extrude | Revolve | Solid | Combine | Round | Joint | Import | Capability
             | PhysicalMaterial => integrated,
-            Component => editor
-                .document()
-                .is_some_and(|doc| !doc.kind().is_world() && doc.can_include_components()),
-            SceneParticipant => super::scene::active(editor),
-            SceneFrame => editor
-                .document()
-                .is_some_and(|doc| doc.kind() == Kind::Scene),
-            Connections => !integrated && !super::scene::active(editor) && self.available(editor),
-            Align => !super::scene::active(editor),
+            Component | LibraryPart => {
+                (self == LibraryPart) == editor.editing_in_room()
+                    && editor
+                        .document()
+                        .is_some_and(|doc| !doc.kind().is_world() && doc.can_include_components())
+            }
+            Connections => !integrated && self.available(editor),
             Clearance => measurement::clearance_available(editor),
-            Move | Measure | Section => true,
+            Move | Measure | Section | Align => true,
         }
     }
 
@@ -217,7 +191,6 @@ impl Tool {
             _ if editing => false,
             Solid | Import => true,
             PhysicalMaterial => construction::material_assignment::has_solids(editor),
-            SceneParticipant | SceneFrame => !crate::scene_ui::has_draft(editor),
             Joint => spatial::connect_targets_available(editor),
             Connections => {
                 selected_attachment(editor).is_some()
@@ -236,10 +209,7 @@ impl Tool {
     }
 
     fn is_menu(self) -> bool {
-        matches!(
-            self,
-            Solid | Component | SceneParticipant | Connections | Align | Capability
-        )
+        matches!(self, Solid | Component | Connections | Align | Capability)
     }
 
     fn menu(self, ui: &mut egui::Ui, editor: &mut Editor) {
@@ -247,7 +217,6 @@ impl Tool {
         match self {
             Solid => construction::primitive_menu(ui, editor),
             Component => super::system::composition_menu(ui, editor),
-            SceneParticipant => super::scene::system_add(ui, editor),
             Connections => {
                 if let Some(id) = selected_attachment(editor)
                     && submenu::command(
@@ -300,13 +269,15 @@ impl Tool {
             construction::begin_shape(editor, shape);
         } else {
             match self {
+                LibraryPart => {
+                    crate::library_ui::open(editor, crate::library_ui::Mode::AddComponent)
+                }
                 Import => construction::begin_import(editor),
                 PhysicalMaterial => construction::material_assignment::begin(editor),
                 Joint => construction::begin_connect(editor),
                 Measure => measurement::begin(editor),
                 Clearance => measurement::begin_clearance(editor),
                 Section => crate::viewport::section::begin(editor),
-                SceneFrame => super::scene::open_frame(editor),
                 _ => unreachable!("only direct tools can be activated"),
             }
         }
@@ -350,73 +321,161 @@ fn selected_attachment(editor: &Editor) -> Option<phoxal::model::identity::Objec
         .map(|link| link.id.clone())
 }
 
-struct ToolbarGroup {
-    label: &'static str,
-    caption_width: f32,
-    tools: Vec<(Tool, f32)>,
-    visible: usize,
+pub(super) const TOOLBAR_HEIGHT: f32 = 40.;
+const MORE: f32 = 32.;
+const GAP: f32 = 3.;
+const GROUP_GAP: f32 = 11.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Style {
+    Inline,
+    Stacked,
+    Icons,
 }
 
-impl ToolbarGroup {
-    fn tools_width(&self, count: usize) -> f32 {
-        self.tools[..count]
-            .iter()
-            .map(|(_, width)| width)
-            .sum::<f32>()
-            + TOOL_SPACING * count.saturating_sub(1) as f32
-    }
-
-    fn width(&self, count: usize) -> f32 {
-        let caption_padding = if count < self.tools.len() { 22. } else { 10. };
-        self.tools_width(count)
-            .max(self.caption_width + caption_padding)
-    }
-}
-
-/// Move commands into overflow in a fixed order as the available width shrinks.
-fn fit_groups(groups: &mut [ToolbarGroup], available: f32) -> bool {
-    let mut width = CATEGORY_SPACING * groups.len().saturating_sub(1) as f32;
-    for group in groups.iter_mut() {
-        group.visible = group.tools.len();
-        width += group.width(group.visible);
-    }
-    if width <= available {
-        return true;
-    }
-
-    // Keep at least one command in each group for as long as space permits.
-    let longest_group = groups
-        .iter()
-        .map(|group| group.tools.len())
-        .max()
-        .unwrap_or(0);
-    for count in (1..=longest_group).rev() {
-        for group in groups.iter_mut().rev() {
-            if group.visible == count {
-                let previous_width = group.width(count);
-                group.visible -= 1;
-                width += group.width(group.visible) - previous_width;
-                if width <= available {
-                    return true;
-                }
-            }
+impl Style {
+    fn width(self, text: f32, menu: bool) -> f32 {
+        let arrow = if menu { 14. } else { 0. };
+        match self {
+            Self::Inline => text + TOOL_ICON_SIZE + 21. + arrow,
+            Self::Stacked => (text + 10. + arrow).max(43.),
+            Self::Icons => 32. + arrow * 0.75,
         }
     }
-    false
+
+    fn text(self, ui: &egui::Ui, label: &str) -> std::sync::Arc<egui::Galley> {
+        let font = if self == Self::Stacked {
+            egui::FontId::proportional(12.)
+        } else {
+            crate::ui::typography::semibold(13.)
+        };
+        ui.painter()
+            .layout_no_wrap(label.into(), font, theme::TEXT.color())
+    }
 }
 
-fn tool_width(ui: &egui::Ui, label: &str, menu: bool) -> f32 {
-    if !theme::toolbar_labels(ui.ctx()) {
-        return if menu { 42. } else { 34. };
+struct Button<'a> {
+    mark: Mark,
+    label: &'a str,
+    help: &'a str,
+    menu: bool,
+    enabled: bool,
+    selected: Option<bool>,
+}
+
+impl Button<'_> {
+    fn show(self, ui: &mut egui::Ui, style: Style) -> egui::Response {
+        let text = style.text(ui, self.label);
+        let width = style.width(text.size().x, self.menu);
+        let arrow = if self.menu { 7. } else { 0. };
+        let height = if style == Style::Stacked {
+            TOOLBAR_HEIGHT
+        } else {
+            32.
+        };
+        let response = widgets::button::toolbar_glyph(
+            ui,
+            self.label,
+            self.help,
+            self.selected,
+            self.enabled,
+            egui::vec2(width, height),
+            |p, center, color| {
+                let left = center.x - width * 0.5;
+                let icon = match style {
+                    Style::Inline => egui::pos2(left + 16., center.y),
+                    Style::Stacked => center - egui::vec2(0., 8.5),
+                    Style::Icons => center - egui::vec2(arrow * 0.7, 0.),
+                };
+                self.mark.paint_sized(p, icon, color, TOOL_ICON_SIZE);
+                if style != Style::Icons {
+                    let origin = if style == Style::Stacked {
+                        center + egui::vec2(-text.size().x * 0.5 - arrow, 2.5)
+                    } else {
+                        egui::pos2(left + 31., center.y - text.size().y * 0.5)
+                    };
+                    p.galley_with_override_text_color(origin, text, color);
+                }
+                if self.menu {
+                    chevron(
+                        p,
+                        egui::pos2(
+                            left + width - 10.,
+                            center.y + if style == Style::Stacked { 10. } else { 0. },
+                        ),
+                        color,
+                    );
+                }
+            },
+        );
+        if self.menu {
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_has_popup(egui::accesskit::HasPopup::Menu)
+            });
+        }
+        response
     }
-    (command_text(ui, label, theme::TEXT.color()).size().x + if menu { 22. } else { 10. }).max(43.)
+}
+
+struct Entry {
+    group: &'static str,
+    tool: Tool,
+    width: f32,
+    visible: bool,
+}
+
+impl Entry {
+    fn priority(&self) -> u8 {
+        match self.tool {
+            Component | LibraryPart | Solid | Move => 0,
+            Joint | Connections | Measure => 1,
+            Extrude | Revolve | Combine | Round | Capability => 2,
+            Align | Import | PhysicalMaterial => 3,
+            Clearance | Section => 4,
+        }
+    }
+}
+
+fn total(entries: &[Entry]) -> f32 {
+    let mut group = None;
+    let mut width = 0.;
+    for entry in entries.iter().filter(|e| e.visible) {
+        if let Some(previous) = group {
+            width += if entry.group == previous {
+                GAP
+            } else {
+                GROUP_GAP
+            };
+        }
+        width += entry.width;
+        group = Some(entry.group);
+    }
+    width
+}
+
+/// Keep the same order as the full toolbar and move secondary commands into
+/// one menu. Opening that menu never switches off a preview.
+fn fit(entries: &mut [Entry], available: f32) -> bool {
+    if total(entries) <= available {
+        return false;
+    }
+    while total(entries) + GAP + MORE > available {
+        let Some(next) = entries
+            .iter_mut()
+            .filter(|e| e.visible)
+            .max_by_key(|e| e.priority())
+        else {
+            break;
+        };
+        next.visible = false;
+    }
+    true
 }
 
 pub(crate) fn tool_mark(command: &str) -> Mark {
     COMPONENT_CATEGORIES
         .iter()
         .chain(ASSEMBLY_CATEGORIES)
-        .chain(SCENE_CATEGORIES)
         .flat_map(|(_, tools)| tools.iter())
         .find_map(|tool| {
             let (label, mark, _) = tool.presentation();
@@ -425,216 +484,170 @@ pub(crate) fn tool_mark(command: &str) -> Mark {
         .unwrap_or(Mark::Icon(Icon::Solid))
 }
 
+pub(super) fn can_move_in_room(editor: &Editor) -> bool {
+    super::scene::active(editor)
+        && super::scene::authoring_setup(editor)
+        && editor.editable()
+        && !spatial::move_task_active(editor)
+        && Move.availability(editor, "").0
+}
+
+pub(super) fn move_in_room(editor: &mut Editor) {
+    editor.cancel_viewport_command();
+    Move.activate(editor);
+}
+
+fn in_line(ui: &egui::Ui, enough_space: bool) -> Style {
+    if enough_space && theme::toolbar_labels(ui.ctx()) {
+        Style::Inline
+    } else {
+        Style::Icons
+    }
+}
+
+pub(super) fn room_tools(ui: &mut egui::Ui, editor: &mut Editor) {
+    let style = in_line(ui, ui.available_width() >= 224.);
+    for tool in [Move, Measure] {
+        let active = if tool == Move {
+            spatial::move_task_active(editor) || construction::picking_placement_target(editor)
+        } else {
+            measurement::active(editor)
+        };
+        tool.show(ui, editor, style, active);
+    }
+}
+
+pub(super) fn tool_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    help: &str,
+    selected: bool,
+    enabled: bool,
+    compact: bool,
+) -> egui::Response {
+    Button {
+        mark: Mark::Icon(icon),
+        label,
+        help,
+        selected: Some(selected),
+        enabled,
+        menu: false,
+    }
+    .show(ui, in_line(ui, !compact))
+}
+
+impl Tool {
+    fn show(self, ui: &mut egui::Ui, editor: &mut Editor, style: Style, active: bool) {
+        let (label, mark, help) = self.presentation();
+        let (available, help) = self.availability(editor, help);
+        let response = Button {
+            label,
+            mark,
+            help,
+            enabled: available || active,
+            selected: active.then_some(true),
+            menu: self.is_menu(),
+        }
+        .show(ui, style);
+        if response.clicked() {
+            editor.cancel_viewport_command();
+            if active {
+                return;
+            }
+        }
+        if self.is_menu() {
+            widgets::submenu::popup(&response, |ui| self.menu(ui, editor));
+        } else if available && response.clicked() {
+            self.activate(editor);
+        }
+    }
+}
+
 pub(super) fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, tool_active: bool) {
     let integrated = editor
         .document()
         .is_some_and(|doc| doc.kind() == Kind::Component && !doc.is_composite_component());
-    let mut groups: Vec<_> = categories(editor)
-        .iter()
-        .filter_map(|(label, tools)| {
-            let tools: Vec<_> = tools
-                .iter()
-                .copied()
-                .filter(|tool| tool.visible(editor, integrated))
-                .map(|tool| (tool, tool_width(ui, tool.presentation().0, tool.is_menu())))
-                .collect();
-            (!tools.is_empty()).then(|| ToolbarGroup {
-                label,
-                caption_width: command_text(ui, label, theme::TEXT.color()).size().x,
-                tools,
-                visible: 0,
-            })
-        })
-        .collect();
-    if !fit_groups(&mut groups, ui.available_width()) {
-        let button = widgets::button::toolbar_icon(
+    let groups = if integrated {
+        COMPONENT_CATEGORIES
+    } else {
+        ASSEMBLY_CATEGORIES
+    };
+    let available = ui.available_width();
+    let mut style = in_line(ui, true);
+    let mut entries = Vec::new();
+    for &(group, tools) in groups {
+        for &tool in tools {
+            if tool.visible(editor, integrated) {
+                let width = style.width(
+                    style.text(ui, tool.presentation().0).size().x,
+                    tool.is_menu(),
+                );
+                entries.push(Entry {
+                    group,
+                    tool,
+                    width,
+                    visible: true,
+                });
+            }
+        }
+    }
+    if style == Style::Inline && total(&entries) > available {
+        style = Style::Stacked;
+        for entry in &mut entries {
+            let tool = entry.tool;
+            entry.width = style.width(
+                style.text(ui, tool.presentation().0).size().x,
+                tool.is_menu(),
+            );
+        }
+    }
+    let overflow = fit(&mut entries, available);
+    let feature = tool_active
+        .then(|| construction::active_tool_title(editor))
+        .flatten();
+    ui.spacing_mut().item_spacing.x = GAP;
+    let mut last = None;
+    for entry in entries.iter().filter(|e| e.visible) {
+        if last.is_some_and(|prev| prev != entry.group) {
+            let extra = GROUP_GAP - GAP;
+            let center =
+                ui.available_rect_before_wrap().left_center() + egui::vec2(extra * 0.5, 0.);
+            ui.painter().vline(
+                center.x,
+                center.y - 11. ..=center.y + 11.,
+                egui::Stroke::new(1., theme::DIVIDER.color()),
+            );
+            ui.add_space(extra);
+        }
+        let tool = entry.tool;
+        let active = feature == Some(tool.presentation().0)
+            || tool
+                .command()
+                .is_some_and(|command| construction::placement_target_is(editor, command));
+        tool.show(ui, editor, style, active);
+        last = Some(entry.group);
+    }
+    if overflow {
+        widgets::button::toolbar_menu(
             ui,
             Icon::More,
             "More viewport tools",
-            "Show the tools that do not fit in the toolbar.",
-            None,
+            "Show the remaining tools.",
             true,
-        );
-        if button.clicked() {
-            editor.cancel_viewport_command();
-        }
-        widgets::submenu::popup(&button, |ui| {
-            for group in &groups {
-                widgets::submenu::section(ui, group.label);
-                for &(tool, _) in &group.tools {
-                    tool.dropdown(ui, editor);
+            |ui| {
+                let mut last = None;
+                for entry in entries.iter().filter(|e| !e.visible) {
+                    if last != Some(entry.group) {
+                        widgets::submenu::section(ui, entry.group);
+                        last = Some(entry.group);
+                    }
+                    entry.tool.dropdown(ui, editor);
                 }
-            }
-        });
-        return;
-    }
-
-    let active_feature = tool_active
-        .then(|| construction::active_tool_title(editor))
-        .flatten();
-    ui.spacing_mut().item_spacing.x = CATEGORY_SPACING;
-    for (index, group) in groups.iter().enumerate() {
-        let label = group.label;
-        let size = egui::vec2(group.width(group.visible), TOOLBAR_HEIGHT);
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        if index > 0 {
-            ui.painter().vline(
-                rect.left() - CATEGORY_SPACING * 0.5,
-                (rect.top() + 6.)..=(rect.bottom() - 6.),
-                egui::Stroke::new(1., theme::DIVIDER.color()),
-            );
-        }
-        let tools_rect = rect.with_max_y(rect.top() + TOOL_HEIGHT);
-        let category_rect = rect.with_min_y(tools_rect.bottom());
-        let mut tools_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt((label, "tools"))
-                .max_rect(tools_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            },
         );
-        tools_ui.spacing_mut().item_spacing.x = TOOL_SPACING;
-        let inset = (size.x - group.tools_width(group.visible)) / 2.;
-        if inset > TOOL_SPACING {
-            tools_ui.add_space(inset - TOOL_SPACING);
-        }
-        for &(tool, _) in &group.tools[..group.visible] {
-            let (label, mark, help) = tool.presentation();
-            let active = active_feature == Some(label)
-                || tool
-                    .command()
-                    .is_some_and(|command| construction::placement_target_is(editor, command));
-            let (available, help) = tool.availability(editor, help);
-            let response = labeled_tool(
-                &mut tools_ui,
-                label,
-                help,
-                available || active,
-                active.then_some(true),
-                tool.is_menu(),
-                |painter, center, color| mark.paint_sized(painter, center, color, TOOL_ICON_SIZE),
-            );
-            if response.clicked() {
-                editor.cancel_viewport_command();
-                if active {
-                    continue;
-                }
-            }
-            if tool.is_menu() {
-                widgets::submenu::popup(&response, |ui| tool.menu(ui, editor));
-            } else if available && response.clicked() {
-                tool.activate(editor);
-            }
-        }
-
-        let mut category_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt((label, "category"))
-                .max_rect(category_rect)
-                .layout(egui::Layout::top_down(egui::Align::Center)),
-        );
-        category_ui.spacing_mut().interact_size.y = CATEGORY_HEIGHT;
-        category_ui.spacing_mut().button_padding.y = 0.;
-        let text = command_text(&category_ui, label, theme::SECONDARY.color());
-        let overflow = &group.tools[group.visible..];
-        if overflow.is_empty() {
-            let response = category_ui.interact(
-                category_rect,
-                category_ui.id().with("label"),
-                egui::Sense::hover(),
-            );
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
-            category_ui.painter().galley(
-                category_rect.center() - text.size() / 2.,
-                text,
-                theme::SECONDARY.color(),
-            );
-        } else {
-            let button = widgets::button::toolbar_glyph(
-                &mut category_ui,
-                label,
-                &format!("Open more {label} tools."),
-                None,
-                true,
-                egui::vec2(size.x, CATEGORY_HEIGHT),
-                |painter, center, color| {
-                    let text_size = text.size();
-                    let origin = center - egui::vec2(text_size.x / 2. + 5., text_size.y / 2.);
-                    painter.galley_with_override_text_color(origin, text, color);
-                    chevron(
-                        painter,
-                        center + egui::vec2(text_size.x / 2. + 3., 0.),
-                        color,
-                    );
-                },
-            );
-            if button.clicked() {
-                editor.cancel_viewport_command();
-            }
-            widgets::submenu::popup(&button, |ui| {
-                for &(tool, _) in overflow {
-                    tool.dropdown(ui, editor);
-                }
-            });
-        }
     }
 }
-
-fn labeled_tool(
-    ui: &mut egui::Ui,
-    label: &str,
-    help: &str,
-    enabled: bool,
-    selected: Option<bool>,
-    menu: bool,
-    glyph: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32),
-) -> egui::Response {
-    let text = command_text(ui, label, theme::TEXT.color());
-    let width = tool_width(ui, label, menu);
-    let show_label = theme::toolbar_labels(ui.ctx());
-    let label_size = text.size();
-    let gap = 2.;
-    widgets::button::toolbar_glyph(
-        ui,
-        label,
-        help,
-        selected,
-        enabled,
-        egui::vec2(width, TOOL_HEIGHT),
-        |painter, center, color| {
-            if !show_label {
-                glyph(
-                    painter,
-                    center - egui::vec2(if menu { 3. } else { 0. }, 0.),
-                    color,
-                );
-                if menu {
-                    chevron(painter, center + egui::vec2(14., 0.), color);
-                }
-                return;
-            }
-            let top = center.y - (TOOL_ICON_SIZE + gap + label_size.y) / 2.;
-            glyph(
-                painter,
-                egui::pos2(center.x, top + TOOL_ICON_SIZE / 2.),
-                color,
-            );
-            let origin = egui::pos2(
-                center.x - label_size.x / 2. - if menu { 5. } else { 0. },
-                top + TOOL_ICON_SIZE + gap,
-            );
-            painter.galley_with_override_text_color(origin, text, color);
-            if menu {
-                chevron(
-                    painter,
-                    origin + egui::vec2(label_size.x + 7., label_size.y / 2.),
-                    color,
-                );
-            }
-        },
-    )
-}
-
 fn chevron(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
     painter.add(egui::Shape::line(
         [
@@ -646,11 +659,6 @@ fn chevron(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
         .to_vec(),
         egui::Stroke::new(1.2, color),
     ));
-}
-
-fn command_text(ui: &egui::Ui, label: &str, color: egui::Color32) -> std::sync::Arc<egui::Galley> {
-    ui.painter()
-        .layout_no_wrap(label.into(), egui::FontId::proportional(12.), color)
 }
 
 #[derive(Clone, Copy)]
@@ -745,38 +753,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scene_overflow_adds_only_the_commands_that_stop_fitting() {
-        let groups = || {
-            [
-                ToolbarGroup {
-                    label: "Scene",
-                    caption_width: 36.,
-                    tools: vec![(SceneParticipant, 55.), (Move, 58.), (SceneFrame, 67.)],
-                    visible: 0,
+    fn narrow_toolbar_keeps_primary_tools_and_accounts_for_every_gap_and_menu() {
+        for available in 32..=445 {
+            let mut entries = vec![
+                Entry {
+                    group: "Make",
+                    tool: Solid,
+                    width: 78.,
+                    visible: true,
                 },
-                ToolbarGroup {
-                    label: "Inspect",
-                    caption_width: 39.,
-                    tools: vec![(Measure, 67.)],
-                    visible: 0,
+                Entry {
+                    group: "Make",
+                    tool: Import,
+                    width: 83.,
+                    visible: true,
                 },
-            ]
-        };
-        for (width, counts) in [
-            (256., [3, 1]),
-            (255., [2, 1]),
-            (187., [2, 1]),
-            (186., [1, 1]),
-            (160., [1, 1]),
-            (130., [1, 1]),
-            (129., [1, 0]),
-            (124., [1, 0]),
-        ] {
-            let mut groups = groups();
-            assert!(fit_groups(&mut groups, width));
-            assert_eq!(groups.map(|group| group.visible), counts);
+                Entry {
+                    group: "Check",
+                    tool: Measure,
+                    width: 95.,
+                    visible: true,
+                },
+                Entry {
+                    group: "Check",
+                    tool: Section,
+                    width: 128.,
+                    visible: true,
+                },
+            ];
+            let all = total(&entries);
+            let overflow = fit(&mut entries, available as f32);
+            let visible = total(&entries);
+            assert_eq!(overflow, (available as f32) < all);
+            assert_eq!(overflow, entries.iter().any(|e| !e.visible));
+            let menu = if !overflow {
+                0.
+            } else if visible == 0. {
+                MORE
+            } else {
+                MORE + GAP
+            };
+            assert!(visible + menu <= available as f32);
+            assert_eq!(entries[0].visible, available >= 113);
+            if entries[1].visible {
+                assert!(entries[2].visible);
+            }
         }
-        assert!(!fit_groups(&mut groups(), 123.));
     }
 
     #[test]

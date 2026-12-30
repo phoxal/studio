@@ -73,7 +73,7 @@ fn scenario_tracks_saved_system_changes_and_ignores_drafts_in_other_tabs() {
     assert!(!editor.source_dirty());
 }
 
-fn capture_free_scene(path: &Path) -> Arc<crate::run::Prepared> {
+fn capture_simulation(path: &Path) -> Arc<crate::run::Prepared> {
     crate::run::Prepared::capture_for_play(
         path,
         &AtomicBool::new(false),
@@ -125,6 +125,26 @@ fn complete_freshness_check(editor: &mut Editor) {
 }
 
 #[test]
+fn rust_tests_require_a_saved_room_and_resume_at_the_saved_source() {
+    let (_source, mut editor) = editor();
+    editor.request(crate::app::Intent::ScenarioSetup(None));
+    let scratch = editor.active.clone().unwrap();
+    new_form(&mut editor, true);
+    assert!(editor.scenarios.form.is_none());
+    assert!(editor.new_root.as_ref().unwrap().first_save);
+    let destination = tempfile::tempdir().unwrap();
+    let target = destination.path().canonicalize().unwrap().join("desk");
+    editor
+        .first_save(&target, "Desk".into(), true, false)
+        .unwrap();
+    let form = editor.scenarios.form.as_ref().unwrap();
+    assert_eq!(form.source, target.join("scenario.xml"));
+    assert!(!scratch.with_file_name("tests").exists());
+    editor.scenarios.form = None;
+    editor.request(crate::app::Intent::Quit);
+}
+
+#[test]
 fn searching_structure_opens_the_same_test_runner_as_the_sidebar() {
     let (_folder, mut editor) = editor();
     let ctx = context();
@@ -159,6 +179,57 @@ fn incompatible_switch(ownership: &str) -> (tempfile::TempDir, Editor) {
     .unwrap();
     let editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
     (folder, editor)
+}
+
+#[test]
+fn run_options_keyboard_selects_the_same_purpose_as_the_pointer() {
+    let (_folder, mut editor) = editor();
+    let ctx = context();
+    let open = |editor: &mut Editor| {
+        click(&ctx, editor, "Run options");
+        // The popup sizes itself before assigning focus to the first option.
+        frame(&ctx, editor, vec![]);
+        let ids = ctx
+            .data(|d| {
+                d.get_temp::<std::collections::BTreeMap<String, u64>>(egui::Id::new(
+                    "control-test-widget-ids",
+                ))
+            })
+            .unwrap();
+        assert_eq!(
+            ctx.memory(|m| m.focused()).map(|id| id.accesskit_id().0),
+            Some(ids["Manual"])
+        );
+    };
+    let press = |editor: &mut Editor, key| {
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                editor,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+    };
+    open(&mut editor);
+    press(&mut editor, egui::Key::ArrowDown);
+    press(&mut editor, egui::Key::Enter);
+    assert_eq!(editor.run.purpose, crate::run::Purpose::Programs);
+    assert!(!editor.scenarios.open && !editor.run.preparing);
+    open(&mut editor);
+    press(&mut editor, egui::Key::Enter);
+    assert_eq!(editor.run.purpose, crate::run::Purpose::Manual);
+    assert!(!editor.scenarios.open && !editor.run.preparing);
+    open(&mut editor);
+    press(&mut editor, egui::Key::End);
+    press(&mut editor, egui::Key::Enter);
+    assert!(editor.scenarios.open && editor.scenarios.selected.is_none());
+    assert!(editor.scenarios.task.is_none());
 }
 
 #[test]
@@ -205,7 +276,9 @@ fn setup_repair_returns_to_the_same_test_and_seed_draft() {
         );
         assert!(!editor.scenarios.open);
         assert!(editor.can_return_to_scenario_test());
-        assert!(editor.has_scene_return());
+        assert!(
+            editor.has_document_tab(&folder.path().join("scenario.xml").canonicalize().unwrap())
+        );
         click(&ctx, &mut editor, "Set sample period to 4\u{a0}ms");
         click(&ctx, &mut editor, "Apply");
         editor.save().unwrap();
@@ -248,10 +321,10 @@ fn sidebar_results_open_the_current_report_and_resources_stay_reachable() {
     let labels = frame_size(&ctx, &mut editor, vec![], size);
     let drawing_area = crate::workbench::design_overlay::frame_rect(&editor);
     // At this height the anchored browser can scroll independently of the canvas.
-    for label in ["settle", "Results", "Resources"] {
+    for label in ["Test program", "Results", "Resources"] {
         let x = labels[label].x;
         assert!(
-            x >= editor.canvas.left() && x < drawing_area.left(),
+            x >= ctx.viewport_rect().left() && x < editor.canvas.left(),
             "{label} at {:?} must remain in Structure beside {drawing_area:?}",
             labels[label]
         );
@@ -270,7 +343,7 @@ fn sidebar_results_open_the_current_report_and_resources_stay_reachable() {
     });
     let report = frame(&ctx, &mut editor, vec![]);
     assert!(report.contains_key("cube rests on Ground"));
-    assert!(report.contains_key("Free simulation"));
+    assert!(report.contains_key("Simulation · Manual"));
     assert!(!report.contains_key("Ready to play"));
     click(&ctx, &mut editor, "Collapse results");
     click(&ctx, &mut editor, "Resources");
@@ -382,7 +455,7 @@ fn folder_results_repeat_the_visible_child_case_from_its_own_source() {
     std::fs::write(&scene_path, scene.replace("seed=\"7\"", "seed=\"41\"")).unwrap();
     let valid_path = valid_path.canonicalize().unwrap();
     let ctx = context();
-    click(&ctx, &mut editor, "Scenario");
+    click(&ctx, &mut editor, "Run options");
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Run Folder Tests…"));
     click(&ctx, &mut editor, "Run Folder Tests…");
@@ -455,17 +528,19 @@ fn folder_results_repeat_the_visible_child_case_from_its_own_source() {
 
     let labels =
         crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], egui::vec2(1280., 800.));
+    assert!(labels.contains_key("Mixed outcomes · 1 of 4 cases passed"));
+    assert!(!labels.contains_key("1 of 4 cases passed"));
     let blocked_child = "blocked/scenario.xml · settle · seed 7 · Preparation failed";
     let blocked = "scenario.xml · settle · seed 7 · Preparation failed";
     let failed = "failed/scenario.xml · settle · seed 7 · Failed";
     let passed = "valid/scenario.xml · settle · seed 41 · Passed";
     assert!(labels[blocked_child].y < labels[blocked].y);
     assert!(labels[blocked].y < labels[passed].y);
-    assert!(!labels.contains_key("Setup needed"));
+    assert!(!labels.contains_key("Test setup needed"));
     assert!(!labels.contains_key("Open test code…"));
     click(&ctx, &mut editor, blocked);
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Setup needed"));
+    assert!(labels.contains_key("Test setup needed"));
     assert!(labels.contains_key("Open test code…"));
     click(&ctx, &mut editor, failed);
     click(&ctx, &mut editor, "Restore results");
@@ -658,14 +733,14 @@ fn scenario_source_task_creates_explicit_unfinished_rust_and_one_undo() {
 }
 #[test]
 #[ignore = "requires the managed Linux builder and runtime"]
-fn visual_test_pause_step_and_projection_remain_independent_of_the_running_free_scene() {
+fn visual_test_pause_step_and_projection_remain_independent_of_the_live_simulation() {
     let (folder, _) = editor();
     let path = folder.path().join("scenario.xml");
-    let capture = capture_free_scene(&path);
+    let capture = capture_simulation(&path);
     let mut editor = crate::run::qualification_support::editor(capture);
     editor.run.action(PlaybackAction::Resume).unwrap();
     crate::run::qualification_support::sync_editor(&mut editor);
-    let free_id = editor
+    let room_id = editor
         .run
         .state
         .observation
@@ -699,7 +774,7 @@ fn visual_test_pause_step_and_projection_remain_independent_of_the_running_free_
         .as_ref()
         .unwrap()
         .clone();
-    assert_ne!(initial.identity, free_id);
+    assert_ne!(initial.identity, room_id);
     assert_eq!(initial.time_ns, 0);
     let frames = crate::viewport::bodies(&editor);
     assert_eq!(frames.len(), 1);
@@ -708,7 +783,7 @@ fn visual_test_pause_step_and_projection_remain_independent_of_the_running_free_
     frame(&ctx, &mut editor, vec![]);
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Return to setup"));
-    assert!(!labels.contains_key("Restart with changes"));
+    assert!(!labels.contains_key("Play changes"));
     assert!(!labels.contains_key("Move connected assembly (W)"));
     let count = initial.tick;
     click(&ctx, &mut editor, "Step");
@@ -788,7 +863,7 @@ fn visual_test_pause_step_and_projection_remain_independent_of_the_running_free_
     );
     assert_eq!(
         editor.run.state.observation.as_ref().unwrap().identity,
-        free_id
+        room_id
     );
     assert_eq!(editor.run.state.mode, crate::run::Mode::Running);
     assert_eq!(editor.document().unwrap().source(), source);
@@ -802,9 +877,9 @@ fn visual_test_pause_step_and_projection_remain_independent_of_the_running_free_
             .as_ref()
             .unwrap()
             .identity,
-        free_id
+        room_id
     );
-    editor.scenarios.open = true;
+    open_program(&mut editor, ObjectId::new("settle").unwrap());
     click(&ctx, &mut editor, "View test state");
     assert!(visual_active(&editor));
     assert!(
@@ -858,7 +933,7 @@ fn visual_test_pause_step_and_projection_remain_independent_of_the_running_free_
     assert_eq!(editor.run.state.mode, crate::run::Mode::Running);
     assert_eq!(
         editor.run.state.observation.as_ref().unwrap().identity,
-        free_id
+        room_id
     );
     editor.run.stop().unwrap();
 }
@@ -869,7 +944,7 @@ fn switching_tabs_restores_the_capture_after_a_saved_system_edit() {
     let (folder, mut editor) = editor();
     let ctx = context();
     open_cube_system_tab(&ctx, &mut editor);
-    click(&ctx, &mut editor, "Scenario · Scenario basics");
+    click(&ctx, &mut editor, "Room · Scenario basics");
     editor.view.distance = 8.;
     let authored_view = editor.view.clone();
     click(&ctx, &mut editor, "Run Test…");
@@ -909,11 +984,11 @@ fn switching_tabs_restores_the_capture_after_a_saved_system_edit() {
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(!labels.contains_key("Read-only capture"));
     assert!(!labels.contains_key("settle · seed 7 · Passed"));
-    click(&ctx, &mut editor, "Devices");
+    click(&ctx, &mut editor, "Wiring");
     assert_eq!(editor.document().unwrap().header().name, "Revised cube");
     assert!(!visual_active(&editor));
 
-    click(&ctx, &mut editor, "Scenario · Scenario basics");
+    click(&ctx, &mut editor, "Room · Scenario basics");
     assert!(visual_active(&editor), "{:?}", editor.error);
     assert!(captured_view == editor.view);
     assert!(Arc::ptr_eq(
@@ -981,7 +1056,7 @@ fn rerunning_an_outdated_workspace_capture_uses_applied_project_source() {
         .to_owned();
     assert_ne!(saved, applied);
     assert_eq!(std::fs::read_to_string(&system).unwrap(), saved);
-    click(&ctx, &mut editor, "Run again…");
+    click(&ctx, &mut editor, "Run Test…");
     click(&ctx, &mut editor, "View test state");
     assert!(matches!(
         capture_status(&editor),
@@ -1025,7 +1100,7 @@ fn rerunning_an_outdated_workspace_capture_uses_applied_project_source() {
         .resolve_conflict(&system, crate::documents::ConflictChoice::KeepDraft)
         .unwrap();
     editor.refresh().unwrap();
-    click(&ctx, &mut editor, "Run again…");
+    click(&ctx, &mut editor, "Run Test…");
     click(&ctx, &mut editor, "View test state");
     click(&ctx, &mut editor, "Save and run updated test");
     until(&mut editor, |editor| {
@@ -1080,29 +1155,37 @@ fn workspace_parked_preparation_finishes_without_claiming_another_scenario() {
     editor.view.distance = 31.;
     let other_view = editor.view.clone();
     assert!(!resume_for_workspace(&mut editor));
-    until(&mut editor, |editor| {
-        editor.scenarios.snapshot.as_ref().unwrap().phase == Phase::Finished
-    });
-    assert!(
-        editor
-            .scenarios
-            .snapshot
-            .as_ref()
-            .unwrap()
-            .results
-            .as_ref()
-            .unwrap()
-            .passed()
-    );
-    assert!(!visual_active(&editor));
-    assert!(other_view == editor.view);
-    assert!(editor.scenarios.frame_next_capture);
-    assert!(results::selected_report(&editor).is_none());
-    assert!(!results_visible(&editor));
-
+    let deadline = Instant::now() + Duration::from_secs(240);
+    loop {
+        editor.poll();
+        assert!(editor.scenarios.snapshot.is_none());
+        assert!(!visual_active(&editor));
+        assert!(other_view == editor.view);
+        assert!(results::selected_report(&editor).is_none());
+        assert!(!results_visible(&editor));
+        let tabs = editor.document_tabs();
+        let other_tab = tabs.iter().find(|tab| tab.path == other).unwrap();
+        assert!(other_tab.active && other_tab.run_status.is_none());
+        let original = tabs.iter().find(|tab| tab.path == owner).unwrap();
+        assert!(!original.active);
+        if original.run_status.is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "The original room did not finish its test"
+        );
+        std::thread::sleep(Duration::from_millis(12));
+    }
     editor
         .select_project_workspace_target(&owner, &[Kind::Scenario])
         .unwrap();
+    editor.poll();
+    let snapshot = editor.scenarios.snapshot.as_ref().unwrap();
+    assert_eq!(snapshot.owner, owner);
+    assert_eq!(snapshot.phase, Phase::Finished);
+    assert!(snapshot.results.as_ref().unwrap().passed());
+    assert!(editor.scenarios.frame_next_capture);
     assert!(resume_for_workspace(&mut editor));
     assert!(visual_active(&editor));
     assert!(!editor.scenarios.frame_next_capture);
@@ -1184,8 +1267,7 @@ fn add_to_plot_keeps_the_exact_signal_while_inspecting_a_different_object() {
     click(&ctx, &mut editor, "Angular speed (rad/s)");
 
     let before = editor.displayed_run().observation.clone().unwrap();
-    let lane = crate::analysis_ui::PlotLane::Scenario;
-    let pins = editor.analysis.plot_pins(lane, &before.identity).items();
+    let pins = editor.scenarios.inspector.plot.pins.items();
     assert_eq!(pins.len(), 1);
     assert_eq!(pins[0].key.entity, "cube/geometry/body");
     assert_eq!(pins[0].key.label, "Angular speed (rad/s)");
@@ -1197,13 +1279,7 @@ fn add_to_plot_keeps_the_exact_signal_while_inspecting_a_different_object() {
     assert!(visible.contains_key("Simulated · cube/geometry/body"));
     assert!(visible.contains_key("World physics"));
     click(&ctx, &mut editor, remove);
-    assert!(
-        editor
-            .analysis
-            .plot_pins(lane, &before.identity)
-            .items()
-            .is_empty()
-    );
+    assert!(editor.scenarios.inspector.plot.pins.items().is_empty());
     let after = editor.displayed_run().observation.as_ref().unwrap();
     assert_eq!(after.identity, before.identity);
     assert_eq!(after.tick, before.tick);
@@ -1267,13 +1343,17 @@ fn managed_viewport_run_keeps_passing_results_compact() {
     assert!(labels["cube rests on Ground"].y - panel(&ctx).top() < 110.);
     assert!(!labels.contains_key("Viewport · Selected test capture"));
     let expanded = panel(&ctx).height();
-    assert!((expanded - 240.).abs() < 1.);
+    assert!((expanded - 248.).abs() < 1.);
     for size in [egui::vec2(1280., 800.), egui::vec2(1024., 640.)] {
         frame_size(&ctx, &mut editor, vec![], size);
         let narrow = frame_size(&ctx, &mut editor, vec![], size);
         assert!(narrow["Signals"].x > editor.canvas.right());
         assert!(narrow["Passed · 3/3 checks"].y > editor.canvas.bottom());
-        assert!(narrow["Export report…"].x < editor.canvas.right());
+        // The results panel spans the width below both the viewport and
+        // Signals. Export must remain inside that panel at compact sizes.
+        let export = narrow["Export report…"];
+        assert!(panel(&ctx).contains(export) && ctx.viewport_rect().contains(export));
+        assert!(narrow["Signals"].y < panel(&ctx).top());
         assert!(editor.canvas.height() > 160., "Viewport at {size:?}");
     }
     frame(&ctx, &mut editor, vec![]);
@@ -1419,19 +1499,30 @@ fn failed_preparation_exposes_recovery_for_background_and_viewport_tests() {
         editor.scenarios.snapshot.as_ref().unwrap().phase == Phase::Finished
     });
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Test run · Preparation failed"));
+    assert!(!editor.scenarios.open);
+    assert!(
+        labels.contains_key("Preparation failed"),
+        "{:?}",
+        labels.keys()
+    );
+    click(&ctx, &mut editor, "Run Test…");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels.contains_key("Previous test · Preparation failed"));
     assert!(!labels.contains_key("Ready to test"));
     click(&ctx, &mut editor, "View test results");
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Open test code…"));
+    assert!(labels.contains_key("src/lib.rs:2:1"), "{:?}", labels.keys());
     assert!(!labels.contains_key("Copy diagnostic"));
     click(&ctx, &mut editor, "Preparation details");
     let labels = frame(&ctx, &mut editor, vec![]);
     assert!(labels.contains_key("Copy diagnostic"));
     assert!(labels.keys().any(|text| text.contains(diagnostic)));
-    click(&ctx, &mut editor, "Open test code…");
-    crate::code_editor::poll(&mut editor);
-    assert!(!results_showing(&editor));
+    click(&ctx, &mut editor, "src/lib.rs:2:1");
+    assert!(crate::code_editor::busy(&editor));
+    crate::code_editor::cancel(&mut editor);
+    assert!(results_showing(&editor));
+    let again = frame(&ctx, &mut editor, vec![]);
+    assert!(again.contains_key("src/lib.rs:2:1"));
     assert!(editor.error.is_none(), "{:?}", editor.error);
 
     open_program(&mut editor, ObjectId::new("settle").unwrap());
@@ -1448,7 +1539,7 @@ fn failed_preparation_exposes_recovery_for_background_and_viewport_tests() {
     assert!(!visual_active(&editor));
     assert!(results_showing(&editor));
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Open test code…"));
+    assert!(labels.contains_key("src/lib.rs:2:1"), "{:?}", labels.keys());
     assert!(!labels.contains_key("Starting Scenario test"));
 }
 
@@ -1496,6 +1587,17 @@ fn narrow_scenario_task_keeps_run_and_export_actions_reachable_with_large_diagno
             results: vec![],
         })),
     });
+    let run = frame_size(&ctx, &mut editor, vec![], size);
+    assert!(run.contains_key("View test results"));
+    open_suite(&mut editor).unwrap();
+    let folder = frame_size(&ctx, &mut editor, vec![], size);
+    assert!(folder.contains_key("Run Folder Tests"));
+    assert!(!folder.contains_key("View test results"));
+    assert!(
+        !folder
+            .keys()
+            .any(|label| label.contains("Preparation failed"))
+    );
     editor.scenarios.open = false;
     open_results(&mut editor);
     for _ in 0..3 {
@@ -1575,7 +1677,7 @@ fn completed_capture_frames_clipped_geometry_and_respects_user_camera() {
     use phoxal::model::identity::RunGeneration;
 
     let (_folder, mut editor) = editor();
-    let prepared = capture_free_scene(editor.active.as_ref().unwrap());
+    let prepared = capture_simulation(editor.active.as_ref().unwrap());
     let simulation = crate::run::Simulation::new(prepared.clone(), RunGeneration::INITIAL).unwrap();
     editor.scenarios.snapshot = Some(Snapshot {
         revision: 1,
@@ -1624,7 +1726,7 @@ fn captured_view_starts_unselected_and_clears_stale_or_empty_picks() {
 
     let (folder, mut editor) = editor();
     let path = folder.path().join("scenario.xml");
-    let prepared = capture_free_scene(&path);
+    let prepared = capture_simulation(&path);
     let simulation = crate::run::Simulation::new(prepared.clone(), RunGeneration::INITIAL).unwrap();
     let observation = Arc::new(simulation.observation());
     let solid = observation.poses.keys().next().unwrap().clone();
@@ -1730,7 +1832,7 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
         .replace("</scene>", r#"<include id="cube2" ownership="owned" path="system.xml" position="1 0 0.6" placement="free"/>
 </scene>"#);
     std::fs::write(scene_path, scene).unwrap();
-    let prepared = capture_free_scene(&path);
+    let prepared = capture_simulation(&path);
     assert_eq!(
         prepared
             .graph
@@ -1847,7 +1949,8 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
             }
         }
         painted.drop_without_applying_deltas();
-        assert!(labels.contains_key("Setup") && labels.contains_key("Play"));
+        assert!(!labels.contains_key("Setup") && !labels.contains_key("Play"));
+        assert!(labels.contains_key("Read-only capture"));
         assert!(!labels.contains_key("Hardware"));
         assert!(labels.contains_key("Source valid"));
         assert!(labels.contains_key("Scene participants"));
@@ -2069,7 +2172,7 @@ fn captured_hierarchy_keeps_reused_solid_selection_distinct_and_reveals_viewport
     assert_eq!(retained.time_ns, 0);
     assert!(
         editor.run.state.observation.is_none(),
-        "inspection cannot adopt the test into free Play"
+        "inspecting a test must preserve the live simulation"
     );
     let escape = || {
         vec![egui::Event::Key {
@@ -2140,7 +2243,7 @@ fn result_case_selection_preserves_retained_world_and_narrow_drawer_actions() {
             .is_some()
     });
     let ctx = context();
-    editor.scenarios.open = true;
+    open_program(&mut editor, ObjectId::new("settle").unwrap());
     click(&ctx, &mut editor, "View test results");
     assert!(results_showing(&editor));
     assert!(
@@ -2148,6 +2251,8 @@ fn result_case_selection_preserves_retained_world_and_narrow_drawer_actions() {
         "Results replace the setup task instead of covering its actions"
     );
     let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(labels.contains_key("2 of 2 cases passed"));
+    assert!(!labels.contains_key("2 cases"));
     assert!(!labels.contains_key("Current") && !labels.contains_key("Outdated"));
     click(&ctx, &mut editor, "settle · seed 11 · Passed");
     let check = editor.scenarios.freshness.as_mut().unwrap();
@@ -2179,9 +2284,9 @@ fn result_case_selection_preserves_retained_world_and_narrow_drawer_actions() {
     open_results(&mut editor);
     click(&ctx, &mut editor, "Toggle geometry inspection");
     for (size, expected_height) in [
-        (egui::vec2(1440., 900.), 240.),
-        (egui::vec2(1280., 800.), 217.),
-        (egui::vec2(1024., 640.), 180.),
+        (egui::vec2(1440., 900.), 248.),
+        (egui::vec2(1280., 800.), 233.),
+        (egui::vec2(1024., 640.), 208.),
     ] {
         for _ in 0..3 {
             frame_size(&ctx, &mut editor, vec![], size);
@@ -2213,8 +2318,7 @@ fn result_case_selection_preserves_retained_world_and_narrow_drawer_actions() {
         assert!(!labels.contains_key(viewport_context));
         // Expanding a report must not shorten the independently useful captured hierarchy.
         let body = labels["body · cube/geometry/body"];
-        let drawing_area = crate::workbench::design_overlay::frame_rect(&editor);
-        assert!(editor.canvas.contains(body) && body.x < drawing_area.left());
+        assert!(ctx.viewport_rect().contains(body) && body.x < editor.canvas.left());
         let with_results = body;
         dismiss_results(&mut editor);
         let without = frame_size(&ctx, &mut editor, vec![], size);
@@ -2226,8 +2330,7 @@ fn result_case_selection_preserves_retained_world_and_narrow_drawer_actions() {
     for _ in 0..3 {
         frame_size(&ctx, &mut editor, vec![], size);
     }
-    let drawing_area = crate::workbench::design_overlay::frame_rect(&editor);
-    assert!(drawing_area.left() - editor.canvas.left() >= 224.);
+    assert!(editor.canvas.left() - ctx.viewport_rect().left() >= 224.);
     assert!(!frame(&ctx, &mut editor, vec![]).contains_key(viewport_context));
     click(&ctx, &mut editor, "settle · seed 7 · Passed");
     assert!(frame(&ctx, &mut editor, vec![]).contains_key(viewport_context));
@@ -2384,7 +2487,10 @@ fn scenario_seed_input_has_a_persistent_accessible_label_without_editing_source(
     let ctx = context();
     frame(&ctx, &mut editor, vec![]);
     for (seed, preview) in [
-        ("", Some("1 run per test · Scenario world seed")),
+        (
+            "",
+            Some("Use the saved seed for each test, or enter a list such as 4, 7."),
+        ),
         ("abc,1", None),
         ("7", Some("1 run per test · Seed 7")),
         ("4, 7", Some("2 runs per test · One per seed")),
@@ -2428,14 +2534,17 @@ fn scenario_seed_input_has_a_persistent_accessible_label_without_editing_source(
                 .map(|(_, node)| node.is_disabled())
         });
         let invalid = nodes.iter().any(|(_, node)| {
-            node.value() == Some("Enter non-negative whole numbers separated by commas.")
+            node.value()
+                == Some("Use whole numbers starting at 0, separated by commas. For example, 4, 7.")
         });
-        assert!(nodes.iter().any(|(_, node)| node.value()
-            == Some("Enter whole numbers separated by commas, for example 7 or 4, 7.")));
-        if let Some(preview) = preview {
-            assert!(nodes.iter().any(|(_, node)| node.value() == Some(preview)));
-        }
+        let ready = nodes
+            .iter()
+            .any(|(_, node)| node.value() == Some("Ready to test"));
+        let summary =
+            preview.is_none_or(|text| nodes.iter().any(|(_, node)| node.value() == Some(text)));
         output.drop_without_applying_deltas();
+        assert!(!ready);
+        assert!(summary, "missing summary for {seed:?}");
         assert_eq!(run_buttons, [Some(seed == "abc,1"); 2], "seed {seed:?}");
         assert_eq!(invalid, seed == "abc,1");
         assert!(
@@ -2471,6 +2580,26 @@ fn scenario_opens_its_external_editor_without_leaving_the_current_test() {
 }
 
 #[test]
+fn opening_the_test_dialog_makes_saving_explicit_and_close_keeps_the_draft() {
+    let (folder, mut editor) = editor();
+    let path = folder.path().join("scenario.xml");
+    let before = std::fs::read(&path).unwrap();
+    let ctx = context();
+    editor
+        .apply(&[Edit::RenameRoot("Edited room".into())])
+        .unwrap();
+    click(&ctx, &mut editor, "Run Test…");
+    assert!(
+        frame(&ctx, &mut editor, vec![])
+            .contains_key("Running a test saves the changes in this room.")
+    );
+    click(&ctx, &mut editor, "Close");
+    assert!(editor.source_dirty() && !editor.scenarios.open);
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert!(editor.scenarios.task.is_none());
+}
+
+#[test]
 fn test_runner_keeps_seed_input_without_an_execution_environment_selector() {
     let (_folder, mut editor) = editor();
     let id = ObjectId::new("settle").unwrap();
@@ -2480,7 +2609,7 @@ fn test_runner_keeps_seed_input_without_an_execution_environment_selector() {
     assert!(structure.contains_key("Test program"));
     open_program(&mut editor, id.clone());
     let controls = frame(&ctx, &mut editor, vec![]);
-    assert!(controls.contains_key("Rust test program"));
+    assert!(controls.contains_key("Test program · settle"));
     assert!(controls.contains_key("Random seeds (optional)"));
     assert!(!controls.contains_key("Execution environment"));
     assert!(editor.scenarios.snapshot.is_none());
@@ -2493,7 +2622,7 @@ fn standalone_scenario_navigation_returns_to_the_parked_scene_run_after_cancella
     let folder = crate::scenario::qualification::fixture();
     let scene = folder.path().join("scene.xml").canonicalize().unwrap();
     let scenario = folder.path().join("scenario.xml").canonicalize().unwrap();
-    let capture = capture_free_scene(&scene);
+    let capture = capture_simulation(&scene);
     let mut editor = crate::run::qualification_support::editor(capture);
     let original = editor
         .run
@@ -2505,8 +2634,10 @@ fn standalone_scenario_navigation_returns_to_the_parked_scene_run_after_cancella
         .clone();
     let camera = editor.view.clone();
     let origin_mode = editor.run.state.mode;
-    editor.execute(crate::app::Intent::Open(scenario)).unwrap();
-    assert!(editor.can_return_from_scenario());
+    editor
+        .open_in_tab(crate::app::Intent::Open(scenario))
+        .unwrap();
+    assert_eq!(editor.document_tabs().len(), 2);
     assert!(editor.run.state.prepared.is_none());
     start(&mut editor, Some("settle".into()), true).unwrap();
     let task = editor.scenarios.task.as_ref().unwrap();
@@ -2527,9 +2658,7 @@ fn standalone_scenario_navigation_returns_to_the_parked_scene_run_after_cancella
             .is_some_and(|state| state.phase == Phase::Finished)
     });
     return_to_scene(&mut editor);
-    editor
-        .execute(crate::app::Intent::ReturnScenarioOrigin)
-        .unwrap();
+    crate::workbench::activity::navigate_entity_history(&mut editor, false).unwrap();
     assert_eq!(editor.active.as_ref(), Some(&scene));
     assert!(editor.view == camera);
     assert_eq!(editor.run.state.mode, origin_mode);
@@ -2652,7 +2781,7 @@ fn scenario_subject_and_peer_placement_edits_preserve_the_linked_scene() {
     template.step_ns = Some(12_000_000);
     editor.apply(&[Edit::SetTemplate(template)]).unwrap();
     editor.save().unwrap();
-    let captured = capture_free_scene(&scenario);
+    let captured = capture_simulation(&scenario);
     assert_eq!(captured.environment.step_ns, 12_000_000);
     assert_eq!(
         captured.root.world.as_ref().unwrap().primary.as_ref(),
@@ -2669,7 +2798,7 @@ fn scenario_subject_and_peer_placement_edits_preserve_the_linked_scene() {
         std::slice::from_ref(&environment)
     );
     assert_eq!(captured.environment.seed, 7);
-    let updated = capture_free_scene(&scenario);
+    let updated = capture_simulation(&scenario);
     assert_eq!(updated.environment.seed, 13);
     assert_eq!(updated.environment.step_ns, 12_000_000);
     let position = |id| {
@@ -2890,6 +3019,9 @@ fn run_again_uses_saved_source_and_preserves_previous_results_when_preparation_f
     let capture = retained.state.prepared.unwrap();
     let report = retained.results.unwrap();
     let identity = retained.state.observation.unwrap().identity.clone();
+    assert!(report.passed(), "{:?}", report.outcome());
+    let outcome = "2 of 2 cases passed";
+    assert!(frame(&ctx, &mut editor, vec![]).contains_key(outcome));
 
     click(&ctx, &mut editor, "Run again");
     click(&ctx, &mut editor, "Cancel preparation");
@@ -2904,7 +3036,7 @@ fn run_again_uses_saved_source_and_preserves_previous_results_when_preparation_f
     std::fs::write(&path, "this intentionally fails compilation").unwrap();
     complete_freshness_check(&mut editor);
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.contains_key("Passed"));
+    assert!(labels.contains_key(outcome), "{:?}", labels.keys());
     assert!(labels.contains_key("Outdated"));
     click(&ctx, &mut editor, "Run updated test");
     until(&mut editor, |editor| {

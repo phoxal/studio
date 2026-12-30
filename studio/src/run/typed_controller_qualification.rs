@@ -140,6 +140,7 @@ fn scenario_play_controller_preserves_state_and_consumes_each_event_once() {
     let mut call = |port: &str, action| {
         let (reply, mut receipt) = oneshot::channel();
         simulation.powered.stage_live(
+            crate::powered::live::Source::Desktop,
             Call {
                 target: format!("strip.{port}"),
                 action,

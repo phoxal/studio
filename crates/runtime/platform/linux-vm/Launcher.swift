@@ -11,7 +11,9 @@ private struct LaunchError: Error, CustomStringConvertible {
     }
 }
 
+#if !PHOXAL_LAUNCHER_TESTS
 @main
+#endif
 struct Launcher {
     @MainActor static func main() async {
         do {
@@ -129,7 +131,8 @@ struct Launcher {
         let configuration = try configuration(
             disk: disk, efi: efi, payload: seed, identifier: "phoxal-bootstrap"
         )
-        configuration.networkDevices = [provisioningNetwork()]
+        let network = try attachNetwork(to: configuration)
+        defer { try? network.close() }
         let console = try FileHandle(forWritingTo: log)
         defer { try? console.close() }
         let serial = VZVirtioConsoleDeviceSerialPortConfiguration()
@@ -187,9 +190,8 @@ struct Launcher {
             device.blockDeviceIdentifier = "phoxal-pi-sysroot"
             configuration.storageDevices.append(device)
         }
-        if !piToolchain {
-            configuration.networkDevices = [provisioningNetwork()]
-        }
+        let network = piToolchain ? nil : try attachNetwork(to: configuration)
+        defer { try? network?.close() }
         try configuration.validate()
         let vm = VZVirtualMachine(configuration: configuration)
         try await start(vm)
@@ -219,11 +221,31 @@ struct Launcher {
         }
     }
 
-    private static func provisioningNetwork() -> VZVirtioNetworkDeviceConfiguration {
-        let network = VZVirtioNetworkDeviceConfiguration()
-        network.macAddress = VZMACAddress.randomLocallyAdministered()
-        network.attachment = VZNATNetworkDeviceAttachment()
-        return network
+    // macOS keeps DHCP reservations after a disposable guest stops. Reuse the
+    // first available address across launches, including separate Studio processes.
+    // The kernel releases an exclusive lock even when a build is cancelled by killing the launcher.
+    @MainActor static func attachNetwork(
+        to configuration: VZVirtualMachineConfiguration,
+        in directory: URL = FileManager.default.temporaryDirectory
+    ) throws -> FileHandle {
+        let root = directory.resolvingSymlinksInPath()
+        let prefix = Array(SHA256.hash(data: Data("phoxal-vz/\(root.path)".utf8)).prefix(4))
+        for slot in UInt8.min...UInt8.max {
+            let path = root.appendingPathComponent("phoxal-vz-\(slot).lock").path
+            let fd = open(path, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            if fd < 0 {
+                if errno == EWOULDBLOCK { continue }
+                throw LaunchError("Cannot reserve a build network address: \(String(cString: strerror(errno)))")
+            }
+            let device = VZVirtioNetworkDeviceConfiguration()
+            device.macAddress = VZMACAddress(ethernetAddress: ether_addr(
+                octet: (0x02, prefix[0], prefix[1], prefix[2], prefix[3], slot)
+            ))
+            device.attachment = VZNATNetworkDeviceAttachment()
+            configuration.networkDevices = [device]
+            return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
+        throw LaunchError("All build network addresses are in use. Wait for another build to finish.")
     }
 
     private enum CargoJob {
@@ -245,15 +267,18 @@ struct Launcher {
             disk: disk, efi: efi, payload: writable, identifier: job.writableIdentifier, writablePayload: true,
             piSysroot: sysroot
         )
+        let network: FileHandle?
         switch job {
         case .acquire:
-            configuration.networkDevices = [provisioningNetwork()]
+            network = try attachNetwork(to: configuration)
         case .build(let dependencies):
+            network = nil
             let attachment = try VZDiskImageStorageDeviceAttachment(url: dependencies, readOnly: true)
             let dependencyDevice = VZVirtioBlockDeviceConfiguration(attachment: attachment)
             dependencyDevice.blockDeviceIdentifier = "phoxal-dependencies"
             configuration.storageDevices.append(dependencyDevice)
         }
+        defer { try? network?.close() }
         let files = VZVirtioFileSystemDeviceConfiguration(tag: "phoxal-input")
         files.share = VZSingleDirectoryShare(directory: VZSharedDirectory(url: input, readOnly: true))
         configuration.directorySharingDevices = [files]
@@ -266,7 +291,7 @@ struct Launcher {
             }
             let connection = try await connect(socket, port: 7333, in: vm, deadline: .now + .seconds(45))
             defer { connection.close() }
-                try await receiveBuild(try blockingDescriptor(connection), at: output)
+            try await receiveBuild(try blockingDescriptor(connection), at: output)
             // The guest unmounts the Cargo disk before reporting success. Its root is disposable.
             if vm.canStop { try await stop(vm) }
         } catch {

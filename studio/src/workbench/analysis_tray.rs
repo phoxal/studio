@@ -1,4 +1,4 @@
-//! Test results and charts share a resizable panel inside the workspace.
+//! Charts, robot data and test results share a resizable panel in the room.
 use super::*;
 use crate::run_ui::live_controls;
 use crate::{run_ui::charts, scenario_ui as results, ui::panels};
@@ -37,7 +37,7 @@ pub(super) struct State {
 }
 
 pub(super) fn select(editor: &mut Editor, view: View) {
-    let state = &mut editor.activity.test_tray;
+    let state = &mut editor.activity.analysis_tray;
     state.selected = Some(view);
     if view != View::Results && state.auxiliary == Drawer::Collapsed {
         state.auxiliary = Drawer::Expanded;
@@ -45,11 +45,16 @@ pub(super) fn select(editor: &mut Editor, view: View) {
 }
 
 pub(super) fn selected(editor: &Editor, view: View) -> bool {
-    editor.activity.test_tray.selected.unwrap_or(View::Results) == view
+    editor
+        .activity
+        .analysis_tray
+        .selected
+        .unwrap_or(View::Results)
+        == view
 }
 
 pub(super) fn collapse_auxiliary(editor: &mut Editor) -> bool {
-    let tray = &mut editor.activity.test_tray;
+    let tray = &mut editor.activity.analysis_tray;
     if tray.selected.is_none_or(|view| view == View::Results) || tray.auxiliary == Drawer::Collapsed
     {
         return false;
@@ -62,24 +67,25 @@ fn set_drawer(editor: &mut Editor, view: View, drawer: Drawer) {
     if view == View::Results {
         results::set_tray_drawer(editor, drawer);
     } else {
-        editor.activity.test_tray.auxiliary = drawer;
+        editor.activity.analysis_tray.auxiliary = drawer;
     }
 }
 
 pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     let dashboard = dashboard::active(editor);
-    if dashboard && !results::results_visible(editor) && !selected(editor, View::Charts) {
+    let report = results::tray_drawer(editor);
+    // Stopping leaves the last observation available for inspection. Its mere
+    // presence should never open a bottom panel on the starting arrangement.
+    let live = !dashboard && live_controls::visible(editor);
+    if report.is_none() && !live && !selected(editor, View::Charts) {
         return;
     }
-    let report = results::tray_drawer(editor);
     let chart = charts::available(editor);
-    let state = &editor.activity.test_tray;
+    let state = &editor.activity.analysis_tray;
     let mut available = Vec::with_capacity(3);
     if report.is_some() {
         available.push(View::Results);
     }
-    // On the live dashboard, robot data already has its own panel.
-    let live = !dashboard && live_controls::visible(editor);
     if live {
         available.push(View::Controller);
     }
@@ -129,7 +135,7 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     };
     let height = if drawer == Drawer::Expanded {
         panels::dock_resize(root, PANEL, panels::ResizeEdge::Top, height, limits)
-            .inspect(|height| editor.activity.test_tray.height = Some(*height))
+            .inspect(|height| editor.activity.analysis_tray.height = Some(*height))
             .unwrap_or(height)
     } else {
         height

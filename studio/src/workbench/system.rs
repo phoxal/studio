@@ -40,7 +40,7 @@ pub(super) fn draft_bar(ui: &mut egui::Ui, editor: &mut Editor) {
 
 pub(super) fn header(ui: &mut egui::Ui, editor: &mut Editor) {
     let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.), egui::Sense::hover());
     let mut actions = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("document-actions")
@@ -62,63 +62,8 @@ pub(super) fn header(ui: &mut egui::Ui, editor: &mut Editor) {
     );
     return_actions(&mut context, editor);
     super::header::viewport_left_actions(&mut context, editor);
-    if super::activity::test_active(editor) {
-        super::activity::test_destinations(&mut context, editor);
-        if editor
-            .document()
-            .is_some_and(|doc| doc.kind().is_assembly())
-        {
-            context.weak("System under test");
-        }
-    }
-    if editor.simulation_parent().is_none()
-        && (crate::try_system::active(editor) || super::activity::test_active(editor))
-    {
-        test_context(&mut context, editor);
-    }
-    if super::scene::active(editor)
-        && !super::activity::hardware_active(editor)
-        && !super::activity::design_active(editor)
-    {
+    if super::activity::setup_active(editor) && super::scene::active(editor) {
         super::viewport_tools::world_tools(&mut context, editor);
-    }
-}
-
-fn header_text_width(ui: &egui::Ui, text: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(
-            text.into(),
-            egui::TextStyle::Body.resolve(ui.style()),
-            theme::TEXT.color(),
-        )
-        .size()
-        .x
-}
-
-fn test_context(ui: &mut egui::Ui, editor: &Editor) {
-    let Some(doc) = editor.document().filter(|doc| doc.kind().is_world()) else {
-        return;
-    };
-    let preview = editor
-        .try_system
-        .as_ref()
-        .filter(|_| crate::try_system::active(editor));
-    let context_name = if let Some(preview) = preview {
-        let name = preview.environment.as_deref().unwrap_or("Default ground");
-        ui.weak("Scene");
-        ui.add(egui::Label::new(name).truncate())
-            .on_hover_text(name);
-        name
-    } else {
-        doc.header().name.as_str()
-    };
-    let root = editor
-        .displayed_capture()
-        .map(|(capture, _)| &capture.root)
-        .or(editor.resolved.as_ref());
-    super::scene::test_context(ui, root, preview, None, context_name);
-    if preview.is_some() && editor.source_dirty() {
-        ui.colored_label(theme::WARNING.color(), "Preview changes");
     }
 }
 
@@ -128,7 +73,7 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     let tool_active = construction::viewport_task_active(editor);
     widgets::surface::Surface::Canvas
         .frame()
-        .inner_margin(egui::Margin::symmetric(8, 6))
+        .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(
@@ -155,10 +100,6 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     crate::run_ui::source_lifecycle(ui, editor);
                 }
                 super::design_overlay::inspector_control(ui, editor);
-                if super::scene::active(editor) {
-                    super::scene::assembly_command(ui, editor);
-                    super::free_simulation::placement_action(ui, editor);
-                }
             }
             let right = (actions.min_rect().left() - ui.spacing().item_spacing.x).max(rect.left());
             ui.scope_builder(
@@ -167,6 +108,10 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
                     .max_rect(rect.with_max_x(right))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
+                    if crate::assembly_ui::tentative_active(editor) {
+                        preview_tools(ui, editor);
+                        return;
+                    }
                     if !tool_active {
                         return_actions(ui, editor);
                     }
@@ -177,24 +122,74 @@ pub(super) fn design_toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
         });
 }
 
-fn return_actions(ui: &mut egui::Ui, editor: &mut Editor) {
+fn preview_tools(ui: &mut egui::Ui, editor: &mut Editor) {
+    use crate::assembly_ui::{
+        self,
+        PlacementTool::{Move, Rotate},
+    };
+    let active = assembly_ui::tentative_tool(editor);
+    let compact = ui.available_width() < 230.;
+    let ready = active.is_some()
+        && assembly_ui::placement_graph(editor).is_some()
+        && !spatial::dragging(editor);
+    for (tool, icon, title, help) in [
+        (
+            Move,
+            Icon::Move,
+            "Move",
+            "Slide the part on its face or drag an arrow to move along one axis.",
+        ),
+        (
+            Rotate,
+            Icon::Rotate,
+            "Rotate",
+            "Drag a ring to turn the part about its origin.",
+        ),
+    ] {
+        if super::viewport_commands::tool_button(
+            ui,
+            icon,
+            title,
+            help,
+            active == Some(tool),
+            ready,
+            compact,
+        )
+        .clicked()
+        {
+            assembly_ui::set_placement_tool(editor, tool);
+        }
+    }
+    if ready && ui.available_width() > 176. {
+        let hint = if active == Some(Rotate) {
+            "Drag a ring to turn the part"
+        } else {
+            "Drag the part or an arrow to adjust the fit"
+        };
+        ui.separator();
+        ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate());
+    }
+}
+
+pub(super) fn return_actions(ui: &mut egui::Ui, editor: &mut Editor) {
     if editor.design_draft.is_some() {
         return;
     }
+    let blocker = super::activity::navigation_blocker(editor);
     if editor.can_return_to_scenario_test()
         && widgets::button::icon_action(
             ui,
             Icon::Back,
             "Return to test",
             widgets::Action::Ordinary,
-            true,
+            blocker.is_none(),
         )
+        .on_disabled_hover_text(blocker.unwrap_or_default())
         .on_hover_text("Return to the Scenario test runner with the current seeds.")
         .clicked()
     {
         editor.return_to_scenario_test();
     }
-    let trying = crate::try_system::active(editor);
     if crate::construction::viewport_task_active(editor)
         || crate::construction::import_active(editor)
         || crate::construction::pending_import_label(editor).is_some()
@@ -203,135 +198,29 @@ fn return_actions(ui: &mut egui::Ui, editor: &mut Editor) {
     {
         return;
     }
-    let in_test = super::activity::test_active(editor);
-    if !in_test
-        && !editor.can_return_to_scenario_test()
-        && !super::scene::active(editor)
-        && let Some(entry) = editor
-            .session
-            .as_ref()
-            .filter(|session| session.root().kind().is_world())
-            .map(|session| session.entry.clone())
-        && widgets::button::icon_action(
-            ui,
-            Icon::Back,
-            "Return to simulation",
-            widgets::Action::Ordinary,
-            !editor.edit_in_progress_except_occurrence_inspection(),
-        )
-        .on_hover_text("Return to the Scene's simulation.")
-        .clicked()
-        && let Err(error) = super::activity::open_test_target(editor, &entry)
-    {
-        editor.fail(error);
+    if editor.can_return_to_scenario_test() || !editor.editing_in_room() {
+        return;
     }
-    if crate::run_ui::scene_visible(editor) {
-        if crate::try_system::free_simulation(editor)
-            && widgets::button::icon_action(
-                ui,
-                Icon::Back,
-                if crate::try_system::devices_only(editor) {
-                    "Back to devices"
-                } else {
-                    "Close setup"
-                },
-                widgets::Action::Ordinary,
-                !editor.has_editor_draft(),
-            )
-            .on_hover_text(if crate::try_system::devices_only(editor) {
-                "Close the manual simulation and return to Devices."
-            } else {
-                "Return to Test to choose a Scene or open a saved Scenario."
-            })
-            .clicked()
-        {
-            editor.request(Intent::ClosePreview);
-        } else if crate::try_system::active(editor)
-            && !crate::try_system::free_simulation(editor)
-            && widgets::button::icon_action(
-                ui,
-                Icon::Back,
-                "Return to source",
-                widgets::Action::Ordinary,
-                true,
-            )
-            .on_hover_text(
-                "Return to the authored definition and keep the simulation setup and playback.",
-            )
-            .clicked()
-        {
-            crate::try_system::return_to_source(editor);
+    let stale =
+        editor.run.state.mode != crate::run::Mode::Stopped && crate::run_ui::source_changed(editor);
+    let response = widgets::button::icon_action(
+        ui,
+        Icon::Back,
+        "Return to room",
+        widgets::Action::Ordinary,
+        blocker.is_none() && !editor.edit_in_progress_except_occurrence_inspection(),
+    )
+    .on_disabled_hover_text(blocker.unwrap_or("Apply or cancel the current edit first."))
+    .on_hover_text("Return to the room and its starting positions.");
+    if stale {
+        ui.colored_label(theme::WARNING.color(), "Play to apply changes")
+            .on_hover_text("The paused run has the old design. Return to the room and choose Play changes to use the new one.");
+    }
+    if response.clicked() {
+        match super::activity::open_root(editor) {
+            Ok(()) => super::object_editor::keep_on_canvas(editor),
+            Err(error) => editor.fail(error),
         }
-    }
-    if editor.can_return_from_scenario()
-        && !editor.can_return_to_scenario_test()
-        && !trying
-        && widgets::button::icon_action(
-            ui,
-            Icon::Back,
-            "Return to Scene",
-            widgets::Action::Ordinary,
-            true,
-        )
-        .clicked()
-    {
-        editor.request(Intent::ReturnScenarioOrigin);
-    }
-    if !editor.can_return_to_scenario_test()
-        && editor.source_return_kind() == Some(Kind::Scenario)
-        && editor
-            .document()
-            .is_some_and(|doc| doc.kind() == Kind::Scene)
-        && widgets::button::icon_action(
-            ui,
-            Icon::Back,
-            "Return to Scenario",
-            widgets::Action::Ordinary,
-            editor.run.state.mode == crate::run::Mode::Stopped && !editor.run.preparing,
-        )
-        .clicked()
-    {
-        editor.request(Intent::ReturnToScene);
-    }
-    if !editor.can_return_to_scenario_test()
-        && (editor.has_preview_return()
-            || (!crate::run_ui::scene_visible(editor) && editor.has_scene_return()))
-    {
-        let preview = editor.has_preview_return();
-        let target = if preview { "simulation" } else { "Scene" };
-        let label = format!("Return to {target} · {:?}", editor.run.state.mode);
-        let stale = crate::run_ui::source_changed(editor);
-        let stale_label = if preview {
-            "Preview uses earlier source"
-        } else {
-            "Run uses earlier source"
-        };
-        let action_width = widgets::button::action_size(ui, &label).x;
-        let width = action_width
-            + if stale {
-                header_text_width(ui, stale_label) + ui.spacing().item_spacing.x
-            } else {
-                0.
-            };
-        // Keep navigation and its source warning in the same left-to-right slot.
-        ui.allocate_ui_with_layout(
-            egui::vec2(width, 32.),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                if widgets::button::action(ui, &label, widgets::Action::Ordinary, true).clicked() {
-                    editor.request(Intent::ReturnToScene);
-                }
-                if stale {
-                    ui.colored_label(theme::WARNING.color(), stale_label)
-                        .on_hover_text(if preview {
-                            "This preview uses an earlier version. Return to the preview to restart with the current source."
-                        } else {
-                            "This simulation uses an earlier version. Return to Scene to restart with the current source."
-                        });
-                }
-            },
-        );
     }
 }
 
@@ -619,7 +508,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             Icon::Transform,
             "Transform",
             "",
-            "Edit placement, coordinate space and snap increments for the selected physical owner.",
+            "Move or rotate the selection and adjust snapping.",
             |ui| spatial::transform_menu(ui, editor),
         );
         if solid
@@ -630,34 +519,32 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
                 "Connect…",
                 "C",
                 true,
-                "Choose two physical surfaces and review their Joint or attachment.",
+                "Pick two surfaces to connect them with a joint or fixed attachment.",
             )
         {
             crate::construction::begin_connect(editor);
         }
     }
-    let opens_system = editor.document().is_some_and(|document| {
-        document
-            .definition()
-            .children()
-            .iter()
-            .any(|child| child.id.as_str() == id.as_str())
-    });
+    let child = doc
+        .definition()
+        .children()
+        .iter()
+        .find(|child| child.id.as_str() == id.as_str());
     if menu::command(
         ui,
-        if opens_system {
+        if child.is_some() {
             Icon::Folder
         } else {
             Icon::Settings
         },
-        if opens_system {
+        if child.is_some() {
             crate::assembly_ui::open_occurrence_label(editor, id)
         } else {
             "Edit properties…"
         },
         "Enter",
         true,
-        "Open the source definition or edit this object's properties.",
+        "Open this part for editing.",
     ) {
         editor.select(id.clone());
         open_selected(editor);
@@ -683,7 +570,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         "Frame",
         "F",
         true,
-        "Fit this object and its relevant physical geometry in the viewport.",
+        "Center the view on this object.",
     ) {
         editor.select(id.clone());
         if solid && super::solid_visibility::hidden(editor, id) {
@@ -702,7 +589,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         "Rename…",
         "F2",
         editable,
-        "Change the display name without changing its stable ID or physical relationships.",
+        "Rename this part without changing its connections.",
     ) {
         if solid {
             super::object_editor::begin_rename(editor, id);
@@ -710,12 +597,6 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             crate::assembly_ui::rename_object(editor, id);
         }
     }
-    let child = doc
-        .definition()
-        .children()
-        .iter()
-        .find(|child| child.id.as_str() == id.as_str())
-        .cloned();
     if (solid || child.is_some())
         && menu::command(
             ui,
@@ -723,7 +604,11 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             "Duplicate",
             "",
             editable && duplicate_available(editor, id),
-            "Copy an ordinary Solid or occurrence in one undoable transaction. Occurrences share their definition. Choose Use Separate Copy to edit one instance independently. A Solid with owned capabilities requires a copy of its Component.",
+            if solid {
+                "Copy the solid. To include its devices, duplicate the component."
+            } else {
+                "Add a linked copy. Choose Use Separate Copy to edit it independently."
+            },
         )
         && let Err(error) = duplicate(editor, id)
     {
@@ -753,7 +638,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             Icon::Hardware,
             "Add capability",
             "",
-            "Add a physical capability owned by this Solid.",
+            "Choose a device or capability for this solid.",
             |ui| crate::integration_ui::add_feature_menu(ui, editor, Some(id)),
         );
         if menu::command(
@@ -775,7 +660,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
             Icon::FileCode,
             "Source",
             "",
-            "Manage this occurrence's shared definition.",
+            "Replace the part or make an independent copy.",
             |ui| {
                 if doc.kind() == Kind::System
                     && menu::command(
@@ -812,7 +697,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
                     },
                     "",
                     editable,
-                    "Review publishing this source as an independently openable root.",
+                    "Save a copy you can open on its own.",
                 ) {
                     editor.select(id.clone());
                     crate::reuse_ui::begin(editor, false);
@@ -827,7 +712,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
                 "Set as primary body",
                 "",
                 editable,
-                "Use the included assembly's primary body as this assembly's primary body.",
+                "Use this part as the base for the assembly.",
             )
             && let Err(error) = editor.apply(&[Edit::SetPrimary(crate::source::Primary::Child(
                 child.id.clone(),
@@ -838,10 +723,10 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         if menu::command(
             ui,
             Icon::Settings,
-            "Occurrence details…",
+            "Instance properties…",
             "",
             true,
-            "Edit this occurrence’s name and any pack settings, or inspect its source.",
+            "Change the name or settings for this copy.",
         ) {
             crate::assembly_ui::occurrence_properties(editor, id);
         }
@@ -853,7 +738,7 @@ pub(super) fn object_actions(ui: &mut egui::Ui, editor: &mut Editor, id: &Object
         "Remove",
         "Delete",
         editable,
-        "Remove this object through the existing dependency-aware owner transaction. Undo restores the source.",
+        "Remove this part and check its connections. Undo restores it.",
     ) {
         remove(editor, id.clone());
     }
@@ -898,7 +783,7 @@ fn solid_visibility_menu(ui: &mut egui::Ui, editor: &mut Editor, id: &ObjectId) 
     }
 }
 
-fn duplicate_available(editor: &Editor, id: &ObjectId) -> bool {
+pub(super) fn duplicate_available(editor: &Editor, id: &ObjectId) -> bool {
     let Some(doc) = editor.document() else {
         return false;
     };
@@ -918,7 +803,7 @@ fn duplicate_available(editor: &Editor, id: &ObjectId) -> bool {
         && !c.imus.iter().any(|v| &v.body == id) && !c.lights.iter().any(|v| &v.body == id)
         && !c.vacuums.iter().any(|v| &v.body == id))
 }
-fn duplicate(editor: &mut Editor, id: &ObjectId) -> Result<(), String> {
+pub(super) fn duplicate(editor: &mut Editor, id: &ObjectId) -> Result<(), String> {
     if !duplicate_available(editor, id) {
         return Err(
             "Duplicate this capability-bearing object through an explicit System source copy"
@@ -926,6 +811,7 @@ fn duplicate(editor: &mut Editor, id: &ObjectId) -> Result<(), String> {
         );
     }
     let doc = editor.document().ok_or("Open a definition first")?;
+    let room = doc.kind().is_world();
     let copy = crate::construction::id("copy");
     let edit = if let Definition::Assembly(c) = doc.definition()
         && let Some(solid) = c.solids.iter().find(|s| &s.id == id)
@@ -941,6 +827,9 @@ fn duplicate(editor: &mut Editor, id: &ObjectId) -> Result<(), String> {
             .find(|c| c.id.as_str() == id.as_str())
             .ok_or("Select a Solid or System occurrence")?
             .clone();
+        if room {
+            child.pose = crate::assembly_ui::room_copy_pose(editor, id, &child.id)?;
+        }
         child.id =
             phoxal::model::identity::InstanceId::new(copy.as_str()).map_err(|e| e.to_string())?;
         Edit::AddInclude(child)
@@ -969,8 +858,11 @@ fn duplicate(editor: &mut Editor, id: &ObjectId) -> Result<(), String> {
     }
     editor.apply(&edits)?;
     editor.select(copy);
-    if occurrence {
-        editor.spatial.transform_enabled = true;
+    if room {
+        object_editor::keep_on_canvas(editor);
+        crate::viewport::fit_all(editor);
+    } else if occurrence {
+        editor.spatial.tool = spatial::Tool::Handles;
     }
     Ok(())
 }
@@ -985,18 +877,45 @@ pub fn canvas_context(response: &egui::Response, editor: &mut Editor) {
             && !crate::construction::selected(editor, &surface.id)
         {
             crate::construction::select(editor, surface.id.clone(), false);
+            if spatial::pointer::enabled(editor) {
+                super::object_editor::keep_on_canvas(editor);
+            }
         }
-        response.ctx.data_mut(|data| data.insert_temp(key, target));
+        let floor = response
+            .interact_pointer_pos()
+            .filter(|_| target.is_none())
+            .and_then(|pos| {
+                crate::construction::point_on_grid(
+                    editor,
+                    pos,
+                    0.,
+                    ui::click_modifiers(&response.ctx, response),
+                )
+            });
+        response
+            .ctx
+            .data_mut(|data| data.insert_temp(key, (target, floor)));
     }
     response.context_menu(|ui| {
         widgets::submenu::content(ui, |ui| {
-            let target = ui
+            let (target, floor) = ui
                 .ctx()
-                .data(|data| data.get_temp::<Option<crate::viewport::SurfaceHit>>(key))
-                .flatten();
+                .data(|data| {
+                    data.get_temp::<(Option<crate::viewport::SurfaceHit>, Option<[f64; 2]>)>(key)
+                })
+                .unwrap_or_default();
             if let Some(surface) = target {
+                super::shelf::device_menu(ui, editor, &surface);
                 object_actions(ui, editor, &surface.id);
             } else {
+                if editor.editable()
+                    && editor.document().is_some_and(|doc| {
+                        doc.kind() == Kind::Component && !doc.is_composite_component()
+                    })
+                {
+                    crate::construction::add_at(ui, editor, floor);
+                    widgets::submenu::separator(ui);
+                }
                 if editor.editable()
                     && editor
                         .document()
@@ -1313,9 +1232,13 @@ fn endpoint_name(
 }
 
 pub fn structure(ui: &mut egui::Ui, editor: &mut Editor) {
+    super::shelf::sidebar(ui, editor, tree);
+}
+
+fn tree(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.spacing_mut().item_spacing.y = 2.;
     let Some(doc) = editor.document() else { return };
-    let Definition::Assembly(c) = doc.definition().clone() else {
+    let Definition::Assembly(c) = doc.definition() else {
         return;
     };
     let component = doc.kind() == Kind::Component;
@@ -2058,10 +1981,10 @@ mod tests {
             let labels = crate::ui_qualification::frame_size(&ctx, &mut editor, vec![], size);
             let tab = labels[&format!("System · {name}, unsaved")];
             let close = labels[&format!("Close {name}")];
-            let home = labels["Home"];
+            let home = labels["Open"];
             assert!(!labels.contains_key("Design"));
             let assemble = labels["Assemble"];
-            let simulate = labels["Simulate"];
+            let simulate = labels["Wiring"];
             let undo = labels["Undo"];
             let redo = labels["Redo"];
             let save = labels["Save"];
@@ -2152,7 +2075,7 @@ mod tests {
             for name in ["Open Code", "Configure Driver", "Delete Driver"] {
                 assert!(
                     nodes.iter().all(|(_, node)| node.label() != Some(name)),
-                    "{name} belongs in Devices"
+                    "{name} belongs in Wiring"
                 );
             }
             output.drop_without_applying_deltas();
@@ -2170,8 +2093,13 @@ mod tests {
             let mut editor = Editor::testing(DocumentSession::open(&scene).unwrap());
             editor.run.state.prepared = Some(capture.clone());
             editor.run.state.mode = crate::run::Mode::Paused;
-            editor.execute(Intent::OpenSource(system.clone())).unwrap();
-            assert!(editor.has_scene_return());
+            editor
+                .enter(&phoxal::model::identity::InstanceId::new("left").unwrap())
+                .unwrap();
+            assert_eq!(
+                editor.active.as_ref(),
+                Some(&system.canonicalize().unwrap())
+            );
             editor
                 .apply(&[Edit::Rename {
                     id: ObjectId::new("part").unwrap(),
@@ -2204,7 +2132,7 @@ mod tests {
                     .nodes
                     .iter()
                     .any(|(_, node)| {
-                        node.label() == Some("Return to Scene · Paused")
+                        node.label() == Some("Return to room")
                             && node.role() == egui::accesskit::Role::Button
                     })
             );
@@ -2229,8 +2157,8 @@ mod tests {
                     .find(|(label, _, _)| label.contains(text))
                     .unwrap_or_else(|| panic!("missing {text} at {width}: {labels:?}"))
             };
-            let (_, return_rect, clip) = find("Return to Scene");
-            let (_, stale_rect, _) = find("Run uses earlier source");
+            let (_, return_rect, clip) = find("Return to room");
+            let (_, stale_rect, _) = find("Play to apply changes");
             assert!(
                 clip.contains_rect(*return_rect) && return_rect.bottom() <= 64.,
                 "return link clipped at {width}: {labels:?}"
@@ -2255,6 +2183,20 @@ mod tests {
                 }
             }
             output.drop_without_applying_deltas();
+            editor.run.state.mode = crate::run::Mode::Stopped;
+            let stopped = draw(&mut editor);
+            assert!(
+                !stopped
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some("Play to apply changes")
+                        || node.value() == Some("Play to apply changes"))
+            );
+            stopped.drop_without_applying_deltas();
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Independent test sessions advance the existing Scene core, never the user's free Run.
+//! Independent test sessions use their own clock and leave the room's simulation untouched.
 mod build;
 mod camera_trace;
 mod program;

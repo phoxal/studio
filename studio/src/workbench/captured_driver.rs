@@ -89,7 +89,7 @@ impl Destination {
             .collect::<Vec<_>>();
         activity::open_authored_target(
             editor,
-            Activity::Devices,
+            Activity::Wiring,
             &self.root,
             &self.system,
             |root| {

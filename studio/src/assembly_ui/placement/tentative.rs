@@ -1,5 +1,6 @@
 //! Place an existing Component or Scene participant before changing its owning source.
 
+mod face;
 use super::{candidate::Candidate, verify_reference, verify_target};
 use crate::{
     app::Editor,
@@ -7,7 +8,9 @@ use crate::{
     assembly_ui::{ReferenceReview, reference_edits},
     assets,
     construction::Fields,
-    documents::DocumentSession,
+    documents::{DocumentSession, LibraryAddition},
+    file_io::FileStamp,
+    mechanics,
     preparation::Job,
     resolution::{self, ResolvedRoot},
     source::{
@@ -17,16 +20,16 @@ use crate::{
 };
 use bevy::math::{DQuat, DVec3};
 use bevy_egui::egui;
+use face::Fit;
+pub(crate) use face::{Chassis, Contact, Face};
 use phoxal::model::identity::{InstanceId, ObjectId, SourceDigest};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::SystemTime,
 };
 
 pub(in crate::assembly_ui) struct Draft {
@@ -37,8 +40,13 @@ pub(in crate::assembly_ui) struct Draft {
     preparation: Option<Job<Stage>>,
     stage: Option<Stage>,
     tool: PlacementTool,
+    suggestion: Option<face::Suggestion>,
+    fit: Option<Fit>,
+    lenses: Vec<Arc<crate::viewport::optics::Lens>>,
+    lens: usize,
+    guide: bool,
     independent: bool,
-    framing: Option<(crate::camera::View, crate::camera::View)>,
+    framing: Option<crate::camera::AutoFrame>,
     confirmation: Option<Job<Confirmation>>,
     error: Option<String>,
 }
@@ -59,6 +67,7 @@ struct Boundary {
     child: InstanceId,
     target: PathBuf,
     target_revision: SourceDigest,
+    addition: Option<Arc<LibraryAddition>>,
 }
 
 struct Stage {
@@ -72,13 +81,13 @@ struct StagedSource {
     root: ResolvedRoot,
     edits: Vec<Edit>,
     digest: SourceDigest,
-    disk: BTreeMap<PathBuf, SourceDigest>,
+    disk: BTreeMap<PathBuf, Option<SourceDigest>>,
 }
 
 struct Confirmation {
     edits: Vec<Edit>,
     digest: SourceDigest,
-    inputs: Vec<(PathBuf, Stamp)>,
+    inputs: Inputs,
     dependencies: Vec<(PathBuf, SourceDigest)>,
     geometry_bindings: BTreeMap<PathBuf, PathBuf>,
 }
@@ -128,7 +137,12 @@ impl Boundary {
             .map(|(path, state)| (path.clone(), state.document.clone()))
             .collect::<resolution::Overlay>();
         overlay.insert(self.source.clone(), Arc::new(staged));
-        let root = resolution::resolve_with(&self.entry, &overlay)?;
+        let root = match &self.addition {
+            Some(addition) => {
+                resolution::resolve_project_overlay(addition.project(), &self.entry, &overlay)?
+            }
+            None => resolution::resolve_with(&self.entry, &overlay)?,
+        };
         root.require_valid()?;
         if let Some(conflict) = root.definitions.keys().find_map(|path| {
             session
@@ -151,19 +165,36 @@ impl Boundary {
         if !placed {
             return Err("The placement no longer resolves to the selected source.".into());
         }
-        let mut disk = root.project_manifests.clone();
+        let mut disk: BTreeMap<_, _> = root
+            .project_manifests
+            .iter()
+            .map(|(path, digest)| (path.clone(), Some(*digest)))
+            .collect();
+        if let Some(addition) = &self.addition {
+            // The preview uses the proposed Library version. Check the original file on disk.
+            disk.insert(
+                addition.project().manifest.clone(),
+                Some(addition.baseline()),
+            );
+        }
         for (path, source) in &root.definitions {
             let revision = if overlay.contains_key(path) {
-                session
+                let state = session
                     .files()
                     .get(path)
-                    .and_then(|state| state.baseline_source())
-                    .map(|bytes| SourceDigest::capture(bytes.as_bytes()))
-                    .ok_or_else(|| {
-                        format!("Save {} before confirming placement.", path.display())
-                    })?
+                    .ok_or("The part left this room.")?;
+                match state.baseline_source() {
+                    Some(bytes) => Some(SourceDigest::capture(bytes.as_bytes())),
+                    None if session.can_restore_new_component(path) => None,
+                    None => {
+                        return Err(format!(
+                            "{} is no longer available for placement.",
+                            path.display()
+                        ));
+                    }
+                }
             } else {
-                source.document.digest()
+                Some(source.document.digest())
             };
             disk.insert(path.clone(), revision);
         }
@@ -179,14 +210,20 @@ impl Boundary {
 pub(in crate::assembly_ui) fn begin(
     editor: &mut Editor,
     form: ReferenceReview,
+    addition: Option<LibraryAddition>,
 ) -> Result<(), String> {
     verify_reference(&form)?;
     editor.verify_write_owner()?;
     let session = editor.session.clone().ok_or("The Project closed.")?;
     let owner = editor.document().ok_or("The owning definition closed.")?;
+    if !(owner.kind().is_assembly() || owner.kind().is_world()) {
+        return Err(
+            "Open a System, composite Component, or Scene before placing a definition.".into(),
+        );
+    }
     let scene = owner.kind().is_world();
     if scene && !crate::scene_ui::placement_available(editor) {
-        return Err("Stop the simulation before placing a Scene occurrence.".into());
+        return Err("Choose Edit start or stop the run before adding an object.".into());
     }
     let boundary = Boundary {
         source: form.source.clone(),
@@ -197,6 +234,7 @@ pub(in crate::assembly_ui) fn begin(
         child: form.include.id.clone(),
         target: form.path.clone(),
         target_revision: form.target_revision,
+        addition: addition.map(Arc::new),
     };
     let captured = boundary.clone();
     let include = form.include.clone();
@@ -226,6 +264,11 @@ pub(in crate::assembly_ui) fn begin(
         preparation: Some(preparation),
         stage: None,
         tool: PlacementTool::Move,
+        suggestion: None,
+        fit: None,
+        lenses: Vec::new(),
+        lens: 0,
+        guide: true,
         independent: false,
         framing: None,
         confirmation: None,
@@ -240,9 +283,14 @@ impl Draft {
         self.form.kind
     }
 
+    #[cfg(test)]
+    pub(in crate::assembly_ui) fn failure(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     pub(in crate::assembly_ui) fn status(&self) -> &'static str {
         if self.scene {
-            "Scene placement · preview"
+            "Room placement · preview"
         } else {
             "Component placement · preview"
         }
@@ -394,48 +442,13 @@ fn changed_geometry_binding(authored: &Path) -> String {
     )
 }
 
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    length: u64,
-    modified: SystemTime,
-    #[cfg(unix)]
-    identity: [u64; 4],
-}
-
-impl Stamp {
-    fn read(path: &Path) -> Result<Self, String> {
-        let metadata =
-            fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        if !metadata.is_file() || path.canonicalize().ok().as_deref() != Some(path) {
-            return Err(format!(
-                "{} changed its file binding during placement.",
-                path.display()
-            ));
-        }
-        Ok(Self {
-            length: metadata.len(),
-            modified: metadata
-                .modified()
-                .map_err(|error| format!("{}: {error}", path.display()))?,
-            #[cfg(unix)]
-            identity: {
-                use std::os::unix::fs::MetadataExt;
-                [
-                    metadata.dev(),
-                    metadata.ino(),
-                    metadata.ctime() as u64,
-                    metadata.ctime_nsec() as u64,
-                ]
-            },
-        })
-    }
-}
+type Inputs = BTreeMap<PathBuf, Option<FileStamp>>;
 
 fn input_stamps(
     root: &ResolvedRoot,
-    sources: &BTreeMap<PathBuf, SourceDigest>,
+    sources: &BTreeMap<PathBuf, Option<SourceDigest>>,
     cancel: &AtomicBool,
-) -> Result<Vec<(PathBuf, Stamp)>, String> {
+) -> Result<Inputs, String> {
     let mut paths: BTreeSet<_> = sources.keys().cloned().collect();
     paths.extend(assets::requests(root).keys().map(|key| key.path.clone()));
     paths
@@ -444,8 +457,23 @@ fn input_stamps(
             if cancel.load(Ordering::Acquire) {
                 return Err("Placement cancelled.".into());
             }
-            let stamp = Stamp::read(&path)?;
-            if let Some(expected) = sources.get(&path) {
+            if sources.get(&path) == Some(&None) {
+                // A new, session-owned part has no disk revision. It must remain absent.
+                if !resolution::absent_component_path(&path) {
+                    return Err(format!(
+                        "{} appeared on disk. Check the placement again.",
+                        path.display()
+                    ));
+                }
+                return Ok((path, None));
+            }
+            let stamp = FileStamp::read(&path).ok_or_else(|| {
+                format!(
+                    "{} changed its file binding during placement.",
+                    path.display()
+                )
+            })?;
+            if let Some(Some(expected)) = sources.get(&path) {
                 let text = resolution::read_text(&path, phoxal_tooling::format::MAX_BYTES)?;
                 if SourceDigest::capture(text.as_bytes()) != *expected {
                     return Err(format!(
@@ -454,14 +482,18 @@ fn input_stamps(
                     ));
                 }
             }
-            Ok((path, stamp))
+            Ok((path, Some(stamp)))
         })
         .collect()
 }
 
-fn verify_stamps(inputs: &[(PathBuf, Stamp)]) -> Result<(), String> {
+fn verify_stamps(inputs: &Inputs) -> Result<(), String> {
     for (path, expected) in inputs {
-        if Stamp::read(path)? != *expected {
+        let changed = match expected {
+            Some(expected) => FileStamp::read(path).as_ref() != Some(expected),
+            None => !resolution::absent_component_path(path),
+        };
+        if changed {
             return Err(format!(
                 "{} changed. Cancel and choose the source again.",
                 path.display()
@@ -494,14 +526,32 @@ fn publish(editor: &mut Editor, draft: &Draft, ready: Confirmation) -> Result<()
             ));
         }
     }
+    if let Some(stage) = &draft.stage {
+        editor.assets.reuse_verified(
+            stage.candidate.assets.iter().filter_map(|(key, asset)| {
+                Some((key, ready.inputs.get(&key.path)?.as_ref()?, asset))
+            }),
+        );
+    }
     let warning = editor.apply_to_checked(&draft.boundary.source, &ready.edits, |candidate| {
         if candidate.digest() != ready.digest {
             return Err("The placement changed after exact review.".into());
         }
-        verify_geometry_bindings(&ready.geometry_bindings)
+        verify_geometry_bindings(&ready.geometry_bindings)?;
+        // This is the last fallible step before the entire placement enters undo history.
+        if let Some(addition) = &draft.boundary.addition {
+            addition.publish()?;
+        }
+        Ok(())
     })?;
+    if let Some(addition) = &draft.boundary.addition {
+        editor.library_pin_saved(addition.project(), addition.baseline());
+    }
     editor.assembly.occurrence = None;
     editor.select(ObjectId::new(draft.boundary.child.as_str()).map_err(|error| error.to_string())?);
+    if draft.suggestion.is_some() {
+        crate::workbench::object_editor::keep_on_canvas(editor);
+    }
     if let Some(warning) = warning {
         editor.fail(warning);
     }
@@ -519,12 +569,39 @@ fn start_pose(editor: &Editor, stage: &Stage, child: &InstanceId) -> Pose {
         return Pose::default();
     };
     let gap = ((high - low).length().max((fixed_high - fixed_low).length()) * 0.25).max(0.01);
-    let shift = DVec3::new(fixed_high.x - low.x + gap, 0., 0.);
+    let clearance = ((fixed_high.x - low.x + gap) * 1_000.).ceil() / 1_000.;
+    let shift = DVec3::new(clearance, 0., 0.);
     let owner = graph.placements.get(scope).copied().unwrap_or_default();
     Pose {
         position: (DQuat::from_array(owner.rotation).inverse() * shift).to_array(),
         ..Pose::default()
     }
+}
+
+fn room_pose(stage: &Stage, draft: &Draft) -> Pose {
+    let scope = &draft.boundary.scope;
+    let child = assembly::child_scope(scope, &draft.boundary.child);
+    let mut pose = draft.form.include.pose;
+    let assets = &stage.candidate.assets;
+    if let Some(bounds) = super::bounds(&stage.graph, scope, assets, &child, true) {
+        pose.position[0] += super::clear_x(
+            &stage.graph,
+            assets,
+            Some(&child),
+            bounds,
+            draft.kind() == Kind::System,
+        );
+    }
+    if stage
+        .root
+        .world
+        .as_ref()
+        .is_some_and(|world| world.environment.ground)
+        && let Ok(offset) = ground_position(stage, scope, &draft.boundary.child)
+    {
+        pose.position[2] += offset;
+    }
+    pose
 }
 
 fn ground_position(stage: &Stage, scope: &[InstanceId], child: &InstanceId) -> Result<f64, String> {
@@ -549,27 +626,27 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
         draft.preparation = None;
         match prepared {
             Ok(stage) => {
-                let mut pose = if draft.scene {
-                    draft.form.include.pose
-                } else {
-                    start_pose(editor, &stage, &draft.boundary.child)
-                };
-                if draft.scene
-                    && stage
-                        .root
-                        .world
-                        .as_ref()
-                        .is_some_and(|world| world.environment.ground)
-                    && let Ok(offset) =
-                        ground_position(&stage, &draft.boundary.scope, &draft.boundary.child)
-                {
-                    pose.position[2] += offset;
+                if !draft.scene {
+                    let scope = assembly::child_scope(&draft.boundary.scope, &draft.boundary.child);
+                    draft.lenses =
+                        crate::viewport::optics::lenses(&stage.root, &stage.graph, &scope);
                 }
                 draft.stage = Some(stage);
+                draft.fit = Fit::new(&draft);
+                let pose = draft.suggested_pose().or_else(|| {
+                    let stage = draft.stage.as_ref()?;
+                    Some(if draft.scene {
+                        room_pose(stage, &draft)
+                    } else {
+                        start_pose(editor, stage, &draft.boundary.child)
+                    })
+                });
                 if let Ok(revision) = editor.authoring_digest() {
                     draft.form.revision = revision;
                 }
-                if let Err(error) = draft.move_to(pose) {
+                if let Some(pose) = pose
+                    && let Err(error) = draft.move_to(pose)
+                {
                     draft.error = Some(error);
                 }
                 editor.revision = editor.revision.wrapping_add(1);
@@ -584,7 +661,7 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
     let mut dismiss = false;
     let kind = draft.form.kind.label();
     let title = format!("Place {kind}");
-    widgets::dialog::object_editor(ctx, &title)
+    widgets::dialog::object_editor(ctx, &draft.form.definition_name)
         .route("assembly-editor")
         .id(egui::Id::new((
             "place-reference",
@@ -594,12 +671,16 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
         .open(&mut open)
         .show(ctx, |ui| {
             widgets::dialog::body_with_footer(ui, "tentative-placement-fields", 48., |ui| {
-                let ownership = if matches!(draft.form.include.reference, Reference::Owned(_)) {
-                    "Owned"
+                let link = if draft.boundary.addition.is_some() && !editor.untitled() {
+                    "Place to record the Library version. Save to keep the part."
+                } else if matches!(draft.form.include.reference, Reference::Owned(_)) {
+                    "Owned by this assembly"
+                } else if matches!(draft.form.include.reference, Reference::Library(_)) {
+                    "Linked from the Library"
                 } else {
-                    "Linked"
+                    "Linked from a saved design"
                 };
-                ui.weak(format!("{} · {ownership}", draft.form.definition_name))
+                ui.weak(link)
                     .on_hover_text(draft.form.reference_path.display().to_string());
                 if !current {
                     ui.colored_label(
@@ -656,7 +737,7 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
             Err(error) => draft.error = Some(error),
         }
     }
-    let reveal = !was_ready && ready && !draft.scene;
+    let reveal = !was_ready && ready;
     editor.assembly.tentative = Some(draft);
     if reveal {
         let before = editor.view.clone();
@@ -664,10 +745,8 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
             editor,
             crate::ui::panels::object_rect(ctx).unwrap_or(egui::Rect::NOTHING),
         );
-        if before != editor.view
-            && let Some(draft) = editor.assembly.tentative.as_mut()
-        {
-            draft.framing = Some((before, editor.view.clone()));
+        if let Some(draft) = editor.assembly.tentative.as_mut() {
+            draft.framing = crate::camera::AutoFrame::changed(before, &editor.view);
         }
     }
 }
@@ -675,7 +754,9 @@ pub(in crate::assembly_ui) fn show(ctx: &egui::Context, editor: &mut Editor) {
 fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
     if let Some(label) = &mut draft.form.include.label {
         if draft.scene {
-            widgets::text_field::inline(ui, "Name in this Scene", label);
+            widgets::text_field::inline(ui, "Name in room", label);
+        } else if draft.suggestion.is_some() {
+            widgets::text_field::inline(ui, "Name", label);
         } else {
             widgets::text_field::labeled(ui, "Name in this assembly", label);
         }
@@ -683,7 +764,7 @@ fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
     if let Some((parent, _)) = draft.offset_pair() {
         let name = crate::assembly_ui::attachment_endpoint_name(editor, &parent);
         let mut connected = !draft.independent;
-        ui.checkbox(&mut connected, format!("Move with {name}")).on_hover_text("Keep this offset in simulation, even across a gap. Clear to place independently for a different connection.");
+        ui.checkbox(&mut connected, format!("Attach to {name}")).on_hover_text("Fix the housing at this position relative to the selected body. Clear to place the part independently.");
         draft.independent = !connected;
     } else if !draft.scene && !draft.boundary.owner.definition().children().is_empty() {
         ui.colored_label(
@@ -703,6 +784,11 @@ fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
             &draft.boundary.scope,
         );
     }
+    let fit = if draft.scene || draft.independent {
+        None
+    } else {
+        draft.fit.as_ref().and_then(|fit| fit.controls(ui, draft))
+    };
     let mut pose = draft.form.include.pose;
     let has_ground = draft.scene
         && draft
@@ -710,26 +796,81 @@ fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
             .as_ref()
             .and_then(|stage| stage.root.world.as_ref())
             .is_some_and(|world| world.environment.ground);
-    let set_on_ground = ui
-        .horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut draft.tool, PlacementTool::Move, "Move")
-                .on_hover_text("Show translation handles.");
-            ui.selectable_value(&mut draft.tool, PlacementTool::Rotate, "Rotate")
-                .on_hover_text("Show rotation handles.");
-            has_ground
-                && widgets::action(
-                    ui,
-                    "Set on Ground",
-                    widgets::Action::Ordinary,
-                    draft.fields.all_valid(),
-                )
-                .clicked()
-        })
-        .inner;
-    crate::mechanism_edit::pose(ui, editor, &mut draft.fields, "insert-component", &mut pose);
+    let set_on_ground = (draft.scene || crate::workbench::work_area_maximized(editor))
+        && ui
+            .horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut draft.tool, PlacementTool::Move, "Move")
+                    .on_hover_text("Show translation handles.");
+                ui.selectable_value(&mut draft.tool, PlacementTool::Rotate, "Rotate")
+                    .on_hover_text("Show rotation handles.");
+                has_ground
+                    && widgets::action(
+                        ui,
+                        "Set on Ground",
+                        widgets::Action::Ordinary,
+                        draft.fields.all_valid(),
+                    )
+                    .clicked()
+            })
+            .inner;
+    if !draft.lenses.is_empty() {
+        ui.horizontal(|ui| {
+            let key = ui.make_persistent_id("lens-guide");
+            crate::device_model::lens_picker(
+                ui,
+                key,
+                &draft.lenses,
+                &mut draft.lens,
+                &mut draft.guide,
+            );
+        });
+        if draft.guide {
+            ui.small(&draft.lenses[draft.lens].view);
+        }
+    }
+    let invalid_fields = !draft.fields.all_valid();
+    let mut exact = |ui: &mut egui::Ui| {
+        draft
+            .fields
+            .placement(ui, crate::construction::length_display(editor), &mut pose)
+    };
+    if draft.suggestion.is_some() {
+        let exact = egui::CollapsingHeader::new("Exact position and rotation")
+            .id_salt(("exact-fit", &draft.boundary.child))
+            .open(invalid_fields.then_some(true))
+            .show(ui, exact);
+        if exact.header_response.clicked() && exact.body_response.is_some() {
+            exact.header_response.scroll_to_me(Some(egui::Align::Min));
+        }
+    } else {
+        exact(ui);
+    }
     if pose != draft.form.include.pose && draft.fields.all_valid() {
         draft.error = draft.move_to(pose).err();
         editor.revision = editor.revision.wrapping_add(1);
+    }
+    if let Some((face, pose)) = fit
+        && draft.fields.all_valid()
+    {
+        draft.error = draft
+            .move_to(pose)
+            .map(|()| {
+                draft.fields = Fields::default();
+                draft.suggest_name(face);
+            })
+            .err();
+        editor.revision = editor.revision.wrapping_add(1);
+    }
+    if let Some(suggestion) = &draft.suggestion
+        && draft.occupied(draft.form.include.pose)
+    {
+        ui.colored_label(
+            theme::WARNING.color(),
+            format!(
+                "A {} is already here. Drag the part or choose a different face.",
+                suggestion.model
+            ),
+        );
     }
     if set_on_ground
         && draft.fields.all_valid()
@@ -748,21 +889,53 @@ fn fields(ui: &mut egui::Ui, editor: &mut Editor, draft: &mut Draft) {
     }
 }
 
+pub(crate) fn set_placement_tool(editor: &mut Editor, tool: PlacementTool) {
+    if let Some(draft) = editor.assembly.tentative.as_mut()
+        && draft.stage.is_some()
+        && draft.confirmation.is_none()
+        && draft.fields.all_valid()
+    {
+        draft.tool = tool;
+    }
+}
+
 pub(in crate::assembly_ui) fn tool(editor: &Editor) -> Option<PlacementTool> {
-    editor.assembly.tentative.as_ref().map(|draft| draft.tool)
+    let draft = editor.assembly.tentative.as_ref()?;
+    draft.fields.all_valid().then_some(draft.tool)
+}
+
+/// Surface fits point the local Z axis out of the parent face.
+/// Dragging the part itself should change only the two coordinates on that face.
+pub(crate) fn placement_slide(editor: &Editor) -> Option<DQuat> {
+    let draft = editor.assembly.tentative.as_ref()?;
+    if tool(editor)? != PlacementTool::Move {
+        return None;
+    }
+    let pose = pose(editor)?;
+    Some(if draft.independent || draft.scene {
+        DQuat::IDENTITY
+    } else {
+        DQuat::from_array(pose.rotation)
+    })
 }
 
 pub(in crate::assembly_ui) fn cancel(editor: &mut Editor) -> bool {
     let Some(draft) = editor.assembly.tentative.take() else {
         return false;
     };
-    if let Some((before, automatic)) = draft.framing
-        && editor.view == automatic
-    {
-        editor.view = before;
-    };
+    if let Some(framing) = draft.framing {
+        framing.restore(&mut editor.view);
+    }
     editor.revision = editor.revision.wrapping_add(1);
     true
+}
+
+pub(crate) fn placement_lens(editor: &Editor) -> Option<&crate::viewport::optics::Lens> {
+    let draft = editor.assembly.tentative.as_ref()?;
+    if !draft.guide || !draft.boundary.current(editor) {
+        return None;
+    }
+    draft.lenses.get(draft.lens).map(Arc::as_ref)
 }
 
 pub(in crate::assembly_ui) fn graph(editor: &Editor) -> Option<&Graph> {

@@ -3,7 +3,7 @@ use crate::{
     app::{Editor, Intent, UiAction},
     workbench::{
         self,
-        file_actions::{FileAction, recent_label},
+        file_actions::{FileAction, recent_entries, recent_labels},
     },
 };
 use bevy::prelude::*;
@@ -70,8 +70,10 @@ pub fn begin_dialog() -> DialogLease {
     });
     DialogLease
 }
-const FILE_ACTIONS: [(&str, FileAction, Option<Code>); 6] = [
-    ("new-project", FileAction::NewProject, Some(Code::KeyN)),
+const FILE_ACTIONS: [(&str, FileAction, Option<Code>); 8] = [
+    ("empty-room", FileAction::EmptyRoom, Some(Code::KeyN)),
+    ("starter", FileAction::Starter, None),
+    ("new-project", FileAction::NewProject, None),
     ("open", FileAction::Open, Some(Code::KeyO)),
     ("library", FileAction::Library, None),
     ("save", FileAction::Save, Some(Code::KeyS)),
@@ -85,7 +87,6 @@ const DEFINITION_IDS: [&str; FileAction::DEFINITION.len()] = [
     "bill-of-materials",
     "related-scenarios",
     "folder-tests",
-    "close-preview",
 ];
 fn file_action(id: &str) -> Option<FileAction> {
     FILE_ACTIONS
@@ -113,7 +114,7 @@ pub(crate) struct NativeMenu {
     recents: Submenu,
     standalone: Submenu,
     definition: Submenu,
-    paths: Vec<PathBuf>,
+    paths: Vec<(PathBuf, Option<String>)>,
     recent_ids: BTreeMap<String, PathBuf>,
     recent_revision: u64,
     checks: [CheckMenuItem; 4],
@@ -192,7 +193,10 @@ impl NativeMenu {
                 .map(|code| (code, false));
             add(parent, &mut items, id, action.label(editor), key)
         };
+        add_file(&file, "empty-room")?;
+        add_file(&file, "starter")?;
         let standalone = Submenu::new("New Document", true);
+        add_file(&standalone, "new-project")?;
         for kind in FileAction::STANDALONE {
             add_file(&standalone, &format!("new-{}", kind.name()))?;
         }
@@ -328,35 +332,24 @@ impl NativeMenu {
                         .is_some_and(|window| window.isSheet() || window.attachedSheet().is_some())
             });
         self.edit.borrow_mut().set_native(native_edit)?;
-        if self.paths != editor.preferences.recents {
+        if recent_entries(&editor.preferences)
+            .ne(self.paths.iter().map(|(p, t)| (p.as_path(), t.as_deref())))
+        {
             for _ in self.recents.items() {
                 let _ = self.recents.remove_at(0);
             }
             self.recent_ids.clear();
             self.recent_revision = self.recent_revision.wrapping_add(1);
-            let labels = editor
-                .preferences
-                .recents
-                .iter()
-                .take(20)
-                .map(|path| recent_label(path))
-                .collect::<Vec<_>>();
-            for (index, (path, mut label)) in editor
-                .preferences
-                .recents
-                .iter()
-                .zip(labels.iter().cloned())
-                .enumerate()
+            for (index, (path, label)) in recent_labels(&editor.preferences).into_iter().enumerate()
             {
-                if labels.iter().filter(|other| **other == label).count() > 1 {
-                    label = path.display().to_string();
-                }
                 let id = format!("recent-{}-{index}", self.recent_revision);
                 self.recents
                     .append(&MenuItem::with_id(&id, label, true, None))?;
-                self.recent_ids.insert(id, path.clone());
+                self.recent_ids.insert(id, path);
             }
-            self.paths = editor.preferences.recents.clone();
+            self.paths = recent_entries(&editor.preferences)
+                .map(|(p, t)| (p.to_owned(), t.map(str::to_owned)))
+                .collect();
         }
         self.standalone
             .set_enabled(FileAction::NewProject.available(editor));
@@ -520,7 +513,7 @@ pub fn events(
                 if let Some(path) = menu.recent_ids.get(id)
                     && FileAction::Open.available(&editor)
                 {
-                    editor.request(Intent::Open(path.clone()));
+                    workbench::recent_files::open_recent(&mut editor, path);
                 }
             }
         }

@@ -3,8 +3,8 @@ use super::*;
 #[cfg(test)]
 use crate::run::PlaybackAction;
 mod linked;
-pub(crate) use linked::{LinkedExposureOpen, LinkedExposureReturn};
-pub(in crate::integration_ui) use linked::{open_linked_root, return_linked_root};
+pub(crate) use linked::LinkedExposureReturn;
+pub(in crate::integration_ui) use linked::return_linked_root;
 
 #[derive(Clone)]
 pub(in crate::integration_ui) struct Exposure {
@@ -526,7 +526,7 @@ mod qualification {
             press(&ctx, &mut editor, "Apply availability");
             press(&ctx, &mut editor, "Return to Rover");
             if linked {
-                continue_pending(&mut editor, true);
+                editor.continue_pending(true).unwrap();
             }
 
             assert!(editor.occurrence.is_empty());
@@ -632,26 +632,12 @@ mod qualification {
         ctx.style_mut_of(ctx.theme(), |s| s.animation_time = 0.);
         let view = editor.view.clone();
         press(&ctx, &mut editor, "Open Electronics source…");
-        assert!(matches!(
-            editor.pending,
-            Some(crate::app::Intent::OpenResourceExposure(_))
-        ));
-        assert_eq!(
-            editor.active.as_ref().unwrap().file_name().unwrap(),
-            "system.xml"
-        );
-        editor.pending = None; // Cancel the ordinary unsaved-root prompt.
-        assert!(matches!(
-            editor.integration.form.as_ref().unwrap().task,
-            Task::Assignment(_)
-        ));
-        assert_eq!(source(&editor, "system.xml"), root_before);
-        assert_eq!(
-            std::fs::read(dir.path().join("electronics.xml")).unwrap(),
-            external_before
-        );
-        press(&ctx, &mut editor, "Open Electronics source…");
-        continue_pending(&mut editor, true);
+        assert!(editor.pending.is_none());
+        let parent = dir.path().join("system.xml").canonicalize().unwrap();
+        let parked = editor.tab_session(&parent).unwrap();
+        assert_eq!(parked.root().source(), root_before);
+        assert!(parked.files()[&parent].is_dirty());
+        assert_ne!(std::fs::read_to_string(&parent).unwrap(), root_before);
         assert!(editor.editable());
         assert!(matches!(
             editor.integration.form.as_ref().unwrap().task,
@@ -669,7 +655,7 @@ mod qualification {
             editor.pending,
             Some(crate::app::Intent::ReturnResourceExposure(_))
         ));
-        continue_pending(&mut editor, true);
+        editor.continue_pending(true).unwrap();
         assert_eq!(source(&editor, "system.xml"), root_before);
         assert!(editor.occurrence.is_empty());
         assert!(editor.view == view);
@@ -705,21 +691,8 @@ mod qualification {
             ["electronics"]
         );
     }
-    fn continue_pending(editor: &mut Editor, save: bool) {
-        let intent = editor
-            .pending
-            .clone()
-            .expect("the existing unsaved-root prompt must own admission");
-        if save {
-            editor.save().unwrap();
-        } else {
-            crate::state::Recovery::discard(&editor.session.as_ref().unwrap().entry).unwrap();
-        }
-        editor.execute(intent).unwrap();
-        editor.pending = None;
-    }
     #[test]
-    fn discarding_independent_availability_never_creates_a_phantom_recommendation() {
+    fn using_saved_availability_keeps_the_independent_draft_without_a_phantom_recommendation() {
         let (dir, mut editor) = fixture(true);
         let before = std::fs::read(dir.path().join("electronics.xml")).unwrap();
         let ctx = egui::Context::default();
@@ -742,7 +715,11 @@ mod qualification {
             Task::Exposure(_)
         ));
         press(&ctx, &mut editor, "Return to Rover");
-        continue_pending(&mut editor, false);
+        let edited = editor.active.clone().unwrap();
+        editor.continue_pending(false).unwrap();
+        let parked = editor.tab_session(&edited).unwrap();
+        assert!(parked.files()[&edited].is_dirty());
+        assert_eq!(parked.root().source(), changed);
         assert_eq!(
             std::fs::read(dir.path().join("electronics.xml")).unwrap(),
             before
@@ -911,14 +888,12 @@ mod qualification {
         ctx.style_mut_of(ctx.theme(), |s| s.animation_time = 0.);
         let view = editor.view.clone();
         press(&ctx, &mut editor, "Open Electronics source…");
-        assert!(std::sync::Arc::ptr_eq(
-            &capture,
-            editor.run.state.prepared.as_ref().unwrap()
-        ));
+        assert!(editor.run.state.prepared.is_none());
+        assert_eq!(editor.document_tabs().len(), 2);
         press(&ctx, &mut editor, "Cell");
         press(&ctx, &mut editor, "Apply availability");
         press(&ctx, &mut editor, "Return to Rover");
-        continue_pending(&mut editor, true);
+        editor.continue_pending(true).unwrap();
         editor.run.poll();
         assert_eq!(
             editor.session.as_ref().unwrap().entry,

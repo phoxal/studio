@@ -21,10 +21,13 @@ use std::time::Duration;
 
 use std::time::Instant;
 mod camera_sensor;
+pub(crate) use camera_sensor::camera_plane;
 mod capture;
 pub(crate) mod device_check;
 pub use capture::Prepared;
-pub(crate) use capture::{EXECUTOR_REVISION, PreparationStage};
+pub(crate) use capture::{
+    EXECUTOR_REVISION, Equipment, PreparationStage, Purpose, equipment, manual_subjects,
+};
 mod charging;
 mod contacts;
 pub use contacts::ContactSnapshot;
@@ -33,10 +36,13 @@ mod energy_qualification;
 #[cfg(test)]
 #[path = "../../tests/support/glb.rs"]
 pub(crate) mod glb_fixture;
+pub(crate) mod input;
 mod intervention;
 pub(crate) mod live_inspector;
 mod occurrence;
 mod physics;
+#[cfg(test)]
+mod room_tests;
 #[cfg(test)]
 pub(crate) mod testing;
 mod vacuum;
@@ -96,7 +102,7 @@ pub struct Observation {
     pub charging: BTreeMap<Address, charging::Step>,
     pub(crate) tuning: live_inspector::Tuning,
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RuntimeBody {
     pub(crate) captured: Address,
     pub(crate) occurrence_number: u64,
@@ -3621,7 +3627,11 @@ bindings.joint_axle_actuation.request(ctx,Torque(0.02))
             live_inspector::Direct::Effort(0.01),
             Instant::now() + std::time::Duration::from_millis(150),
         );
-        assert!(run.lease(Some(lease)).unwrap_err().contains("Programs own"));
+        assert!(
+            run.lease(Some(lease))
+                .unwrap_err()
+                .contains("Programs control")
+        );
         assert!(run.powered.direct.is_none());
         let mut saw_effort = false;
         for _ in 0..100 {

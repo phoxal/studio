@@ -79,12 +79,11 @@ pub(crate) fn task_owns_input(editor: &Editor) -> bool {
         || editor.cache.open
         || crate::code_editor::busy(editor)
         || editor.new_root.is_some()
-        || editor.scenario_save_prompt
         || editor.pending.is_some()
         || editor.error.is_some()
         || editor.recovery.is_some()
         || crate::assembly_ui::choosing_project_component(editor)
-        || editor.welcome.busy()
+        || editor.recent_files.busy()
         || editor.picker.is_some()
 }
 impl bevy::prelude::Plugin for Plugin {

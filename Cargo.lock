@@ -4608,7 +4608,7 @@ dependencies = [
 [[package]]
 name = "phoxal"
 version = "1.0.0-alpha.1"
-source = "git+https://github.com/phoxal/phoxal.git?rev=8694c1a767558e47a7632d618fab9ed9d7ac6ea9#8694c1a767558e47a7632d618fab9ed9d7ac6ea9"
+source = "git+https://github.com/phoxal/phoxal.git?rev=241d61b9f72d3fc84c4264f2cf76332bb6aeb6df#241d61b9f72d3fc84c4264f2cf76332bb6aeb6df"
 dependencies = [
  "phoxal-macros",
  "rustix 1.1.6",
@@ -4664,7 +4664,7 @@ dependencies = [
 [[package]]
 name = "phoxal-macros"
 version = "1.0.0-alpha.1"
-source = "git+https://github.com/phoxal/phoxal.git?rev=8694c1a767558e47a7632d618fab9ed9d7ac6ea9#8694c1a767558e47a7632d618fab9ed9d7ac6ea9"
+source = "git+https://github.com/phoxal/phoxal.git?rev=241d61b9f72d3fc84c4264f2cf76332bb6aeb6df#241d61b9f72d3fc84c4264f2cf76332bb6aeb6df"
 dependencies = [
  "proc-macro2",
  "quote",

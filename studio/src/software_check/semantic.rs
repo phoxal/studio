@@ -53,7 +53,7 @@ pub(crate) struct Admission {
 }
 
 pub(crate) fn start(editor: &mut Editor, connection: Connection) -> Result<(), String> {
-    let (target, source) = Target::current(editor).ok_or("Open the System in Devices.")?;
+    let (target, source) = Target::current(editor).ok_or("Open the System in Wiring.")?;
     let inputs = CheckInputs::capture(
         editor
             .resolved

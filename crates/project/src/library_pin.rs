@@ -6,7 +6,34 @@ use phoxal_tooling::{
     project::{LibraryPin, MANIFEST, Project},
     resolution::{read_source, read_text},
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// A checked Library addition to resolve and inspect before accepting a placement.
+/// Only publish writes to the Project, with the original manifest as a precondition.
+pub struct LibraryAddition {
+    project: Project,
+    baseline: SourceDigest,
+    change: save::FileChange,
+    pin: LibraryPin,
+    source: PathBuf,
+}
+
+impl LibraryAddition {
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn baseline(&self) -> SourceDigest {
+        self.baseline
+    }
+
+    pub fn publish(&self) -> Result<(), String> {
+        let owner = verify_owner(&self.change.path)?;
+        save::transaction_checked(owner, std::slice::from_ref(&self.change), || {
+            verify_selection(&self.pin, &self.source)
+        })
+    }
+}
 
 /// Return an existing alias or journal a new pin without publishing other open source edits.
 pub fn ensure_library_pin(
@@ -14,11 +41,19 @@ pub fn ensure_library_pin(
     pin: &LibraryPin,
     selected: &Path,
 ) -> Result<InstanceId, String> {
-    let manifest = &project.manifest;
+    let (alias, addition) = plan_library_pin(project, pin, selected)?;
+    if let Some(addition) = addition {
+        addition.publish()?;
+        *project = addition.project;
+    }
+    Ok(alias)
+}
+
+fn verify_owner(manifest: &Path) -> Result<&Path, String> {
     let owner = manifest.parent().ok_or("The Project has no directory.")?;
     if manifest.file_name().is_none_or(|name| name != MANIFEST)
         || !manifest.symlink_metadata().is_ok_and(|file| file.is_file())
-        || manifest.canonicalize().ok().as_ref() != Some(manifest)
+        || manifest.canonicalize().ok().as_deref() != Some(manifest)
     {
         return Err("Choose a Project with an ordinary local project.xml file.".into());
     }
@@ -28,16 +63,10 @@ pub fn ensure_library_pin(
     if save::pending(owner) {
         return Err("Recover the unfinished Project save before adding a Library pin.".into());
     }
-    if let Some(library) = &project.library
-        && library.release != pin.release
-    {
-        return Err(format!(
-            "This Project pins Library {} at {}.",
-            library.release.tag(),
-            library.release.commit(),
-        ));
-    }
+    Ok(owner)
+}
 
+fn verify_selection(pin: &LibraryPin, selected: &Path) -> Result<(), String> {
     let source = pin.source()?;
     if source != selected || source.canonicalize().ok().as_deref() != Some(selected) {
         return Err("The Library pin does not resolve to the selected definition.".into());
@@ -54,6 +83,29 @@ pub fn ensure_library_pin(
         return Err(format!("{}:{}", source.display(), issue.diagnostic));
     }
 
+    Ok(())
+}
+
+/// Resolve an installed definition to its alias and, if needed, a new manifest.
+/// The selected source, Project ownership and saved inputs remain checked on publish.
+pub fn plan_library_pin(
+    project: &Project,
+    pin: &LibraryPin,
+    selected: &Path,
+) -> Result<(InstanceId, Option<LibraryAddition>), String> {
+    let manifest = &project.manifest;
+    verify_owner(manifest)?;
+    if let Some(library) = &project.library
+        && library.release != pin.release
+    {
+        return Err(format!(
+            "This Project pins Library {} at {}.",
+            library.release.tag(),
+            library.release.commit(),
+        ));
+    }
+
+    verify_selection(pin, selected)?;
     let before = read_text(manifest, MAX_BYTES)?;
     if SourceDigest::capture(before.as_bytes()) != project.revision {
         return Err("The Project manifest changed. Reopen the Library and try again.".into());
@@ -63,21 +115,25 @@ pub fn ensure_library_pin(
         .as_ref()
         .and_then(|library| library.definitions.iter().find(|(_, uid)| *uid == &pin.uid))
     {
-        return Ok(alias.clone());
+        return Ok((alias.clone(), None));
     }
 
     let alias = next_alias(project, selected)?;
     let (updated, after) = project.with_library_pin(&before, &alias, pin)?;
-    save::transaction(
-        owner,
-        &[save::FileChange {
-            path: manifest.clone(),
-            before: Some(before),
-            after: after.into_bytes(),
-        }],
-    )?;
-    *project = updated;
-    Ok(alias)
+    Ok((
+        alias,
+        Some(LibraryAddition {
+            project: updated,
+            baseline: project.revision,
+            change: save::FileChange {
+                path: manifest.clone(),
+                before: Some(before),
+                after: after.into_bytes(),
+            },
+            pin: pin.clone(),
+            source: selected.to_path_buf(),
+        }),
+    ))
 }
 
 pub(super) fn next_alias(project: &Project, selected: &Path) -> Result<InstanceId, String> {

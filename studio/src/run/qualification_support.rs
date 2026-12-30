@@ -16,8 +16,9 @@ pub(super) fn paused(prepared: Arc<Prepared>) -> (Worker, ExecutionIdentity, Rea
 
 pub(crate) fn editor(prepared: Arc<Prepared>) -> Editor {
     let session = DocumentSession::open(&prepared.root.entry).unwrap();
-    let (worker, _, state) = paused(prepared);
     let mut editor = Editor::testing(session);
+    editor.run.purpose = prepared.purpose;
+    let (worker, _, state) = paused(prepared);
     editor.run.worker = worker;
     editor.run.state = state;
     editor.select(ObjectId::new("robot").unwrap());

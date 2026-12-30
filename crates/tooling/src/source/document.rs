@@ -21,7 +21,7 @@ pub struct Issue {
 pub struct SourceDocument {
     syntax: Syntax,
     header: Header,
-    definition: Definition,
+    definition: Arc<Definition>,
     materials: BTreeMap<ObjectId, MaterialDefinition>,
     issues: Vec<Issue>,
 }
@@ -53,7 +53,7 @@ impl SourceDocument {
         Self {
             syntax,
             header,
-            definition,
+            definition: Arc::new(definition),
             materials,
             issues,
         }
@@ -73,6 +73,10 @@ impl SourceDocument {
     }
     pub fn definition(&self) -> &Definition {
         &self.definition
+    }
+    /// Assemblies can share an immutable definition until a local parameter overrides it.
+    pub fn shared_definition(&self) -> Arc<Definition> {
+        Arc::clone(&self.definition)
     }
     pub fn materials(&self) -> &BTreeMap<ObjectId, MaterialDefinition> {
         &self.materials
@@ -192,7 +196,7 @@ impl SourceDocument {
         if !generated {
             return id.to_string();
         }
-        if let Definition::Assembly(c) = &self.definition {
+        if let Definition::Assembly(c) = self.definition() {
             if let Some(s) = c.solids.iter().find(|s| &s.id == id) {
                 return match s.geometry {
                     Geometry::Box(_) => "Box",

@@ -43,14 +43,7 @@ pub fn is_native(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(egui::Id::new("native-tool-window")))
         .unwrap_or(false)
 }
-/// Nonmodal viewport facts remain anchored to the model, without a second task host.
-pub fn popover<'a>(_ctx: &egui::Context, title: impl Into<egui::WidgetText>) -> egui::Window<'a> {
-    egui::Window::new(title)
-        .frame(surface::Surface::Floating.frame())
-        .collapsible(false)
-}
-
-/// Existing typed task forms share the same native host as welcome and Settings.
+/// Existing typed task forms share the same native host as Recent files and Settings.
 /// The egui window is retained only for deterministic offscreen qualification.
 pub struct TaskWindow<'a> {
     fallback: egui::Window<'a>,

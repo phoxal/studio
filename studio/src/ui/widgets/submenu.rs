@@ -254,6 +254,9 @@ pub(super) fn focus_items(ui: &egui::Ui, pending_focus: egui::Id) {
             .data_mut(|data| data.insert_temp(items_key.with("reveal"), id));
         ui.ctx().request_repaint();
         ui.memory_mut(|memory| {
+            // egui only locks keys after a full frame of focus. A second arrow
+            // can otherwise also move focus to a widget underneath this popup.
+            memory.move_focus(egui::FocusDirection::None);
             memory.request_focus(id);
             memory.set_focus_lock_filter(id, filter);
         });

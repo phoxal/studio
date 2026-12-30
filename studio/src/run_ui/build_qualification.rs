@@ -145,6 +145,15 @@ fn registry_resolution_failure_offers_retry_without_suggesting_source_edits() {
             .any(|(label, _)| label == "Cargo registry unavailable")
     );
     assert!(labels.iter().any(|(label, _)| label == "Retry build"));
+    assert!(
+        labels
+            .iter()
+            .any(|(label, _)| label
+                == "Choose Installed programs in Run options to retry this build.")
+    );
+    click(&ctx, &mut editor, &labels, "Retry build");
+    assert!(!editor.run.preparing);
+    assert_eq!(editor.run.purpose, crate::run::Purpose::Manual);
     assert!(!labels.iter().any(
         |(label, _)| label == "Open Code…" || label.contains("Fix the reported source errors")
     ));
@@ -445,9 +454,18 @@ fn a_failed_build_and_code_navigation_preserve_the_real_paused_run_until_success
             .any(|(label, _)| label == "Previous Run is still paused")
     );
     let source = failure.drivers[0].source.clone();
-    editor
-        .execute(crate::app::Intent::OpenSource(source))
+    let component = capture
+        .root
+        .occurrences
+        .iter()
+        .find(|o| o.source == source)
         .unwrap();
+    crate::workbench::activity::open_captured_occurrence_in_design(
+        &mut editor,
+        &capture.root.entry,
+        component,
+    )
+    .unwrap();
     // An explicit Driver check is advisory even while this definition has a captured Run.
     crate::driver_check::start(&mut editor).unwrap();
     let check_deadline = Instant::now() + Duration::from_secs(120);
@@ -473,14 +491,14 @@ fn a_failed_build_and_code_navigation_preserve_the_real_paused_run_until_success
     assert_eq!(editor.run.state.observation.as_ref().unwrap().time_ns, time);
     frame(&ctx, &mut editor, vec![]);
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(labels.iter().any(|(s, _)| s == "Return to Scene to retry"));
+    assert!(labels.iter().any(|(s, _)| s == "Return to room to retry"));
     assert!(!labels.iter().any(|(s, _)| s == "Retry build"));
     assert!(
         !editor.run.preparing,
         "Component authoring cannot start Scene playback"
     );
     let labels = frame(&ctx, &mut editor, vec![]);
-    click(&ctx, &mut editor, &labels, "Return to Scene to retry");
+    click(&ctx, &mut editor, &labels, "Return to room to retry");
     assert_eq!(editor.session.as_ref().unwrap().entry, scene);
     std::fs::write(&code, valid_code()).unwrap();
     editor.run.prepare(scene, crate::powered::HostMode::LinuxVm);
@@ -498,7 +516,6 @@ fn a_failed_build_and_code_navigation_preserve_the_real_paused_run_until_success
 #[test]
 #[cfg(unix)]
 fn play_identifies_an_obsolete_connection_without_rewriting_the_component() {
-    use crate::app::SimulationTarget;
     use crate::documents::DocumentSession;
 
     let folder = tempfile::tempdir().unwrap();
@@ -510,14 +527,13 @@ fn play_identifies_an_obsolete_connection_without_rewriting_the_component() {
 </component>"#;
     std::fs::write(&path, source).unwrap();
     let mut editor = Editor::testing(DocumentSession::open(&path).unwrap());
-    editor.switch_tab_simulation(SimulationTarget::Resume);
-    assert!(editor.quick_simulation(), "{:?}", editor.error);
-    let reason = start_scenario_play(&mut editor).unwrap_err();
+    editor.new_scenario_from_active();
+    let reason = editor.error.as_deref().unwrap();
     assert!(reason.contains("component.xml:4:1"), "{reason}");
     assert!(reason.contains("left_bracket"), "{reason}");
     assert!(reason.contains("connect the solids directly"), "{reason}");
     assert!(!editor.run.preparing);
-    editor.leave_tab_simulation().unwrap();
+    assert_eq!(editor.active.as_ref(), Some(&path.canonicalize().unwrap()));
     assert!(!editor.dirty());
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }

@@ -51,21 +51,11 @@ pub(super) fn begin_new(editor: &mut Editor) -> Result<(), String> {
     begin(editor, &name)
 }
 
-pub(crate) fn begin(editor: &mut Editor, name: &str) -> Result<(), String> {
-    editor.require_no_design_draft()?;
-    editor.verify_write_owner()?;
-    if editor.edit_in_progress_except_occurrence_inspection()
-        || editor.reuse.creating_copy()
-        || editor.release.is_some()
-        || editor.project_settings.is_some()
-        || editor.picker.is_some()
-        || editor.recovery.is_some()
-    {
-        return Err("Finish the current task before starting a Component design.".into());
-    }
-    if !editor.editable() {
-        return Err("Open the editable assembly to design a Component.".into());
-    }
+pub(crate) fn draft_at(
+    editor: &Editor,
+    name: &str,
+    pose: crate::source::Pose,
+) -> Result<(DocumentSession, ComponentDraft), String> {
     let owner = editor.active.as_deref().ok_or("Open an assembly first.")?;
     let parent = editor.session.as_ref().ok_or("Open an assembly first.")?;
     let id = uuid::Uuid::new_v4();
@@ -83,7 +73,25 @@ pub(crate) fn begin(editor: &mut Editor, name: &str) -> Result<(), String> {
             InstanceId::new(format!("{prefix}-{}", id.simple()))
                 .expect("valid generated occurrence ID")
         });
-    let (mut candidate, component) = parent.begin_component_draft(owner, name, uid, occurrence)?;
+    parent.begin_component_draft_at(owner, name, uid, occurrence, pose)
+}
+
+pub(crate) fn begin(editor: &mut Editor, name: &str) -> Result<(), String> {
+    editor.require_no_design_draft()?;
+    editor.verify_write_owner()?;
+    if editor.edit_in_progress_except_occurrence_inspection()
+        || editor.reuse.creating_copy()
+        || editor.release.is_some()
+        || editor.project_settings.is_some()
+        || editor.picker.is_some()
+        || editor.recovery.is_some()
+    {
+        return Err("Finish the current task before starting a Component design.".into());
+    }
+    if !editor.editable() {
+        return Err("Open the editable assembly to design a Component.".into());
+    }
+    let (mut candidate, component) = draft_at(editor, name, crate::source::Pose::default())?;
     let current = candidate.resolve()?;
     let parent_view = editor
         .resolved

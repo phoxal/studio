@@ -91,13 +91,19 @@ fn combo_with_wrap(
 }
 
 /// Close a choice menu after pointer, keyboard, or accessibility activation.
-pub(crate) fn menu_choice<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, option: T, label: &str) {
+pub(crate) fn menu_choice<T: PartialEq>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    option: T,
+    label: &str,
+) -> egui::Response {
     let response = ui.selectable_value(value, option, button::selection_text(label));
     super::submenu::track_focus_item(ui, &response);
     theme::focus(ui, &response);
     if response.clicked() {
         ui.close();
     }
+    response
 }
 
 /// A persistent form choice with a visible boundary in both selection states.

@@ -1236,8 +1236,7 @@ mod tests {
                 click(&ctx, &mut editor, "Run Test…");
                 click(&ctx, &mut editor, "Open Code…");
             } else {
-                click(&ctx, &mut editor, "Devices");
-                click(&ctx, &mut editor, "Setup");
+                click(&ctx, &mut editor, "Wiring");
                 click(&ctx, &mut editor, "Open Code");
             }
             poll(&mut editor);
@@ -1326,12 +1325,7 @@ mod tests {
         open(&mut editor, &entry, &manifest).unwrap();
         assert!(editor.new_root.as_ref().unwrap().first_save);
         editor.new_root = None;
-        editor.begin_create(crate::source::Kind::Scenario);
-        assert!(matches!(
-            editor.new_root.as_ref().unwrap().after_save,
-            Some(crate::app::FirstSaveAction::CreateScenario)
-        ));
-        editor.new_root = None;
+        assert!(editor.untitled() && editor.code_editor.chooser.is_none());
         open(&mut editor, &entry, &manifest).unwrap();
         assert!(!busy(&editor));
         let temp = tempfile::tempdir().unwrap();

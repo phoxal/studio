@@ -1,0 +1,12 @@
+<project schema="1" uid="uid://gn6a3x3u4p3f7vjgc5bia2wsoa" name="First room" entry="scenario.xml">
+  <definition path="scenario.xml"/>
+  <definition path="system.xml"/>
+  <definition path="components/crate/component.xml"/>
+  <definition path="components/chassis/component.xml"/>
+  <library release="v0.1.0" commit="dc0f17f4ce0c8931cc29aa67d5244161389ddfd1">
+    <dependency id="ddsm115" uid="uid://ay63ydpgdvhy5in3z5g2cqyycq"/>
+    <dependency id="makita-bl1860b" uid="uid://b7izwq4yj7a5cl2hvrfzfcxhnu"/>
+    <dependency id="jetson-orin-nano" uid="uid://szkakircj64zqagfpnvpirwdry"/>
+    <dependency id="realsense-d435" uid="uid://mdeldhfnzrd2jorvvybgifscti"/>
+  </library>
+</project>

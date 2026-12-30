@@ -3,19 +3,10 @@ use super::*;
 use crate::app::Visit;
 use std::path::{Path, PathBuf};
 
-const WORLDS: &[Kind] = &[Kind::Scene, Kind::Scenario];
-pub(crate) const DESIGN_KINDS: &[Kind] =
-    &[Kind::System, Kind::Component, Kind::Scene, Kind::Scenario];
-const DEVELOP_KINDS: &[Kind] = &[
-    Kind::System,
-    Kind::Component,
-    Kind::Behavior,
-    Kind::Scene,
-    Kind::Scenario,
-];
+pub(crate) const DESIGN_KINDS: &[Kind] = &[Kind::System, Kind::Component];
 
 #[derive(Clone)]
-pub(super) struct Location {
+struct Location {
     root: PathBuf,
     visit: Visit,
     parents: Vec<Visit>,
@@ -114,74 +105,28 @@ impl Location {
     }
 }
 
-impl Activity {
-    pub(super) fn kinds(self) -> &'static [Kind] {
-        match self {
-            Self::Design => DESIGN_KINDS,
-            Self::Devices => DEVELOP_KINDS,
-            Self::Test => WORLDS,
-        }
-    }
-}
-
 pub(in crate::workbench) fn project_manifest(editor: &Editor) -> Option<&Path> {
-    if editor.has_scene_return() || crate::try_system::owns_session(editor) {
-        return None;
-    }
     let manifest = editor.session.as_ref()?.project_manifest()?;
     (!phoxal_project::catalog_source(manifest)).then_some(manifest)
 }
 
 /// Activity changes stay on the current definition and occurrence.
-/// Only explicit entity and test-target navigation may replace them.
+/// Only explicit navigation may replace them.
 pub(in crate::workbench) fn switch_here(
     editor: &mut Editor,
     destination: Activity,
 ) -> Result<(), String> {
-    let previous = Activity::current(editor);
-    if previous == destination {
+    if !destination.available(editor) {
         return Ok(());
     }
-    crate::workbench::hardware_navigation_allowed(editor)?;
+    // Only assemblies have a choice of activities. Leaving a room is handled
+    // by navigation, which owns pausing its run and releasing held controls.
     editor.cancel_viewport_command();
-    if destination == Activity::Devices {
-        if crate::scene_ui::has_spatial_draft(editor) {
-            return Err("Apply or cancel the Scene edit before opening Devices.".into());
-        }
-        if crate::construction::editing(editor).is_some() && editor.has_active_editor_draft() {
-            return Err("Apply or cancel the Solid edit before opening Devices.".into());
-        }
-    }
-    if previous == Activity::Test {
-        crate::run_ui::release_viewport(editor)?;
-    }
-    // Record the authored location only after restoring its own camera.
-    let parked = previous == Activity::Test && crate::scenario_ui::park_for_workspace(editor);
-    let visit = EntityVisit::current(editor);
-    let remembered = visit.as_ref().and_then(|current| {
-        editor
-            .navigation
-            .recent_matching(&current.location, destination)
-            .cloned()
-    });
-    if let Some(target) = &remembered
-        && let Err(error) = target.location.clone().restore(editor)
-    {
-        if parked {
-            crate::scenario_ui::resume_for_workspace(editor);
-        }
-        return Err(error);
-    }
-    if let Some(visit) = visit {
+    if let Some(visit) = EntityVisit::current(editor) {
+        restore_activity_view(editor, destination)?;
         editor.navigation.record(visit);
     }
-    if destination == Activity::Devices {
-        crate::scene_ui::cancel(editor);
-    }
-    enter_activity(editor, destination, remembered.as_ref());
-    if previous == Activity::Test && Activity::current(editor) != Activity::Test {
-        editor.run.pause_for_authoring()?;
-    }
+    destination.select(editor);
     Ok(())
 }
 
@@ -189,8 +134,6 @@ pub(in crate::workbench) fn switch_here(
 pub(crate) struct EntityVisit {
     activity: Activity,
     location: Location,
-    #[cfg(unix)]
-    hardware: bool,
 }
 
 impl EntityVisit {
@@ -198,8 +141,6 @@ impl EntityVisit {
         Self {
             activity: Activity::current(editor),
             location,
-            #[cfg(unix)]
-            hardware: super::hardware_active(editor),
         }
     }
 
@@ -216,19 +157,26 @@ pub(crate) struct EntityNavigation {
 }
 
 impl EntityNavigation {
-    fn recent_matching(&self, location: &Location, activity: Activity) -> Option<&EntityVisit> {
-        self.recent.iter().find(|saved| {
-            let saved_location = &saved.location;
-            saved.activity == activity
-                && saved_location.root == location.root
-                && saved_location.visit.source == location.visit.source
-                && saved_location.visit.occurrence == location.visit.occurrence
-        })
+    pub(crate) fn previous_root(&self) -> Option<&Path> {
+        self.back.last().map(|visit| visit.location.root.as_path())
     }
 
     pub(crate) fn forget(&mut self, entry: &Path) {
         for visits in [&mut self.back, &mut self.forward, &mut self.recent] {
             visits.retain(|v| v.location.root != entry);
+        }
+    }
+
+    /// Closing a tab can restore the same place that Back or Forward would take us.
+    pub(crate) fn trim_current(&mut self, current: &EntityVisit) {
+        for stack in [&mut self.back, &mut self.forward] {
+            while stack.last().is_some_and(|visit| {
+                visit.activity == current.activity
+                    && visit.location.root == current.location.root
+                    && visit.location.visit.occurrence == current.location.visit.occurrence
+            }) {
+                stack.pop();
+            }
         }
     }
 
@@ -268,7 +216,31 @@ impl EntityNavigation {
     }
 }
 
-pub(super) fn navigate_entity_history(editor: &mut Editor, forward: bool) -> Result<(), String> {
+/// Restore the selection and camera of this exact occurrence. Only Back and
+/// Forward restore the chain of views above it. A revisit from a different
+/// angle must keep the new parent view for "Return to room".
+fn restore_activity_view(editor: &mut Editor, activity: Activity) -> Result<(), String> {
+    let Some(session) = editor.session.as_ref() else {
+        return Ok(());
+    };
+    let Some(saved) = editor.navigation.recent.iter().find(|saved| {
+        saved.activity == activity
+            && saved.location.root == session.entry
+            && Some(&saved.location.visit.source) == editor.active.as_ref()
+            && saved.location.visit.occurrence == editor.occurrence
+    }) else {
+        return Ok(());
+    };
+    Location {
+        root: session.entry.clone(),
+        visit: saved.location.visit.clone(),
+        parents: editor.history.clone(),
+        frame_on_return: false,
+    }
+    .restore(editor)
+}
+
+pub(crate) fn navigate_entity_history(editor: &mut Editor, forward: bool) -> Result<(), String> {
     let history = &editor.navigation;
     let target = (if forward {
         &history.forward
@@ -278,8 +250,16 @@ pub(super) fn navigate_entity_history(editor: &mut Editor, forward: bool) -> Res
     .last()
     .cloned()
     .ok_or("No navigation history in that direction.")?;
-    require_entity_navigation(editor)?;
-    let parked = leave_test_for_navigation(editor)?;
+    if editor
+        .session
+        .as_ref()
+        .is_some_and(|s| s.entry == target.location.root)
+    {
+        require_entity_navigation(editor)?;
+    } else {
+        editor.tab_navigation_allowed()?;
+    }
+    let parked = leave_setup_for_navigation(editor)?;
     let previous = EntityVisit::current(editor);
     if let Err(error) = target.location.clone().restore(editor) {
         if parked {
@@ -301,7 +281,7 @@ pub(super) fn navigate_entity_history(editor: &mut Editor, forward: bool) -> Res
             history.forward.push(visit);
         }
     }
-    enter_activity(editor, target.activity, Some(&target));
+    enter_activity(editor, target.activity);
     Ok(())
 }
 
@@ -313,15 +293,10 @@ pub(in crate::workbench) fn open_entity(
     if editor.active.as_deref() == Some(path) && editor.occurrence.is_empty() {
         return Ok(());
     }
-    require_entity_navigation(editor)?;
     if editor.session.as_ref().is_some_and(|s| s.entry == path) {
-        let previous = EntityVisit::current(editor);
-        enter_scope(editor, &[])?;
-        if let Some(visit) = previous {
-            editor.navigation.record(visit);
-        }
-        return Ok(());
+        return open_root(editor);
     }
+    require_entity_navigation(editor)?;
     if !editor.has_document_tab(path) && crate::resolution::read_source(path)?.kind() != kind {
         return Err("The definition changed. Refresh the Project and try again.".into());
     }
@@ -335,8 +310,24 @@ pub(crate) fn open_occurrence(
     require_entity_navigation(editor)?;
     let mut scope = editor.occurrence.clone();
     scope.push(occurrence.clone());
-    if !crate::try_system::active(editor)
-        && editor.design_draft.is_none()
+    if editor.design_draft.is_none()
+        && !editor.session.as_ref().is_some_and(|session| {
+            session.root().kind().is_world()
+                && editor
+                    .resolved
+                    .as_ref()
+                    .and_then(|root| {
+                        root.occurrences
+                            .iter()
+                            .find(|item| item.path.instances == scope)
+                    })
+                    .is_some_and(|item| {
+                        session
+                            .files()
+                            .get(&item.source)
+                            .is_some_and(|file| file.editable)
+                    })
+        })
         && let Some(source) = editor
             .resolved
             .as_ref()
@@ -362,7 +353,7 @@ pub(crate) fn open_occurrence(
             .kind();
         return open_entity(editor, &source, kind);
     }
-    let parked = leave_test_for_navigation(editor)?;
+    let parked = leave_setup_for_navigation(editor)?;
     let previous = EntityVisit::current(editor);
     if let Err(error) = editor.enter(occurrence) {
         if parked {
@@ -371,13 +362,13 @@ pub(crate) fn open_occurrence(
         return Err(error);
     }
     if let Some(previous) = previous {
-        let activity = if previous.activity == Activity::Devices {
-            Activity::Devices
+        let activity = if previous.activity == Activity::Wiring {
+            Activity::Wiring
         } else {
             Activity::Design
         };
         editor.navigation.record(previous);
-        enter_activity(editor, activity, None);
+        enter_activity(editor, activity);
     }
     Ok(())
 }
@@ -386,6 +377,7 @@ fn require_entity_navigation(editor: &mut Editor) -> Result<(), String> {
     crate::workbench::hardware_navigation_allowed(editor)?;
     editor.require_no_design_draft()?;
     if editor.navigation_has_edit()
+        || (editor.viewport_command_active() && editor.has_unapplied_editor_draft())
         || super::super::devices::has_cable_draft(editor)
         || crate::scenario_ui::has_draft(editor)
         || editor.recovery.is_some()
@@ -396,8 +388,8 @@ fn require_entity_navigation(editor: &mut Editor) -> Result<(), String> {
     Ok(())
 }
 
-fn leave_test_for_navigation(editor: &mut Editor) -> Result<bool, String> {
-    if Activity::current(editor) != Activity::Test {
+fn leave_setup_for_navigation(editor: &mut Editor) -> Result<bool, String> {
+    if Activity::current(editor) != Activity::Setup {
         return Ok(false);
     }
     crate::run_ui::release_viewport(editor)?;
@@ -405,69 +397,32 @@ fn leave_test_for_navigation(editor: &mut Editor) -> Result<bool, String> {
     Ok(crate::scenario_ui::park_for_workspace(editor))
 }
 
-fn enter_activity(editor: &mut Editor, activity: Activity, _visit: Option<&EntityVisit>) {
+fn enter_activity(editor: &mut Editor, activity: Activity) {
     activity.select(editor);
-    #[cfg(unix)]
-    {
-        editor.activity.in_hardware = _visit.is_some_and(|visit| visit.hardware);
-    }
-    if activity == Activity::Test && !super::hardware_active(editor) {
+    if super::setup_active(editor) {
         crate::scenario_ui::resume_for_workspace(editor);
     }
 }
 
-pub(in crate::workbench) fn open_test_target(
-    editor: &mut Editor,
-    path: &Path,
-) -> Result<(), String> {
-    require_test_target(editor, path)?;
-    if editor.session.as_ref().is_none_or(|s| s.entry != path) {
-        let kind = crate::resolution::read_source(path)?.kind();
-        if !WORLDS.contains(&kind) {
-            return Err("Choose a Scene or Scenario.".into());
-        }
-        open_entity(editor, path, kind)?;
-        enter_activity(editor, Activity::Test, None);
+/// The tab owns its root throughout in-place editing. Return to it without
+/// re-opening the file, replacing the run or starting another tab.
+pub(in crate::workbench) fn open_root(editor: &mut Editor) -> Result<(), String> {
+    if editor.occurrence.is_empty() {
         return Ok(());
     }
-    let parked = crate::scenario_ui::park_for_workspace(editor);
-    let previous = Activity::current(editor);
-    let visit = EntityVisit::current(editor);
-    let remembered = editor
-        .activity
-        .locations
-        .get(&Activity::Test)
-        .filter(|location| location.root == path && location.visit.occurrence.is_empty())
-        .cloned();
-    let result = if previous != Activity::Test
-        && let Some(location) = remembered
-    {
-        location.restore(editor)
-    } else {
-        enter_scope(editor, &[])
-    };
-    if let Err(error) = result {
-        if parked {
-            crate::scenario_ui::resume_for_workspace(editor);
-        }
-        return Err(error);
-    }
-    if let Some(visit) = visit
-        && (previous != Activity::Test || !visit.location.visit.occurrence.is_empty())
-    {
-        if previous.kinds().contains(&visit.location.visit.kind) {
-            editor
-                .activity
-                .locations
-                .insert(previous, visit.location.clone());
-        }
+    require_entity_navigation(editor)?;
+    let previous = EntityVisit::current(editor);
+    enter_scope(editor, &[])?;
+    if let Some(visit) = previous {
         editor.navigation.record(visit);
     }
-    enter_activity(editor, Activity::Test, None);
+    if super::setup_active(editor) {
+        crate::scenario_ui::resume_for_workspace(editor);
+    }
     Ok(())
 }
 
-fn require_test_target(editor: &Editor, path: &Path) -> Result<(), String> {
+fn require_setup(editor: &Editor, path: &Path) -> Result<(), String> {
     if editor.run.preparing || editor.run.state.mode != crate::run::Mode::Stopped {
         let owner = editor
             .run
@@ -477,7 +432,7 @@ fn require_test_target(editor: &Editor, path: &Path) -> Result<(), String> {
             .map(|capture| capture.root.entry.as_path())
             .or(editor.run.preparation_source.as_deref());
         if owner != Some(path) {
-            return Err("Stop the current simulation before opening another test target.".into());
+            return Err("Stop this run before switching rooms.".into());
         }
     }
     Ok(())
@@ -491,10 +446,10 @@ pub(in crate::workbench) fn open_authored_target(
     check: impl Fn(&crate::resolution::ResolvedRoot) -> Result<(), String>,
 ) -> Result<(), String> {
     require_entity_navigation(editor)?;
-    if destination == Activity::Test {
-        require_test_target(editor, root)?;
+    if destination == Activity::Setup {
+        require_setup(editor, root)?;
         if editor.run.preparing || editor.run.state.mode != crate::run::Mode::Stopped {
-            return Err("Stop the current simulation before opening authored Test setup.".into());
+            return Err("Stop this run before editing the test.".into());
         }
     }
     let previous = Activity::current(editor);
@@ -515,26 +470,18 @@ pub(in crate::workbench) fn open_authored_target(
                 check(parked)?;
             } else {
                 let mut candidate = editor.session.clone().ok_or("Open a Project first.")?;
-                check(&candidate.select_project_root(root, destination.kinds())?)?;
+                // The destination belongs to the occurrence, whose containing
+                // document can be a different kind (e.g. a robot in a room).
+                check(&candidate.select_project_root(root, &Kind::ALL)?)?;
             }
             editor.activate_document(Intent::Open(root.to_owned()))?;
             check(editor.resolved.as_ref().ok_or("Source is unresolved.")?)?;
         }
-        let remembered = editor
-            .activity
-            .locations
-            .get(&destination)
-            .filter(|location| {
-                same_root && location.root == root && location.visit.occurrence == scope
-            })
-            .cloned();
-        if previous != destination
-            && let Some(location) = remembered
-        {
-            location.restore(editor)
-        } else {
-            enter_scope(editor, scope)
+        enter_scope(editor, scope)?;
+        if same_root && !scope.is_empty() && previous != destination {
+            restore_activity_view(editor, destination)?;
         }
+        Ok(())
     })();
     if result.is_err() {
         if parked {
@@ -553,7 +500,7 @@ pub(in crate::workbench) fn open_authored_target(
         editor.navigation.record(visit);
     }
     destination.select(editor);
-    if previous == Activity::Test && destination != Activity::Test {
+    if previous == Activity::Setup && destination != Activity::Setup {
         editor.run.pause_for_authoring()?;
     }
     Ok(())
@@ -581,13 +528,43 @@ mod tests {
     use phoxal::model::identity::InstanceId;
 
     #[test]
+    fn a_scene_only_project_opens_directly_in_its_room() {
+        use crate::ui_qualification::{click, context, frame};
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().canonicalize().unwrap();
+        let scene = folder.join("scene.xml");
+        let manifest = folder.join("project.xml");
+        let project_xml = r#"<project schema="1" uid="uid://fivcukrkfivcukrkfivcukrkfi" name="Scene workspace review" entry="scene.xml"><definition path="scene.xml"/></project>"#;
+        let scene_xml = r#"<scene schema="1" uid="uid://borkpyxqfjc3jlsgajq6vn3744" name="Only Scene"><environment ground="true"/></scene>"#;
+        std::fs::write(&manifest, project_xml).unwrap();
+        std::fs::write(&scene, scene_xml).unwrap();
+        let mut editor = Editor::testing(DocumentSession::open(&scene).unwrap());
+        let ctx = context();
+
+        let room = frame(&ctx, &mut editor, vec![]);
+        for label in ["Scene · Only Scene", "Add to room", "Place a box", "Play"] {
+            assert!(room.contains_key(label), "{label} missing");
+        }
+        for label in ["Open Project Resources…", "Wiring", "Hardware Test"] {
+            assert!(!room.contains_key(label));
+        }
+        click(&ctx, &mut editor, "Place a box");
+        assert!(editor.construction.placing.is_some());
+        assert_eq!(Activity::current(&editor), Activity::Setup);
+        assert_eq!(editor.active.as_ref(), Some(&scene));
+        assert_eq!(editor.session.as_ref().unwrap().recovery_key(), manifest);
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), project_xml);
+        assert_eq!(std::fs::read_to_string(&scene).unwrap(), scene_xml);
+    }
+
+    #[test]
     fn activity_history_uses_the_same_back_and_forward_controls() {
         let project = crate::scenario::qualification::fixture();
         let session = DocumentSession::open(project.path().join("system.xml")).unwrap();
         let mut editor = Editor::testing(session);
         let ctx = crate::ui_qualification::context();
-        crate::ui_qualification::click(&ctx, &mut editor, "Devices");
-        assert_eq!(Activity::current(&editor), Activity::Devices);
+        crate::ui_qualification::click(&ctx, &mut editor, "Wiring");
+        assert_eq!(Activity::current(&editor), Activity::Wiring);
 
         let labels = crate::ui_qualification::frame(&ctx, &mut editor, Vec::new());
         assert!(labels.contains_key("Back in navigation"));
@@ -609,7 +586,7 @@ mod tests {
             assert_eq!(
                 Activity::current(&editor),
                 if forward {
-                    Activity::Devices
+                    Activity::Wiring
                 } else {
                     Activity::Design
                 }
@@ -636,18 +613,15 @@ mod tests {
             .unwrap();
         editor.select(ObjectId::new("body").unwrap());
         editor.view.yaw = 0.81;
-        switch_here(&mut editor, Activity::Devices).unwrap();
+        switch_here(&mut editor, Activity::Wiring).unwrap();
         assert_eq!(editor.active.as_ref(), Some(&component));
         editor.view.yaw = 0.56;
 
         open_entity(&mut editor, &scenario, Kind::Scenario).unwrap();
-        assert_eq!(Activity::current(&editor), Activity::Design);
-        switch_here(&mut editor, Activity::Test).unwrap();
+        assert_eq!(Activity::current(&editor), Activity::Setup);
         editor.view.yaw = 0.24;
         navigate_entity_history(&mut editor, false).unwrap();
-        assert_eq!(Activity::current(&editor), Activity::Design);
-        navigate_entity_history(&mut editor, false).unwrap();
-        assert_eq!(Activity::current(&editor), Activity::Devices);
+        assert_eq!(Activity::current(&editor), Activity::Wiring);
         assert!(editor.occurrence.is_empty());
         assert_eq!(editor.active.as_ref(), Some(&component));
         assert_eq!(editor.view.yaw, 0.56);
@@ -661,11 +635,11 @@ mod tests {
         assert_eq!(editor.view.yaw, 0.39);
         assert_eq!(editor.selected().unwrap().as_str(), occurrence.as_str());
 
-        for _ in 0..4 {
+        for _ in 0..3 {
             navigate_entity_history(&mut editor, true).unwrap();
         }
         assert_eq!(editor.active.as_ref(), Some(&scenario));
-        assert_eq!(Activity::current(&editor), Activity::Test);
+        assert_eq!(Activity::current(&editor), Activity::Setup);
         assert_eq!(editor.view.yaw, 0.24);
         assert!(!editor.source_dirty());
         assert!(
@@ -686,7 +660,7 @@ mod tests {
         editor.enter(&InstanceId::new("geometry").unwrap()).unwrap();
         editor.select(ObjectId::new("body").unwrap());
         editor.view.yaw = 0.71;
-        open_test_target(&mut editor, &path.join("scenario.xml")).unwrap();
+        open_entity(&mut editor, &path.join("scenario.xml"), Kind::Scenario).unwrap();
         editor.view.yaw = 0.23;
         navigate_entity_history(&mut editor, false).unwrap();
         assert_eq!(editor.document().unwrap().kind(), Kind::Component);
@@ -706,17 +680,17 @@ mod tests {
         let component = path.join("parcel/component.xml");
         let mut editor = Editor::testing(DocumentSession::open(&system).unwrap());
         editor.sync_project_presentation();
-        switch_here(&mut editor, Activity::Devices).unwrap();
+        switch_here(&mut editor, Activity::Wiring).unwrap();
         switch_here(&mut editor, Activity::Design).unwrap();
         editor.select_design_target(&component).unwrap();
         editor.view.yaw = 0.87;
-        switch_here(&mut editor, Activity::Devices).unwrap();
+        switch_here(&mut editor, Activity::Wiring).unwrap();
         assert_eq!(editor.active.as_ref(), Some(&component));
         editor.view.yaw = 0.42;
         switch_here(&mut editor, Activity::Design).unwrap();
         assert_eq!(editor.active.as_ref(), Some(&component));
         assert_eq!(editor.view.yaw, 0.87);
-        switch_here(&mut editor, Activity::Devices).unwrap();
+        switch_here(&mut editor, Activity::Wiring).unwrap();
         assert_eq!(editor.view.yaw, 0.42);
     }
 }

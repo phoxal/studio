@@ -287,30 +287,48 @@ fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn open(editor: &mut Editor, manifest: &Path) {
-    open_section(editor, manifest.to_path_buf(), Section::General);
+/// These tasks can write additional files outside the room’s undo history.
+/// Resolve their owner after first save, never from a temporary package.
+#[derive(Clone, Copy)]
+pub(crate) enum Action {
+    Settings,
+    Create(Kind),
 }
 
-pub(crate) fn open_resources(editor: &mut Editor, manifest: PathBuf) {
-    open_section(editor, manifest, Section::Resources);
-}
+impl Action {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Settings => "Save before changing project settings.",
+            Self::Create(Kind::System) => "Save before adding a System to this project.",
+            Self::Create(Kind::Component) => "Save before adding a Component to this project.",
+            Self::Create(Kind::Scene) => "Save before adding a Scene to this project.",
+            Self::Create(_) => "Save before adding a Scenario to this project.",
+        }
+    }
 
-pub(crate) fn create_resource(editor: &mut Editor, manifest: &Path, kind: Kind) {
-    let kind = match kind {
-        Kind::System => NewResourceKind::System,
-        Kind::Component => NewResourceKind::Component,
-        Kind::Scene => NewResourceKind::Scene,
-        Kind::Scenario | Kind::Behavior => return,
-    };
-    open_section(editor, manifest.to_owned(), Section::Resources);
-    if let Some(state) = &mut editor.project_settings {
-        state.from_explorer = true;
-        let name = editor
-            .project_presentation
-            .as_ref()
-            .and_then(|identity| identity.project.as_ref())
-            .map_or("", |project| project.name.as_str());
-        state.new_resource = Some(NewResourceForm::new(kind, name));
+    pub(crate) fn open(self, editor: &mut Editor, manifest: &Path) {
+        if editor.untitled() {
+            editor.begin_first_save(Some(crate::app::FirstSaveAction::EditProject(self)));
+            return;
+        }
+        let kind = match self {
+            Self::Settings => return open_section(editor, manifest.to_owned(), Section::General),
+            Self::Create(Kind::Scenario) => return editor.begin_project_scenario(manifest),
+            Self::Create(Kind::System) => NewResourceKind::System,
+            Self::Create(Kind::Component) => NewResourceKind::Component,
+            Self::Create(Kind::Scene) => NewResourceKind::Scene,
+            Self::Create(Kind::Behavior) => return,
+        };
+        open_section(editor, manifest.to_owned(), Section::Resources);
+        if let Some(state) = &mut editor.project_settings {
+            state.from_explorer = true;
+            let name = editor
+                .project_presentation
+                .as_ref()
+                .and_then(|identity| identity.project.as_ref())
+                .map_or("", |project| project.name.as_str());
+            state.new_resource = Some(NewResourceForm::new(kind, name));
+        }
     }
 }
 
@@ -586,8 +604,6 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
         .as_ref()
         .filter(|_| {
             !editor.edit_in_progress()
-                && !editor.has_scene_return()
-                && !crate::try_system::owns_session(editor)
                 && !crate::scenario_ui::visual_active(editor)
                 && editor.recovery.is_none()
         })
@@ -1203,7 +1219,7 @@ mod tests {
         let manifest = directory.path().join("project.xml").canonicalize().unwrap();
         let mut editor = Editor::testing(DocumentSession::open(manifest.clone()).unwrap());
         let ctx = context();
-        open(&mut editor, &manifest);
+        Action::Settings.open(&mut editor, &manifest);
         editor.project_settings.as_mut().unwrap().contents = Contents::Ready(Box::new(
             Snapshot::read(&manifest, &AtomicBool::new(false)).unwrap(),
         ));
@@ -1238,7 +1254,7 @@ mod tests {
         let original = std::fs::read(&manifest).unwrap();
         let mut editor = Editor::testing(DocumentSession::open(manifest.clone()).unwrap());
         let ctx = context();
-        open(&mut editor, &manifest);
+        Action::Settings.open(&mut editor, &manifest);
         let mut snapshot = Snapshot::read(&manifest, &AtomicBool::new(false)).unwrap();
         snapshot.library = Some(LibrarySnapshot {
             release: Release::new("v1.0.0", &"01".repeat(20)).unwrap(),

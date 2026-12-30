@@ -1,4 +1,4 @@
-//! Physical device capabilities, individual controls, and separate diagnostics.
+//! Explicit physical wiring and installed program diagnostics.
 mod catalog;
 mod connections;
 mod diagnostics;
@@ -31,7 +31,6 @@ enum Selection {
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 enum Page {
     #[default]
-    Capabilities,
     Hardware,
     Diagnostics,
 }
@@ -73,7 +72,7 @@ impl State {
     }
 }
 pub(super) fn active(editor: &Editor, activity: Activity) -> bool {
-    activity == Activity::Devices
+    activity == Activity::Wiring
         && editor
             .document()
             .is_some_and(|doc| doc.kind().is_assembly())
@@ -115,8 +114,8 @@ pub(super) fn target_setup(editor: &Editor) -> Option<String> {
 }
 
 pub(super) fn configure_host(editor: &mut Editor, ctx: &egui::Context) {
-    Activity::Devices.switch_here(editor);
-    if Activity::current(editor) == Activity::Devices {
+    Activity::Wiring.switch_here(editor);
+    if Activity::current(editor) == Activity::Wiring {
         reveal_hardware(editor);
         ctx.request_repaint();
     }
@@ -148,7 +147,14 @@ pub(super) fn reveal_search_target(
         SearchTarget::Connection(id) => Selection::Connection(id.clone()),
     };
     let mut state = std::mem::take(&mut editor.activity.devices);
-    state.page = Page::Diagnostics;
+    state.page = if editor
+        .document()
+        .is_some_and(|doc| doc.kind() == Kind::System)
+    {
+        Page::Diagnostics
+    } else {
+        Page::Hardware
+    };
     state.select(editor, target);
     super::restore_work_area(editor);
     editor.activity.devices = state;
@@ -183,81 +189,56 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     let system = doc.kind() == Kind::System;
     sync_owner(editor);
     let mut state = std::mem::take(&mut editor.activity.devices);
-    let devices = catalog::devices(editor, &doc);
-    if state.page == Page::Capabilities {
-        catalog::follow(editor, &devices, &mut state);
-    }
-    let mut manual = false;
+    let mut devices = if system && state.page == Page::Diagnostics {
+        catalog::devices(editor, &doc)
+    } else {
+        Vec::new()
+    };
     ui.push_id(state.owner.clone(), |ui| {
-        workspace::browser(ui, editor, |ui, editor, query| {
-            if state.cable.is_some() || crate::integration_ui::has_draft(editor) {
-                ui.disable();
-            }
-            catalog::browser(ui, editor, &devices, &mut state, query)
-        });
+        if system && state.page == Page::Diagnostics {
+            workspace::browser(ui, editor, |ui, editor, query| {
+                if crate::integration_ui::has_draft(editor) {
+                    ui.disable();
+                }
+                catalog::browser(ui, editor, &devices, &mut state, query)
+            });
+        }
         if editor.activity.panels.preview.is_some() {
             workspace::inspector(ui, editor, |_, _| {});
         }
-        workspace::toolbar(ui, editor, |ui, editor| {
-            let pages = if system {
-                &["Capabilities", "Hardware", "Diagnostics"][..]
-            } else {
-                &["Capabilities", "Setup"][..]
-            };
-            let selected = match state.page {
-                Page::Capabilities => 0,
-                Page::Hardware => 1,
-                Page::Diagnostics => 2,
-            };
-            if let Some(index) = ui
-                .add_enabled_ui(
-                    state.cable.is_none() && !crate::integration_ui::has_draft(editor),
-                    |ui| workspace::views(ui, pages, selected),
-                )
-                .inner
-            {
-                state.page = match index {
-                    0 => Page::Capabilities,
-                    1 => Page::Hardware,
-                    _ => Page::Diagnostics,
-                };
-                if state.page != Page::Diagnostics {
-                    state.connection = None;
-                    connections::cancel(editor);
+        if system {
+            workspace::toolbar(ui, editor, state.page == Page::Diagnostics, |ui, editor| {
+                let current = usize::from(state.page == Page::Diagnostics);
+                if let Some(selected) = ui
+                    .add_enabled_ui(
+                        state.cable.is_none() && !crate::integration_ui::has_draft(editor),
+                        |ui| workspace::views(ui, &["Hardware", "Diagnostics"], current),
+                    )
+                    .inner
+                    && selected != current
+                {
+                    if selected == 0 {
+                        state.page = Page::Hardware;
+                        state.connection = None;
+                        connections::cancel(editor);
+                    } else {
+                        state.page = Page::Diagnostics;
+                        devices = catalog::devices(editor, &doc);
+                        if state.selection == Selection::Overview {
+                            catalog::follow(editor, &devices, &mut state);
+                        }
+                    }
+                    super::clear_inspection(editor);
+                    ui.ctx().request_repaint();
                 }
-                super::clear_inspection(editor);
-            }
-            ui.add_space(8.);
-            if state.page == Page::Capabilities {
-                let loading = editor.assets.is_loading();
-                let ready = !loading
-                    && crate::try_system::available(editor)
-                    && !editor.has_editor_draft()
-                    && editor.graph.as_ref().is_some_and(|g| {
-                        g.bodies
-                            .keys()
-                            .any(|id| id.scope.starts_with(&editor.occurrence))
-                    });
-                manual = widgets::button::icon_action(
-                    ui,
-                    Icon::Play,
-                    "Try manually",
-                    widgets::Action::Primary,
-                    ready,
-                )
-                .on_hover_text("Run this assembly in simulation with its programs off.")
-                .on_disabled_hover_text(if loading {
-                    "Preparing the assembly geometry…"
-                } else {
-                    "Add a physical body, finish active edits and close other previews first."
-                })
-                .clicked();
-            } else if state.page == Page::Diagnostics {
-                software_commands(ui, editor);
-            } else if state.cable.is_some() {
-                ui.weak("Apply or cancel the cable to switch views.");
-            }
-        });
+                ui.add_space(8.);
+                if state.page == Page::Diagnostics {
+                    software_commands(ui, editor);
+                } else if state.cable.is_some() {
+                    ui.weak("Apply or cancel the cable to switch views.");
+                }
+            });
+        }
         if state.page != Page::Hardware || !system {
             egui::CentralPanel::default()
                 .frame(
@@ -277,9 +258,6 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
                         .show(ui, |ui| {
                             ui.set_max_width(ui.available_width().min(720.));
                             match state.page {
-                                Page::Capabilities => {
-                                    catalog::detail(ui, editor, &doc, &devices, &mut state)
-                                }
                                 Page::Hardware => system::component_setup(ui, editor, &doc),
                                 Page::Diagnostics => {
                                     diagnostics::show(ui, editor, &doc, &devices, &mut state)
@@ -294,7 +272,4 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
             hardware::show(ui, editor, &doc);
         }
     });
-    if manual {
-        editor.request(crate::app::Intent::ManualSimulation);
-    }
 }

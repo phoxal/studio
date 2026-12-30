@@ -6,6 +6,70 @@ use crate::ui_qualification::{click, context, frame, frame_size};
 use phoxal::model::identity::InstanceId;
 use std::sync::{Arc, atomic::AtomicBool};
 
+#[test]
+fn a_new_motor_speed_in_the_inspector_invalidates_the_prior_motion_check() {
+    use std::time::{Duration, Instant};
+    let (_folder, path) = crate::run::testing::starter();
+    let mut editor = Editor::testing(crate::documents::DocumentSession::open(path).unwrap());
+    let ctx = context();
+    click(&ctx, &mut editor, "Play");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while editor.run.preparing
+        || editor.run.state.resetting
+        || editor.run.state.mode != Mode::Running
+        || editor
+            .run
+            .state
+            .observation
+            .as_ref()
+            .is_none_or(|o| o.time_ns < 500_000_000)
+    {
+        editor.poll();
+        frame(&ctx, &mut editor, vec![]);
+        assert!(Instant::now() < deadline, "{:?}", editor.run.error);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    click(&ctx, &mut editor, "Device controls");
+    while !frame(&ctx, &mut editor, vec![]).contains_key("Check alignment") {
+        editor.poll();
+        assert!(Instant::now() < deadline, "Device controls must expand");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    click(&ctx, &mut editor, "Left hub motor");
+    ctx.style_mut_of(ctx.theme(), |style| {
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+    });
+    click(&ctx, &mut editor, "Check motion");
+    loop {
+        editor.poll();
+        let labels = frame(&ctx, &mut editor, vec![]);
+        if labels.contains_key("Motion check results") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{:?}", labels.keys());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..4 {
+        frame(&ctx, &mut editor, vec![]);
+    }
+    let visible = frame(&ctx, &mut editor, vec![]);
+    let power = visible
+        .iter()
+        .find(|(text, _)| text.starts_with("Under power"))
+        .unwrap()
+        .1;
+    let heading = visible["Motion check results"];
+    assert!(
+        power.y < 856. && heading.y < power.y && heading.y > 112.,
+        "The check finished out of sight at {heading:?}, {power:?}"
+    );
+    // The device inspector edits the same value between two sidebar frames.
+    let axis = "rover/left/axle".parse().unwrap();
+    editor.run.inspector.manual.motor(&axis, 20.).1 = -0.5;
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(!labels.contains_key("Motion check results"));
+}
+
 fn fixture() -> (tempfile::TempDir, Arc<crate::run::Prepared>) {
     fixture_with_brake(false)
 }
@@ -102,21 +166,52 @@ fn runtime_connections_follow_components_and_reveal_the_exact_occurrence() {
 
 #[test]
 #[ignore = "requires a provisioned managed build and runtime environment"]
-fn grab_keeps_the_selected_robot_but_removes_its_quick_view_from_the_canvas() {
+fn programmed_inputs_open_on_request_beside_the_simulation() {
+    let (_folder, prepared) = crate::run::testing::fixture();
+    let mut editor = editor(prepared);
+    let ctx = context();
+    let compact = egui::vec2(1280., 720.);
+    for _ in 0..3 {
+        let labels = frame_size(&ctx, &mut editor, vec![], compact);
+        assert!(labels.contains_key("Controller inputs"));
+        assert!(!labels.contains_key("Collapse Controller"));
+    }
+    click(&ctx, &mut editor, "drive");
+    for _ in 0..3 {
+        frame_size(&ctx, &mut editor, vec![], compact);
+    }
+    let labels = frame_size(&ctx, &mut editor, vec![], compact);
+    for key in ["Collapse Controller", "History", "Hold to apply"] {
+        let control = labels[key];
+        assert!(
+            control.y > editor.canvas.top() && control.x > editor.canvas.right(),
+            "{key} at {control:?} overlaps the simulation in {:?}",
+            editor.canvas,
+        );
+    }
+    assert!(labels.contains_key("Resume to use the Controller."));
+    assert_eq!(editor.run.state.mode, crate::run::Mode::Paused);
+}
+
+#[test]
+#[ignore = "requires a provisioned managed build and runtime environment"]
+fn grab_keeps_the_selected_robot_and_temporarily_clears_the_inspector() {
     let (_folder, prepared) = fixture();
     let mut editor = editor(prepared);
     let robot = phoxal::model::identity::ObjectId::new("rover").unwrap();
     editor.select(robot.clone());
     let ctx = context();
     let labels = frame(&ctx, &mut editor, vec![]);
-    let quick_view = |labels: &std::collections::BTreeMap<String, egui::Pos2>| {
-        labels.keys().any(|label| label.contains("execution ready"))
-    };
-    assert!(quick_view(&labels));
-
-    click(&ctx, &mut editor, "Grab · physical force");
+    assert!(!labels.contains_key("Close analysis"));
+    crate::run_ui::select_root(&mut editor);
     let labels = frame(&ctx, &mut editor, vec![]);
-    assert!(!quick_view(&labels));
+    assert!(
+        labels.contains_key("Program execution ready") && labels.contains_key("Close analysis")
+    );
+
+    click(&ctx, &mut editor, "Grab");
+    let labels = frame(&ctx, &mut editor, vec![]);
+    assert!(!labels.contains_key("Close analysis"));
     assert!(labels.contains_key("Drag a body · Step or Resume to apply"));
     assert_eq!(editor.selected(), Some(&robot));
 
@@ -187,8 +282,8 @@ fn grab_keeps_the_selected_robot_but_removes_its_quick_view_from_the_canvas() {
         "{labels:?}"
     );
 
-    click(&ctx, &mut editor, "Select physical occurrence");
-    assert!(quick_view(&frame(&ctx, &mut editor, vec![])));
+    click(&ctx, &mut editor, "Select");
+    assert!(frame(&ctx, &mut editor, vec![]).contains_key("Program execution ready"));
     assert_eq!(editor.selected(), Some(&robot));
 }
 
@@ -400,8 +495,9 @@ fn run_data_and_console_can_open_together_in_either_order() {
         assert_eq!(console.x_range(), ctx.viewport_rect().x_range());
         let inspector = crate::ui::panels::WorkspacePanel::Simulation.bounds(&ctx, editor.canvas);
         assert!(editor.canvas.contains_rect(inspector));
-        assert!(inspector.bottom() < labels["Pause"].y);
-        assert!(labels["Pause"].y < console.top());
+        assert_eq!(editor.run.state.mode, crate::run::Mode::Paused);
+        assert!(inspector.bottom() < labels["Resume"].y);
+        assert!(labels["Resume"].y < console.top());
     };
 
     open_run_data(&mut editor);
@@ -488,7 +584,7 @@ fn analysis_can_resize_open_charts_and_detach_without_losing_the_selection() {
         );
     }
     assert!(bounds.contains(labels["Simulation only"]));
-    assert!((labels["Pause"].y - labels["Paused"].y).abs() < 12.);
+    assert!((labels["Resume"].y - labels["Paused"].y).abs() < 12.);
     let captured = editor.run.state.observation.as_ref().unwrap().clone();
     editor.view.distance = crate::camera::MIN_DISTANCE;
     click(&ctx, &mut editor, "Frame all");
@@ -1106,7 +1202,7 @@ fn selecting_a_running_scenario_battery_does_not_open_placement_editor() {
         Some(Selection::Battery(_))
     ));
     assert!(labels.contains_key("Pack charge · Battery"));
-    assert!(!labels.contains_key("Name in this Scenario"));
+    assert!(!labels.contains_key("Name in room"));
     assert!(!labels.contains_key("Finish the edit first."));
     assert!(editor.selected().is_none());
     assert!(!editor.edit_in_progress());
@@ -1190,6 +1286,78 @@ fn unused_standalone_computing_inspection_does_not_invent_a_host_or_driver() {
             "the next capture must resolve the actual target rather than stale UI data"
         );
     }
+}
+
+#[test]
+fn the_plot_menu_follows_the_displayed_frame_during_replay() {
+    use crate::run_observation::{Frame, Signal, SignalGroup};
+    let (_folder, mut editor, mut id) = paused_slider();
+    let ctx = context();
+    id.object = phoxal::model::identity::ObjectId::new("housing").unwrap();
+    editor.run.inspector.selection = Some(Selection::Solid(id.clone()));
+    let run = &mut editor.run;
+    run.replay.update(&run.state, std::time::Instant::now());
+    let first = run.state.observation.as_ref().unwrap().time_ns;
+    step_editor(&mut editor);
+    let run = &mut editor.run;
+    run.replay.update(&run.state, std::time::Instant::now());
+    let latest = run.state.observation.as_ref().unwrap();
+    // A series that starts after the cursor, on the very same body.
+    let later = "Later speed (m/s)";
+    latest
+        .trace
+        .as_ref()
+        .unwrap()
+        .recent
+        .lock()
+        .unwrap()
+        .frames
+        .push_back(Arc::new(Frame {
+            time_ns: latest.time_ns,
+            signals: vec![Signal {
+                entity: id.to_string(),
+                label: later.into(),
+                group: SignalGroup::Motion,
+                value: 1.,
+                reading: None,
+            }],
+            ..Default::default()
+        }));
+    run.replay.seek(&run.state, first, false);
+    assert!(run.replay.active());
+    click(&ctx, &mut editor, "Add to Plot…");
+    let menu = frame(&ctx, &mut editor, vec![]);
+    assert!(
+        !menu.contains_key(later),
+        "replay offered an observation from the future"
+    );
+    click(&ctx, &mut editor, "Angular speed (rad/s)");
+    click(&ctx, &mut editor, "Back to live");
+    click(&ctx, &mut editor, "Add to Plot…");
+    assert!(frame(&ctx, &mut editor, vec![]).contains_key(later));
+}
+
+#[test]
+fn each_open_room_remembers_its_chart_source() {
+    let (_a, mut room, mut id) = paused_slider();
+    let (_b, mut other, _) = paused_slider();
+    let ctx = context();
+    id.object = phoxal::model::identity::ObjectId::new("housing").unwrap();
+    room.run.inspector.selection = Some(Selection::Solid(id));
+    click(&ctx, &mut room, "Show Charts");
+    click(&ctx, &mut room, "housing · linear");
+    click(&ctx, &mut room, "slider · linear");
+    let selected = |editor: &mut crate::app::Editor| {
+        let labels = frame(&ctx, editor, vec![]);
+        labels.contains_key("slider · linear")
+    };
+    assert!(selected(&mut room));
+    click(&ctx, &mut other, "Show Charts");
+    assert!(!selected(&mut other));
+    assert!(
+        selected(&mut room),
+        "switching rooms forgot the selected source"
+    );
 }
 
 #[test]

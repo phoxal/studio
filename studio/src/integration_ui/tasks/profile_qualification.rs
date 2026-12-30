@@ -186,27 +186,22 @@ fn deliberate_linked_profile_repair_retains_the_real_paused_run_and_exact_featur
                 .apply(&[Edit::RenameRoot("Edited Scene".into())])
                 .unwrap();
         }
+        let world = editor.session.as_ref().unwrap().entry.clone();
         open_issue(&mut editor, &issue);
-        if save_required {
-            assert!(!editor.editable());
-            assert!(
-                matches!(&editor.pending,Some(crate::app::Intent::OpenResourceEditor{issue:Some(issue),..}) if matches!(&issue.kind,IssueKind::ComputingCapacity(id) if id.as_str()=="computer"))
-            );
-            let intent = editor.pending.take().unwrap();
-            editor.save().unwrap();
-            editor.execute(intent).unwrap();
-        }
+        assert!(editor.pending.is_none());
+        assert_eq!(
+            editor.active.as_ref(),
+            Some(&component.canonicalize().unwrap())
+        );
         assert!(editor.editable());
         assert!(
             matches!(&editor.integration.form.as_ref().unwrap().task,Task::Feature(id) if id.as_str()=="computer")
         );
-        assert!(std::sync::Arc::ptr_eq(
-            &capture,
-            editor.run.state.prepared.as_ref().unwrap()
-        ));
-        assert_eq!(editor.run.state.mode, crate::run::Mode::Paused);
+        assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
         cancel(&mut editor);
-        editor.execute(crate::app::Intent::ReturnToScene).unwrap();
+        editor.request(crate::app::Intent::Open(world));
+        assert_eq!(editor.dirty(), save_required);
+        assert_eq!(editor.selected().unwrap().as_str(), "electronics");
         editor.run.poll();
         assert!(std::sync::Arc::ptr_eq(
             &capture,

@@ -15,7 +15,11 @@ mod camera_workflow_qualification;
 #[cfg(test)]
 mod capability_qualification;
 pub(crate) mod charts;
+mod direct;
+mod drive;
 mod energy;
+mod picked;
+pub(crate) use picked::show as picked_tools;
 mod execution;
 mod inspection;
 #[cfg(test)]
@@ -24,6 +28,8 @@ mod joint_features;
 pub(crate) mod live_controls;
 mod live_inspector;
 mod manual;
+pub(crate) use direct::{Press, finish_frame, interrupt_hold};
+pub(crate) use drive::{focus_first_drive, objects as room_objects, panel as drive_panel};
 mod physical_capabilities;
 mod playback;
 pub(crate) mod readiness;
@@ -34,10 +40,11 @@ pub(crate) use inspection::{
     inspect_marker, motion_speed, open_inspection,
 };
 pub(crate) use live_controls::LiveControls;
-pub(crate) use playback::{panel as transport, source_lifecycle};
+pub(crate) use playback::{Control, panel as transport, source_lifecycle};
 
 /// Release inputs before navigation retains this simulation capture.
 pub(crate) fn release_viewport(editor: &mut Editor) -> Result<(), String> {
+    direct::release(editor);
     editor.run.replay.live();
     if editor.run.grabbed.is_some() {
         editor.run.grab(None)?;
@@ -54,11 +61,20 @@ pub fn input_lifecycle(ctx: &egui::Context, editor: &mut Editor) {
     let (focused, held) = ctx.input(|i| {
         (
             i.focused,
-            i.pointer.primary_down() && !i.pointer.primary_released(),
+            i.pointer.primary_down()
+                && !i.pointer.primary_released()
+                && !i.key_pressed(egui::Key::Escape)
+                && !i
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerGone)),
         )
     });
     // Releases can land on an overlay or outside the viewport and bypass its response.
-    if !focused || !held {
+    if !focused
+        || !held
+        || (editor.run.grabbed.is_some() && !editor.run.grab_tool && !free_play(editor))
+    {
         if !focused && editor.run.grabbed.is_some() {
             editor.run.grab_tool = false;
         }
@@ -66,8 +82,12 @@ pub fn input_lifecycle(ctx: &egui::Context, editor: &mut Editor) {
     }
 }
 
-fn release_grab(editor: &mut Editor) {
+pub(crate) fn release_grab(editor: &mut Editor) {
     if !editor.run.state.resetting && editor.run.grabbed.is_some() {
+        if editor.run.grabbed.as_ref().is_some_and(|g| !g.dragging) {
+            editor.run.grabbed = None;
+            return;
+        }
         match editor.run.grab(None) {
             Ok(()) => editor.run.grabbed = None,
             Err(error) => editor.fail(error),
@@ -77,18 +97,11 @@ fn release_grab(editor: &mut Editor) {
 const FINISH_EDIT: &str = "Finish or cancel the current edit.";
 
 fn start_ready(editor: &Editor) -> bool {
-    !editor.run.preparing && !editor.run.state.resetting && !editor.edit_in_progress()
+    !editor.run.preparing
+        && !editor.run.state.resetting
+        && !editor.edit_in_progress_except_occurrence_inspection()
 }
 
-pub(crate) fn start_manual(editor: &mut Editor) -> Result<(), String> {
-    if !crate::try_system::devices_only(editor) {
-        return Err("Start from Devices to control the assembly manually.".into());
-    }
-    crate::workbench::activity::show_test(editor);
-    crate::workbench::restore_work_area(editor);
-    editor.preferences.structure_collapsed = false;
-    restart(editor)
-}
 fn restart(editor: &mut Editor) -> Result<(), String> {
     start(editor, crate::powered::HostMode::LinuxVm)
 }
@@ -96,13 +109,6 @@ fn restart(editor: &mut Editor) -> Result<(), String> {
 fn start(editor: &mut Editor, host_mode: crate::powered::HostMode) -> Result<(), String> {
     let entry = play_entry(editor)?;
     launch_play(editor, entry, host_mode)
-}
-
-pub(crate) fn start_scenario_play(editor: &mut Editor) -> Result<(), String> {
-    readiness::inspect_command(editor)
-        .ok_or("The Scenario has no resolved setup.")?
-        .require_playable()?;
-    start(editor, crate::powered::HostMode::LinuxVm)
 }
 
 fn retainable_poses(
@@ -175,22 +181,27 @@ pub(crate) fn keep_scenario_poses(editor: &mut Editor) -> Result<(), String> {
     release_viewport(editor)?;
     editor.run.stop()?;
     editor.apply(&edits)?;
-    crate::workbench::activity::show_design(editor);
     Ok(())
 }
 
 fn play_entry(editor: &Editor) -> Result<std::path::PathBuf, String> {
-    if editor.edit_in_progress() {
+    if editor.edit_in_progress_except_occurrence_inspection() {
         return Err(FINISH_EDIT.into());
     }
     if editor.run.preparing || editor.run.state.resetting {
         return Err("A run is already preparing.".into());
     }
-    let session = editor.session.as_ref().ok_or("no Scene")?;
+    let session = editor.session.as_ref().ok_or("Open a room to play.")?;
     if session.root().kind().is_assembly() {
-        return Err("Open a Scene or Scenario to execute".into());
+        return Err("Open a room to play.".into());
     }
     Ok(session.entry.clone())
+}
+
+fn leave_start_editor(editor: &mut Editor) {
+    crate::assembly_ui::dismiss_clean_occurrence(editor);
+    crate::scene_ui::cancel(editor);
+    crate::workbench::spatial::cancel(editor);
 }
 
 fn launch_play(
@@ -201,24 +212,45 @@ fn launch_play(
     if editor.recovery.is_some() {
         return Err("Resolve the recovery prompt before starting the simulation.".into());
     }
-    crate::try_system::refresh_draft(editor)?;
     let session = editor
         .session
         .as_ref()
         .filter(|session| session.entry == entry)
-        .ok_or("The Scene is no longer open.")?
+        .ok_or("The room is no longer open.")?
         .clone();
-    crate::scene_ui::cancel(editor);
-    crate::workbench::spatial::cancel(editor);
-    editor.clear_preview_return();
-    editor
-        .run
-        .prepare_session(session, host_mode, crate::try_system::devices_only(editor));
+    leave_start_editor(editor);
+    if editor.run.purpose == crate::run::Purpose::Manual
+        && let Some(root) = &editor.resolved
+    {
+        let subjects = crate::run::manual_subjects(root);
+        editor.run.subject = editor
+            .run
+            .subject
+            .take()
+            .filter(|id| subjects.contains(id))
+            .or_else(|| {
+                editor.selected().and_then(|id| {
+                    subjects
+                        .iter()
+                        .find(|subject| subject.as_str() == id.as_str())
+                        .cloned()
+                })
+            })
+            .or_else(|| match subjects.as_slice() {
+                [id] => Some(id.clone()),
+                _ => None,
+            });
+    }
+    editor.run.prepare_session(session, host_mode);
     Ok(())
 }
 
 #[cfg(unix)]
-pub(crate) fn start_from_cli(editor: &mut Editor, live: impl Fn() -> bool) -> Result<(), String> {
+pub(crate) fn start_from_cli(
+    editor: &mut Editor,
+    purpose: crate::run::Purpose,
+    live: impl Fn() -> bool,
+) -> Result<(), String> {
     if !start_ready(editor) {
         return Err("Finish the current setup or edit in Studio before starting.".into());
     }
@@ -227,16 +259,21 @@ pub(crate) fn start_from_cli(editor: &mut Editor, live: impl Fn() -> bool) -> Re
         .is_some_and(|document| document.kind().is_assembly());
     if from_design {
         if editor.dirty() || editor.recovery.is_some() || editor.pending.is_some() {
-            return Err("Save the design and resolve any open review in Studio before starting a simulation preview.".into());
+            return Err(
+                "Save the design and resolve any open review in Studio before creating a setup."
+                    .into(),
+            );
         }
         if !live() {
             return Err("The Run client left before the action was accepted.".into());
         }
-        editor.execute(crate::app::Intent::OpenSimulationPreview)?;
+        let origin = crate::setup::Origin::selected(editor)?;
+        editor.open_in_tab(crate::app::Intent::ScenarioSetup(Some(origin)))?;
     }
+    let prior = std::mem::replace(&mut editor.run.purpose, purpose);
     let result = (|| {
         readiness::inspect_command(editor)
-            .ok_or("The Scene has no resolved world. Review its setup in Studio.")?
+            .ok_or("Studio could not load the room. Review its setup in Studio.")?
             .require_playable()?;
         if !live() {
             return Err("The Run client left before the action was accepted.".into());
@@ -244,9 +281,12 @@ pub(crate) fn start_from_cli(editor: &mut Editor, live: impl Fn() -> bool) -> Re
         let entry = play_entry(editor)?;
         launch_play(editor, entry, crate::powered::HostMode::LinuxVm)
     })();
+    if result.is_err() {
+        editor.run.purpose = prior;
+    }
     if let Err(error) = &result
         && from_design
-        && let Err(restore) = editor.execute(crate::app::Intent::ClosePreview)
+        && let Err(restore) = editor.execute(crate::app::Intent::Close)
     {
         return Err(format!(
             "{error}\nCould not return to the design. {restore}"
@@ -260,7 +300,7 @@ pub(crate) fn source_changed(editor: &Editor) -> bool {
     let Some(capture) = &editor.run.state.prepared else {
         return false;
     };
-    if editor.run.code_out_of_date || crate::try_system::draft_changed(editor) {
+    if editor.run.code_out_of_date {
         return true;
     }
     !changed_dependencies(editor, capture).is_empty()
@@ -273,7 +313,9 @@ pub(crate) fn changed_dependencies(
     let Some(root) = &editor.resolved else {
         return Vec::new();
     };
-    let same_root = capture.root.entry == root.entry;
+    if capture.root.entry != root.entry {
+        return vec![capture.root.entry.clone()];
+    }
     let files = editor.session.as_ref().map(|session| session.files());
     let mut changes = capture
         .root
@@ -282,13 +324,10 @@ pub(crate) fn changed_dependencies(
         .filter_map(|(path, previous)| {
             let file = files.and_then(|files| files.get(path));
             let has_conflict = file.is_some_and(|file| file.conflict.is_some());
-            let digest = previous.document.digest();
-            // A different Design root can leave captured documents in the session
-            // without including them in its resolved closure.
-            let changed = match root.definitions.get(path) {
-                Some(current) => current.document.digest() != digest,
-                None => same_root || file.is_some_and(|file| file.document.digest() != digest),
-            };
+            let changed = root
+                .definitions
+                .get(path)
+                .is_none_or(|current| current.document.digest() != previous.document.digest());
             (has_conflict || changed).then(|| path.clone())
         })
         .collect::<Vec<_>>();
@@ -297,24 +336,16 @@ pub(crate) fn changed_dependencies(
             .root
             .project_manifests
             .iter()
-            .filter(|(path, revision)| match root.project_manifests.get(*path) {
-                Some(current) => current != *revision,
-                None => {
-                    same_root
-                        || !path.symlink_metadata().is_ok_and(|file| file.is_file())
-                        || phoxal_tooling::project::revision(path).as_ref() != Ok(*revision)
-                }
-            })
+            .filter(|(path, revision)| root.project_manifests.get(*path) != Some(*revision))
             .map(|(path, _)| path.clone()),
     );
-    // An inactive asset can be compared when its prepared geometry is available again.
     changes.extend(capture.assets.iter().filter_map(|(key, previous)| {
         let path = &key.path;
         let changed = editor
             .assets
             .ready
             .get(key)
-            .map_or(same_root && !editor.assets.is_loading(), |current| {
+            .map_or(!editor.assets.is_loading(), |current| {
                 current.source_digest != previous.source_digest
             });
         changed.then(|| path.to_path_buf())
@@ -457,36 +488,13 @@ impl Selection {
     }
 }
 pub(crate) fn scene_visible(editor: &Editor) -> bool {
-    let preview_running_elsewhere = editor.has_preview_return()
-        && (editor.run.state.mode != Mode::Stopped || editor.run.preparing);
-    crate::workbench::activity::test_active(editor)
-        && !preview_running_elsewhere
-        && simulation_owner(editor).is_none_or(|owner| editor.active.as_deref() == Some(owner))
-        && editor.document().is_some_and(|d| d.kind().is_world())
+    crate::workbench::activity::setup_active(editor)
+        && editor.occurrence.is_empty()
+        && editor.session.as_ref().is_some_and(|session| {
+            session.root().kind().is_world() && editor.active.as_ref() == Some(&session.entry)
+        })
 }
 
-pub(crate) fn simulation_owner(editor: &Editor) -> Option<&std::path::Path> {
-    if editor.run.preparing {
-        return editor.run.preparation_source.as_deref();
-    }
-    if editor.run.state.mode == Mode::Stopped {
-        return None;
-    }
-    Some(editor.run.state.prepared.as_ref()?.root.entry.as_path())
-}
-
-pub(crate) fn other_simulation(editor: &Editor) -> Option<&crate::source::SourceDocument> {
-    let owner = simulation_owner(editor)?;
-    if editor.active.as_deref() == Some(owner) || editor.has_preview_return() {
-        return None;
-    }
-    if let Some(capture) = editor.run.state.prepared.as_ref()
-        && capture.root.entry == owner
-    {
-        return Some(capture.root.root());
-    }
-    Some(&editor.session.as_ref()?.files().get(owner)?.document)
-}
 pub(crate) fn inspector(editor: &Editor) -> &Inspection {
     if crate::scenario_ui::visual_active(editor) {
         &editor.scenarios.inspector
@@ -518,6 +526,9 @@ pub fn select_root(editor: &mut Editor) {
         && let Some(path) = selected_root(editor)
     {
         editor.run.inspector.selection = Some(Selection::Occurrence(path));
+        if crate::viewport::runtime(editor) {
+            open_inspection(editor);
+        }
     }
 }
 pub fn select_body(editor: &mut Editor, body: crate::assembly::Address, detail: bool) {
@@ -531,7 +542,18 @@ pub fn select_body(editor: &mut Editor, body: crate::assembly::Address, detail: 
             .as_ref()
             .and_then(|p| control_target(&p.graph, &body))
     };
-    inspect_marker(editor, selection.unwrap_or(Selection::Solid(body)));
+    let selection = selection.unwrap_or(Selection::Solid(body));
+    if detail
+        || editor.run.inspector.open
+        || !editor
+            .displayed_capture()
+            .is_some_and(|(p, _)| p.purpose == crate::run::Purpose::Manual)
+    {
+        inspect_marker(editor, selection);
+    } else {
+        editor.run.inspector.selection = Some(selection);
+        editor.revision = editor.revision.wrapping_add(1);
+    }
 }
 
 // Never target another occurrence through a shared mounting or attachment.
@@ -636,157 +658,8 @@ fn object_name(prepared: &crate::run::Prepared, id: &crate::assembly::Address) -
 pub fn show(ctx: &egui::Context, editor: &mut Editor) {
     crate::ui::measurements(ctx, editor);
     build_result::show(ctx, editor);
-    if editor.run.grab_tool
-        || !scene_visible(editor)
-        || dock_visible(ctx, editor)
-        || editor.run.state.mode == Mode::Stopped
-    {
-        return;
-    }
-    let Some(scope) = selected_root(editor) else {
-        return;
-    };
-    let Some(prepared) = editor.run.state.prepared.clone() else {
-        return;
-    };
-    let Some(obs) = editor.displayed_run().observation.clone() else {
-        return;
-    };
-    let Some(occurrence) = prepared
-        .root
-        .occurrences
-        .iter()
-        .find(|o| o.path.instances == scope)
-    else {
-        return;
-    };
-    let title = prepared.root.occurrence_name(occurrence);
-    let title_in_header =
-        crate::try_system::active(editor) && crate::workbench::work_name_matches(editor, title);
-    let bounds = editor.canvas.shrink(8.);
-    if !bounds.is_positive() {
-        return;
-    }
-    let compact = bounds.height() < 440.;
-    let width = if compact {
-        (bounds.width() * 0.42).clamp(160., 324.)
-    } else {
-        (bounds.width() - 32.).clamp(160., 324.)
-    };
-    let drivers = prepared
-        .powered
-        .plan
-        .drivers
-        .iter()
-        .filter(|d| d.scope.starts_with(&scope))
-        .count();
-    let supplies = prepared
-        .powered
-        .plan
-        .power
-        .iter()
-        .filter(|(consumer, _)| match consumer {
-            crate::resources::Consumer::Physical(path)
-            | crate::resources::Consumer::Driver(path) => path.starts_with(&scope),
-            crate::resources::Consumer::Computing(origin)
-            | crate::resources::Consumer::ChargingStorage(origin) => {
-                origin.scope.starts_with(&scope)
-            }
-        })
-        .map(|(_, origin)| origin)
-        .chain(
-            prepared
-                .powered
-                .plan
-                .charging_storage
-                .iter()
-                .filter(|(port, _)| port.scope.starts_with(&scope))
-                .map(|(_, battery)| battery),
-        )
-        .collect::<Vec<_>>();
-    let available = supplies
-        .iter()
-        .all(|origin| obs.powered.batteries.get(*origin).is_some_and(|j| *j > 0.));
-    let external_power = prepared.powered.plan.external_power.contains(&scope);
-    let power = if !available {
-        "Power unavailable"
-    } else if external_power {
-        "External simulation power"
-    } else if supplies.is_empty() {
-        "Power not required"
-    } else {
-        "Power available"
-    };
-    let unavailable = drivers > 0
-        && (obs
-            .powered
-            .power_retired_drivers
-            .iter()
-            .any(|path| path.starts_with(&scope))
-            || prepared
-                .powered
-                .plan
-                .execution
-                .iter()
-                .any(|(driver, host)| {
-                    driver.starts_with(&scope) && obs.powered.host_faults.contains_key(host)
-                })
-            || !available
-            || editor.run.state.mode == Mode::Faulted);
-    let execution = if drivers == 0 {
-        "passive"
-    } else if unavailable {
-        "execution unavailable"
-    } else {
-        "execution ready"
-    };
-    let passive = drivers == 0 && supplies.is_empty() && !external_power;
-    let status = if prepared.devices_only {
-        "Manual simulation".to_owned()
-    } else if passive {
-        "Passive simulation".to_owned()
-    } else {
-        format!("{power} · {execution}")
-    };
-    let width = if title_in_header && passive {
-        160.
-    } else {
-        width
-    };
-    let window = widgets::dialog::popover(ctx, format!("{title} · Quick View"))
-        .id(egui::Id::new("run-quick-view"))
-        .title_bar(false)
-        .pivot(egui::Align2::LEFT_BOTTOM)
-        .fixed_pos(bounds.left_bottom())
-        .constrain_to(bounds)
-        .min_width(width)
-        .max_width(width)
-        .frame(widgets::surface::Surface::Floating.frame())
-        .resizable(false)
-        .max_height((bounds.height() - 164.).max(120.))
-        .show(ctx, |ui| {
-            ui.set_width(width);
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            if !title_in_header {
-                ui.add(egui::Label::new(egui::RichText::new(title).heading()).truncate())
-                    .on_hover_text(title);
-            }
-            ui.label(
-                egui::RichText::new(&status)
-                    .small()
-                    .color(if !available || unavailable {
-                        theme::WARNING.color()
-                    } else {
-                        theme::SECONDARY.color()
-                    }),
-            )
-            .on_hover_text("Captured power and execution availability. Open Inspect for physical state, energy, Host diagnostics and scoped Driver logs.");
-            inspection::open_occurrence_in_design(ui, editor, &prepared, occurrence, None);
-        });
-    if let Some(window) = window {
-        crate::ui::annotations::protect(ctx, window.response.rect);
-    }
 }
+
 fn connections(
     ui: &mut egui::Ui,
     prepared: &crate::run::Prepared,
@@ -924,11 +797,16 @@ fn hierarchy(
         .find(|o| o.path.instances == scope)?;
     let doc = &prepared.root.definitions[&occurrence.source].document;
     let scenario_subject = matches!(scope, [id] if Some(id) == prepared.root.scenario_subject());
-    let title = prepared.root.occurrence_name(occurrence);
+    let title = if scope.len() == 1 {
+        prepared.graph.scope_name(scope)
+    } else {
+        prepared.root.occurrence_name(occurrence)
+    };
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
         ui.ctx(),
-        ui.make_persistent_id(("runtime", scope)),
-        scope.len() == 1
+        ui.make_persistent_id(("runtime", &prepared.root.entry, prepared.purpose, scope)),
+        prepared.purpose != crate::run::Purpose::Manual
+            && scope.len() == 1
             && prepared
                 .root
                 .world
@@ -981,6 +859,15 @@ fn hierarchy(
     let body = state.show_body_indented(&header.response, ui, |ui| {
         for body in prepared.graph.bodies.keys().filter(|a| a.scope == scope) {
             let label = doc.object_name(&body.object);
+            let description = if prepared.purpose == crate::run::Purpose::Manual {
+                if title == label {
+                    format!("{title} · Solid")
+                } else {
+                    format!("{title} · {label}")
+                }
+            } else {
+                format!("{label} · {body}")
+            };
             let solid_row = |ui: &mut egui::Ui, selected: &Option<Selection>| {
                 let response = widgets::tree::TreeRow {
                     label: &label,
@@ -990,13 +877,13 @@ fn hierarchy(
                     muted: false,
                 }
                 .show_with_detail(ui, "Solid", None)
-                .on_hover_text(body.to_string());
+                .on_hover_text(&description);
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::WidgetType::SelectableLabel,
                         ui.is_enabled(),
                         selected.as_ref() == Some(&Selection::Solid(body.clone())),
-                        format!("{label} · {body}"),
+                        description.clone(),
                     )
                 });
                 if reveal && selected.as_ref() == Some(&Selection::Solid(body.clone())) {
@@ -1327,15 +1214,17 @@ fn encoder_details(
     id: &crate::assembly::Address,
 ) {
     use widgets::inspector::{caption, numeric_readout, readout};
-    ui.strong("Encoder measurement");
-    caption(
-        ui,
-        format!(
-            "{} · Joint {}",
-            prepared.graph.scope_name(&id.scope),
-            object_name(prepared, id)
-        ),
-    );
+    if !prepared.allows_direct() {
+        ui.strong("Encoder measurement");
+        caption(
+            ui,
+            format!(
+                "{} · Joint {}",
+                prepared.graph.scope_name(&id.scope),
+                object_name(prepared, id)
+            ),
+        );
+    }
     let Some(joint) = prepared
         .graph
         .constraints
@@ -1588,14 +1477,51 @@ fn joint_details(
     });
 }
 
+fn free_play(editor: &Editor) -> bool {
+    editor.run.state.mode == Mode::Running
+        && !editor.run.preparing
+        && !editor.run.state.resetting
+        && !editor.run.editing_start
+        && !editor.run.replay.active()
+        && editor.run.input.is_none()
+        && editor
+            .run
+            .state
+            .prepared
+            .as_ref()
+            .is_some_and(|p| p.purpose == crate::run::Purpose::Manual)
+        && scene_visible(editor)
+        && !crate::scenario_ui::visual_active(editor)
+        && !crate::ui::modal::blocks_owner(editor)
+}
+
+/// A loose prop can be pulled directly in manual playback. Moving a robot or
+/// a paused body requires an explicit switch to the physical Grab tool.
+pub(crate) fn loose(editor: &Editor, body: &crate::assembly::Address) -> bool {
+    free_play(editor)
+        && editor.run.state.prepared.as_ref().is_some_and(|p| {
+            !p.fixed_solids.contains(body)
+                && body
+                    .scope
+                    .first()
+                    .is_some_and(|id| !p.subjects.contains(id))
+        })
+}
+
 pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Context) -> bool {
     if editor.run.state.resetting {
         return false;
     }
     if editor.run.replay.active()
-        || !editor.run.grab_tool
+        || (!editor.run.grab_tool && !free_play(editor))
         || !scene_visible(editor)
         || !matches!(editor.run.state.mode, Mode::Running | Mode::Paused)
+    {
+        return false;
+    }
+    if !editor.run.grab_tool
+        && editor.run.grabbed.is_none()
+        && !ctx.input(|i| i.pointer.primary_pressed())
     {
         return false;
     }
@@ -1608,10 +1534,16 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
     }
     let primary = egui::PointerButton::Primary;
     let pressed = editor.run.grabbed.is_none()
-        && ctx.input(|i| !i.modifiers.alt)
+        && ctx.input(|i| {
+            !i.modifiers.alt
+                && !i.key_pressed(egui::Key::Escape)
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| editor.canvas.contains(p))
+        })
         && (response.is_pointer_button_down_on()
             && ctx.input(|i| i.pointer.button_pressed(primary))
-            || response.drag_started_by(primary));
+            || editor.run.grab_tool && response.drag_started_by(primary));
     let position = if pressed {
         ctx.input(|i| i.pointer.press_origin())
     } else {
@@ -1621,6 +1553,11 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
         .filter(|_| editor.run.grabbed.is_none())
         .and_then(|pos| crate::viewport::surface(editor, pos));
     if editor.run.grabbed.is_none() {
+        if !editor.run.grab_tool
+            && (!pressed || !hit.as_ref().is_some_and(|hit| loose(editor, &hit.body)))
+        {
+            return false;
+        }
         editor.run.grab_target = hit.as_ref().map(|hit| hit.body.clone());
     }
     // Keep the exact captured surface from the press. Playback may move it
@@ -1690,7 +1627,7 @@ pub fn canvas(editor: &mut Editor, response: &egui::Response, ctx: &egui::Contex
     {
         release_grab(editor);
     }
-    true
+    editor.run.grab_tool || editor.run.grabbed.as_ref().is_some_and(|g| g.dragging)
 }
 
 pub(crate) fn driver_logs(

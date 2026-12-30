@@ -248,9 +248,14 @@ fn surface<R>(
 #[derive(Clone, Copy)]
 pub(crate) enum WorkspacePanel {
     Simulation,
-    Controller { folded: bool },
+    Controller {
+        folded: bool,
+        data: Option<egui::Rect>,
+    },
     SceneInspector,
-    FitInspector { beside_orientation: bool },
+    FitInspector {
+        beside_orientation: bool,
+    },
     ToolPanel(f32),
 }
 
@@ -369,6 +374,22 @@ impl WorkspacePanel {
             );
         }
         let placement = layout(ctx, self.preference());
+        // Start beside the simulation when the readings have a full column.
+        // The entire workspace stays available for dragging and resizing.
+        if let Self::Controller {
+            data: Some(column), ..
+        } = self
+            && placement.position.is_none()
+            && placement.size.is_none()
+        {
+            let slot = column.intersect(canvas).shrink(10.);
+            if slot.width() >= 340. && slot.height() >= 340. {
+                return egui::Rect::from_min_size(
+                    egui::pos2(slot.center().x - 170., slot.top()),
+                    egui::vec2(340., slot.height() - 132.),
+                );
+            }
+        }
         let default_size = match self {
             Self::Simulation => egui::vec2(390., area.height()),
             Self::Controller { .. } => egui::vec2(340., area.height()),
@@ -433,7 +454,7 @@ impl WorkspacePanel {
             .data(|data| data.get_temp::<(u64, f32)>(height_id))
             .filter(|(frame, _)| frame_number <= frame + 1)
             .map(|(_, height)| height);
-        let folded = matches!(self, Self::Controller { folded: true });
+        let folded = matches!(self, Self::Controller { folded: true, .. });
         let resized = !folded && self.user_size(ctx).is_some();
         let measuring = !resized && tool_panel && natural_height.is_none();
         if let Some(height) = natural_height.filter(|_| !resized) {

@@ -3,8 +3,8 @@ use crate::app::Editor;
 use crate::ui::widgets;
 use bevy_egui::egui;
 
-pub(super) fn free_play_visible(editor: &Editor) -> bool {
-    super::activity::test_active(editor)
+pub(super) fn simulation_visible(editor: &Editor) -> bool {
+    super::activity::setup_active(editor)
         && super::has_model_viewport(editor)
         && crate::run_ui::scene_visible(editor)
 }
@@ -24,7 +24,7 @@ pub(super) fn show(ui: &egui::Ui, editor: &mut Editor) -> bool {
         if card(ui, frame, heading, &detail, !cancelling) {
             task.cancel();
         }
-    } else if free_play_visible(editor) && editor.run.state.resetting {
+    } else if simulation_visible(editor) && editor.run.state.resetting {
         card(
             ui,
             frame,
@@ -32,7 +32,7 @@ pub(super) fn show(ui: &egui::Ui, editor: &mut Editor) -> bool {
             "Restoring the captured world without rebuilding…",
             false,
         );
-    } else if free_play_visible(editor) && editor.run.preparing {
+    } else if simulation_visible(editor) && editor.run.preparing {
         let heading = if editor.displayed_capture().is_some() {
             "Restarting simulation"
         } else {

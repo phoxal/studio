@@ -241,8 +241,7 @@ pub(crate) fn show(
                 && !editing
                 && !super::building(editor)
                 && !super::build_pending(editor)
-                && !crate::cache_ui::busy(editor)
-                && !crate::try_system::active(editor),
+                && !crate::cache_ui::busy(editor),
         )
         .on_hover_text(
             "Check the applied System for its physical target in the managed Linux builder.",

@@ -442,7 +442,7 @@ pub(crate) fn show(ctx: &egui::Context, editor: &mut Editor) {
                 let linked_sources = state.source.as_ref().map_or(&[][..], |source| source.linked_sources.as_slice());
                 if state.choices.is_empty() {
                     widgets::dialog::section(ui, "Artifacts");
-                    ui.label("Build a simulation application in Devices, run a Scenario, or build a candidate in Test → Hardware.");
+                    ui.label("Build the installed programs in Wiring, run an authored test, or prepare a candidate in Hardware Test.");
                 }
                 let reviewed = state.review.is_none() && state.source_error.is_none();
                 for (title, hardware) in [("Simulation artifacts", false), ("Hardware candidate", true)] {

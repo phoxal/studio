@@ -50,7 +50,7 @@ impl Staged {
         package: &Path,
         path: &Path,
         bytes: &[u8],
-    ) -> Result<(), String> {
+    ) -> Result<FileStamp, String> {
         let owner_directory = owner.parent().ok_or("The Component has no directory.")?;
         let directory = owner_directory.join("assets");
         if path.parent() != Some(directory.as_path()) || path.file_name().is_none() {
@@ -72,10 +72,11 @@ impl Staged {
         if FileStamp::read(path).as_ref() != Some(&stamp) {
             return Err(changed(path));
         }
-        self.files
-            .entry(path.to_owned())
-            .or_insert(Asset { stamp, created });
-        Ok(())
+        self.files.entry(path.to_owned()).or_insert_with(|| Asset {
+            stamp: stamp.clone(),
+            created,
+        });
+        Ok(stamp)
     }
 
     fn ensure_directories(&mut self, package: &Path, directory: &Path) -> Result<(), String> {

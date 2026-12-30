@@ -95,23 +95,24 @@ pub(super) fn metadata(
     snapshot.stage(&input, &lockfile, lock.as_deref())?;
     fs::write(input.join("job"), &job).map_err(|error| error.to_string())?;
     fs::write(input.join("resolution"), []).map_err(|error| error.to_string())?;
-    let launch = seed
-        .acquire_dependencies(stage.path(), &input)
-        .map_err(|error| format!("Cannot start managed Cargo resolution: {error}"))?;
-    let status = command(launch, cancel)?;
-    if !status.success {
-        return Err(format!(
-            "Managed Cargo resolution failed.\n{}",
-            status.diagnostics()
-        ));
-    }
-    let wire = crate::file_io::read(&stage.path().join("result"), MAX_RESULT)
-        .map_err(|error| error.to_string())?;
-    let result = decode(&wire)?;
-    if result.output.success {
-        if cancel.load(Ordering::Acquire) {
-            return Err("Preparation cancelled".into());
+    let ((wire, artifact), output, commands) = acquire(cancel, || {
+        let guest = tempfile::tempdir_in(stage.path()).map_err(|error| error.to_string())?;
+        let launch = seed
+            .acquire_dependencies(guest.path(), &input)
+            .map_err(|error| format!("Cannot start managed Cargo resolution: {error}"))?;
+        let status = command(launch, cancel)?;
+        if !status.success {
+            return Err(format!(
+                "Managed Cargo resolution failed.\n{}",
+                status.diagnostics()
+            ));
         }
+        let wire = crate::file_io::read(&guest.path().join("result"), MAX_RESULT)
+            .map_err(|error| error.to_string())?;
+        let result = decode(&wire)?;
+        Ok(((wire, result.artifact), result.output))
+    })?;
+    if output.success {
         if image_stamp(seed.image_directory()).map_err(|error| error.to_string())? != stamp {
             return Err("The build environment changed during Cargo resolution.".into());
         }
@@ -122,18 +123,43 @@ pub(super) fn metadata(
             );
         }
         if request == Request::Resolve {
-            if result.artifact.is_empty() {
+            if artifact.is_empty() {
                 return Err("Managed Cargo resolution did not return a lockfile.".into());
             }
-            if lock.as_deref() != Some(&result.artifact) {
-                persist(&lockfile, &result.artifact)?;
+            if lock.as_deref() != Some(&artifact) {
+                persist(&lockfile, &artifact)?;
             }
-            persist(&cache.join(key(Some(&result.artifact))), &wire)?;
+            persist(&cache.join(key(Some(&artifact))), &wire)?;
         } else {
             persist(&cached, &wire)?;
         }
     }
-    Ok((result.output, 1))
+    Ok((output, commands))
+}
+
+pub(super) fn acquire<T>(
+    cancel: &AtomicBool,
+    attempt: impl Fn() -> Result<(T, CargoOutput), String>,
+) -> Result<(T, CargoOutput, u32), String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Preparation cancelled".into());
+    }
+    let mut commands = 0;
+    loop {
+        commands += 1;
+        let (value, output) = attempt()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("Preparation cancelled".into());
+        }
+        if commands == 2
+            || output.success
+            || !super::registry_lookup_failed(&String::from_utf8_lossy(&output.stderr))
+        {
+            return Ok((value, output, commands));
+        }
+        // A fresh guest gets a new network attachment. Drop any partial dependency
+        // disk before retrying once with the same inputs.
+    }
 }
 
 pub(super) fn vendor_input(
@@ -439,6 +465,44 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_failed_registry_lookup_uses_one_fresh_guest() {
+        use std::cell::Cell;
+
+        for (error, recover, stop, attempts) in [
+            ("Could not resolve host: index.crates.io", true, false, 2),
+            ("Could not resolve host: index.crates.io", false, false, 2),
+            ("Could not resolve host: index.crates.io", true, true, 1),
+            ("failed to select a version", false, false, 1),
+            ("", false, false, 1),
+        ] {
+            let calls = Cell::new(0);
+            let cancel = AtomicBool::new(false);
+            let result = acquire(&cancel, || {
+                let current = calls.get() + 1;
+                calls.set(current);
+                cancel.store(stop, Ordering::Release);
+                Ok((
+                    current,
+                    CargoOutput {
+                        stdout: vec![],
+                        stderr: error.as_bytes().to_vec(),
+                        success: error.is_empty() || (recover && current > 1),
+                        truncated: false,
+                    },
+                ))
+            });
+            assert_eq!(calls.get(), attempts);
+            if stop {
+                assert!(matches!(result, Err(error) if error == "Preparation cancelled"));
+            } else {
+                let (guest, output, commands) = result.unwrap();
+                assert_eq!((guest, commands), (attempts, attempts));
+                assert_eq!(output.success, recover || error.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn resolution_captures_manifests_and_target_paths_without_source_or_cargo_config() {

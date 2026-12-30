@@ -110,13 +110,32 @@ fn ur5e_performance_assessment() {
         worker
             .send(Command::Adopt(Ok(Box::new(simulation))))
             .unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        let first = worker.read().observation.unwrap().time_ns;
+        // Wait for adoption and a real warm-up interval. A sleeping host does not
+        // guarantee the worker has published any simulated time yet.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let first = loop {
+            let state = worker.read();
+            assert!(state.error.is_none(), "{:?}", state.error);
+            if let Some(obs) = state.observation
+                && obs.time_ns >= 200_000_000
+            {
+                assert!(obs.powered.host_faults.is_empty());
+                break obs.time_ns;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "No warm worker in {:?}",
+                state.mode
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
         let start = Instant::now();
         std::thread::sleep(Duration::from_secs(2));
         let state = worker.read();
-        assert_eq!(state.mode, Mode::Running);
-        let logical_s = (state.observation.unwrap().time_ns - first) as f64 / 1e9;
+        assert_eq!(state.mode, Mode::Running, "{:?}", state.error);
+        let last = state.observation.unwrap();
+        assert!(last.powered.host_faults.is_empty() && last.time_ns > first);
+        let logical_s = (last.time_ns - first) as f64 / 1e9;
         let wall_s = start.elapsed().as_secs_f64();
         writeln!(
             output,

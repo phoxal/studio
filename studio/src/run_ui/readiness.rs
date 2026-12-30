@@ -5,7 +5,8 @@ use crate::powered::{
     HostMode,
     build::{LinuxHosts, LinuxReadiness},
 };
-use crate::resources::{Issue, IssueKind, Plan, SamplingTarget, Scope};
+use crate::resources::{Issue, IssueKind, SamplingTarget, Scope};
+use crate::run::Purpose;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ struct Checks {
     entry: PathBuf,
     revision: u64,
     host_mode: HostMode,
-    devices_only: bool,
+    purpose: Purpose,
     linux_hosts: Result<LinuxHosts, String>,
     issues: Arc<[Issue]>,
 }
@@ -69,11 +70,11 @@ fn world_problem(editor: &Editor, root: &crate::resolution::ResolvedRoot) -> Opt
             .unwrap_or(&source.path);
         let issue = &source.issue.diagnostic;
         return Some(format!(
-            "{}:{}:{}\n{}",
+            "{}\n{}:{}:{}",
+            issue.message,
             path.display(),
             issue.line,
-            issue.column,
-            issue.message
+            issue.column
         ));
     }
     if let Some(issue) = editor.graph.as_ref().and_then(|graph| graph.issues.first()) {
@@ -94,34 +95,32 @@ fn inspect_world(
     } else {
         editor.run.host_mode()
     };
-    let devices_only = !scenario_test && crate::try_system::devices_only(editor);
-    let key = egui::Id::new(("world-setup-checks", devices_only));
+    let purpose = if scenario_test {
+        Purpose::Test
+    } else {
+        editor.run.purpose
+    };
+    let key = egui::Id::new(("world-setup-checks", purpose));
     let cached = ctx.and_then(|ctx| ctx.data(|data| data.get_temp::<Checks>(key)));
     let checks = cached
         .filter(|checks| {
             checks.entry == root.entry
                 && checks.revision == editor.revision
                 && checks.host_mode == host_mode
-                && checks.devices_only == devices_only
+                && checks.purpose == purpose
         })
         .unwrap_or_else(|| {
-            let step_ns = world.environment.step_ns;
-            let plan = if devices_only {
-                Plan::devices(root, step_ns)
-            } else {
-                Plan::resolve(root, step_ns)
-            };
-            let linux_hosts = if !devices_only && host_mode == HostMode::LinuxVm {
-                LinuxHosts::from_plan(&plan)
-            } else {
-                Ok(LinuxHosts::default())
-            };
-            let issues = plan.issues;
+            let plan = purpose.plan(root, world.environment.step_ns);
+            let linux_hosts = purpose.hosts(&plan, host_mode);
+            let mut issues = plan.issues;
+            if scenario_test {
+                issues.extend(plan.warnings.into_iter().filter(Issue::warning_in_scenario));
+            }
             let checks = Checks {
                 entry: root.entry.clone(),
                 revision: editor.revision,
                 host_mode,
-                devices_only,
+                purpose,
                 linux_hosts,
                 issues: issues.into(),
             };
@@ -141,13 +140,7 @@ fn inspect_world(
     let linux = if test_source_error.is_some() {
         Ok(LinuxReadiness::Ready)
     } else {
-        checks.linux_hosts.and_then(|hosts| {
-            if scenario_test {
-                hosts.with_scenario().readiness()
-            } else {
-                hosts.readiness()
-            }
-        })
+        checks.linux_hosts.and_then(|hosts| hosts.readiness())
     };
     Some(Setup {
         issues: checks.issues,
@@ -159,9 +152,9 @@ fn inspect_world(
     })
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, editor: &mut Editor, ready: Option<&str>) {
+pub(crate) fn show(ui: &mut egui::Ui, editor: &mut Editor) {
     if let Some(setup) = inspect_test(ui.ctx(), editor) {
-        setup.show(ui, editor, ready, None);
+        setup.show(ui, editor, None);
     }
 }
 
@@ -194,19 +187,13 @@ impl Setup {
             })
     }
 
-    pub(super) fn show(
-        self,
-        ui: &mut egui::Ui,
-        editor: &mut Editor,
-        ready: Option<&str>,
-        invoker: Option<egui::Id>,
-    ) {
-        if let Some(anchor) = self.status(ui, ready) {
+    pub(super) fn show(self, ui: &mut egui::Ui, editor: &mut Editor, invoker: Option<egui::Id>) {
+        if let Some(anchor) = self.status(ui) {
             self.repair_menu(&anchor, editor, invoker);
         }
     }
 
-    pub(crate) fn status(&self, ui: &mut egui::Ui, ready: Option<&str>) -> Option<egui::Response> {
+    pub(crate) fn status(&self, ui: &mut egui::Ui) -> Option<egui::Response> {
         if !self.blocked() && !self.issues.is_empty() {
             return Some(
                 ui.button(egui::RichText::new("Setup warnings").color(theme::WARNING.color())),
@@ -226,11 +213,6 @@ impl Setup {
                     .extend(),
                 )
                 .on_hover_text(plan.download_notice());
-            } else if let Some(ready) = ready {
-                ui.colored_label(theme::SUCCESS.color(), ready)
-                    .on_hover_text(
-                        "Setup checks passed. Play checks the files and builds only when needed.",
-                    );
             }
             return None;
         }
@@ -238,6 +220,8 @@ impl Setup {
             "Test source unavailable"
         } else if self.linux.is_err() && self.source_blocker().is_none() {
             "Build unavailable"
+        } else if self.scenario_test {
+            "Test setup needed"
         } else {
             "Setup needed"
         };

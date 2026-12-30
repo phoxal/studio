@@ -96,11 +96,11 @@ pub(crate) fn run(
     cancel: &AtomicBool,
 ) -> Result<Report, String> {
     check_cancelled(cancel)?;
-    if !prepared.devices_only
+    if prepared.purpose != crate::run::Purpose::Manual
         || !prepared.allows_direct()
         || commands.keys().any(|a| a.scope.first() != Some(&subject))
     {
-        return Err("Choose devices on the manual simulation subject.".into());
+        return Err("Select devices on the robot you are controlling in manual mode.".into());
     }
     let step = prepared.environment.step_ns;
     let ticks = |ms: u64| (ms * 1_000_000).div_ceil(step);
@@ -224,22 +224,20 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        app::Editor, documents::DocumentSession, run::live_inspector::Setting, try_system,
-    };
+    use crate::{app::Editor, documents::DocumentSession, run::live_inspector::Setting};
 
     fn capture(path: &std::path::Path) -> Arc<Prepared> {
         let source = crate::resolution::resolve(path).unwrap();
-        let prepared = Prepared::capture_resolved_for_play(
+        let prepared = Prepared::capture_world(
             source.into(),
             &AtomicBool::new(false),
             None,
             crate::powered::HostMode::LinuxVm,
-            true,
+            crate::run::Purpose::Manual,
             |_| {},
         )
         .unwrap();
-        assert!(prepared.devices_only && prepared.allows_direct());
+        assert!(prepared.purpose == crate::run::Purpose::Manual && prepared.allows_direct());
         assert!(prepared.powered.plan.execution.is_empty());
         assert!(prepared.powered.live_catalog.is_empty());
         prepared
@@ -320,7 +318,8 @@ mod tests {
         let source =
             crate::test_data::path("library/components/end-effectors/vacuum-gripper/component.xml");
         let mut editor = Editor::testing(DocumentSession::open(&source).unwrap());
-        try_system::begin_in(&mut editor, None, try_system::Preview::Devices).unwrap();
+        editor.new_scenario_from_active();
+        assert!(editor.untitled(), "{:?}", editor.error);
         let prepared = capture(editor.active.as_ref().unwrap());
         let mut sim = Simulation::new(prepared, RunGeneration::INITIAL).unwrap();
         let cup: Address = "subject/component/cup".parse().unwrap();
@@ -360,9 +359,10 @@ mod tests {
                 assert!(Instant::now() < until);
                 std::thread::sleep(Duration::from_millis(5));
             }
-            try_system::begin_in(&mut editor, None, try_system::Preview::Devices).unwrap();
+            editor.new_scenario_from_active();
+            assert!(editor.untitled(), "{:?}", editor.error);
             let prepared = capture(editor.active.as_ref().unwrap());
-            let subject = editor.try_system.as_ref().unwrap().subject.clone();
+            let subject = prepared.subjects[0].clone();
             let outputs = if model.contains("ddsm") {
                 BTreeMap::from([(
                     "subject/component/axle".parse().unwrap(),

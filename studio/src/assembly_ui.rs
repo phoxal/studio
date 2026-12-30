@@ -19,7 +19,12 @@ use bevy_egui::egui;
 #[cfg(test)]
 use phoxal::model::identity::DefinitionUid;
 use phoxal::model::identity::{InstanceId, ObjectId};
-pub(crate) use placement::tentative::PlacementTool;
+pub(crate) use placement::{
+    room_copy_pose, room_start_x,
+    tentative::{
+        Chassis, Contact, Face, PlacementTool, placement_lens, placement_slide, set_placement_tool,
+    },
+};
 pub(crate) use project_picker::ROUTE as PROJECT_COMPONENT_PICKER_ROUTE;
 use std::{
     collections::BTreeMap,
@@ -531,11 +536,8 @@ fn reference(
     }
     let library_alias = match library_alias {
         Some(alias) => Some(alias),
-        // A temporary test setup uses the exact local Library snapshot without editing a Project.
-        None if !owned
-            && !crate::try_system::active(editor)
-            && phoxal_tooling::project::directory(source).is_some() =>
-        {
+        // A standalone design can use the installed Library without editing a Project.
+        None if !owned && phoxal_tooling::project::directory(source).is_some() => {
             pinned_catalog_reference(source, definition, &doc)?
         }
         None => None,
@@ -565,34 +567,26 @@ fn reference(
         },
         package_entry: None,
         reference,
-        label: Some({
-            let mut label = doc.header().name.clone();
-            let mut suffix = 2;
-            while editor
-                .document()
-                .unwrap()
-                .definition()
-                .children()
-                .iter()
-                .any(|child| child.label.as_deref() == Some(label.as_str()))
-            {
-                label = format!("{} {suffix}", doc.header().name);
-                suffix += 1;
-            }
-            label
-        }),
+        label: Some(unique_label(&owner, &doc.header().name)),
         pose: Pose::default(),
         placement: Placement::Free,
         parameters: BTreeMap::new(),
     })
 }
-fn add_reference(editor: &mut Editor, include: Include) -> Result<(), String> {
-    let child = include.id.clone();
-    let edits = reference_edits(editor.document().unwrap().as_ref(), include);
-    editor.apply(&edits)?;
-    editor.select(ObjectId::new(child.as_str()).unwrap());
-    Ok(())
+fn unique_label(document: &SourceDocument, base: &str) -> String {
+    let children = document.definition().children();
+    let mut label = base.to_owned();
+    let mut suffix = 2;
+    while children
+        .iter()
+        .any(|child| child.label.as_deref() == Some(&label))
+    {
+        label = format!("{base} {suffix}");
+        suffix += 1;
+    }
+    label
 }
+
 pub(crate) fn reference_edits(document: &SourceDocument, include: Include) -> Vec<Edit> {
     let child = include.id.clone();
     let forward = matches!(document.definition(), Definition::Assembly(c)
@@ -602,11 +596,6 @@ pub(crate) fn reference_edits(document: &SourceDocument, include: Include) -> Ve
         edits.push(Edit::SetPrimary(Primary::Child(child.clone())));
     }
     edits
-}
-pub(crate) fn include_at(editor: &mut Editor, path: PathBuf, pose: Pose) -> Result<(), String> {
-    let mut include = reference(editor, &OccurrenceSource::read(&path)?, true, None)?;
-    include.pose = pose;
-    add_reference(editor, include)
 }
 pub(crate) fn remove(editor: &mut Editor, selected: ObjectId) -> Result<(), String> {
     let document = editor.document().ok_or("no source owner")?;
@@ -680,7 +669,7 @@ pub(crate) fn endpoint(
     Ok((endpoint, interface))
 }
 
-fn body_endpoint(scope: &[InstanceId], address: &assembly::Address) -> Option<Endpoint> {
+pub(crate) fn body_endpoint(scope: &[InstanceId], address: &assembly::Address) -> Option<Endpoint> {
     let path = address.scope.strip_prefix(scope)?;
     Some(if path.is_empty() {
         Endpoint::Solid(address.object.clone())
@@ -1188,7 +1177,14 @@ fn occurrence_source<'a>(editor: &'a Editor, id: &ObjectId) -> Option<&'a std::p
 }
 
 pub(crate) fn open_occurrence_label(editor: &Editor, id: &ObjectId) -> &'static str {
-    if occurrence_source(editor, id).is_some_and(|path| editor.has_document_tab(path)) {
+    if occurrence_source(editor, id).is_some_and(|path| {
+        editor.session.as_ref().is_some_and(|session| {
+            session.root().kind().is_world()
+                && session.files().get(path).is_some_and(|file| file.editable)
+        })
+    }) {
+        "Edit in room"
+    } else if occurrence_source(editor, id).is_some_and(|path| editor.has_document_tab(path)) {
         "Go to tab"
     } else {
         "Open in new tab"
@@ -1218,8 +1214,7 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
         let title = format!("{} · {}", form.original_name, kind.label());
         let name_label = match (form.rename_only, editor.document().map(|doc| doc.kind())) {
             (true, _) => "Name",
-            (_, Some(Kind::Scenario)) => "Name in this Scenario",
-            (_, Some(Kind::Scene)) => "Name in this Scene",
+            (_, Some(Kind::Scenario | Kind::Scene)) => "Name in room",
             _ => "Name in this assembly",
         };
         let source_current = editor.active.as_ref() == Some(&form.source)
@@ -1245,14 +1240,27 @@ pub fn show(ctx: &egui::Context, editor: &mut Editor) {
                         ui.add_space(4.);
                         ui.horizontal_wrapped(|ui| {
                             enter = widgets::button::icon_action(ui, crate::ui::icons::Icon::definition(kind), open_occurrence_label(editor, &form.id), widgets::Action::Ordinary, can_navigate)
-                                .on_hover_text("Open this definition in its own tab. Changes to shared source affect every use.").clicked();
+                                .on_hover_text("Open this part for editing. A change to a shared part affects every use.").clicked();
                             if linked || uses > 1 {
                                 unique = widgets::button::icon_action(ui, crate::ui::icons::Icon::Duplicate, crate::reuse_ui::SEPARATE_COPY, widgets::Action::Ordinary, can_navigate && editor.editable())
                                     .on_hover_text(crate::reuse_ui::SEPARATE_COPY_HELP).clicked();
                             }
                         });
                         ui.add_space(6.);
-                        source_summary(ui, definition.map_or("Unavailable definition", |d|d.document.header().name.as_str()), linked, uses, source.as_deref());
+                        if !linked && editor.untitled() {
+                            ui.weak(if uses > 1 {
+                                format!("Saved with this room · {uses} uses")
+                            } else if editor.session.as_ref().is_some_and(|s| s.root().kind().is_world()) {
+                                "Included when you save this room.".into()
+                            } else {
+                                "Included when you save.".into()
+                            });
+                        } else {
+                            source_summary(ui, definition.map_or("Unavailable definition", |d| d.document.header().name.as_str()), linked, uses, source.as_deref());
+                        }
+                        if let Some(root) = &editor.resolved {
+                            crate::device_model::details(ui, root, &scope);
+                        }
                     }
                     if let (Some(battery), Some(include)) = (&mut form.battery, &form.include) {
                         ui.add_space(6.);
@@ -2050,25 +2058,24 @@ pub(crate) fn use_catalog(editor: &mut Editor, path: PathBuf) -> Result<(), Stri
     placement::begin_review(editor, path)
 }
 
-pub(crate) fn use_project_component_reference(
+pub(crate) fn place_library_definition(
     editor: &mut Editor,
     path: PathBuf,
-    alias: Option<InstanceId>,
-    manifest: PathBuf,
-    project_revision: phoxal::model::identity::SourceDigest,
+    pin: Option<&phoxal_tooling::project::LibraryPin>,
+    project: &phoxal_tooling::project::Project,
     target_revision: phoxal::model::identity::SourceDigest,
 ) -> Result<(), String> {
     if !editor.editable() || editor.has_editor_draft() {
         return Err("Finish the current source task before using a Library definition".into());
     }
-    placement::begin_project_review(
-        editor,
-        path,
-        alias,
-        manifest,
-        project_revision,
-        target_revision,
-    )
+    let (alias, addition) = match pin {
+        Some(pin) => {
+            let (alias, addition) = crate::documents::plan_library_pin(project, pin, &path)?;
+            (Some(alias), addition)
+        }
+        None => (None, None),
+    };
+    placement::begin_project_review(editor, path, alias, project, addition, target_revision)
 }
 
 #[cfg(test)]

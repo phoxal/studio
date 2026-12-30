@@ -27,7 +27,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-pub(crate) use tabs::{SimulationTarget, TabLabel};
+pub(crate) use tabs::TabLabel;
 
 #[derive(Clone, Copy)]
 pub enum UiAction {
@@ -42,28 +42,9 @@ pub enum UiAction {
 pub enum Intent {
     Open(PathBuf),
     Untitled(Kind),
-    ScenarioSetup(Option<ScenarioOrigin>),
-    OpenSource(PathBuf),
-    OpenAuthoredObject {
-        path: PathBuf,
-        object: Option<ObjectId>,
-    },
-    ReturnToScene,
+    Starter,
+    ScenarioSetup(Option<crate::setup::Origin>),
     ReturnToScenarioTest,
-    OpenSimulationPreview,
-    FreeSimulation(Option<PathBuf>),
-    ManualSimulation,
-    ReturnFromTry,
-    ClosePreview,
-    ReturnScenarioOrigin,
-    OpenResourceEditor {
-        path: PathBuf,
-        joint: Option<ObjectId>,
-        issue: Option<crate::resources::Issue>,
-        driver_limits: bool,
-        timing_context: Option<crate::integration_ui::timing::Context>,
-    },
-    OpenResourceExposure(Box<crate::integration_ui::LinkedExposureOpen>),
     ReturnResourceExposure(Box<crate::integration_ui::LinkedExposureReturn>),
     New {
         project: bool,
@@ -77,11 +58,19 @@ pub enum Intent {
     Close,
     Quit,
 }
-const WINDOW_TITLE: &str = "Phoxal Studio · Phase 1 preview";
+const WINDOW_TITLE: &str = "Phoxal Studio · Viewport preview";
 
 pub(crate) const DESIGN_DRAFT_FINISH: &str =
     "Use Finish Component or Cancel design before continuing.";
 impl Intent {
+    /// Returning to a different owner leaves the independent tab and its recovery open.
+    pub(crate) fn returns_to_owner(&self) -> bool {
+        matches!(
+            self,
+            Self::ReturnResourceExposure(_) | Self::ReturnToScenarioTest
+        )
+    }
+
     fn open_path(&self) -> Option<&PathBuf> {
         match self {
             Self::Open(path) => Some(path),
@@ -89,22 +78,11 @@ impl Intent {
         }
     }
 }
-#[derive(Clone, Debug)]
-pub struct ScenarioOrigin {
-    source: PathBuf,
-    package: Option<PathBuf>,
-    kind: Kind,
-    name: String,
-    uid: DefinitionUid,
-    save_parent: Option<PathBuf>,
-}
-
 pub enum PickerPurpose {
     Open,
     NewLocation,
     ScenarioSystem,
     SceneTemplate,
-    FreeSimulationScene { owner: PathBuf },
 }
 #[derive(Clone)]
 pub struct Visit {
@@ -162,10 +140,18 @@ fn rebind_library_selection(
 #[derive(Clone)]
 pub(crate) enum FirstSaveAction {
     OpenCode { owner: PathBuf, manifest: PathBuf },
-    CreateScenario,
-    Simulate,
+    EditProject(crate::project_settings::Action),
+    OpenMember(PathBuf),
+    AddTest { create: bool },
     FinishPending(Intent),
 }
+
+pub(crate) struct SavedLink {
+    pub name: String,
+    pub path: PathBuf,
+    pub review_tab: Option<PathBuf>,
+}
+
 pub struct NewRoot {
     pub project: bool,
     pub kind: Kind,
@@ -182,6 +168,7 @@ pub struct NewRoot {
     pub primary_name: Option<String>,
     pub(crate) scenario_project: Option<Project>,
     pub first_save: bool,
+    pub(crate) saved_links: Vec<SavedLink>,
     pub(crate) after_save: Option<FirstSaveAction>,
 }
 impl NewRoot {
@@ -261,7 +248,10 @@ pub(crate) fn folder_name(name: &str) -> String {
     result.trim_matches('-').into()
 }
 
-fn scenario_has_execution(document: &SourceDocument, root: Option<&ResolvedRoot>) -> bool {
+pub(crate) fn scenario_has_execution(
+    document: &SourceDocument,
+    root: Option<&ResolvedRoot>,
+) -> bool {
     let executable = |document: &SourceDocument| {
         document
             .definition()
@@ -363,6 +353,14 @@ struct OpenDocument {
 }
 
 impl OpenDocument {
+    fn starter(parent: &Path) -> Result<Self, String> {
+        let room = crate::setup::starter::stage(parent)?;
+        let document = Self::prepare(&room.path().join("scenario.xml"), true, |_| None)?;
+        document.resolved.require_valid()?;
+        let _ = room.keep();
+        Ok(document)
+    }
+
     fn prepare(
         path: &Path,
         independent: bool,
@@ -416,17 +414,14 @@ fn has_writable_sources(session: &DocumentSession) -> bool {
 pub struct Editor {
     pub session: Option<DocumentSession>,
     tabs: tabs::Tabs,
+    initial_rooms: Vec<crate::setup::starter::InitialFiles>,
     pub(crate) navigation: crate::workbench::activity::EntityNavigation,
-    scenario_save_parent: Option<PathBuf>,
-    pub(crate) scenario_save_prompt: bool,
     pub(crate) design_draft: Option<crate::assembly_ui::design::Draft>,
     write_owner: Option<AuthoringLease>,
     pub resolved: Option<ResolvedRoot>,
     pub active: Option<PathBuf>,
     pub occurrence: Vec<InstanceId>,
     pub history: Vec<Visit>,
-    source_return: Option<Visit>,
-    scenario_return: Option<(Visit, crate::run::Controller)>,
     pub view: camera::View,
     pub canvas: egui::Rect,
     pub(crate) viewport_hover: Option<egui::Pos2>,
@@ -461,7 +456,9 @@ pub struct Editor {
     pub quit: bool,
     pub picker: Option<(PickerPurpose, Job<Option<PathBuf>>)>,
     pub new_root: Option<NewRoot>,
-    pub(crate) welcome: crate::workbench::welcome::State,
+    /// First-save fields kept with a tab while reviewing one of its linked sources.
+    pub(crate) suspended_save: Option<Box<NewRoot>>,
+    pub(crate) recent_files: crate::workbench::recent_files::State,
     pub(crate) activity: crate::workbench::activity::State,
     pub recovery: Option<Recovery>,
     pub last_watch: Instant,
@@ -482,7 +479,6 @@ pub struct Editor {
     pub(crate) attachment_inspection: crate::workbench::attachment_inspection::State,
     pub integration: crate::integration_ui::State,
     pub reuse: crate::reuse_ui::State,
-    pub(crate) try_system: Option<crate::try_system::Temporary>,
     /// Advisory Rust descriptions survive source navigation. Only a fresh Run capture admits code.
     pub software_metadata: BTreeMap<PathBuf, phoxal::driver::Metadata>,
     metadata_capture: Option<ConfigurationDigest>,
@@ -531,17 +527,14 @@ impl Editor {
         Self {
             session: None,
             tabs: Default::default(),
+            initial_rooms: Vec::new(),
             navigation: Default::default(),
-            scenario_save_parent: None,
-            scenario_save_prompt: false,
             design_draft: None,
             write_owner: None,
             resolved: None,
             active: None,
             occurrence: Vec::new(),
             history: Vec::new(),
-            source_return: None,
-            scenario_return: None,
             view,
             canvas: egui::Rect::NOTHING,
             viewport_hover: None,
@@ -575,7 +568,8 @@ impl Editor {
             quit: false,
             picker: None,
             new_root: None,
-            welcome: Default::default(),
+            suspended_save: None,
+            recent_files: Default::default(),
             activity: Default::default(),
             recovery: None,
             last_watch: Instant::now(),
@@ -596,7 +590,6 @@ impl Editor {
             attachment_inspection: Default::default(),
             integration: Default::default(),
             reuse: Default::default(),
-            try_system: None,
             software_metadata: Default::default(),
             metadata_capture: None,
         }
@@ -641,7 +634,7 @@ impl Editor {
         self.error = Some(error);
         self.open_failure = Some(path);
     }
-    /// Read-only renderer projection. The independent test never replaces the free Controller.
+    /// Test results and replay share the renderer without replacing the room’s live run.
     pub fn displayed_run(&self) -> &crate::run::Readout {
         if crate::scenario_ui::visual_active(self) {
             &self.scenarios.snapshot.as_ref().unwrap().state
@@ -653,6 +646,9 @@ impl Editor {
     pub(crate) fn displayed_capture(
         &self,
     ) -> Option<(&crate::run::Prepared, &crate::run::Observation)> {
+        if self.run.editing_start && !crate::scenario_ui::visual_active(self) {
+            return None;
+        }
         let state = self.displayed_run();
         let prepared = state.prepared.as_deref()?;
         let owner = if crate::scenario_ui::visual_active(self) {
@@ -795,10 +791,17 @@ impl Editor {
             self.fail_open(path.clone(), error);
             return Ok(());
         }
+        // The scratch package is only a recovery baseline. Even an explicit
+        // request to keep just applied edits needs a destination on first save.
+        if save && self.untitled() {
+            self.pending = None;
+            self.begin_first_save(Some(FirstSaveAction::FinishPending(intent)));
+            return Ok(());
+        }
         if save {
             self.save()?;
         }
-        if !(matches!(intent, Intent::ClosePreview) && self.has_preview_return())
+        if !intent.returns_to_owner()
             && let Some(session) = &self.session
         {
             Recovery::discard(session.recovery_key())?;
@@ -857,6 +860,15 @@ impl Editor {
             &hash.finalize(),
         ))
     }
+    /// In-place assembly authoring keeps the room's write owner, undo and run.
+    pub(crate) fn editing_in_room(&self) -> bool {
+        !self.occurrence.is_empty()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.root().kind().is_world())
+    }
+
     pub fn editable(&self) -> bool {
         self.active
             .as_deref()
@@ -904,20 +916,25 @@ impl Editor {
                 if self.open_failure.take().is_some() {
                     self.error = None;
                 }
-                match crate::resolution::entry(&path) {
-                    Ok(path) => Intent::Open(path),
-                    Err(error) => return self.fail_open(path, error),
+                // An existing workspace keeps its identity and drafts even if
+                // the source moved or disappeared while the tab was parked.
+                if self.tab_session(&path).is_some() {
+                    Intent::Open(path)
+                } else {
+                    match crate::resolution::entry(&path) {
+                        Ok(path) => Intent::Open(path),
+                        Err(error) => return self.fail_open(path, error),
+                    }
                 }
             }
             intent => intent,
         };
         if matches!(
             intent,
-            Intent::Open(_) | Intent::Untitled(_) | Intent::ScenarioSetup(_)
-        ) && !crate::try_system::owns_session(self)
-        {
-            if self.welcome.busy() {
-                self.fail("Finish or cancel the current Home task first.".into());
+            Intent::Open(_) | Intent::Untitled(_) | Intent::ScenarioSetup(_) | Intent::Starter
+        ) {
+            if self.recent_files.busy() {
+                self.fail("Finish managing recent files first.".into());
                 return;
             }
             let opening = intent.open_path().cloned();
@@ -930,21 +947,12 @@ impl Editor {
             }
             return;
         }
-        if crate::try_system::review_close(self, &intent) {
-            self.pending = Some(intent);
-            self.error = None;
-            return;
-        }
         // Closing must remain possible even when an unfinished task cannot be applied.
         if matches!(intent, Intent::Quit | Intent::Close) {
             if matches!(intent, Intent::Close) && !self.has_unapplied_editor_draft() {
                 self.cancel_viewport_command();
-                if let Err(error) = self.focus_scenario_for_close() {
-                    self.fail(error);
-                    return;
-                }
             }
-            if self.dirty() || self.has_unapplied_editor_draft() || self.welcome.busy() {
+            if self.dirty() || self.has_unapplied_editor_draft() || self.recent_files.busy() {
                 self.pending = Some(intent);
                 self.error = None;
             } else if let Err(error) = self.execute(intent) {
@@ -952,8 +960,8 @@ impl Editor {
             }
             return;
         }
-        if self.welcome.busy() {
-            self.fail("Finish or cancel the welcome task before opening another document or closing Studio.".into());
+        if self.recent_files.busy() {
+            self.fail("Finish or cancel the file operation before opening another document or closing Studio.".into());
             return;
         }
         if crate::scenario_ui::visual_active(self) && !matches!(intent, Intent::Quit) {
@@ -973,15 +981,6 @@ impl Editor {
             );
             return;
         }
-        if matches!(intent, Intent::OpenResourceEditor { .. })
-            && crate::try_system::owns_session(self)
-            && self.source_dirty()
-            && !self.has_editor_draft()
-            && let Err(error) = self.save()
-        {
-            self.fail(error);
-            return;
-        }
         let creating_project_scenario = matches!(
             intent,
             Intent::New {
@@ -992,20 +991,7 @@ impl Editor {
             .new_root
             .as_ref()
             .is_some_and(|form| form.scenario_project.is_some());
-        let retaining_preview_draft = matches!(intent, Intent::ReturnToScene)
-            && self.has_preview_return()
-            && self.try_system.as_ref().is_some_and(|preview| {
-                preview.origin_draft.is_some()
-                    && self
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.entry == preview.entry)
-            });
-        if self.dirty()
-            && !creating_project_scenario
-            && !retaining_preview_draft
-            && !matches!(intent, Intent::ReturnFromTry | Intent::ManualSimulation)
-        {
+        if self.dirty() && !creating_project_scenario {
             self.pending = Some(intent);
         } else {
             let opening = intent.open_path().cloned();
@@ -1029,142 +1015,22 @@ impl Editor {
         match intent {
             Intent::Open(path) => self.open(path)?,
             Intent::Untitled(kind) => self.open_untitled(kind)?,
-            Intent::ScenarioSetup(origin) => self.open_scenario_setup(origin, false)?,
-            Intent::ReturnScenarioOrigin => self.return_from_scenario()?,
-            Intent::OpenSimulationPreview => crate::try_system::begin(self)?,
-            Intent::FreeSimulation(scene) => crate::try_system::begin_in(
-                self,
-                scene.as_deref(),
-                crate::try_system::Preview::Free,
-            )?,
-            Intent::ManualSimulation => {
-                crate::try_system::begin_in(self, None, crate::try_system::Preview::Devices)?;
-                crate::run_ui::start_manual(self)?;
+            Intent::Starter => {
+                let folder = crate::state::state_directory().join("untitled");
+                let document = OpenDocument::starter(&folder)?;
+                self.adopt_fresh_room(document, false);
             }
-            Intent::ReturnFromTry => self.open_try_origin(true)?,
-            Intent::ClosePreview => {
-                if crate::try_system::owns_session(self) {
-                    let free = crate::try_system::free_simulation(self)
-                        && !crate::try_system::devices_only(self);
-                    self.open_try_origin(false)?;
-                    if free {
-                        crate::workbench::activity::show_test(self);
-                    }
-                } else if self.has_preview_return() {
-                    self.source_return = None;
-                    self.run = Default::default();
-                    self.try_system = None;
-                } else {
-                    return Err("No simulation preview is open".into());
-                }
-            }
-            Intent::OpenAuthoredObject { path, object } => {
-                self.execute(Intent::OpenSource(path))?;
-                if let Some(object) = object {
-                    self.select(object);
-                }
-            }
-            Intent::OpenSource(path) => {
-                let visit = self
-                    .source_return
-                    .clone()
-                    .or_else(|| {
-                        self.document()
-                            .filter(|d| d.kind().is_world())
-                            .and_then(|doc| self.active.clone().map(|source| (source, doc.kind())))
-                            .map(|(source, kind)| Visit {
-                                source,
-                                kind,
-                                occurrence: self.occurrence.clone(),
-                                view: self.view.clone(),
-                                selection: self.session.as_ref().and_then(|s| s.selection.clone()),
-                                additional: self.construction.additional.clone(),
-                            })
-                    })
-                    .or_else(|| self.history.first().cloned())
-                    .or_else(|| {
-                        self.run.state.prepared.as_ref().map(|capture| Visit {
-                            source: capture.root.entry.clone(),
-                            kind: capture.root.root().kind(),
-                            occurrence: Vec::new(),
-                            view: self.view.clone(),
-                            selection: None,
-                            additional: BTreeSet::new(),
-                        })
-                    });
-                self.open_document(path, true)?;
-                self.source_return = visit;
-            }
-            Intent::ReturnToScene => {
-                if let Some(visit) = self.source_return.clone() {
-                    let origin = self
-                        .try_system
-                        .as_ref()
-                        .filter(|preview| preview.origin_draft.is_some())
-                        .and_then(|_| self.session.clone());
-                    let design_visit = origin.as_ref().and_then(|session| {
-                        Some(Visit {
-                            source: self.active.clone()?,
-                            kind: self.document()?.kind(),
-                            occurrence: self.occurrence.clone(),
-                            view: self.view.clone(),
-                            selection: session.selection.clone(),
-                            additional: self.construction.additional.clone(),
-                        })
-                    });
-                    let design_history = design_visit.as_ref().map(|_| self.history.clone());
-                    self.open_document(visit.source, true)?;
-                    if let Some(preview) = &mut self.try_system
-                        && preview.origin_draft.is_some()
-                        && origin
-                            .as_ref()
-                            .is_some_and(|session| session.entry == preview.entry)
-                    {
-                        preview.origin_draft = origin;
-                        if let Some(design_visit) = design_visit {
-                            preview.visit = design_visit;
-                            preview.history = design_history.unwrap_or_default();
-                        }
-                    }
-                    self.view = visit.view;
-                    self.preferences.configure_view(&mut self.view);
-                    self.occurrence = visit.occurrence;
-                    if let Some(session) = &mut self.session {
-                        session.selection = visit.selection;
-                    }
-                    self.construction.additional = visit.additional;
-                    self.source_return = None;
-                } else {
-                    while !self.history.is_empty() {
-                        if !self.back() {
-                            return Err("Finish the current draft before returning to Scene".into());
-                        }
-                    }
-                }
-            }
+            Intent::ScenarioSetup(origin) => self.open_scenario_setup(origin)?,
             Intent::ReturnToScenarioTest => {
                 if !self.can_return_to_scenario_test() {
                     return Err("No Scenario test setup to return to".into());
                 }
-                self.execute(Intent::ReturnToScene)?;
-                crate::scenario_ui::resume_test_after_review(self)?;
-            }
-            Intent::OpenResourceEditor {
-                path,
-                joint,
-                issue,
-                driver_limits,
-                timing_context,
-            } => {
-                self.execute(Intent::OpenSource(path))?;
-                if let Some(issue) = issue {
-                    crate::integration_ui::open_issue_with_context(self, &issue, timing_context);
+                if self.previous_tab_reviews_test() {
+                    crate::workbench::activity::navigate_entity_history(self, false)?;
                 } else {
-                    crate::integration_ui::open_current(self, joint.as_ref(), driver_limits);
+                    self.return_to_document_root()?;
                 }
-            }
-            Intent::OpenResourceExposure(open) => {
-                crate::integration_ui::open_linked_exposure(self, *open)?;
+                crate::scenario_ui::resume_test_after_review(self)?;
             }
             Intent::ReturnResourceExposure(back) => {
                 crate::integration_ui::return_linked_exposure(self, *back)?;
@@ -1301,8 +1167,8 @@ impl Editor {
                 let owner = self.claim_write_owner(session.journal_owner())?;
                 let mut new_files = Vec::new();
                 if let Some((source, subject)) = primary {
-                    let owner = crate::try_system::package_entry(self, &source)?;
-                    let mut placement = crate::try_system::primary_placement(
+                    let owner = crate::setup::package_entry(self, &source)?;
+                    let mut placement = crate::setup::primary_placement(
                         &session.package,
                         &source,
                         &subject,
@@ -1327,7 +1193,7 @@ impl Editor {
                                     supported.next().is_none().then(|| host.clone())
                                 });
                         let has_primary = matches!(subject.definition(), crate::source::Definition::Assembly(assembly) if assembly.primary.is_some());
-                        new_files.push(crate::try_system::stage_component_system(
+                        new_files.push(crate::setup::stage_component_system(
                             &session.package,
                             &mut placement,
                             &subject.header().name,
@@ -1389,7 +1255,7 @@ impl Editor {
                 self.reuse.close_root();
                 self.project_settings = None;
                 self.release = None;
-                self.welcome = Default::default();
+                self.recent_files = Default::default();
                 self.run = Default::default();
                 self.construction = Default::default();
                 self.materials = None;
@@ -1403,15 +1269,12 @@ impl Editor {
                 self.assets = Default::default();
                 self.graph = None;
                 self.session = None;
+                self.suspended_save = None;
                 self.write_owner = None;
                 self.resolved = None;
                 self.active = None;
                 self.history.clear();
-                self.source_return = None;
-                self.try_system = None;
-                self.scenario_return = None;
                 self.properties = false;
-                self.scenario_save_parent = None;
                 self.revision += 1;
                 if let Some(entry) = closed {
                     self.after_tab_closed(&entry);
@@ -1419,83 +1282,16 @@ impl Editor {
             }
             Intent::Quit => {
                 if !self.review_parked_tabs_before_quit()? {
+                    // Wait for every tab's save decision. Other tabs may still
+                    // be inspecting the files of a room that closed earlier.
+                    for files in std::mem::take(&mut self.initial_rooms) {
+                        if let Ok(_lease) = self.claim_write_owner(&files.folder) {
+                            files.remove_if_unchanged();
+                        }
+                    }
                     self.quit = true;
                 }
             }
-        }
-        Ok(())
-    }
-
-    fn open_try_origin(&mut self, keep_preview: bool) -> Result<(), String> {
-        let manual = crate::try_system::devices_only(self);
-        let temporary = self
-            .try_system
-            .as_ref()
-            .ok_or("No simulation preview is open")?;
-        let entry = temporary.entry.clone();
-        let visit = temporary.visit.clone();
-        let history = temporary.history.clone();
-        let draft = temporary
-            .origin_draft
-            .clone()
-            .zip(temporary.origin_owner.clone());
-        if keep_preview {
-            if !crate::try_system::active(self) || self.has_editor_draft() {
-                return Err(
-                    "Finish the current draft in the preview before returning to source.".into(),
-                );
-            }
-            if self.source_dirty() {
-                self.save()?;
-            }
-        }
-        if let Some((mut authored, owner)) = draft {
-            owner.verify_current()?;
-            let resolved = authored.resolve()?;
-            let preview = self.session.as_ref().and_then(|session| {
-                Some(Visit {
-                    source: self.active.clone()?,
-                    kind: session.root().kind(),
-                    occurrence: self.occurrence.clone(),
-                    view: self.view.clone(),
-                    selection: session.selection.clone(),
-                    additional: self.construction.additional.clone(),
-                })
-            });
-            self.adopt_open(
-                OpenDocument {
-                    session: authored,
-                    resolved,
-                    recovery: None,
-                    owner: Some(owner),
-                },
-                keep_preview,
-            );
-            if keep_preview {
-                self.source_return = preview;
-            }
-        } else if keep_preview {
-            self.execute(Intent::OpenSource(entry))?;
-        } else {
-            self.open_document(entry, false)?;
-        }
-        // Return to the original occurrence when it is still present in the owning source.
-        if self.resolved.as_ref().is_some_and(|root| {
-            root.occurrences.iter().any(|occurrence| {
-                occurrence.path.instances == visit.occurrence && occurrence.source == visit.source
-            })
-        }) {
-            self.active = Some(visit.source);
-            self.occurrence = visit.occurrence;
-            self.view = visit.view;
-            self.preferences.configure_view(&mut self.view);
-            self.session.as_mut().unwrap().selection = visit.selection;
-            self.construction.additional = visit.additional;
-            self.history = history;
-            self.revision = self.revision.wrapping_add(1);
-        }
-        if manual {
-            crate::workbench::select_devices_activity(self);
         }
         Ok(())
     }
@@ -1510,62 +1306,40 @@ impl Editor {
         owner: Option<&AuthoringLease>,
     ) -> Result<(), String> {
         let document = self.prepare_open(&path, owner)?;
-        let target = document.session.root().kind();
-        if target == Kind::Scenario
-            && !crate::try_system::owns_session(self)
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.root().kind() == Kind::Scene)
+        self.adopt_definition(document, true);
+        Ok(())
+    }
+
+    /// An independent source gets its own tab. Preserve the affected
+    /// participant in the room so Back returns to the same robot.
+    pub(crate) fn open_independent_source(&mut self, path: PathBuf) -> Result<(), String> {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.root().kind().is_world())
         {
-            crate::run_ui::release_viewport(self)?;
-            let visit = Visit {
-                source: self.session.as_ref().unwrap().entry.clone(),
-                kind: Kind::Scene,
-                occurrence: self.occurrence.clone(),
-                view: self.view.clone(),
-                selection: self
-                    .session
-                    .as_ref()
-                    .and_then(|session| session.selection.clone()),
-                additional: self.construction.additional.clone(),
-            };
-            let run = std::mem::take(&mut self.run);
-            self.adopt_open(document, false);
-            self.scenario_return = Some((visit, run));
-        } else {
-            self.adopt_open(document, false);
-            if target != Kind::Scenario {
-                self.scenario_return = None;
+            let participant = self.occurrence.first().cloned();
+            self.return_to_document_root()?;
+            if let Some(participant) = participant
+                && self
+                    .selected()
+                    .is_none_or(|id| id.as_str() != participant.as_str())
+            {
+                self.select(
+                    ObjectId::new(participant.as_str()).map_err(|error| error.to_string())?,
+                );
             }
         }
-        Ok(())
+        self.open_in_tab(Intent::Open(path))?;
+        self.return_to_document_root()
     }
 
-    pub(crate) fn can_return_from_scenario(&self) -> bool {
-        self.scenario_return.is_some()
-    }
-
-    fn return_from_scenario(&mut self) -> Result<(), String> {
-        let source = self
-            .scenario_return
-            .as_ref()
-            .ok_or("No originating Scene")?
-            .0
-            .source
-            .clone();
-        self.open_document(source, false)?;
-        let (visit, run) = self.scenario_return.take().unwrap();
-        self.run = run;
-        self.view = visit.view;
-        self.occurrence = visit.occurrence;
-        self.session.as_mut().unwrap().selection = visit.selection;
-        self.construction.additional = visit.additional;
-        Ok(())
-    }
-    pub(crate) fn open_document(&mut self, path: PathBuf, retain_run: bool) -> Result<(), String> {
-        let document = self.prepare_open(&path, None)?;
-        self.adopt_open(document, retain_run);
+    pub(crate) fn return_to_document_root(&mut self) -> Result<(), String> {
+        while !self.history.is_empty() {
+            if !self.back() {
+                return Err("Finish the current edit before returning to the room.".into());
+            }
+        }
         Ok(())
     }
 
@@ -1573,11 +1347,6 @@ impl Editor {
         self.write_owner
             .as_ref()
             .into_iter()
-            .chain(
-                self.try_system
-                    .as_ref()
-                    .and_then(|try_system| try_system.origin_owner.as_ref()),
-            )
             .chain(self.tab_leases())
             .find(|lease| lease.owner() == owner)
     }
@@ -1636,11 +1405,17 @@ impl Editor {
         })
     }
 
-    fn adopt_open(&mut self, document: OpenDocument, retain_run: bool) {
-        self.adopt_definition(document, retain_run, true);
+    fn adopt_fresh_room(&mut self, document: OpenDocument, copies_draft: bool) {
+        self.initial_rooms
+            .extend(crate::setup::starter::InitialFiles::record(
+                &document.session.entry,
+                copies_draft,
+            ));
+        self.adopt_definition(document, false);
     }
 
-    fn adopt_definition(&mut self, document: OpenDocument, retain_run: bool, record_recent: bool) {
+    fn adopt_definition(&mut self, document: OpenDocument, record_recent: bool) {
+        self.recent_files.notice = None;
         let OpenDocument {
             session,
             resolved,
@@ -1650,33 +1425,12 @@ impl Editor {
         self.reuse.close_root();
         self.project_settings = None;
         self.release = None;
-        let preview_transition = self.try_system.as_ref().is_some_and(|preview| {
-            self.session.as_ref().is_some_and(|previous| {
-                (previous.entry == preview.entry
-                    && session.entry.starts_with(preview.directory.path()))
-                    || (previous.entry.starts_with(preview.directory.path())
-                        && session.entry == preview.entry)
-            })
-        });
-        if !retain_run
-            && self
-                .try_system
-                .as_ref()
-                .is_some_and(|t| !session.entry.starts_with(t.directory.path()))
-        {
-            self.try_system = None;
-        }
         self.active = Some(session.entry.clone());
-        let track_open = !self
-            .try_system
-            .as_ref()
-            .is_some_and(|t| session.entry.starts_with(t.directory.path()));
-        if !retain_run {
-            self.run = Default::default();
-            self.scenarios = Default::default();
-            self.source_return = None;
-            self.project_presentation = None;
-        }
+        self.suspended_save = None;
+        let track_open = !is_untitled_entry(&session.entry);
+        self.run = Default::default();
+        self.scenarios = Default::default();
+        self.project_presentation = None;
         self.construction = Default::default();
         self.materials = None;
         self.object_editor = Default::default();
@@ -1685,16 +1439,10 @@ impl Editor {
         self.mechanism = Default::default();
         self.spatial = Default::default();
         self.integration = Default::default();
-        if !preview_transition {
-            self.assets = Default::default();
-        }
+        self.assets = Default::default();
         self.session = Some(session);
         self.write_owner = owner;
-        let mut activity = crate::workbench::activity::State::for_source(resolved.root().kind());
-        if preview_transition {
-            activity.keep_project_navigation(&mut self.activity);
-        }
-        self.activity = activity;
+        self.activity = crate::workbench::activity::State::for_source(resolved.root().kind());
         self.recovery = recovery;
         self.history.clear();
         self.occurrence.clear();
@@ -1703,8 +1451,7 @@ impl Editor {
         self.adopt_resolution(resolved);
         crate::viewport::fit(self);
         if track_open && record_recent {
-            self.preferences
-                .opened(self.session.as_ref().unwrap().entry.clone());
+            self.preferences.opened(self.session.as_ref().unwrap());
             if let Err(error) = self.preferences.save() {
                 tracing::warn!(%error, "Cannot persist recent roots");
             }
@@ -1715,14 +1462,12 @@ impl Editor {
             self.project_presentation = None;
             return;
         };
-        let entry = self
-            .try_system
+        let entry = session.entry.as_path();
+        if self
+            .project_presentation
             .as_ref()
-            .map_or(session.entry.as_path(), |preview| preview.origin.as_path());
-        // A temporary source review retains its originating Project.
-        if self.project_presentation.as_ref().is_some_and(|current| {
-            current.entry == entry || self.has_scene_return() && current.project.is_some()
-        }) {
+            .is_some_and(|current| current.entry == entry)
+        {
             return;
         }
         let project = phoxal_tooling::project::directory(entry)
@@ -1733,6 +1478,38 @@ impl Editor {
             entry: entry.into(),
             project,
         });
+    }
+
+    pub(crate) fn pin_library_definition(
+        &mut self,
+        project: &mut Project,
+        pin: &phoxal_tooling::project::LibraryPin,
+        source: &std::path::Path,
+    ) -> Result<InstanceId, String> {
+        let owner = project
+            .manifest
+            .parent()
+            .ok_or("The Project has no folder.")?;
+        let _lease = self.authoring_lease(owner)?;
+        let before = project.revision;
+        let alias = crate::documents::ensure_library_pin(project, pin, source)?;
+        self.library_pin_saved(project, before);
+        Ok(alias)
+    }
+
+    pub(crate) fn library_pin_saved(
+        &mut self,
+        project: &Project,
+        before: phoxal::model::identity::SourceDigest,
+    ) {
+        if let Some(files) = self
+            .initial_rooms
+            .iter_mut()
+            .find(|files| Some(files.folder.as_path()) == project.manifest.parent())
+        {
+            files.pinned(project, before);
+        }
+        self.update_project_presentation(project);
     }
 
     pub(crate) fn update_project_presentation(&mut self, project: &Project) {
@@ -1855,11 +1632,7 @@ impl Editor {
         {
             return Err("Apply or cancel the current edit first.".into());
         }
-        if crate::try_system::owns_session(self)
-            || self.has_scene_return()
-            || crate::scenario_ui::visual_active(self)
-            || self.recovery.is_some()
-        {
+        if crate::scenario_ui::visual_active(self) || self.recovery.is_some() {
             return Err("Return to the Project before switching workspace targets.".into());
         }
         self.verify_write_owner()?;
@@ -1921,52 +1694,30 @@ impl Editor {
             .apply_checked(path, edits, validate)?;
         Ok(self.refresh().and_then(|_| self.persist_recovery()).err())
     }
-    pub(crate) fn has_scene_return(&self) -> bool {
-        self.source_return.is_some()
-    }
-
-    pub(crate) fn source_return_kind(&self) -> Option<Kind> {
-        self.source_return.as_ref().map(|visit| visit.kind)
-    }
-
     pub(crate) fn can_return_to_scenario_test(&self) -> bool {
-        let Some(origin) = crate::scenario_ui::setup_review_origin(self) else {
+        if self.previous_tab_reviews_test() {
+            return true;
+        }
+        let Some(origin) = crate::scenario_ui::setup_review_origin(&self.scenarios) else {
             return false;
         };
         self.active.as_deref() != Some(origin)
             && self
-                .source_return
-                .as_ref()
-                .or_else(|| self.history.first())
+                .history
+                .first()
                 .is_some_and(|visit| visit.source == origin)
     }
 
     pub(crate) fn return_to_scenario_test(&mut self) {
-        if self.has_scene_return() {
+        if self.previous_tab_reviews_test() {
             // External source edits go through the usual save review before changing documents.
             self.request(Intent::ReturnToScenarioTest);
         } else if let Err(error) = self.execute(Intent::ReturnToScenarioTest) {
             self.fail(error);
         }
     }
-    pub(crate) fn has_preview_return(&self) -> bool {
-        self.source_return.as_ref().is_some_and(|visit| {
-            self.try_system
-                .as_ref()
-                .is_some_and(|preview| visit.source.starts_with(preview.directory.path()))
-        })
-    }
-    pub(crate) fn clear_preview_return(&mut self) {
-        if self.has_preview_return() {
-            self.source_return = None;
-        }
-    }
     pub(crate) fn can_save_work(&self) -> bool {
-        self.design_draft.is_none()
-            && self.editable()
-            && !self.quick_simulation()
-            && !crate::scenario_ui::visual_active(self)
-            && (!crate::try_system::active(self) || !self.has_editor_draft())
+        self.design_draft.is_none() && self.editable() && !crate::scenario_ui::visual_active(self)
     }
 
     pub(crate) fn untitled(&self) -> bool {
@@ -1983,106 +1734,29 @@ impl Editor {
         }
     }
 
-    pub(crate) fn scenario_directory(&self) -> Option<PathBuf> {
-        if let Some(parent) = self.simulation_parent() {
-            return Some(parent.with_file_name("scenarios"));
-        }
-        let kind = self.document()?.kind();
-        let source = self.active.as_ref()?;
-        (kind.is_assembly() && !self.untitled() && !crate::try_system::active(self))
-            .then(|| source.with_file_name("scenarios"))
-    }
-
     pub(crate) fn new_scenario_from_active(&mut self) {
-        if self.untitled() {
-            self.begin_first_save(Some(FirstSaveAction::CreateScenario));
-            return;
-        }
-        if self.source_dirty() {
-            self.scenario_save_prompt = true;
-            return;
-        }
-        let origin = (|| {
-            let source = self.active.clone().ok_or("Open a definition first.")?;
-            let document = self.document().ok_or("Open a definition first.")?;
-            let kind = document.kind();
-            if !kind.is_assembly() && kind != Kind::Scene {
-                return Err("Open a Component, System or Scene first.".into());
-            }
-            let uid = document
-                .header()
-                .uid
-                .clone()
-                .ok_or("The definition needs a UID.")?;
-            let save_parent = self.scenario_directory().filter(|_| self.editable());
-            Ok(ScenarioOrigin {
-                package: crate::try_system::package_entry(self, &source)?,
-                source,
-                kind,
-                name: document.header().name.clone(),
-                uid,
-                save_parent,
-            })
-        })();
-        match origin {
+        match crate::setup::Origin::selected(self) {
             Ok(origin) => self.request(Intent::ScenarioSetup(Some(origin))),
             Err(error) => self.fail(error),
         }
     }
 
-    fn open_scenario_setup(
-        &mut self,
-        origin: Option<ScenarioOrigin>,
-        quick: bool,
-    ) -> Result<(), String> {
-        use crate::source::{SceneReference, SourceLink};
-
-        let id = uuid::Uuid::new_v4();
+    fn open_scenario_setup(&mut self, origin: Option<crate::setup::Origin>) -> Result<(), String> {
         let directory = crate::state::state_directory()
             .join("untitled")
-            .join(id.to_string());
-        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        let uid = DefinitionUid::from_bytes(*id.as_bytes()).map_err(|error| error.to_string())?;
-        let name = origin.as_ref().map_or_else(
-            || "Untitled Scenario".to_owned(),
-            |origin| format!("{} simulation", origin.name),
-        );
-        let mut session = DocumentSession::create(&directory, Kind::Scenario, uid, &name)?;
-        let owner = self.claim_write_owner(session.journal_owner())?;
-        let mut new_files = Vec::new();
-        if let Some(origin) = &origin {
-            let edit = if origin.kind == Kind::Scene {
-                Edit::SetTemplate(SourceLink {
-                    reference: SceneReference::Local(crate::assembly_ui::local_reference(
-                        &session.package,
-                        &origin.source,
-                    )?),
-                    uid: origin.uid.clone(),
-                    step_ns: None,
-                })
-            } else {
-                let document = crate::resolution::read_source(&origin.source)?;
-                let crate::try_system::ScenarioSubject { placement, files } =
-                    crate::try_system::scenario_subject(
-                        &session.package,
-                        &origin.source,
-                        &document,
-                        origin.package.as_deref(),
-                    )?;
-                new_files = files;
-                Edit::AddInclude(placement)
-            };
-            session.apply(&session.entry.clone(), &[edit])?;
+            .join(uuid::Uuid::new_v4().to_string());
+        let empty = origin.is_none();
+        let copies_draft = origin
+            .as_ref()
+            .is_some_and(crate::setup::Origin::copies_draft);
+        let session = crate::setup::create(&directory, origin)?;
+        let document = self.prepare_definition(&session.entry, None, true)?;
+        self.adopt_fresh_room(document, copies_draft);
+        if empty {
+            // Frame the drop from the box's initial 500 mm height to the floor.
+            self.view.pivot = [0., 0., 0.24];
+            self.view.distance = 1.65;
         }
-        session.save_with_new_files(new_files)?;
-        if quick {
-            let document = self.prepare_open(&session.entry, Some(&owner))?;
-            self.adopt_definition(document, false, false);
-        } else {
-            self.open_with_owner(session.entry, Some(&owner))?;
-        }
-        self.scenario_save_parent = origin.and_then(|origin| origin.save_parent);
-        crate::workbench::activity::show_design(self);
         Ok(())
     }
 
@@ -2099,9 +1773,6 @@ impl Editor {
         let owner = self.claim_write_owner(session.journal_owner())?;
         session.save()?;
         self.open_with_owner(session.entry, Some(&owner))?;
-        if kind.is_world() {
-            crate::workbench::activity::show_design(self);
-        }
         Ok(())
     }
 
@@ -2113,10 +1784,14 @@ impl Editor {
         git_metadata: bool,
     ) -> Result<(), String> {
         self.require_no_design_draft()?;
-        if !self.untitled() || self.has_editor_draft() {
-            return Err(
-                "Apply or cancel the open editor before saving the untitled package.".into(),
-            );
+        let applied_only = self.new_root.as_ref().is_some_and(|form| {
+            matches!(
+                form.after_save,
+                Some(FirstSaveAction::FinishPending(Intent::Close | Intent::Quit))
+            )
+        });
+        if !self.untitled() || (self.has_editor_draft() && !applied_only) {
+            return Err("Apply or cancel the current edit before saving.".into());
         }
         self.verify_write_owner()?;
         if directory.ancestors().any(|ancestor| {
@@ -2131,14 +1806,35 @@ impl Editor {
         }) {
             return Err("Choose a folder outside Studio’s local draft storage.".into());
         }
-        let session = self
+        let mut candidate = self
             .session
-            .as_mut()
+            .clone()
             .ok_or("The untitled document is closed.")?;
+        let session = &mut candidate;
+        if applied_only {
+            // Discard field previews only on the copy. A cancelled or failed save
+            // leaves the active room and every unfinished interaction untouched.
+            let fields: Vec<_> = session
+                .files()
+                .iter()
+                .filter(|(_, file)| file.editable)
+                .flat_map(|(path, file)| {
+                    file.drafts
+                        .keys()
+                        .map(move |key| (path.clone(), key.clone()))
+                })
+                .collect();
+            for (path, key) in fields {
+                session.clear_draft(&path, &key)?;
+            }
+        }
         Self::prepare_session_save(session)?;
         let scratch = session.entry.clone();
+        let recovery_key = session.recovery_key().to_path_buf();
         let selection = session.selection.clone();
         let previous_scope = self.occurrence.clone();
+        let history = self.history.clone();
+        let additional = self.construction.additional.clone();
         let old_package = session.package.clone();
         let active = self.active.clone();
         let view = self.view.clone();
@@ -2167,10 +1863,16 @@ impl Editor {
         let scratch_metadata = self.preferences.work_metadata.get(&scratch).cloned();
         self.open_with_owner(entry.clone(), destination_owner.as_ref())?;
         self.replace_tab_entry(&scratch, entry);
-        if self.document().is_some_and(|doc| doc.kind().is_world()) {
-            crate::workbench::activity::show_design(self);
+        if let Some(files) = self
+            .initial_rooms
+            .iter_mut()
+            .find(|files| files.folder == old_package)
+        {
+            files.retain_until_saved = false;
         }
-        self.scenario_save_parent = None;
+        if let Err(error) = Recovery::discard(&recovery_key) {
+            tracing::warn!(%error, "The setup was saved but its draft recovery remains");
+        }
         self.preferences.recents.retain(|path| path != &scratch);
         self.preferences.work_metadata.remove(&scratch);
         if let Some(metadata) = scratch_metadata {
@@ -2187,32 +1889,67 @@ impl Editor {
             tracing::warn!(%error, "Cannot update recent documents after first save");
         }
         self.view = view;
+        self.pending_frame = None;
         let relocated = |path: &std::path::Path| {
             path.strip_prefix(&old_package)
                 .map_or_else(|_| path.to_path_buf(), |path| new_package.join(path))
         };
         if let Some(active) = active.map(|path| relocated(&path))
-            && self.resolved.as_ref().is_some_and(|root| {
-                root.occurrences.iter().any(|occurrence| {
-                    occurrence.path.instances == previous_scope && occurrence.source == active
-                })
-            })
+            && let Some(root) = &self.resolved
+            && let Some(definition) = root.definitions.get(&active)
+            && ((previous_scope.is_empty() && active == root.entry)
+                || root
+                    .occurrences
+                    .iter()
+                    .any(|o| o.path.instances == previous_scope && o.source == active))
         {
+            self.activity.opened_definition(definition.document.kind());
             self.active = Some(active);
             self.occurrence = previous_scope;
-            if let Some(mut selection) = selection {
+            self.construction.additional = additional;
+            let relocate_selection = |mut selection: Selection| {
                 selection.source = relocated(&selection.source);
-                self.session.as_mut().unwrap().selection = Some(selection);
-            }
+                selection
+            };
+            self.session.as_mut().expect("saved room").selection =
+                selection.map(relocate_selection);
+            self.history = history
+                .into_iter()
+                .map(|mut visit| {
+                    visit.source = relocated(&visit.source);
+                    visit.selection = visit.selection.map(relocate_selection);
+                    visit
+                })
+                .collect();
         }
         if self.native_modal.as_deref() == Some("new-root") {
             self.native_modal = None;
         }
-        if let Some(FirstSaveAction::OpenCode { owner, manifest }) = resume
-            && let Err(error) =
-                crate::code_editor::open(self, &relocated(&owner), &relocated(&manifest))
-        {
-            self.fail(error);
+        self.new_root = None;
+        match resume {
+            Some(FirstSaveAction::OpenCode { owner, manifest }) => {
+                if let Err(error) =
+                    crate::code_editor::open(self, &relocated(&owner), &relocated(&manifest))
+                {
+                    self.fail(error);
+                }
+            }
+            Some(FirstSaveAction::OpenMember(path)) => self.request(Intent::Open(relocated(&path))),
+            Some(FirstSaveAction::EditProject(action)) => {
+                if let Some(path) = self
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.project_manifest())
+                    .map(Path::to_owned)
+                {
+                    action.open(self, &path);
+                } else {
+                    self.fail("Saved this document without a Project. Open a Project to manage its files.".into());
+                }
+            }
+            Some(FirstSaveAction::AddTest { create }) => crate::scenario_ui::new_form(self, create),
+            Some(FirstSaveAction::FinishPending(intent)) => self.request(intent),
+            None => (),
         }
         Ok(())
     }
@@ -2220,21 +1957,14 @@ impl Editor {
     pub(crate) fn save_work(&mut self) -> Result<(), String> {
         self.require_no_design_draft()?;
         if self.untitled() {
+            crate::assembly_ui::dismiss_clean_occurrence(self);
             if self.has_editor_draft() {
-                return Err("Apply or cancel the open editor before choosing a location.".into());
+                return Err("Apply or cancel the current edit before saving.".into());
             }
             self.begin_first_save(None);
             return Ok(());
         }
-        let trying = crate::try_system::active(self);
-        if trying && self.has_editor_draft() {
-            return Err("Apply or cancel the draft before saving the Scenario".into());
-        }
-        self.save()?;
-        if trying {
-            crate::reuse_ui::save_scenario(self);
-        }
-        Ok(())
+        self.save()
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -2288,7 +2018,7 @@ impl Editor {
     pub(crate) fn prepare_session_save(session: &mut DocumentSession) -> Result<(), String> {
         for state in session.files().values() {
             if !state.editable && (state.is_dirty() || !state.drafts.is_empty()) {
-                return Err("A linked source retains an unsaved draft; open that source or explicitly use its disk revision".into());
+                return Err("A linked part has unsaved edits. Save it in its own tab or choose Use Separate Copy before saving this room.".into());
             }
         }
         let names = session
@@ -2469,16 +2199,32 @@ impl Editor {
         let Some(kind) = self.session.as_ref().map(|session| session.root().kind()) else {
             return;
         };
-        self.begin_create(kind);
+        let links = self
+            .resolved
+            .iter()
+            .flat_map(|root| root.definitions.iter())
+            .filter(|(path, source)| !source.editable && !crate::documents::catalog_source(path))
+            .map(|(path, file)| SavedLink {
+                name: file.document.header().name.clone(),
+                path: path.clone(),
+                review_tab: self.parked_draft_owner(path).map(Path::to_path_buf),
+            })
+            .collect();
+        let resumed = self.suspended_save.is_some();
+        if let Some(form) = self.suspended_save.take() {
+            self.new_root = Some(*form);
+        } else {
+            self.begin_create(kind);
+        }
         if let Some(form) = &mut self.new_root {
-            if kind == Kind::Scenario {
+            form.error = None;
+            form.focus_name = true;
+            form.saved_links = links;
+            if !resumed && kind == Kind::Scenario {
                 if let Some(session) = &self.session {
                     form.name = session.root().header().name.clone();
                 }
-                form.parent_location = self.scenario_save_parent.as_ref().map_or_else(
-                    || "~/phoxal/scenarios".into(),
-                    |parent| parent.to_string_lossy().into_owned(),
-                );
+                form.parent_location = "~/phoxal/rooms".into();
                 form.update_location();
             }
             form.first_save = true;
@@ -2505,39 +2251,10 @@ impl Editor {
             self.fail("Return to setup before creating another source".into());
             return;
         }
-        if self.picker.is_some() || self.new_root.is_some() || self.welcome.busy() {
+        if self.picker.is_some() || self.new_root.is_some() || self.recent_files.busy() {
             return;
         }
-        let primary_document = self
-            .document()
-            .filter(|document| kind == Kind::Scenario && document.kind().is_assembly());
-        if primary_document.is_some() && self.untitled() {
-            self.begin_first_save(Some(FirstSaveAction::CreateScenario));
-            return;
-        }
-        let scenario_project = if primary_document
-            .as_ref()
-            .is_some_and(|document| document.kind() == Kind::System)
-        {
-            match self.scenario_project() {
-                Ok(project) => project,
-                Err(error) => return self.fail(error),
-            }
-        } else {
-            None
-        };
-        let parent_location = scenario_project.as_ref().map_or_else(
-            || self.preferences.new_work_location.clone(),
-            |project| {
-                project
-                    .manifest
-                    .with_file_name("scenarios")
-                    .to_string_lossy()
-                    .into_owned()
-            },
-        );
-        let primary = primary_document.as_ref().and(self.active.clone());
-        let primary_name = primary_document.map(|document| document.header().name.clone());
+        let parent_location = self.preferences.new_work_location.clone();
         self.new_root = Some(NewRoot {
             project: false,
             kind,
@@ -2550,10 +2267,11 @@ impl Editor {
             edit_now: true,
             parent_location,
             custom_location: false,
-            primary,
-            primary_name,
-            scenario_project,
+            primary: None,
+            primary_name: None,
+            scenario_project: None,
             first_save: false,
+            saved_links: Vec::new(),
             after_save: None,
         });
     }
@@ -2585,23 +2303,6 @@ impl Editor {
         }
     }
 
-    fn scenario_project(&self) -> Result<Option<Project>, String> {
-        if !self.editable() || crate::try_system::owns_session(self) {
-            return Ok(None);
-        }
-        let Some(source) = self.active.as_deref() else {
-            return Ok(None);
-        };
-        let Some(directory) = phoxal_tooling::project::directory(source) else {
-            return Ok(None);
-        };
-        if source != directory.join(Kind::System.entry()) {
-            return Ok(None);
-        }
-        let project = Project::open(directory)?;
-        Ok((project.system.as_deref() == Some(source)).then_some(project))
-    }
-
     fn create_project_scenario(
         &mut self,
         mut project: Project,
@@ -2615,7 +2316,6 @@ impl Editor {
             .is_none_or(|session| session.project_manifest() != Some(project.manifest.as_path()))
             || !self.editable()
             || self.edit_in_progress_except_occurrence_inspection()
-            || crate::try_system::owns_session(self)
         {
             return Err("Reopen the editable Project before creating its Scenario.".into());
         }
@@ -2653,8 +2353,10 @@ impl Editor {
             self.fail(error);
             return;
         }
-        if self.welcome.busy() {
-            self.fail("Finish or cancel the welcome task before opening another document.".into());
+        if self.recent_files.busy() {
+            self.fail(
+                "Finish or cancel the file operation before opening another document.".into(),
+            );
             return;
         }
         if crate::scenario_ui::visual_active(self) {
@@ -2688,11 +2390,6 @@ impl Editor {
             PickerPurpose::SceneTemplate => {
                 crate::dialogs::pick_file("Choose a Scene template", "Phoxal Scene", &["xml"])
             }
-            PickerPurpose::FreeSimulationScene { .. } => crate::dialogs::pick_file(
-                "Choose a Scene for free simulation",
-                "Phoxal Scene",
-                &["xml"],
-            ),
             PickerPurpose::NewLocation => {
                 crate::dialogs::pick_folder("Choose a location for the new document")
             }
@@ -2705,6 +2402,7 @@ impl Editor {
         crate::code_editor::poll(self);
         crate::driver_check::poll(self);
         crate::software_check::poll(self);
+        self.poll_parked_rooms();
         let run_changed = self.run.poll();
         if let Some(prepared) = &self.run.state.prepared
             && self.metadata_capture.as_ref() != Some(&prepared.configuration)
@@ -2776,13 +2474,6 @@ impl Editor {
                             self.fail(error);
                         }
                     }
-                    PickerPurpose::FreeSimulationScene { owner } => {
-                        if let Err(error) =
-                            crate::workbench::select_simulation_scene(self, &owner, path)
-                        {
-                            self.fail(error);
-                        }
-                    }
                     PickerPurpose::NewLocation => {
                         if let Some(form) = &mut self.new_root {
                             form.parent_location = path.display().to_string();
@@ -2799,7 +2490,8 @@ impl Editor {
         if self.last_watch.elapsed() > Duration::from_secs(1) {
             self.last_watch = Instant::now();
             if let Some(root) = &self.resolved
-                && (self.assets.refresh(root)
+                && (root.has_restored_reference()
+                    || self.assets.refresh(root)
                     || root.project_manifests.iter().any(|(path, revision)| {
                         phoxal_tooling::project::revision(path).ok().as_ref() != Some(revision)
                     }))
@@ -2837,20 +2529,23 @@ impl Editor {
         let Some(document) = self.document() else {
             return WINDOW_TITLE.into();
         };
-        let name = self
-            .project_presentation
-            .as_ref()
-            .and_then(|identity| identity.project.as_ref())
-            .map_or(document.header().name.as_str(), |project| {
-                project.name.as_str()
-            });
+        let name = match &self.session {
+            Some(session) if session.root().kind().is_world() => {
+                session.root().header().name.as_str()
+            }
+            _ => self
+                .project_presentation
+                .as_ref()
+                .and_then(|identity| identity.project.as_ref())
+                .map_or(document.header().name.as_str(), |project| {
+                    project.name.as_str()
+                }),
+        };
         let dirty = if self.source_dirty() { " *" } else { "" };
         let draft = if self.design_draft.is_some() {
             " · Component draft"
         } else if self.has_unapplied_editor_draft() {
             " · Draft edits"
-        } else if crate::try_system::active(self) {
-            " · Simulation preview"
         } else if self.untitled() {
             " · Local draft"
         } else {
@@ -2861,9 +2556,12 @@ impl Editor {
 }
 pub(crate) fn is_untitled_entry(entry: &std::path::Path) -> bool {
     let folder = crate::state::state_directory().join("untitled");
-    folder
-        .canonicalize()
-        .is_ok_and(|folder| entry.starts_with(folder))
+    folder.canonicalize().is_ok_and(|folder| {
+        entry.starts_with(&folder)
+            || entry
+                .canonicalize()
+                .is_ok_and(|path| path.starts_with(&folder))
+    })
 }
 
 pub fn run(path: Option<PathBuf>) -> AppExit {
@@ -2874,17 +2572,10 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
     }
     let mut app = App::new();
     let preferences = Preferences::load();
-    let path = path.or_else(|| {
-        preferences
-            .recents
-            .first()
-            .filter(|p| preferences.reopen_last && p.is_file())
-            .cloned()
-    });
     app.insert_resource(Editor::empty(preferences))
         .insert_resource(StartupScreen(Some(StartupLaunch {
             path,
-            visible_since: None,
+            drafts: crate::state::state_directory().join("untitled"),
             job: None,
         })))
         .insert_resource(ClearColor(Color::srgb(0.055, 0.065, 0.08)))
@@ -2949,11 +2640,7 @@ pub fn run(path: Option<PathBuf>) -> AppExit {
                 .after(bevy_egui::EguiPreUpdateSet::InitContexts)
                 .before(bevy_egui::EguiPreUpdateSet::BeginPass),
         )
-        .add_plugins((
-            crate::ui::modal::Plugin,
-            crate::ui::frosted::Plugin,
-            crate::viewport::OutlinePlugin,
-        ))
+        .add_plugins((crate::ui::modal::Plugin, crate::viewport::OutlinePlugin))
         .init_resource::<crate::viewport::ProjectionCache>()
         .add_systems(
             Startup,
@@ -3042,8 +2729,37 @@ struct StartupScreen(Option<StartupLaunch>);
 
 struct StartupLaunch {
     path: Option<PathBuf>,
-    visible_since: Option<Instant>,
-    job: Option<Job<OpenDocument>>,
+    drafts: PathBuf,
+    job: Option<Job<(OpenDocument, bool)>>,
+}
+
+fn startup_document(
+    request: Option<PathBuf>,
+    recent: Option<PathBuf>,
+    folder: &Path,
+) -> Result<(OpenDocument, bool), String> {
+    let open = |path: &Path| OpenDocument::prepare(path, is_untitled_entry(path), |_| None);
+    if let Some(path) = request {
+        return open(&path).map(|document| (document, false));
+    }
+    for path in Recovery::interrupted_drafts(folder) {
+        match OpenDocument::prepare(&path, true, |_| None) {
+            Ok(document) if document.recovery.is_some() => return Ok((document, false)),
+            Ok(_) => (),
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "Leaving unavailable recovery intact")
+            }
+        }
+    }
+    if let Some(path) = recent.filter(|path| path.is_file()) {
+        match open(&path) {
+            Ok(document) => return Ok((document, false)),
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "Could not reopen the last document")
+            }
+        }
+    }
+    Ok((OpenDocument::starter(folder)?, true))
 }
 
 impl StartupScreen {
@@ -3055,34 +2771,37 @@ impl StartupScreen {
         if editor.session.is_some() || editor.picker.is_some() || editor.pending.is_some() {
             return false;
         }
-        if startup.visible_since.is_none() {
-            if let Some(path) = startup.path.clone() {
-                startup.job = Some(Job::spawn(move |_| {
-                    OpenDocument::prepare(&path, false, |_| None)
-                }));
-            }
-            startup.visible_since = Some(Instant::now());
-        }
-        // Hold the initial frame briefly when the workbench is already ready.
-        const MINIMUM: Duration = Duration::from_millis(450);
-        if let Some(elapsed) = startup.visible_since.map(|since| since.elapsed())
-            && elapsed >= MINIMUM
-        {
-            if let Some(job) = &mut startup.job {
-                if let Some(result) = job.poll() {
-                    match result {
-                        Ok(document) => editor.adopt_open(document, false),
-                        Err(error) => {
-                            if let Some(path) = startup.path {
-                                editor.fail_open(path, error);
-                            }
+        if let Some(job) = &mut startup.job {
+            if let Some(result) = job.poll() {
+                match result {
+                    Ok((document, true)) => {
+                        editor.adopt_fresh_room(document, false);
+                        crate::run_ui::focus_first_drive(ctx);
+                    }
+                    Ok((document, false)) => editor.adopt_definition(document, true),
+                    Err(error) => {
+                        if let Some(path) = startup.path {
+                            editor.fail_open(path, error);
+                        } else {
+                            tracing::warn!(%error, "Could not open the starter room");
+                            editor.recent_files.notice = Some(format!(
+                                "{error}\nChoose Start empty to try a box, or Open to use a saved room."
+                            ));
                         }
                     }
-                    return false;
                 }
-            } else {
                 return false;
             }
+        } else {
+            let path = startup.path.clone();
+            let recent = editor
+                .preferences
+                .recents
+                .first()
+                .filter(|_| editor.preferences.reopen_last)
+                .cloned();
+            let drafts = startup.drafts.clone();
+            startup.job = Some(Job::spawn(move |_| startup_document(path, recent, &drafts)));
         }
         crate::ui::startup(ctx);
         self.0 = Some(startup);
@@ -3136,8 +2855,145 @@ fn title(editor: Res<Editor>, mut windows: Query<&mut Window, With<bevy::window:
 #[cfg(test)]
 mod lifecycle_qualification {
     #[test]
-    fn startup_draws_the_loading_mark_before_the_workbench() {
+    fn startup_honors_explicit_opens_and_recovers_before_trying_recents() {
         use super::*;
+        let folder = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let recent = crate::setup::starter::instantiate(other.path()).unwrap();
+        let start = |request, recent| startup_document(request, Some(recent), folder.path());
+        assert_eq!(
+            start(None, recent.clone()).unwrap().0.session.entry,
+            recent.canonicalize().unwrap()
+        );
+        let missing = other.path().join("gone.xml");
+        let (original, fresh) = start(None, missing.clone()).unwrap();
+        assert!(fresh);
+        let starter = original.session.entry.clone();
+        let mut editor = Editor::empty(Preferences::default());
+        editor.adopt_fresh_room(original, false);
+        let mut prop = editor.document().unwrap().definition().children()[1].clone();
+        prop.pose.position[1] = -0.37;
+        editor.apply(&[Edit::ReplaceInclude(prop)]).unwrap();
+        editor.persist_recovery().unwrap();
+        // This instance still owns its recovery. The second launch skips it.
+        assert_eq!(
+            start(None, recent.clone()).unwrap().0.session.entry,
+            recent.canonicalize().unwrap()
+        );
+        drop(editor);
+        let damaged = crate::setup::starter::instantiate(folder.path()).unwrap();
+        let recovery = damaged.parent().unwrap().join(".phoxal");
+        std::fs::create_dir_all(&recovery).unwrap();
+        let unreadable = recovery.join("scenario.xml.recovery.json");
+        std::fs::write(&unreadable, "truncated").unwrap();
+        let (restored, fresh) = start(None, recent.clone()).unwrap();
+        assert!(!fresh && restored.recovery.is_some());
+        assert_eq!(restored.session.entry, starter);
+        assert!(start(Some(missing.clone()), recent.clone()).is_err());
+        assert!(start(Some(recent.clone()), missing).is_ok());
+        assert_eq!(std::fs::read_to_string(unreadable).unwrap(), "truncated");
+        Recovery::discard(&starter).unwrap();
+    }
+    #[test]
+    fn quitting_only_removes_unchanged_room_templates_created_in_this_session() {
+        use super::*;
+        let mut editor = Editor::empty(Preferences::default());
+        let folder = tempfile::tempdir().unwrap();
+        let starter = || {
+            crate::setup::starter::instantiate(folder.path())
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+        };
+        let clean = starter();
+        let empty = crate::setup::create(&folder.path().join("empty"), None)
+            .unwrap()
+            .entry;
+        let changed = starter();
+        let added = starter();
+        let interrupted = starter();
+        let sibling = starter();
+        let unsaved_copy = starter();
+        editor.adopt_fresh_room(
+            OpenDocument::prepare(&unsaved_copy, true, |_| None).unwrap(),
+            true,
+        );
+        for entry in [&clean, &empty, &changed, &added, &interrupted] {
+            editor.adopt_fresh_room(OpenDocument::prepare(entry, true, |_| None).unwrap(), false);
+        }
+        std::fs::write(&changed, "externally changed").unwrap();
+        let unknown = added.parent().unwrap().join("user.txt");
+        std::fs::write(&unknown, "keep").unwrap();
+        let recovery = interrupted.parent().unwrap().join(".phoxal");
+        std::fs::create_dir_all(&recovery).unwrap();
+        std::fs::write(recovery.join("scenario.xml.recovery.json"), "keep").unwrap();
+        editor.request(Intent::Quit);
+        assert!(editor.quit, "{:?}", editor.error);
+        assert!(!clean.parent().unwrap().exists());
+        assert!(!empty.parent().unwrap().exists());
+        assert_eq!(
+            std::fs::read_to_string(changed).unwrap(),
+            "externally changed"
+        );
+        assert_eq!(std::fs::read_to_string(unknown).unwrap(), "keep");
+        assert!(
+            added.exists() && interrupted.exists() && sibling.exists() && unsaved_copy.exists()
+        );
+    }
+
+    #[test]
+    fn quitting_after_library_placement_tracks_only_our_own_manifest_writes() {
+        use super::*;
+        let folder = tempfile::tempdir().unwrap();
+        let mut editor = Editor::empty(Preferences::default());
+        let catalog = crate::documents::library_catalog().unwrap();
+        let release = catalog.release.unwrap();
+        let source = catalog.source.join("components");
+        for (name, external) in [("clean", false), ("edited", true)] {
+            let entry = crate::setup::create(&folder.path().join(name), None)
+                .unwrap()
+                .entry;
+            editor.adopt_fresh_room(
+                OpenDocument::prepare(&entry, true, |_| None).unwrap(),
+                false,
+            );
+            let manifest = entry.with_file_name("project.xml");
+            if external {
+                let mut text = std::fs::read_to_string(&manifest).unwrap();
+                text.push_str("<!-- external change -->");
+                std::fs::write(&manifest, text).unwrap();
+            }
+            let mut project = Project::open(&manifest).unwrap();
+            for component in ["motion-and-mechanics/ddsm115", "sensing/realsense-d435"] {
+                let path = source.join(component).join("component.xml");
+                let pin = phoxal_tooling::project::LibraryPin {
+                    release: release.clone(),
+                    uid: crate::resolution::read_source(&path)
+                        .unwrap()
+                        .header()
+                        .uid
+                        .clone()
+                        .unwrap(),
+                };
+                editor
+                    .pin_library_definition(&mut project, &pin, &path)
+                    .unwrap();
+            }
+        }
+        editor.request(Intent::Quit);
+        assert!(editor.quit, "{:?}", editor.error);
+        assert!(!folder.path().join("clean").exists());
+        assert!(
+            std::fs::read_to_string(folder.path().join("edited/project.xml"))
+                .unwrap()
+                .contains("external change")
+        );
+    }
+
+    #[test]
+    fn an_unavailable_starter_keeps_start_empty_and_open_within_reach() {
+        use super::*;
+        use crate::ui_qualification::{click, frame};
 
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
@@ -3145,7 +3001,61 @@ mod lifecycle_qualification {
         let mut editor = Editor::empty(Preferences::default());
         let mut startup = StartupScreen(Some(StartupLaunch {
             path: None,
-            visible_since: None,
+            drafts: PathBuf::new(),
+            job: Some(Job::spawn(|_| Err("The rover needs the Library.".into()))),
+        }));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while startup.0.is_some() {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                startup.show(ui.ctx(), &mut editor);
+            })
+            .drop_without_applying_deltas();
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(
+            editor.error.is_none(),
+            "Startup blocked by {:?}",
+            editor.error
+        );
+        assert!(editor.session.is_none());
+        for show in [true, false] {
+            editor.preferences.show_recents = show;
+            let controls = frame(&ctx, &mut editor, vec![]);
+            assert!(controls.contains_key("Open") && controls.contains_key("Start empty"));
+            assert!(
+                controls
+                    .keys()
+                    .any(|label| label.contains("The rover needs the Library."))
+            );
+        }
+        click(&ctx, &mut editor, "Start empty");
+        let empty = frame(&ctx, &mut editor, vec![]);
+        assert!(empty.contains_key("Place a box"));
+        editor.request(Intent::Close);
+        let recent = frame(&ctx, &mut editor, vec![]);
+        assert!(editor.session.is_none());
+        assert!(
+            !recent
+                .keys()
+                .any(|label| label.contains("The rover needs the Library."))
+        );
+    }
+
+    #[test]
+    fn startup_draws_the_loading_mark_and_focuses_drive_without_moving() {
+        use super::*;
+
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        ctx.enable_accesskit();
+        let mut editor = Editor::empty(Preferences::default());
+        let local = state::state_directory().join("untitled");
+        std::fs::create_dir_all(&local).unwrap();
+        let isolated = tempfile::tempdir_in(&local).unwrap();
+        let mut startup = StartupScreen(Some(StartupLaunch {
+            path: None,
+            drafts: isolated.path().to_owned(),
             job: None,
         }));
         let frame = |startup: &mut StartupScreen, editor: &mut Editor, loading| {
@@ -3164,9 +3074,57 @@ mod lifecycle_qualification {
             .filter_map(|(_, node)| node.label());
         assert!(names.any(|label| label == "Phoxal"));
         output.drop_without_applying_deltas();
-        startup.0.as_mut().unwrap().visible_since = Some(Instant::now() - Duration::from_secs(1));
-        frame(&mut startup, &mut editor, false).drop_without_applying_deltas();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while startup.0.is_some() {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280., 720.),
+                    )),
+                    // A launch key held down as the room appears must never drive.
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ui| {
+                    if !startup.show(ui.ctx(), &mut editor) {
+                        crate::workbench::show(
+                            ui.ctx(),
+                            &mut editor,
+                            &mut bevy_egui::EguiClipboard::default(),
+                        );
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(editor.untitled(), "{:?}", editor.error);
+        assert!(editor.preferences.recents.is_empty());
+        assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
         assert!(startup.0.is_none());
+        let labels = crate::ui_qualification::frame(&ctx, &mut editor, vec![]);
+        let drive = ctx.data(|data| {
+            data.get_temp::<std::collections::BTreeMap<String, u64>>(egui::Id::new(
+                "control-test-widget-ids",
+            ))
+            .unwrap()["Hold to drive"]
+        });
+        assert_eq!(
+            ctx.memory(|m| m.focused()).map(|id| id.value()),
+            Some(drive)
+        );
+        assert!(labels.contains_key("Hold Space. Release to coast."));
+        assert!(editor.run.input.is_none() && !editor.run.preparing);
+        assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
     }
 
     #[test]
@@ -3305,7 +3263,7 @@ mod lifecycle_qualification {
         editor.enter(&InstanceId::new("left").unwrap()).unwrap();
         assert!(!editor.editable());
         editor
-            .execute(Intent::OpenSource(linked.join("component.xml")))
+            .open_independent_source(linked.join("component.xml"))
             .unwrap();
         assert!(editor.editable());
         let crate::source::Definition::Assembly(mut component) =
@@ -3320,7 +3278,7 @@ mod lifecycle_qualification {
             )])
             .unwrap();
         editor.save().unwrap();
-        editor.execute(Intent::ReturnToScene).unwrap();
+        crate::workbench::activity::navigate_entity_history(&mut editor, false).unwrap();
         editor.run.poll();
         assert_eq!(editor.run.state.mode, crate::run::Mode::Paused);
         assert!(Arc::ptr_eq(

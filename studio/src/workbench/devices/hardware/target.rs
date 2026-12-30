@@ -1,6 +1,6 @@
 //! Authored execution target and its compile check.
 use crate::{
-    app::{Editor, Intent},
+    app::Editor,
     resources::Origin,
     source::{Computing, Definition, Edit, SystemHost},
     ui::{self, icons::Icon, theme, widgets},
@@ -41,7 +41,7 @@ pub(super) fn show(ui: &mut egui::Ui, editor: &mut Editor, authored: Option<&Sys
     ui.add_space(theme::SECTION_GAP);
     crate::software_check::hardware::show(ui, editor, target.as_ref(), editing_cable);
     ui.add_space(theme::GAP);
-    ui.weak("Choose HW Test on the left rail to connect to a device.");
+    ui.weak("Open Hardware Test to select a device and review authorization.");
 }
 
 fn choose_host(ui: &mut egui::Ui, editor: &mut Editor, authored: Option<&SystemHost>) {
@@ -104,8 +104,9 @@ fn choose_host(ui: &mut egui::Ui, editor: &mut Editor, authored: Option<&SystemH
             true,
         )
         .clicked()
+        && let Err(error) = editor.open_independent_source(source)
     {
-        editor.request(Intent::OpenSource(source));
+        editor.fail(error);
     }
     if next.as_ref() != authored
         && let Err(error) = editor.apply(&[Edit::SetSystemHost(next)])

@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, path::Path};
 
 const DISPLAY_LIMIT: usize = 64;
 const SOURCE_WIDTH: f32 = 135.;
-const OPEN_DRIVER: &str = "Open Driver in Devices";
+const OPEN_DRIVER: &str = "Open Driver in Wiring";
 
 #[derive(Clone, Default)]
 struct View {

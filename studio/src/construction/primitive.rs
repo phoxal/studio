@@ -1,7 +1,7 @@
 //! Direct primitive placement on the construction plane or a visible Solid face.
 
 use super::{DQuat, DVec3, Editor, Geometry, Pose, Solid, egui, theme, widgets};
-use crate::{camera, viewport, workbench::spatial};
+use crate::{viewport, workbench::spatial};
 
 const MIN_LENGTH: f64 = 1e-6;
 const MAX_LENGTH: f64 = 1e3;
@@ -47,6 +47,25 @@ impl Task {
             preferred_dimension: 0,
             handles: Default::default(),
         })
+    }
+
+    fn pin(&mut self, anchor: Anchor, dimensions: [f64; 3], factor: f64) {
+        self.anchor = Some(anchor);
+        self.fields =
+            dimensions.map(|value| crate::ui::quantity::compact_trimmed(value / factor, 8));
+    }
+
+    pub(super) fn start_at(&mut self, editor: &Editor, solid: &mut Solid, [x, y]: [f64; 2]) {
+        let Some(dimensions) = self.kind.dimensions(&solid.geometry) else {
+            return;
+        };
+        let anchor = Anchor {
+            point: DVec3::new(x, y, 0.),
+            normal: DVec3::Z,
+            snapped: false,
+        };
+        self.kind.position(solid, anchor, dimensions);
+        self.pin(anchor, dimensions, super::length_display(editor).1);
     }
 
     pub(super) fn prompt(&self) -> &'static str {
@@ -192,11 +211,10 @@ pub(super) fn initial_extent(editor: &Editor) -> f64 {
     }
 }
 
-fn placement(editor: &Editor, pointer: egui::Pos2) -> Option<Anchor> {
-    if let Some(hit) = viewport::surface(editor, pointer)
-        && let Some(body) = viewport::bodies(editor)
-            .into_iter()
-            .find(|body| body.address == hit.body)
+fn placement(editor: &Editor, pointer: egui::Pos2, mods: egui::Modifiers) -> Option<Anchor> {
+    let bodies = viewport::bodies(editor);
+    if let Some(hit) = viewport::surface_among(editor, pointer, &bodies)
+        && let Some(body) = bodies.iter().find(|body| body.address == hit.body)
     {
         let normal = DVec3::from_array(hit.normal).try_normalize()?;
         let point = DVec3::from_array(hit.position);
@@ -205,14 +223,14 @@ fn placement(editor: &Editor, pointer: egui::Pos2) -> Option<Anchor> {
             normal,
             snapped: false,
         };
-        if let Some((low, high)) = viewport::body_bounds(editor, &body) {
+        if let Some((low, high)) = viewport::body_bounds(editor, body) {
             let local_center = (DVec3::from_array(low) + DVec3::from_array(high)) * 0.5;
             let center = DVec3::from_array(body.pose.position)
                 + DQuat::from_array(body.pose.rotation) * local_center;
             let candidate = center + normal * (point - center).dot(normal);
             if let Some(screen) = spatial::project(editor, candidate)
                 && screen.distance(pointer) <= 24.
-                && let Some(proof) = viewport::surface(editor, screen)
+                && let Some(proof) = viewport::surface_among(editor, screen, &bodies)
                 && proof.body == hit.body
                 && DVec3::from_array(proof.normal).dot(normal) > 0.999
                 && (DVec3::from_array(proof.position) - candidate).length() < 1e-5
@@ -223,15 +241,9 @@ fn placement(editor: &Editor, pointer: egui::Pos2) -> Option<Anchor> {
         }
         return Some(anchor);
     }
-    let (origin, ray) = editor.view.ray(editor.canvas, pointer);
-    let origin = DVec3::from_array(camera::canonical(origin));
-    let ray = DVec3::from_array(camera::canonical(ray));
-    if ray.z.abs() < 1e-9 {
-        return None;
-    }
-    let distance = -origin.z / ray.z;
-    (distance >= 0.).then(|| Anchor {
-        point: origin + ray * distance,
+    let [x, y] = super::point_on_grid(editor, pointer, 0., mods)?;
+    Some(Anchor {
+        point: DVec3::new(x, y, 0.),
         normal: DVec3::Z,
         snapped: false,
     })
@@ -392,7 +404,7 @@ pub(crate) fn canvas(
     } else if enabled {
         let anchor = canvas
             .hover_pos()
-            .and_then(|pointer| placement(editor, pointer))
+            .and_then(|pointer| placement(editor, pointer, ctx.input(|i| i.modifiers)))
             .or_else(|| {
                 ctx.input(|input| input.key_pressed(egui::Key::Enter))
                     .then_some(Anchor {
@@ -419,10 +431,7 @@ pub(crate) fn canvas(
             if (canvas.clicked() && !ctx.input(|input| input.modifiers.alt))
                 || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
             {
-                task.anchor = Some(anchor);
-                let factor = super::length_display(editor).1;
-                task.fields =
-                    dimensions.map(|value| crate::ui::quantity::compact_trimmed(value / factor, 8));
+                task.pin(anchor, dimensions, super::length_display(editor).1);
             }
         }
     }

@@ -12,15 +12,15 @@ pub(in crate::workbench) struct Action {
     run: fn(&mut Editor),
 }
 
-macro_rules! phase_action {
-    ($phase:ident, $icon:ident, $label:literal, $detail:literal) => {
+macro_rules! activity_action {
+    ($activity:ident, $icon:ident, $label:literal, $detail:literal) => {
         Action {
             label: $label,
             detail: $detail,
             icon: Icon::$icon,
             shortcut: None,
-            enabled: |editor| activity::Phase::$phase.available(editor),
-            run: |editor| activity::Phase::$phase.select(editor),
+            enabled: |editor| Activity::$activity.available(editor),
+            run: |editor| Activity::$activity.switch_here(editor),
         }
     };
 }
@@ -109,6 +109,27 @@ fn consume_workspace_shortcut(ctx: &egui::Context, shortcut: egui::KeyboardShort
     })
 }
 
+pub(in crate::workbench) const EMPTY_ROOM: Action = Action {
+    label: "Start empty",
+    detail: "Open a room with a ground plane and no objects.",
+    icon: Icon::Plus,
+    shortcut: Some(egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND,
+        egui::Key::N,
+    )),
+    enabled: can_open_source,
+    run: |editor| editor.new_document(Kind::Scenario),
+};
+
+pub(in crate::workbench) const STARTER: Action = Action {
+    label: "Open starter room",
+    detail: "Try a fresh rover, front camera and movable crate.",
+    icon: Icon::Scene,
+    shortcut: None,
+    enabled: can_open_source,
+    run: |editor| editor.request(crate::app::Intent::Starter),
+};
+
 pub(in crate::workbench) const NEW_PROJECT: Action = Action {
     label: "New Project",
     detail: "Start with a System or Component.",
@@ -119,8 +140,8 @@ pub(in crate::workbench) const NEW_PROJECT: Action = Action {
 };
 
 pub(in crate::workbench) const OPEN_PROJECT: Action = Action {
-    label: "Open Project",
-    detail: "Open a Project or a standalone definition.",
+    label: "Open file",
+    detail: "Open a saved room, robot, component or project.",
     icon: Icon::Folder,
     shortcut: Some(egui::KeyboardShortcut::new(
         egui::Modifiers::COMMAND,
@@ -213,7 +234,85 @@ pub(in crate::workbench) const LIBRARY: Action = Action {
     },
 };
 
+macro_rules! playback {
+    ($control:ident) => {{
+        const CONTROL: crate::run_ui::Control = crate::run_ui::Control::$control;
+        Action {
+            icon: CONTROL.presentation().0,
+            label: CONTROL.presentation().1,
+            detail: CONTROL.presentation().2,
+            shortcut: None,
+            enabled: |editor| CONTROL.available(editor),
+            run: |editor| CONTROL.invoke(editor),
+        }
+    }};
+}
+
 pub(super) const ACTIONS: &[Action] = &[
+    EMPTY_ROOM,
+    STARTER,
+    playback!(Play),
+    playback!(PlayChanges),
+    playback!(Pause),
+    playback!(Resume),
+    playback!(Step),
+    playback!(Stop),
+    playback!(Reset),
+    playback!(EditStart),
+    playback!(BackToRun),
+    playback!(BackToLive),
+    Action {
+        label: "Move",
+        detail: "Change an object's starting position or rotation.",
+        icon: Icon::Move,
+        shortcut: None,
+        enabled: viewport_commands::can_move_in_room,
+        run: viewport_commands::move_in_room,
+    },
+    Action {
+        label: "Place a box",
+        detail: "Drop a box above the floor to try gravity.",
+        icon: Icon::Box,
+        shortcut: None,
+        enabled: crate::scene_ui::can_add_part,
+        run: |editor| {
+            if let Err(error) = crate::scene_ui::RoomPart::Box.begin(editor) {
+                editor.fail(error);
+            }
+        },
+    },
+    Action {
+        label: "Robot chassis",
+        detail: "Place a chassis and open it to add motors and sensors.",
+        icon: Icon::System,
+        shortcut: None,
+        enabled: crate::scene_ui::can_add_part,
+        run: |editor| {
+            if let Err(error) = crate::scene_ui::RoomPart::Chassis.begin(editor) {
+                editor.fail(error);
+            }
+        },
+    },
+    Action {
+        label: "Run Test…",
+        detail: "Choose how to run this room’s automated checks.",
+        icon: Icon::Play,
+        shortcut: None,
+        enabled: |editor| crate::scenario_ui::available_test(editor).is_some(),
+        run: |editor| {
+            if let Some(id) = crate::scenario_ui::available_test(editor) {
+                crate::scenario_ui::open_program(editor, id);
+            }
+        },
+    },
+    Action {
+        label: "Run Folder Tests…",
+        detail: "Check the test programs in this folder and its subfolders.",
+        icon: Icon::Play,
+        shortcut: None,
+        enabled: |editor| file_actions::FileAction::RunFolderTests.available(editor),
+        run: |editor| file_actions::FileAction::RunFolderTests.invoke(editor),
+    },
     NEW_PROJECT,
     OPEN_PROJECT,
     SAVE,
@@ -223,43 +322,37 @@ pub(super) const ACTIONS: &[Action] = &[
     COMPONENTS,
     SCENES,
     SCENARIOS,
-    phase_action!(
-        Assemble,
-        System,
-        "Go to Assemble",
-        "Place and connect Components in this System."
-    ),
-    phase_action!(
+    activity_action!(
         Design,
         Design,
-        "Go to Design",
-        "Edit the current definition."
+        "Edit design",
+        "Edit the robot or component."
     ),
-    phase_action!(
-        Devices,
+    activity_action!(
+        Wiring,
         Driver,
-        "Go to Devices",
-        "Work on the current definition’s software."
+        "Open wiring",
+        "Inspect wiring and installed programs."
     ),
-    phase_action!(Test, Experiment, "Go to Test", "Test the current assembly."),
-    phase_action!(
-        Simulate,
-        Play,
-        "Go to Simulate",
-        "Set up the current definition for simulation."
+    activity_action!(
+        Hardware,
+        Hardware,
+        "Open hardware",
+        "Review hardware connections and supervised testing."
     ),
-    phase_action!(
-        Configure,
-        Settings,
-        "Go to Setup",
-        "Edit the current Scenario’s setup."
-    ),
-    phase_action!(
-        Run,
-        Play,
-        "Go to Play",
-        "Open the current Scenario’s run workspace."
-    ),
+    Action {
+        label: "Place in a room",
+        detail: "Open an editable setup with this design on the ground.",
+        icon: Icon::Scene,
+        shortcut: None,
+        enabled: |editor| {
+            editor
+                .document()
+                .is_some_and(|doc| doc.kind().is_assembly())
+                && crate::setup::placement_blocker(editor).is_none()
+        },
+        run: Editor::new_scenario_from_active,
+    },
     Action {
         label: "Frame Selection",
         detail: "Fit the viewport to the selection.",
@@ -271,14 +364,14 @@ pub(super) const ACTIONS: &[Action] = &[
         enabled: |editor| {
             has_model_viewport(editor)
                 && (editor.selected().is_some()
-                    || (Activity::current(editor) == Activity::Test
+                    || (Activity::current(editor) == Activity::Setup
                         && crate::run_ui::inspector(editor).selection.is_some()))
         },
         run: crate::viewport::fit,
     },
     Action {
         label: "Frame All",
-        detail: "Fit the viewport to the displayed model.",
+        detail: "Fit the whole model in the viewport.",
         icon: Icon::Maximize,
         shortcut: Some(egui::KeyboardShortcut::new(
             egui::Modifiers::SHIFT,
@@ -301,9 +394,9 @@ pub(super) const ACTIONS: &[Action] = &[
         icon: Icon::View,
         shortcut: None,
         enabled: |editor| {
-            Activity::current(editor) == Activity::Test && crate::run_ui::charts::available(editor)
+            Activity::current(editor) == Activity::Setup && crate::run_ui::charts::available(editor)
         },
-        run: show_test_charts,
+        run: show_charts,
     },
     LIBRARY,
     Action {
@@ -314,7 +407,7 @@ pub(super) const ACTIONS: &[Action] = &[
         enabled: |editor| editor.design_draft.is_none() && project_manifest(editor).is_some(),
         run: |editor| {
             if let Some(path) = project_path(editor) {
-                crate::project_settings::open(editor, &path);
+                crate::project_settings::Action::Settings.open(editor, &path);
             }
         },
     },
@@ -322,7 +415,7 @@ pub(super) const ACTIONS: &[Action] = &[
 ];
 
 fn can_open_source(editor: &Editor) -> bool {
-    editor.design_draft.is_none() && !crate::scenario_ui::visual_active(editor)
+    editor.tab_navigation_allowed().is_ok() && !crate::scenario_ui::visual_active(editor)
 }
 
 fn project_manifest(editor: &Editor) -> Option<&std::path::Path> {

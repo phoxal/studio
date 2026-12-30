@@ -17,15 +17,13 @@ pub(crate) struct Context {
 impl Context {
     pub(crate) fn for_editor(editor: &Editor) -> Self {
         let Some(root) = &editor.resolved else {
-            return Self::default_preview();
+            return Self::default_setup();
         };
         root.world
             .as_ref()
-            .map_or_else(Self::default_preview, |world| Self {
+            .map_or_else(Self::default_setup, |world| Self {
                 step_ns: world.environment.step_ns,
-                world: if crate::try_system::owns_session(editor) {
-                    "the simulation preview"
-                } else if root.root().kind() == Kind::Scenario {
+                world: if root.root().kind() == Kind::Scenario {
                     "Scenario"
                 } else {
                     "Scene"
@@ -33,10 +31,10 @@ impl Context {
             })
     }
 
-    fn default_preview() -> Self {
+    fn default_setup() -> Self {
         Self {
             step_ns: Environment::DEFAULT_SCENE_STEP_NS,
-            world: "the simulation preview",
+            world: "the default setup",
         }
     }
 

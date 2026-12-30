@@ -151,16 +151,55 @@ impl Sources {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Purpose {
-    Play,
+/// Only an explicit program or test request may load executable packages.
+/// Both readiness checks and final capture resolve this policy against their own inputs.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Purpose {
+    #[default]
+    Manual,
+    Programs,
     Test,
-    Devices,
+}
+
+impl Purpose {
+    pub(crate) fn plan(self, root: &ResolvedRoot, step_ns: u64) -> crate::resources::Plan {
+        use crate::resources::Plan;
+        match self {
+            Self::Manual => Plan::devices(root, step_ns),
+            Self::Programs => Plan::resolve(root, step_ns),
+            Self::Test => {
+                let mut plan = Plan::resolve(root, step_ns);
+                plan.allow_unassigned_drivers();
+                plan
+            }
+        }
+    }
+
+    pub(crate) fn hosts(
+        self,
+        plan: &crate::resources::Plan,
+        mode: HostMode,
+    ) -> Result<LinuxHosts, String> {
+        if self == Self::Manual || mode != HostMode::LinuxVm {
+            return Ok(LinuxHosts::default());
+        }
+        let hosts = LinuxHosts::from_plan(plan)?;
+        Ok(if self == Self::Test {
+            hosts.with_scenario()
+        } else {
+            hosts
+        })
+    }
 }
 
 #[derive(Clone)]
 pub struct Prepared {
-    pub(crate) devices_only: bool,
+    pub(crate) purpose: Purpose,
+    /// Top-level participants with direct commands or sensor checks in this capture.
+    pub(crate) subjects: Vec<InstanceId>,
     pub root: ResolvedRoot,
     pub graph: Graph,
     pub assets: assets::Prepared,
@@ -177,6 +216,59 @@ pub struct Prepared {
     pub(super) charging: Vec<charging::Port>,
     pub(super) vacuums: Vec<vacuum::Model>,
 }
+#[derive(Default)]
+pub(crate) struct Equipment {
+    pub solids: usize,
+    pub actuators: usize,
+    pub lights: usize,
+    pub grippers: usize,
+    pub cameras: bool,
+    pub range: bool,
+}
+
+impl Equipment {
+    pub fn interactive(&self) -> bool {
+        self.actuators + self.lights + self.grippers != 0 || self.cameras || self.range
+    }
+}
+
+/// Aggregate nested devices by the participant that can actually command them.
+/// A camera's color and depth streams belong to the same participant.
+pub(crate) fn equipment(root: &ResolvedRoot) -> BTreeMap<&InstanceId, Equipment> {
+    let mut objects = BTreeMap::<_, Equipment>::new();
+    for occurrence in &root.occurrences {
+        let Some(id) = occurrence.path.instances.first() else {
+            continue;
+        };
+        let crate::source::Definition::Assembly(part) =
+            root.definitions[&occurrence.source].document.definition()
+        else {
+            continue;
+        };
+        let counts = objects.entry(id).or_default();
+        counts.solids += part.solids.len();
+        counts.actuators += part.joints.iter().filter(|j| j.actuation.is_some()).count();
+        counts.lights += part.lights.len();
+        counts.grippers += part.vacuums.len();
+        for sensor in &part.perception_sensors {
+            if sensor.camera.is_some() {
+                counts.cameras = true;
+            } else {
+                counts.range = true;
+            }
+        }
+    }
+    objects
+}
+
+pub(crate) fn manual_subjects(root: &ResolvedRoot) -> Vec<InstanceId> {
+    equipment(root)
+        .into_iter()
+        .filter(|(_, counts)| counts.interactive())
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 impl Prepared {
     pub(crate) fn startup_stage(&self) -> PreparationStage {
         let hosts = &self.powered.hosts;
@@ -231,30 +323,14 @@ impl Prepared {
         host_mode: HostMode,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
-        Self::capture_resolved_for_play(
+        Self::capture_world(
             resolution::resolve(path)?.into(),
             cancel,
             report,
             host_mode,
-            false,
+            Purpose::Programs,
             progress,
         )
-    }
-
-    pub(super) fn capture_resolved_for_play(
-        sources: Sources,
-        cancel: &AtomicBool,
-        report: Option<&SyncSender<crate::powered::PreparationUpdate>>,
-        host_mode: HostMode,
-        devices_only: bool,
-        progress: impl Fn(PreparationStage),
-    ) -> Result<Arc<Self>, String> {
-        let purpose = if devices_only {
-            Purpose::Devices
-        } else {
-            Purpose::Play
-        };
-        Self::capture_world(sources, cancel, report, purpose, host_mode, None, progress)
     }
 
     pub(crate) fn capture_scenario_test(
@@ -262,41 +338,31 @@ impl Prepared {
         cancel: &AtomicBool,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
-        Self::capture_world(
-            resolution::resolve(path)?.into(),
-            cancel,
-            None,
-            Purpose::Test,
-            HostMode::LinuxVm,
-            None,
-            progress,
-        )
+        Self::capture_saved(resolution::resolve(path)?, Purpose::Test, cancel, progress)
     }
 
-    pub(crate) fn capture_cli_run(
+    pub(crate) fn capture_saved(
         root: ResolvedRoot,
+        purpose: Purpose,
         cancel: &AtomicBool,
-        preview_kind: Option<Kind>,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
         Self::capture_world(
             root.into(),
             cancel,
             None,
-            Purpose::Play,
             HostMode::LinuxVm,
-            preview_kind,
+            purpose,
             progress,
         )
     }
 
-    fn capture_world(
+    pub(super) fn capture_world(
         sources: Sources,
         cancel: &AtomicBool,
         report: Option<&SyncSender<crate::powered::PreparationUpdate>>,
-        purpose: Purpose,
         host_mode: HostMode,
-        preview_kind: Option<Kind>,
+        purpose: Purpose,
         progress: impl Fn(PreparationStage),
     ) -> Result<Arc<Self>, String> {
         let Sources { root, drafts } = sources;
@@ -332,41 +398,24 @@ impl Prepared {
         for body in graph.bodies.values() {
             if body.solid.collider == Collider::StaticMesh && !fixed.contains(&body.address) {
                 return Err(format!(
-                    "{}: a fixed triangle mesh must be the only Solid in a fixed world placement",
-                    body.address
+                    "{} uses a fixed triangle mesh. Place it in the room on its own and keep it fixed during play.",
+                    graph.names[&body.address]
                 ));
             }
         }
         let vacuums = vacuum::capture(&root, &graph)?;
-        let scenario_test = purpose == Purpose::Test;
-        let devices_only = purpose == Purpose::Devices;
-        let mut plan = if devices_only {
-            crate::resources::Plan::devices(&root, environment.step_ns)
-        } else {
-            crate::resources::Plan::resolve(&root, environment.step_ns)
-        };
-        if scenario_test {
-            plan.allow_unassigned_drivers();
-        }
+        let plan = purpose.plan(&root, environment.step_ns);
         plan.require_valid()?;
-        if let Some(kind) = preview_kind {
-            crate::try_system::require_preview_content(&graph, &plan, kind)?;
-        }
-        if !devices_only && host_mode == HostMode::LinuxVm {
-            let hosts = LinuxHosts::from_plan(&plan)?;
-            let hosts = if scenario_test {
-                hosts.with_scenario()
-            } else {
-                hosts
-            };
-            hosts.readiness()?.prepare(cancel, |stage| {
+        purpose
+            .hosts(&plan, host_mode)?
+            .readiness()?
+            .prepare(cancel, |stage| {
                 progress(PreparationStage::Environment(stage))
             })?;
-        }
         if !plan.drivers.is_empty() {
             progress(PreparationStage::Application);
         }
-        let powered = if devices_only {
+        let powered = if purpose == Purpose::Manual {
             crate::powered::Prepared::devices(&root, plan, environment.step_ns)?
         } else {
             crate::powered::build::prepare(
@@ -376,7 +425,7 @@ impl Prepared {
                 environment.step_ns,
                 cancel,
                 report,
-                !scenario_test,
+                purpose != Purpose::Test,
             )?
         };
         progress(PreparationStage::Geometry);
@@ -447,7 +496,7 @@ impl Prepared {
         hash.update(b"phoxal.schema1.world.rapier-f64-0.36.1.material-defaults-v1.compounds\0");
         hash.update(std::env::consts::OS);
         hash.update(std::env::consts::ARCH);
-        if devices_only {
+        if purpose == Purpose::Manual {
             hash.update(b"manual devices");
         } else {
             hash.update(host_mode.transport().as_bytes());
@@ -503,8 +552,14 @@ impl Prepared {
                 Some((id.clone(), assets::key(&body.source, &body.solid.geometry)?))
             })
             .collect();
+        let subjects = if purpose == Purpose::Manual {
+            manual_subjects(&root)
+        } else {
+            Vec::new()
+        };
         Ok(Arc::new(Self {
-            devices_only,
+            purpose,
+            subjects,
             root,
             graph,
             assets,

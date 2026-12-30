@@ -217,14 +217,9 @@ impl Task {
         }
         product.check_inputs()?;
         if let Some((key, asset)) = &product.asset {
-            super::publish_asset(editor, &self.owner, &key.path, &asset.source)?;
+            super::publish_asset(editor, &self.owner, key, asset)?;
         }
         editor.apply(&product.edits)?;
-        if let Some((_, asset)) = &product.asset
-            && let Some(key) = assets::key(&self.owner, &product.solid.geometry)
-        {
-            editor.assets.ready.insert(key, asset.clone());
-        }
         crate::workbench::spatial::select_only(editor);
         editor.construction.clear_selection();
         editor.select(product.solid.id.clone());

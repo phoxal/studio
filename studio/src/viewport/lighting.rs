@@ -25,19 +25,19 @@ pub(crate) struct WorldPreview {
 pub(super) struct Ground;
 
 const GROUND_WIDTH_M: f32 = 2000.;
-const TILE_M: f32 = 0.2;
-
-// Two squares per repeat. Build the exact filtered levels once, including
-// the average at the horizon, so distant checks don't flicker during motion.
-fn checkerboard() -> Image {
+// One metre per repeat. The material provides scale without putting
+// authored geometry or markings into the robot's camera samples.
+fn floor_grid(theme: Theme) -> Image {
     use bevy::{
         asset::RenderAssetUsages,
         image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
         render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     };
-    const SIZE: u32 = 64;
-    const DARK: u8 = 145;
-    const LIGHT: u8 = 255;
+    const SIZE: u32 = 512;
+    let (base, minor, major, tick) = match theme {
+        Theme::Dark => (112, 145, 183, 238),
+        Theme::Light => (210, 178, 147, 94),
+    };
     let mut image = Image::new_uninit(
         Extent3d {
             width: SIZE,
@@ -49,21 +49,45 @@ fn checkerboard() -> Image {
         RenderAssetUsages::default(),
     );
     image.texture_descriptor.mip_level_count = SIZE.ilog2() + 1;
-    let mut pixels = Vec::new();
-    for level in 0..image.texture_descriptor.mip_level_count {
-        let side = SIZE >> level;
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 16 / 3) as usize);
+    let distance = |index: u32, pitch: f32| {
+        let p = (index as f32 + 0.5) / SIZE as f32;
+        (p - (p / pitch).round() * pitch).abs()
+    };
+    for y in 0..SIZE {
+        let dy = distance(y, 0.2);
+        for x in 0..SIZE {
+            let dx = distance(x, 0.2);
+            let ink = if dx.min(dy) < 0.0016 && dx.max(dy) < 0.012 {
+                tick
+            } else if distance(x, 1.).min(distance(y, 1.)) < 0.002 {
+                major
+            } else if dx.min(dy) < 0.0015 {
+                minor
+            } else {
+                base
+            };
+            pixels.extend_from_slice(&[ink, ink, ink, 255]);
+        }
+    }
+    // Downsample each level in linear space to keep subpixel lines stable
+    // when the eye moves or looks across many metres of floor.
+    let mut offset = 0;
+    for level in 1..image.texture_descriptor.mip_level_count {
+        let side = (SIZE >> level) as usize;
+        let stride = side * 8;
         for y in 0..side {
             for x in 0..side {
-                let value = if side == 1 {
-                    DARK.midpoint(LIGHT)
-                } else if (x < side / 2) == (y < side / 2) {
-                    LIGHT
-                } else {
-                    DARK
-                };
+                let i = offset + 2 * y * stride + x * 8;
+                let average = [i, i + 4, i + stride, i + stride + 4]
+                    .into_iter()
+                    .map(|j| u16::from(pixels[j]))
+                    .sum::<u16>();
+                let value = ((average + 2) / 4) as u8;
                 pixels.extend_from_slice(&[value, value, value, 255]);
             }
         }
+        offset += stride * 2 * side;
     }
     image.data = Some(pixels);
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -91,13 +115,10 @@ impl Backdrops {
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Self {
-        let checks = images.add(checkerboard());
-        let ground = |palette: &palette::Backdrop| StandardMaterial {
+        let ground = |palette: &palette::Backdrop, grid| StandardMaterial {
             base_color: Color::srgb_from_array(palette.ground),
-            base_color_texture: Some(checks.clone()),
-            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(
-                GROUND_WIDTH_M / (2. * TILE_M),
-            )),
+            base_color_texture: Some(grid),
+            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(GROUND_WIDTH_M)),
             perceptual_roughness: 1.,
             reflectance: 0.,
             ..default()
@@ -105,8 +126,11 @@ impl Backdrops {
         Self {
             dark_sky: images.add(super::workbench_sky(&palette::DARK)),
             light_sky: images.add(super::workbench_sky(&palette::LIGHT)),
-            dark_ground: materials.add(ground(&palette::DARK)),
-            light_ground: materials.add(ground(&palette::LIGHT)),
+            dark_ground: materials.add(ground(&palette::DARK, images.add(floor_grid(Theme::Dark)))),
+            light_ground: materials.add(ground(
+                &palette::LIGHT,
+                images.add(floor_grid(Theme::Light)),
+            )),
         }
     }
 
@@ -137,7 +161,7 @@ impl Backdrops {
 
 #[derive(Default)]
 pub(crate) struct Emitters {
-    emitted: BTreeMap<String, Emitter>,
+    emitted: BTreeMap<crate::assembly::Address, Emitter>,
     lens_mesh: Option<Handle<Mesh>>,
 }
 
@@ -321,39 +345,28 @@ pub(crate) fn update_world(
 
 /// Resolve emitter geometry and emitted state from the same snapshot as the viewport poses.
 pub(super) fn lights_on_body(
-    editor: &Editor,
+    component: &Assembly,
     body: &crate::assembly::Address,
-    mut show: impl FnMut(&str, Pose, [f64; 3], Option<LightBeam>, bool),
+    observation: Option<&crate::run::Observation>,
+    mut show: impl FnMut(crate::assembly::Address, Pose, [f64; 3], Option<LightBeam>, bool),
 ) {
-    let observation = editor.displayed_run().observation.as_deref();
-    let running = runtime(editor);
-    if let Some(system) = body_assembly(editor, body, running) {
-        for light in system.lights.iter().filter(|l| l.body == body.object) {
-            let address = crate::assembly::Address {
-                scope: body.scope.clone(),
-                object: light.id.clone(),
-            };
-            let on = running
-                && observation
-                    .and_then(|o| o.powered.lights.get(&address))
-                    .is_some_and(|output| output.current_on);
-            show(
-                &address.to_string(),
-                light.pose,
-                light.color,
-                light.beam.map(|mut beam| {
-                    if running && let Some(observation) = observation {
-                        beam.peak_cd = observation.tuning.get(
-                            &address,
-                            crate::run::live_inspector::Setting::LightIntensity,
-                            beam.peak_cd,
-                        );
-                    }
-                    beam
-                }),
-                on,
+    for light in component.lights.iter().filter(|l| l.body == body.object) {
+        let address = crate::assembly::Address {
+            scope: body.scope.clone(),
+            object: light.id.clone(),
+        };
+        let on = observation
+            .and_then(|o| o.powered.lights.get(&address))
+            .is_some_and(|output| output.current_on);
+        let mut beam = light.beam;
+        if let (Some(beam), Some(observation)) = (&mut beam, observation) {
+            beam.peak_cd = observation.tuning.get(
+                &address,
+                crate::run::live_inspector::Setting::LightIntensity,
+                beam.peak_cd,
             );
         }
+        show(address, light.pose, light.color, beam, on);
     }
 }
 
@@ -367,18 +380,30 @@ pub(crate) fn update_emitters(
     mut spots: Query<&mut SpotLight>,
 ) {
     let mut active = Vec::new();
-    for body in &cache.bodies {
-        lights_on_body(&editor, &body.address, |entity, pose, color, beam, on| {
-            let Some(beam) = beam.filter(|_| on) else {
-                return;
+    if runtime(&editor)
+        && let Some(observation) = editor.displayed_run().observation.as_deref()
+    {
+        for body in &cache.bodies {
+            let Some(component) = body_assembly(&editor, &body.address, true) else {
+                continue;
             };
-            let frame = mechanics::compose(body.pose, pose);
-            let origin = camera::point(frame.position);
-            let rotation = camera::rotation(frame.rotation);
-            let transform = Transform::from_translation(origin)
-                .looking_to(rotation * Vec3::Y, rotation * Vec3::X);
-            active.push((entity.to_owned(), color, beam, frame.position, transform));
-        });
+            lights_on_body(
+                component,
+                &body.address,
+                Some(observation),
+                |address, pose, color, beam, on| {
+                    let Some(beam) = beam.filter(|_| on) else {
+                        return;
+                    };
+                    let frame = mechanics::compose(body.pose, pose);
+                    let origin = camera::point(frame.position);
+                    let rotation = camera::rotation(frame.rotation);
+                    let transform = Transform::from_translation(origin)
+                        .looking_to(rotation * Vec3::Y, rotation * Vec3::X);
+                    active.push((address, color, beam, frame.position, transform));
+                },
+            );
+        }
     }
     if active.len() > MAX_LED_SHADOW_MAPS {
         let eye = editor.view.transform().translation;
@@ -510,18 +535,28 @@ mod backdrop_tests {
     }
 
     #[test]
-    fn ground_checks_alternate_in_both_directions_and_fade_to_their_mean() {
-        let image = checkerboard();
-        let side = image.width() as usize;
-        let bytes = image.data.unwrap();
-        let row = side * 4;
-        let a = bytes[0];
-        let b = bytes[row / 2];
-        assert_ne!(a, b);
-        assert_eq!(b, bytes[row * side / 2]);
-        assert_eq!(a, bytes[row * side / 2 + row / 2]);
-        assert_eq!(bytes.len(), (4 * side * side - 1) / 3 * 4);
-        assert_eq!(bytes[bytes.len() - 4], a.midpoint(b));
+    fn ground_has_twenty_centimetre_divisions_metre_lines_and_a_filtered_horizon() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let image = floor_grid(theme);
+            let side = image.width() as usize;
+            let bytes = image.data.unwrap();
+            let at = |x, y| bytes[(y * side + x) * 4];
+            let base = at(50usize, 50usize);
+            let minor = at(side / 5, 50);
+            let major = at(0, 50);
+            assert!(minor.abs_diff(base) > 0 && major.abs_diff(base) > minor.abs_diff(base));
+            assert_eq!(minor, at(50, side / 5));
+            assert_eq!(major, at(50, side - 1));
+            assert!(at(0, 0).abs_diff(base) > major.abs_diff(base));
+            assert_eq!(bytes.len(), (4 * side * side - 1) / 3 * 4);
+            let mean = bytes[..side * side * 4]
+                .iter()
+                .step_by(4)
+                .map(|p| u64::from(*p))
+                .sum::<u64>()
+                / (side * side) as u64;
+            assert!(bytes[bytes.len() - 4].abs_diff(mean as u8) <= 2);
+        }
     }
 
     #[test]

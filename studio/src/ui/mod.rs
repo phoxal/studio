@@ -1,7 +1,6 @@
 //! Shared graphite/teal visual grammar. Document owners retain editable drafts.
 pub mod annotations;
 pub(crate) mod controller;
-pub mod frosted;
 pub(crate) mod host_target;
 pub mod icons;
 pub(crate) mod material;
@@ -56,35 +55,6 @@ pub fn measurements(ctx: &egui::Context, editor: &crate::app::Editor) {
         d.insert_temp(egui::Id::new("display-decimals"), preferences.decimals);
     });
 }
-/// Compact product signature, shared by entry and other non-document surfaces.
-pub fn brand(ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.;
-        brand_symbol(ui, 32.);
-        ui.label(egui::RichText::new("PHOXAL").font(typography::semibold(21.)));
-        ui.label(
-            egui::RichText::new("STUDIO")
-                .small()
-                .color(theme::SECONDARY.color()),
-        );
-    });
-}
-pub(crate) fn brand_symbol(ui: &mut egui::Ui, size: f32) {
-    let texture = brand_texture(
-        ui.ctx(),
-        "Phoxal symbol",
-        include_bytes!("../../assets/phoxal-icon.png"),
-    );
-    ui.add(
-        egui::Image::new(&texture)
-            .uv(egui::Rect::from_min_max(
-                egui::pos2(0.1, 0.1),
-                egui::pos2(0.9, 0.9),
-            ))
-            .fit_to_exact_size(egui::Vec2::splat(size)),
-    );
-}
-
 pub(crate) fn startup(ctx: &egui::Context) {
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(theme::CHROME.color()))

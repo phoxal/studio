@@ -22,13 +22,19 @@ const WORLD: &str = "world";
 const ROBOT: &str = "controller";
 const LIMIT: usize = 16;
 const TOOLBAR_HEIGHT: f32 = 34.;
+const BODY_OFFSET: f32 = TOOLBAR_HEIGHT + 3.;
+const TITLE_HEIGHT: f32 = 30.;
+
+pub(super) fn command_area(area: egui::Rect) -> egui::Rect {
+    area.with_min_y(area.top() + BODY_OFFSET + TITLE_HEIGHT)
+}
 
 pub(super) struct State {
     pub reveal: bool,
     owner: String,
     focus: Option<String>,
     search: String,
-    commands: Option<bool>,
+    pub(super) commands: Option<bool>,
     pub commands_visible: bool,
     time: TimelineWindow,
     tiles: BTreeMap<String, Tile>,
@@ -101,7 +107,9 @@ pub(super) fn active(editor: &Editor) -> bool {
     !crate::scenario_ui::visual_active(editor)
         && crate::run_ui::scene_visible(editor)
         && editor.run.state.mode != crate::run::Mode::Stopped
-        && editor.displayed_capture().is_some()
+        && editor.displayed_capture().is_some_and(|(capture, _)| {
+            capture.purpose != crate::run::Purpose::Manual || editor.run.views_open
+        })
 }
 
 impl State {
@@ -171,14 +179,14 @@ impl State {
             }
         }
         let Some(trace) = &obs.trace else { return };
-        let frames = trace
-            .recent
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .frames
-            .clone();
-        let Some(latest) = frames.iter().rev().find(|f| !f.signals.is_empty()) else {
-            return;
+        // The dashboard draws the entire timeline with a replay cursor.
+        // Its menu describes the readings available at that cursor.
+        let (latest, frames) = {
+            let recent = trace.recent.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(latest) = recent.signals_at(obs.time_ns) else {
+                return;
+            };
+            (latest, recent.frames.clone())
         };
         let mut chosen = BTreeMap::new();
         for signal in &latest.signals {
@@ -316,7 +324,7 @@ pub(super) fn show(
         editor.run.replay.time().unwrap_or(end)
     };
     let mut hide = toolbar(ui, editor, area, &mut state, &mut tree, &ids, robot);
-    let body = area.with_min_y(area.top() + TOOLBAR_HEIGHT + 3.);
+    let body = area.with_min_y(area.top() + BODY_OFFSET);
     let mut docked = BTreeSet::new();
     ids.clear();
     tree.ids(&mut ids);
@@ -343,6 +351,20 @@ pub(super) fn show(
         &|id| docked.contains(id) && state.focus.as_ref().is_none_or(|f| f == id),
         &mut views,
     );
+    let mut data = views
+        .iter()
+        .find(|(id, _)| id == ROBOT)
+        .map(|(_, rect)| rect.with_min_y(rect.top() + TITLE_HEIGHT));
+    if !hardware {
+        // Poll and release even when the palette is hidden.
+        let canvas = if state.commands_visible {
+            command_area(area)
+        } else {
+            egui::Rect::NOTHING
+        };
+        live_controls::panel(ui, editor, canvas, data.as_mut());
+        state.reveal |= editor.activity.dashboard.reveal;
+    }
     let mut world = egui::Rect::from_min_size(body.min, egui::Vec2::ZERO);
     let mut moved = None;
     if views.is_empty() {
@@ -363,6 +385,11 @@ pub(super) fn show(
         if id == WORLD {
             world = content;
         } else {
+            let content = if id == ROBOT {
+                data.unwrap_or(content)
+            } else {
+                content
+            };
             let mut pane = child(ui, (&id, "body"), content, false);
             render(&mut pane, editor, &mut state, &id);
         }
@@ -431,7 +458,13 @@ fn render(ui: &mut egui::Ui, editor: &mut Editor, state: &mut State, id: &str) {
         return;
     }
     match &tile.source {
-        Source::Camera(address) => camera_view::preview(ui, editor, address),
+        Source::Camera(address) => {
+            if let Some(pixel) =
+                camera_view::preview(ui, editor, address).and_then(|frame| frame.pixel)
+            {
+                ui.response().on_hover_text(pixel);
+            }
+        }
         Source::Controller => {
             let mut inner = child(ui, "data", ui.max_rect().shrink(7.), false);
             if state.hardware {
@@ -591,8 +624,10 @@ fn toolbar(
             ui.close();
         }
     });
-    let small = ids.len() > 2 || state.focus.is_some() || (!hardware && !tree.has(WORLD));
-    let mut commands = state.commands.unwrap_or(!small);
+    // Leave the simulation unobstructed until someone chooses an input.
+    let mut commands = state
+        .commands
+        .unwrap_or(hardware && ids.len() <= 2 && state.focus.is_none());
     if robot && (hardware || live_controls::has_commands(editor)) {
         let enabled = hardware || !editor.run.replay.active();
         tools.separator();
@@ -626,7 +661,7 @@ fn title_bar(
     hide: &mut Option<String>,
 ) -> egui::Rect {
     let tile = &state.tiles[id];
-    let header = rect.with_max_y(rect.top() + 30.);
+    let header = rect.with_max_y(rect.top() + TITLE_HEIGHT);
     ui.painter().rect_filled(header, 0, theme::SURFACE.color());
     let mut row = child(ui, (id, "header"), header.shrink2(egui::vec2(4., 1.)), true);
     row.spacing_mut().item_spacing.x = 1.;
@@ -695,25 +730,6 @@ fn title_bar(
 }
 
 pub(crate) fn layout_owner(editor: &Editor, hardware: bool) -> String {
-    // A quick simulation has a new Scene UID on each launch. Its source
-    // remains the same, including when a draft is staged in a temporary tree.
-    if !hardware {
-        if crate::try_system::devices_only(editor)
-            && let Some(preview) = &editor.try_system
-        {
-            return format!("manual/{}", preview.visit.source.display());
-        }
-        if editor.quick_simulation()
-            && let Some(parent) = editor.simulation_parent()
-        {
-            return format!("quick/{}", parent.display());
-        }
-        if crate::try_system::active(editor)
-            && let Some(preview) = &editor.try_system
-        {
-            return format!("quick/{}", preview.visit.source.display());
-        }
-    }
     let doc = editor
         .document()
         .and_then(|d| d.header().uid.as_ref().map(ToString::to_string))

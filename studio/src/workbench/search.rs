@@ -496,10 +496,15 @@ fn rank(row: &ResultRow<'_>, query: &str, terms: &[&str]) -> Option<u8> {
     let (label, detail, _) = row.content();
     let label = label.to_lowercase();
     let detail = detail.to_lowercase();
-    if !terms
-        .iter()
-        .all(|term| label.contains(term) || detail.contains(term))
-    {
+    if !terms.iter().all(|term| {
+        label.contains(term)
+            || match row {
+                ResultRow::Action(_) => detail
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word.starts_with(term)),
+                ResultRow::Project(_) => detail.contains(term),
+            }
+    }) {
         return None;
     }
     Some(if label == query.trim() {
@@ -616,35 +621,89 @@ mod tests {
     }
 
     #[test]
-    fn search_returns_from_simulation_to_the_owners_authoring_activity() {
-        use crate::{documents::DocumentSession, source::Kind};
-        use phoxal::model::identity::DefinitionUid;
+    fn search_for_move_play_and_pause_uses_the_room_controls() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = crate::setup::starter::instantiate(directory.path()).unwrap();
+        let mut editor = Editor::testing(crate::documents::DocumentSession::open(entry).unwrap());
+        let ctx = context();
+        let select = |editor: &mut Editor, command: &str| {
+            frame(&ctx, editor, vec![]);
+            frame(&ctx, editor, vec![]);
+            assert!(can_open(editor), "cannot open search for {command}");
+            frame(
+                &ctx,
+                editor,
+                vec![key(
+                    egui::Key::P,
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                )],
+            );
+            frame(&ctx, editor, vec![]);
+            assert!(active(editor), "search stayed closed for {command}");
+            let results = frame(&ctx, editor, vec![egui::Event::Text(command.to_owned())]);
+            assert!(
+                results
+                    .keys()
+                    .any(|label| label.starts_with(&format!("{command} · "))),
+                "{:?}",
+                results.keys()
+            );
+            assert!(!results.keys().any(|label| label.starts_with("Frame All ·")));
+            frame(
+                &ctx,
+                editor,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+            assert!(!active(editor));
+        };
+        editor.select(phoxal::model::identity::ObjectId::new("crate").unwrap());
+        select(&mut editor, "Move");
+        assert!(super::super::spatial::room_move(&editor));
+        frame(
+            &ctx,
+            &mut editor,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(!super::super::spatial::room_move(&editor));
+        select(&mut editor, "Play");
+        assert!(editor.run.preparing);
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let wait = |editor: &mut Editor, mode| {
+            while editor.run.state.mode != mode {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{:?} {:?}",
+                    editor.error,
+                    editor.run.error
+                );
+                std::thread::sleep(Duration::from_millis(5));
+                editor.poll();
+            }
+        };
+        wait(&mut editor, crate::run::Mode::Running);
+        select(&mut editor, "Pause");
+        wait(&mut editor, crate::run::Mode::Paused);
+        select(&mut editor, "Stop");
+        assert_eq!(editor.run.state.mode, crate::run::Mode::Stopped);
+    }
 
-        let action = |label: &str| {
-            actions::ACTIONS
+    #[test]
+    fn inspecting_wiring_or_hardware_never_starts_simulation() {
+        let mut editor = Editor::testing(
+            crate::documents::DocumentSession::open(crate::test_data::path(
+                "examples/robotics/differential-drive/system.xml",
+            ))
+            .unwrap(),
+        );
+        for label in ["Open wiring", "Edit design", "Open hardware", "Edit design"] {
+            let action = actions::ACTIONS
                 .iter()
                 .find(|action| action.label == label)
-                .unwrap()
-        };
-        for (kind, destination, other) in [
-            (Kind::System, "Go to Assemble", "Go to Design"),
-            (Kind::Component, "Go to Design", "Go to Assemble"),
-        ] {
-            let directory = tempfile::tempdir().unwrap();
-            let uid = DefinitionUid::from_bytes([1; 16]).unwrap();
-            let mut session =
-                DocumentSession::create(directory.path(), kind, uid, "Robot").unwrap();
-            session.save().unwrap();
-            let owner = session.entry.clone();
-            let mut editor = Editor::testing(session);
-            action("Go to Simulate").invoke(&mut editor);
-            assert!(editor.quick_simulation(), "{:?}", editor.error);
-            assert!(!action("Go to Simulate").available(&editor));
-            assert!(!action(other).available(&editor));
-            action(destination).invoke(&mut editor);
-            assert_eq!(editor.active.as_ref(), Some(&owner));
-            assert!(!action(destination).available(&editor));
-            assert!(action("Go to Devices").available(&editor));
+                .unwrap();
+            assert!(action.available(&editor), "{label}");
+            action.invoke(&mut editor);
+            assert!(!editor.run.preparing && editor.run.state.mode == crate::run::Mode::Stopped);
+            assert_eq!(editor.document_tabs().len(), 1);
         }
     }
 
@@ -691,17 +750,17 @@ mod tests {
         let labels = frame(
             &ctx,
             &mut editor,
-            vec![egui::Event::Text("go to".to_owned())],
+            vec![egui::Event::Text("open".to_owned())],
         );
         assert!(
             labels
                 .keys()
-                .any(|label| label.starts_with("Go to Devices ·"))
+                .any(|label| label.starts_with("Open wiring ·"))
         );
         assert!(
             labels
                 .keys()
-                .any(|label| label.starts_with("Go to Simulate ·"))
+                .any(|label| label.starts_with("Open hardware ·"))
         );
         frame(
             &ctx,
@@ -715,13 +774,14 @@ mod tests {
             vec![key(egui::Key::ArrowUp, egui::Modifiers::NONE)],
         );
         assert_eq!(editor.activity.search.as_ref().unwrap().selected, 0);
+        frame(&ctx, &mut editor, vec![egui::Event::Text(" wiring".into())]);
         frame(
             &ctx,
             &mut editor,
             vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
         );
         assert!(!active(&editor));
-        assert_eq!(Activity::current(&editor), Activity::Devices);
+        assert_eq!(Activity::current(&editor), Activity::Wiring);
         assert_eq!(editor.document().unwrap().digest(), original);
     }
 }

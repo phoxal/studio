@@ -36,6 +36,11 @@ cargo fmt --all -- --check
 /usr/bin/swiftc -swift-version 6 -parse-as-library -warnings-as-errors -O \
   -target arm64-apple-macos15.0 -framework Virtualization \
   crates/runtime/platform/linux-vm/Launcher.swift -o "$scratch/phoxal-vz-host"
+/usr/bin/swiftc -swift-version 6 -parse-as-library -warnings-as-errors -O \
+  -target arm64-apple-macos15.0 -framework Virtualization \
+  -D PHOXAL_LAUNCHER_TESTS crates/runtime/platform/linux-vm/Launcher.swift \
+  crates/runtime/platform/linux-vm/NetworkTests.swift -o "$scratch/network-tests"
+"$scratch/network-tests"
 rustc --edition 2024 --test -D warnings crates/runtime/platform/linux-vm/build_guest.rs \
   -o "$scratch/build-guest-tests"
 "$scratch/build-guest-tests"

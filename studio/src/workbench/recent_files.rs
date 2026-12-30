@@ -1,4 +1,4 @@
-//! Welcome composition only. Existing document, picker and source owners execute all actions.
+//! Browse local files. Opening a file never resumes a simulation.
 mod library;
 mod tags;
 use super::*;
@@ -21,6 +21,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct State {
     definition_menu_open: bool,
+    pub(crate) focus_search: bool,
     search: String,
     availability: Availability,
     list_view: bool,
@@ -34,8 +35,7 @@ pub(crate) struct State {
     found: Option<library::Scan>,
     task: Option<Task>,
     publishing: Option<Job<PathBuf>>,
-    notice: Option<String>,
-    preview: Option<(PathBuf, FileStamp, crate::library_ui::preview::Preview)>,
+    pub(crate) notice: Option<String>,
     card_previews: BTreeMap<PathBuf, (FileStamp, crate::library_ui::preview::Preview)>,
 }
 
@@ -88,19 +88,16 @@ impl EntryStamp {
 #[derive(Clone)]
 struct Entry {
     stamp: EntryStamp,
-    initial: Option<(PathBuf, FileStamp)>,
     project_folder: Option<PathBuf>,
     title: String,
     kind: Option<Kind>,
     available: bool,
 }
 impl Entry {
-    fn for_project(project: &Project, path: &Path, stamp: EntryStamp) -> Option<Self> {
-        let initial_stamp = file_stamp(&project.entry)?;
+    fn for_project(project: &Project, stamp: EntryStamp) -> Option<Self> {
         let initial = crate::resolution::read_source(&project.entry).ok()?;
         Some(Self {
             stamp,
-            initial: (project.entry != path).then(|| (project.entry.clone(), initial_stamp)),
             project_folder: project.manifest.parent().map(Path::to_path_buf),
             title: project.name.clone(),
             kind: Some(initial.kind()),
@@ -109,7 +106,7 @@ impl Entry {
     }
 
     fn read(path: &Path, stamp: EntryStamp) -> Self {
-        // Read authored metadata only. Welcome never loads dependencies or starts execution.
+        // Read authored metadata only. Reading a title never resolves dependencies or starts execution.
         let document = stamp
             .source
             .filter(|(_, bytes)| *bytes <= 4 * 1024 * 1024)
@@ -129,28 +126,16 @@ impl Entry {
         Self {
             available: stamp.source.is_some(),
             stamp,
-            initial: None,
             project_folder: None,
             title,
             kind: document.map(|d| d.kind()),
         }
     }
-
-    fn changed(&self, stamp: &EntryStamp) -> bool {
-        self.stamp != *stamp
-            || self
-                .initial
-                .as_ref()
-                .is_some_and(|(path, previous)| file_stamp(path) != Some(*previous))
-    }
 }
 #[derive(Debug, PartialEq)]
 enum Action {
     Create(Kind),
-    Open,
-    BrowseLibrary,
     Scan,
-    Settings,
     Sort,
     Rename(PathBuf),
     Duplicate(PathBuf),
@@ -163,10 +148,10 @@ enum Action {
     Forget(PathBuf),
 }
 fn kind_label(kind: Option<Kind>) -> &'static str {
-    kind.map_or("Document", Kind::label)
+    kind.map_or("File", super::document_kind)
 }
 fn kind_icon(kind: Option<Kind>) -> Icon {
-    kind.map_or(Icon::FileCode, Icon::definition)
+    kind.map_or(Icon::FileCode, super::document_icon)
 }
 fn subtitle(path: &Path, entry: &Entry) -> String {
     if entry.available && crate::app::is_untitled_entry(path) {
@@ -190,8 +175,25 @@ fn subtitle(path: &Path, entry: &Entry) -> String {
     }
 }
 
+/// Missing shortcuts lead to the same Locate and Remove actions as the full list.
+/// Leaving this browser returns to the parked room, including any unsaved changes.
+pub(crate) fn open_recent(editor: &mut Editor, path: &Path) {
+    if editor.tab_session(path).is_some() || path.is_file() {
+        editor.request(Intent::Open(path.to_owned()));
+        return;
+    }
+    editor.browse_recents();
+    if editor.session.is_none() {
+        editor.recent_files.search.clear();
+        editor.recent_files.availability = Availability::Missing;
+        editor.recent_files.selected = Some(path.to_owned());
+        editor.recent_files.notice =
+            Some("This file moved or was deleted. Choose Locate to find it again.".into());
+    }
+}
+
 pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
-    let mut state = std::mem::take(&mut editor.welcome);
+    let mut state = std::mem::take(&mut editor.recent_files);
     state.sort = editor.preferences.work_sort;
     state.metadata = editor.preferences.work_metadata.clone();
     state.tag_catalog = editor.preferences.tag_catalog.clone();
@@ -199,7 +201,7 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     let mut action = None;
     // macOS owns this in its native application menu; other desktops retain an application menu.
     #[cfg(not(target_os = "macos"))]
-    egui::Panel::top("welcome-application-menu").show(root, |ui| {
+    egui::Panel::top("recent-files-application-menu").show(root, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Phoxal", |ui| {
                 if ui.button("Settings…").clicked() {
@@ -231,18 +233,18 @@ pub(super) fn show(root: &mut egui::Ui, editor: &mut Editor) {
     if let Some(action) = action {
         library::act(action, &mut state, editor);
     }
-    editor.welcome = state;
+    editor.recent_files = state;
 }
 pub(super) fn native_dialogs(ctx: &egui::Context, editor: &mut Editor) {
-    let mut state = std::mem::take(&mut editor.welcome);
+    let mut state = std::mem::take(&mut editor.recent_files);
     library::dialogs(ctx, &mut state, editor);
-    editor.welcome = state;
+    editor.recent_files = state;
 }
 pub(super) fn cancel_native_dialog(editor: &mut Editor, id: &str) {
     match id {
-        "work-task" => editor.welcome.task = None,
-        "work-discoveries" => editor.welcome.found = None,
-        "work-progress" => editor.welcome.scan = None,
+        "work-task" => editor.recent_files.task = None,
+        "work-discoveries" => editor.recent_files.found = None,
+        "work-progress" => editor.recent_files.scan = None,
         _ => (),
     }
 }
@@ -256,117 +258,44 @@ impl State {
     }
 }
 
-fn navigation_group(ui: &mut egui::Ui, sidebar: bool, contents: impl FnOnce(&mut egui::Ui)) {
-    if sidebar {
-        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), contents);
-    } else {
-        ui.horizontal_wrapped(contents);
-    }
-}
-
-fn navigation(ui: &mut egui::Ui, state: &mut State, sidebar: bool) -> Option<Action> {
+fn file_actions(ui: &mut egui::Ui, state: &mut State) -> Option<Action> {
     let mut action = None;
-    crate::ui::brand(ui);
-    ui.add_space(18.);
-    ui.spacing_mut().item_spacing.y = 10.;
-    navigation_group(ui, sidebar, |ui| {
-        if button::icon_action(
-            ui,
-            Icon::Folder,
-            "Open Document…",
-            button::Action::Ordinary,
-            true,
-        )
-        .on_hover_text("Choose an existing Project or standalone Phoxal file.")
-        .clicked()
-        {
-            action = Some(Action::Open);
-        }
+    let create = button::dropdown_action(
+        ui,
+        Icon::Plus,
+        "New Document…",
+        button::Action::Toolbar,
+        true,
+    )
+    .on_hover_text("Start a new document.");
+    ui.ctx().accesskit_node_builder(create.id, |node| {
+        node.set_has_popup(egui::accesskit::HasPopup::Menu);
     });
-    ui.add_space(8.);
-    ui.separator();
-    ui.add_space(8.);
-    navigation_group(ui, sidebar, |ui| {
-        let create = button::dropdown_action(
-            ui,
-            Icon::Plus,
-            "New Document…",
-            button::Action::Toolbar,
-            true,
-        )
-        .on_hover_text("Start a new document.");
-        ui.ctx().accesskit_node_builder(create.id, |node| {
-            node.set_has_popup(egui::accesskit::HasPopup::Menu);
-        });
-        widgets::submenu::popup_open(&create, &mut state.definition_menu_open, |ui| {
-            ui.set_width(300.);
-            for (kind, description) in [
-                (Kind::System, "Compose a System"),
-                (Kind::Component, "Build a physical mechanism"),
-                (Kind::Scene, "Create an environment"),
-                (Kind::Scenario, "Set up a simulation or repeatable test"),
-            ] {
-                if button::menu_item(ui, kind_icon(Some(kind)), kind.label(), description).clicked()
-                {
-                    action = Some(Action::Create(kind));
-                    ui.close();
-                }
-            }
-        });
-        if sidebar
-            && button::icon_action(
-                ui,
-                Icon::Experiment,
-                "New Scenario",
-                button::Action::Toolbar,
-                true,
-            )
-            .on_hover_text("Start a simulation setup on default ground.")
-            .clicked()
-        {
-            action = Some(Action::Create(Kind::Scenario));
-        }
-        for (label, icon, help, next) in [
-            (
-                "Find in Folder…",
-                Icon::Search,
-                "Find Projects and standalone files to add to Recents.",
-                Action::Scan,
-            ),
-            (
-                "Browse Library…",
-                Icon::Folder,
-                "Explore reusable definitions and examples.",
-                Action::BrowseLibrary,
-            ),
+    widgets::submenu::popup_open(&create, &mut state.definition_menu_open, |ui| {
+        ui.set_width(300.);
+        for (kind, description) in [
+            (Kind::System, "Compose a System"),
+            (Kind::Component, "Build a physical mechanism"),
+            (Kind::Scene, "Create an environment"),
         ] {
-            if button::icon_action(ui, icon, label, button::Action::Toolbar, true)
-                .on_hover_text(help)
-                .clicked()
-            {
-                action = Some(next);
+            if button::menu_item(ui, kind_icon(Some(kind)), kind.label(), description).clicked() {
+                action = Some(Action::Create(kind));
+                ui.close();
             }
         }
     });
-    if sidebar {
-        let control_height = ui.spacing().interact_size.y.max(theme::CONTROL_HEIGHT);
-        ui.add_space((ui.available_height() - control_height).max(10.));
-    } else {
-        ui.add_space(10.);
+    if button::icon_action(
+        ui,
+        Icon::Search,
+        "Find in Folder…",
+        button::Action::Toolbar,
+        true,
+    )
+    .on_hover_text("Find Projects and standalone files to add to Recents.")
+    .clicked()
+    {
+        action = Some(Action::Scan);
     }
-    navigation_group(ui, sidebar, |ui| {
-        if button::icon_action(
-            ui,
-            Icon::Settings,
-            "Settings",
-            button::Action::Toolbar,
-            true,
-        )
-        .clicked()
-        {
-            action = Some(Action::Settings);
-        }
-    });
     action
 }
 
@@ -376,22 +305,7 @@ fn content(
     paths: &[PathBuf],
     show_recents: bool,
 ) -> Option<Action> {
-    let mut action = if ui.available_width() >= 720. {
-        egui::Panel::left("welcome-navigation")
-            .exact_size(224.)
-            .resizable(false)
-            .frame(Surface::Chrome.frame().inner_margin(16.))
-            .show(ui, |ui| navigation(ui, state, true))
-            .inner
-    } else {
-        let action = Surface::Chrome
-            .frame()
-            .inner_margin(12.)
-            .show(ui, |ui| navigation(ui, state, false))
-            .inner;
-        ui.add_space(4.);
-        action
-    };
+    let mut action = None;
     let available = ui.available_rect_before_wrap();
     let margin = if available.width() < 600. { 16. } else { 28. };
     let width = (available.width() - 2. * margin).max(0.);
@@ -406,150 +320,166 @@ fn content(
     );
     let ui = &mut body;
     ui.set_width(width);
-    ui.label(egui::RichText::new("Home").font(typography::semibold(typography::PAGE_TITLE)));
-    if !show_recents {
-        return action;
-    }
-    if paths.is_empty() {
-        ui.add_space(8.);
-        ui.weak("Opened documents appear here.");
-        return action;
-    }
-    ui.add_space(12.);
-    let recents = paths;
-    let paths = ordered(state, paths);
-    let query = state.search.trim().to_lowercase();
-    if query.is_empty()
-        && state.availability != Availability::Missing
-        && ui.available_width() >= 525.
-        && ui.available_height() >= 355.
-    {
-        let featured = recents
-            .iter()
-            .find(|path| {
-                let entry = &state.entries[*path];
-                entry.available
-                    && state
-                        .metadata
-                        .get(*path)
-                        .and_then(WorkMetadata::last_opened)
-                        .is_some()
-            })
-            .or_else(|| recents.iter().find(|path| state.entries[*path].available));
-        if let Some(path) = featured
-            && let Some(open) = featured_document(ui, state, path)
-        {
-            action = Some(open);
-        }
-    }
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Recent documents").font(typography::semibold(17.)));
+        ui.label(
+            egui::RichText::new("Recent files").font(typography::semibold(typography::PAGE_TITLE)),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (icon, label) = if state.list_view {
-                (Icon::Grid, "Show cards")
-            } else {
-                (Icon::List, "Show list")
-            };
-            if button::toolbar_icon(ui, icon, label, label, None, true).clicked() {
-                state.list_view = !state.list_view;
+            if width >= 640. {
+                action = file_actions(ui, state);
+            }
+            if show_recents && paths.len() > 1 {
+                let (icon, label) = if state.list_view {
+                    (Icon::Grid, "Show cards")
+                } else {
+                    (Icon::List, "Show list")
+                };
+                if button::toolbar_icon(ui, icon, label, label, None, true).clicked() {
+                    state.list_view = !state.list_view;
+                }
             }
         });
     });
-    ui.add_space(4.);
-    ui.horizontal(|ui| {
-        let search_width = (ui.available_width() - 182. - ui.spacing().item_spacing.x).max(80.);
-        ui.allocate_ui_with_layout(
-            egui::vec2(search_width, theme::CONTROL_HEIGHT),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                widgets::text_field::search(
-                    ui,
-                    &mut state.search,
-                    "Find documents",
-                    "Find documents by name, folder or tag",
-                );
-            },
-        );
-        ui.label("Sort");
-        let before = state.sort;
-        egui::ComboBox::from_id_salt("work-sort")
-            .width(136.)
-            .selected_text(state.sort.label())
-            .show_ui(ui, |ui| {
-                for value in [
-                    WorkSort::LastOpened,
-                    WorkSort::LastEdited,
-                    WorkSort::Name,
-                    WorkSort::Type,
-                    WorkSort::Location,
-                ] {
-                    ui.selectable_value(&mut state.sort, value, value.label());
-                }
-            })
-            .response
-            .widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Sort recent work")
-            });
-        if before != state.sort {
-            action = Some(Action::Sort);
-        }
-    });
+    if width < 640. {
+        ui.horizontal_wrapped(|ui| action = file_actions(ui, state));
+    }
     ui.add_space(12.);
     if let Some(notice) = &state.notice {
-        ui.label(egui::RichText::new(notice).color(theme::SECONDARY.color()));
+        ui.label(notice);
+        ui.add_space(12.);
     }
+    if !show_recents {
+        ui.weak("Recent files are hidden. You can show them again in Settings.");
+        return action;
+    }
+    if paths.is_empty() {
+        ui.weak("Files you open or save will appear here.");
+        return action;
+    }
+    let paths = ordered(state, paths);
+    for path in &paths {
+        if let Some(entry) = state.entries.get_mut(path)
+            && !entry.available
+            && let Some(title) = state
+                .metadata
+                .get(path)
+                .and_then(|meta| meta.last_title.as_ref())
+        {
+            entry.title.clone_from(title);
+        }
+    }
+    let search = ui
+        .horizontal(|ui| {
+            let sort_width = if paths.len() > 1 {
+                182. + ui.spacing().item_spacing.x
+            } else {
+                0.
+            };
+            let search_width = (ui.available_width() - sort_width).max(80.);
+            let field = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(search_width, theme::CONTROL_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        widgets::text_field::search(
+                            ui,
+                            &mut state.search,
+                            "Find documents",
+                            "Find documents by name, folder or tag",
+                        )
+                    },
+                )
+                .inner;
+            if paths.len() == 1 {
+                return field;
+            }
+            ui.label("Sort");
+            let before = state.sort;
+            egui::ComboBox::from_id_salt("work-sort")
+                .width(136.)
+                .selected_text(state.sort.label())
+                .show_ui(ui, |ui| {
+                    for value in [
+                        WorkSort::LastOpened,
+                        WorkSort::LastEdited,
+                        WorkSort::Name,
+                        WorkSort::Type,
+                        WorkSort::Location,
+                    ] {
+                        ui.selectable_value(&mut state.sort, value, value.label());
+                    }
+                })
+                .response
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Sort recent work")
+                });
+            if before != state.sort {
+                action = Some(Action::Sort);
+            }
+            field
+        })
+        .inner;
+    let opening = std::mem::take(&mut state.focus_search);
+    if opening && ui.is_enabled() {
+        search.request_focus();
+    }
+    ui.add_space(12.);
     let query = state.search.trim().to_lowercase();
     let missing_count = paths
         .iter()
         .filter(|path| !state.entries[*path].available)
         .count();
     let before = state.availability;
-    ui.horizontal(|ui| {
-        let filters = [
-            Availability::All,
-            Availability::Available,
-            Availability::Missing,
-        ];
-        let missing = format!("Missing ({missing_count})");
-        let labels = [
-            ("All", "All"),
-            ("Available", "Available"),
-            (&missing, &missing),
-        ];
-        let selected = filters
-            .iter()
-            .position(|filter| *filter == state.availability)
-            .unwrap();
-        if let Some(index) =
-            widgets::tabs::inline(ui, ui.id().with("availability"), selected, &labels)
-        {
-            state.availability = filters[index];
-        }
-        if state.availability == Availability::Missing && missing_count > 0 && query.is_empty() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let menu = overflow(ui, "Missing item actions");
-                widgets::submenu::popup(&menu, |ui| {
-                    ui.set_width(320.);
-                    let noun = if missing_count == 1 {
-                        "entry"
-                    } else {
-                        "entries"
-                    };
-                    if widgets::submenu::command(
-                        ui,
-                        Icon::Close,
-                        &format!("Remove {missing_count} missing {noun} from Recents…"),
-                        "",
-                        true,
-                        "",
-                    ) {
-                        action = Some(Action::RemoveMissing);
-                        ui.close();
-                    }
+    if missing_count == 0 {
+        state.availability = Availability::All;
+    } else {
+        ui.horizontal(|ui| {
+            let filters = [
+                Availability::All,
+                Availability::Available,
+                Availability::Missing,
+            ];
+            let missing = format!("Missing ({missing_count})");
+            let labels = [
+                ("All", "All"),
+                ("Available", "Available"),
+                (&missing, &missing),
+            ];
+            let selected = filters
+                .iter()
+                .position(|filter| *filter == state.availability)
+                .unwrap();
+            if let Some(index) =
+                widgets::tabs::inline(ui, ui.id().with("availability"), selected, &labels)
+            {
+                state.availability = filters[index];
+            }
+            if state.availability == Availability::Missing && query.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let menu = overflow(ui, "Missing item actions");
+                    widgets::submenu::popup(&menu, |ui| {
+                        ui.set_width(320.);
+                        let noun = if missing_count == 1 {
+                            "entry"
+                        } else {
+                            "entries"
+                        };
+                        if widgets::submenu::command(
+                            ui,
+                            Icon::Close,
+                            &format!("Remove {missing_count} missing {noun} from Recents…"),
+                            "",
+                            true,
+                            "",
+                        ) {
+                            action = Some(Action::RemoveMissing);
+                            ui.close();
+                        }
+                    });
                 });
-            });
-        }
-    });
+            }
+        });
+    }
     let matches: Vec<_> = paths
         .iter()
         .filter(|path| {
@@ -557,7 +487,9 @@ fn content(
                 && (query.is_empty() || matches_query(state, path, &query))
         })
         .collect();
-    if !state.list_view {
+    let cards =
+        (!state.list_view || paths.len() == 1) && state.availability != Availability::Missing;
+    if cards {
         let eligible: Vec<_> = matches
             .iter()
             .filter_map(|path| {
@@ -573,22 +505,13 @@ fn content(
         for (path, (_, preview)) in &mut state.card_previews {
             preview.update(ui.ctx(), path);
         }
-        let busy = state
-            .preview
-            .as_ref()
-            .is_some_and(|(_, _, preview)| preview.pending())
-            || state
-                .card_previews
-                .values()
-                .any(|(_, preview)| preview.pending());
-        if !busy
-            && let Some((path, stamp)) = eligible.into_iter().find(|(path, _)| {
-                !state.card_previews.contains_key(*path)
-                    && state
-                        .preview
-                        .as_ref()
-                        .is_none_or(|(featured, _, _)| featured != *path)
-            })
+        if !state
+            .card_previews
+            .values()
+            .any(|(_, preview)| preview.pending())
+            && let Some((path, stamp)) = eligible
+                .into_iter()
+                .find(|(path, _)| !state.card_previews.contains_key(*path))
         {
             let mut preview = crate::library_ui::preview::Preview::default();
             preview.update(ui.ctx(), path);
@@ -599,7 +522,7 @@ fn content(
     if !state
         .selected
         .as_ref()
-        .is_some_and(|path| matches.contains(&path) && state.entries[path].available)
+        .is_some_and(|path| matches.contains(&path))
     {
         state.selected = matches
             .iter()
@@ -607,9 +530,44 @@ fn content(
             .find(|path| state.entries[*path].available)
             .cloned();
     }
+    let mut reveal = false;
+    let mut confirm = false;
+    if !opening
+        && ui.is_enabled()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && (search.has_focus() || search.lost_focus() || ui.memory(|m| m.focused().is_none()))
+    {
+        let (up, down, enter) = ui.input_mut(|input| {
+            (
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            )
+        });
+        confirm = enter;
+        if up || down {
+            let available: Vec<_> = matches
+                .iter()
+                .copied()
+                .filter(|path| state.entries[*path].available)
+                .collect();
+            let index = available
+                .iter()
+                .position(|path| state.selected.as_ref() == Some(*path))
+                .unwrap_or(0);
+            let next = if down {
+                (index + 1).min(available.len().saturating_sub(1))
+            } else {
+                index.saturating_sub(1)
+            };
+            state.selected = available.get(next).copied().cloned();
+            reveal = true;
+            search.request_focus();
+        }
+    }
     let list_height = ui.available_height().max(40.);
     let mut list = egui::ScrollArea::vertical()
-        .id_salt("welcome-recents")
+        .id_salt("recent-file-list")
         .max_height(list_height)
         .min_scrolled_height(0.)
         .auto_shrink([false, false]);
@@ -617,7 +575,7 @@ fn content(
         list = list.vertical_scroll_offset(0.);
     }
     list.show(ui, |ui| {
-        let columns = if state.list_view || state.availability == Availability::Missing {
+        let columns = if !cards || paths.len() == 1 {
             1
         } else {
             ((ui.available_width() + 10.) / 285.).floor().clamp(1., 3.) as usize
@@ -691,28 +649,31 @@ fn content(
                     },
                 )
                 .on_hover_text(path.display().to_string());
-                if !state.list_view && ui.is_rect_visible(response.rect) {
-                    let featured = state
-                        .preview
-                        .as_ref()
-                        .filter(|(source, _, _)| source == path)
-                        .map(|(_, _, preview)| preview);
-                    let card = state.card_previews.get(path).map(|(_, preview)| preview);
-                    if let Some(texture) = featured.or(card).and_then(|preview| preview.texture()) {
-                        let rect = egui::Rect::from_center_size(
-                            egui::pos2(response.rect.left() + 30., response.rect.center().y),
-                            egui::vec2(38., 38.),
-                        );
-                        ui.painter().image(
-                            texture,
-                            rect,
-                            egui::Rect::from_x_y_ranges(0.23..=0.77, 0.02..=0.98),
-                            egui::Color32::WHITE,
-                        );
-                    }
+                if cards
+                    && ui.is_rect_visible(response.rect)
+                    && let Some(texture) = state
+                        .card_previews
+                        .get(path)
+                        .and_then(|(_, preview)| preview.texture())
+                {
+                    let rect = egui::Rect::from_center_size(
+                        egui::pos2(response.rect.left() + 30., response.rect.center().y),
+                        egui::vec2(38., 38.),
+                    );
+                    ui.painter().image(
+                        texture,
+                        rect,
+                        egui::Rect::from_x_y_ranges(0.23..=0.77, 0.02..=0.98),
+                        egui::Color32::WHITE,
+                    );
+                }
+                let selected = state.selected.as_ref() == Some(path);
+                if selected && reveal {
+                    response.scroll_to_me(None);
                 }
                 if entry.available
                     && (response.clicked()
+                        || confirm && selected
                         || !egui::Popup::is_any_open(ui.ctx())
                             && response.has_focus()
                             && ui.input(|i| i.key_pressed(egui::Key::Enter)))
@@ -778,90 +739,10 @@ fn content(
                     })
                     .font(typography::semibold(15.)),
                 );
-                if !query.is_empty()
-                    && widgets::action(ui, "Clear search", widgets::Action::Ordinary, true)
-                        .clicked()
-                {
-                    state.search.clear();
-                }
             });
         }
     });
     action
-}
-
-fn featured_document(ui: &mut egui::Ui, state: &mut State, path: &Path) -> Option<Action> {
-    let entry = state.entries.get(path)?;
-    let source = entry.initial.as_ref().map_or(path, |(initial, _)| initial);
-    let stamp = file_stamp(source)?;
-    if state
-        .preview
-        .as_ref()
-        .is_none_or(|(cached, previous, _)| cached != source || *previous != stamp)
-    {
-        state.preview = Some((source.to_path_buf(), stamp, Default::default()));
-    }
-    let (_, _, preview) = state.preview.as_mut()?;
-    let opened = Surface::Card
-        .frame()
-        .inner_margin(16.)
-        .show(ui, |ui| {
-            let width = ui.available_width();
-            let art_width = (width * 0.48).clamp(210., 416.);
-            let height = art_width * 0.56;
-            let text_width = (width - art_width - 20.).max(0.);
-            ui.spacing_mut().item_spacing.x = 20.;
-            ui.horizontal(|ui| {
-                let opened = ui
-                    .allocate_ui_with_layout(
-                        egui::vec2(text_width, height),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(text_width);
-                                ui.add_space(((height - 110.) * 0.5).max(0.));
-                                ui.colored_label(
-                                    entry.kind.map_or(theme::SECONDARY, theme::document).color(),
-                                    kind_label(entry.kind),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&entry.title)
-                                            .font(typography::semibold(24.)),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&entry.title);
-                                ui.add_space(6.);
-                                button::icon_action(
-                                    ui,
-                                    Icon::Forward,
-                                    "Resume",
-                                    button::Action::Primary,
-                                    true,
-                                )
-                                .on_hover_text(format!("Open {}", entry.title))
-                                .clicked()
-                            })
-                            .inner
-                        },
-                    )
-                    .inner;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(art_width, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(art_width);
-                        preview.show_home(ui, source, kind_icon(entry.kind));
-                    },
-                );
-                opened
-            })
-            .inner
-        })
-        .inner;
-    ui.add_space(14.);
-    opened.then(|| Action::Recent(path.to_path_buf()))
 }
 
 fn overflow(ui: &mut egui::Ui, label: &str) -> egui::Response {
@@ -898,7 +779,7 @@ fn ordered(state: &mut State, paths: &[PathBuf]) -> Vec<PathBuf> {
         if state
             .entries
             .get(path)
-            .is_none_or(|entry| entry.changed(&stamp))
+            .is_none_or(|entry| entry.stamp != stamp)
         {
             state.entries.insert(path.clone(), Entry::read(path, stamp));
         }
@@ -979,7 +860,7 @@ mod tests {
         (directory, path)
     }
     #[test]
-    fn welcome_metadata_is_inert_and_missing_recents_remain_visible() {
+    fn recent_files_metadata_is_inert_and_missing_recents_remain_visible() {
         let (_directory, path) = fixture();
         let bytes = std::fs::read(&path).unwrap();
         let entry = Entry::read(&path, EntryStamp::read(&path));
@@ -993,7 +874,87 @@ mod tests {
         assert!(!path.parent().unwrap().join(".phoxal").exists());
     }
     #[test]
-    fn welcome_search_and_actions_fit_desktop_and_narrow_layouts() {
+    fn recent_room_appears_once_and_search_does_not_move_under_the_pointer() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut room = crate::documents::DocumentSession::create(
+            folder.path(),
+            Kind::Scenario,
+            phoxal::model::identity::DefinitionUid::from_bytes([114; 16]).unwrap(),
+            "Orchard",
+        )
+        .unwrap();
+        room.save().unwrap();
+        let paths = [room.entry.clone()];
+        let ctx = egui::Context::default();
+        crate::ui::install(&ctx);
+        ctx.enable_accesskit();
+        let mut state = State::default();
+        let mut draw = |query: &str| {
+            state.search = query.into();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280., 720.),
+                    )),
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        content(ui, &mut state, &paths, true);
+                    });
+                },
+            );
+            let nodes = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .clone();
+            output.drop_without_applying_deltas();
+            let labels: Vec<_> = nodes
+                .iter()
+                .filter_map(|(_, n)| n.label().or(n.value()))
+                .collect();
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| matches!(*label, "Resume" | "Missing (0)" | "Show list"))
+            );
+            assert_eq!(labels.iter().filter(|l| **l == "Orchard · Room").count(), 1);
+            let bounds = |label| {
+                nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(label))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap()
+            };
+            let search = bounds("Find documents");
+            // Typing reserves the right edge of the field for its clear button.
+            let right = if query.is_empty() {
+                search.x1
+            } else {
+                bounds("Clear search").x1
+            };
+            (
+                search.x0,
+                search.y0,
+                right,
+                search.y1,
+                bounds("Orchard · Room"),
+            )
+        };
+        draw("");
+        let before = draw("");
+        assert_eq!(before, draw("room"));
+        assert_eq!(before, draw("orchard"));
+    }
+
+    #[test]
+    fn recent_files_search_and_actions_fit_desktop_and_narrow_layouts() {
         let (_directory, path) = fixture();
         for (width, height) in [(1440., 900.), (1280., 720.), (800., 600.), (480., 640.)] {
             let ctx = egui::Context::default();
@@ -1035,14 +996,7 @@ mod tests {
             };
             let _ = draw("robot");
             let nodes = draw("robot");
-            let navigation = [
-                "Open Document…",
-                "New Document…",
-                "Find in Folder…",
-                "Browse Library…",
-                "Settings",
-            ];
-            let mut sidebar_bounds = None;
+            let navigation = ["New Document…", "Find in Folder…"];
             for label in navigation.into_iter().chain([
                 "Find documents",
                 "A very long authored robot review name · Scene",
@@ -1060,30 +1014,18 @@ mod tests {
                         && rect.y1 <= f64::from(height),
                     "{width}: {label} at {rect:?}"
                 );
-                if width >= 720. && navigation.contains(&label) {
-                    let bounds = (rect.x0, rect.x1);
-                    assert!(rect.x1 - rect.x0 >= 190., "{label}: {rect:?}");
-                    assert_eq!(*sidebar_bounds.get_or_insert(bounds), bounds, "{label}");
-                }
             }
-            let search = nodes
-                .iter()
-                .find(|(_, n)| n.label() == Some("Find documents"))
-                .unwrap()
-                .1
-                .bounds()
-                .unwrap();
-            let sort = nodes
-                .iter()
-                .find(|(_, n)| n.label() == Some("Sort recent work"))
-                .unwrap()
-                .1
-                .bounds()
-                .unwrap();
-            assert!(
-                sort.x0 > search.x1 && (sort.y0 - search.y0).abs() < 4.,
-                "{width}: sort stays right of search: {search:?}, {sort:?}"
-            );
+            assert!(!nodes.iter().any(|(_, n)| matches!(
+                n.label(),
+                Some(
+                    "Sort recent work"
+                        | "Show list"
+                        | "Show cards"
+                        | "Open Document…"
+                        | "Browse Library…"
+                        | "Settings"
+                )
+            )));
             let nodes = draw("no matching name");
             assert!(
                 !nodes
@@ -1100,7 +1042,7 @@ mod tests {
         }
     }
     #[test]
-    fn welcome_selected_actions_remain_reachable_at_desktop_and_narrow_widths() {
+    fn recent_files_selected_actions_remain_reachable_at_desktop_and_narrow_widths() {
         let (_directory, path) = fixture();
         for (width, height) in [(1440., 900.), (1280., 720.), (800., 600.), (480., 640.)] {
             let ctx = egui::Context::default();
@@ -1158,7 +1100,7 @@ mod tests {
                 );
             };
             for label in [
-                "Settings",
+                "New Document…",
                 "Find in Folder…",
                 "A very long authored robot review name · Scene",
             ] {
@@ -1198,7 +1140,7 @@ mod tests {
         }
     }
     #[test]
-    fn welcome_pointer_actions_reach_the_chosen_owner() {
+    fn recent_files_pointer_actions_reach_the_chosen_owner() {
         let (_directory, path) = fixture();
         let ctx = egui::Context::default();
         crate::ui::install(&ctx);
@@ -1267,22 +1209,11 @@ mod tests {
             ]
         };
         draw(vec![]);
-        for (label, action) in [
-            ("Open Document…", Action::Open),
-            ("Find in Folder…", Action::Scan),
-            ("Browse Library…", Action::BrowseLibrary),
-            ("Settings", Action::Settings),
-        ] {
-            let nodes = draw(vec![]).1;
-            let at = position(&nodes, label, true);
-            draw(pointer(at, true));
-            assert_eq!(draw(pointer(at, false)).0, Some(action));
-        }
-        for (label, kind) in [
-            ("Component", Kind::Component),
-            ("Scene", Kind::Scene),
-            ("Scenario", Kind::Scenario),
-        ] {
+        let nodes = draw(vec![]).1;
+        let at = position(&nodes, "Find in Folder…", true);
+        draw(pointer(at, true));
+        assert_eq!(draw(pointer(at, false)).0, Some(Action::Scan));
+        for (label, kind) in [("Component", Kind::Component), ("Scene", Kind::Scene)] {
             let nodes = draw(vec![]).1;
             let at = position(&nodes, "New Document…", true);
             draw(pointer(at, true));
@@ -1303,7 +1234,7 @@ mod tests {
         assert_eq!(draw(pointer(at, false)).0, Some(Action::Recent(path)));
     }
     #[test]
-    fn welcome_scrolling_moves_only_recent_entries() {
+    fn recent_files_scrolling_moves_only_recent_entries() {
         let (directory, template) = fixture();
         let source = std::fs::read_to_string(&template).unwrap();
         let paths: Vec<_> = (0..20)
@@ -1324,7 +1255,12 @@ mod tests {
             let ctx = egui::Context::default();
             crate::ui::install(&ctx);
             ctx.enable_accesskit();
-            let mut state = State::default();
+            // All twenty cards fit on a large display. Exercise the longer list
+            // there and the wrapped card layout on the smaller display.
+            let mut state = State {
+                list_view: size.x > 1000.,
+                ..Default::default()
+            };
             let mut draw = |events| {
                 let output = ctx.run_ui(
                     egui::RawInput {
@@ -1388,7 +1324,10 @@ mod tests {
                 .bounds()
                 .unwrap();
             assert!(scrollbar.y0 >= search.y1 && scrollbar.y1 <= f64::from(size.y));
-            assert!(after.iter().any(|(_, n)| n.label() == Some("Settings")));
+            assert_eq!(
+                bounds(&after, "Find in Folder…"),
+                bounds(&before, "Find in Folder…")
+            );
         }
     }
 }

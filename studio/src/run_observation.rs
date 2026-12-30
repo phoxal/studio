@@ -253,6 +253,20 @@ pub(crate) struct Recent {
 }
 
 impl Recent {
+    // A replay observation shares the recording with the live run.
+    pub(crate) fn through(&self, time_ns: u64) -> impl DoubleEndedIterator<Item = &Arc<Frame>> {
+        let end = self
+            .frames
+            .partition_point(|frame| frame.time_ns <= time_ns);
+        self.frames.range(..end)
+    }
+
+    pub(crate) fn signals_at(&self, time_ns: u64) -> Option<Arc<Frame>> {
+        self.through(time_ns)
+            .rfind(|frame| !frame.signals.is_empty())
+            .cloned()
+    }
+
     fn push_entry(&mut self, entry: &Entry) {
         if matches!(
             entry.diagnostic,

@@ -10,7 +10,7 @@ use bevy_egui::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 // Studio chrome, viewport and native task windows share the resolved appearance.
-static ACCENT_INDEX: AtomicU8 = AtomicU8::new(0);
+static ACCENT_INDEX: AtomicU8 = AtomicU8::new(Accent::Teal as u8);
 static DARK: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn is_dark() -> bool {
@@ -137,17 +137,17 @@ pub(crate) fn accent_color(accent: Accent, appearance: egui::Theme) -> Color32 {
     ThemeColor::rgb(light, dark).for_theme(appearance)
 }
 
-pub const CANVAS: ThemeColor = ThemeColor::rgb(0xffffff, 0x151e27);
-pub const SURFACE: ThemeColor = ThemeColor::rgb(0xffffff, 0x22262e);
-pub const CHROME: ThemeColor = ThemeColor::rgb(0xe9eef2, 0x121a21);
-pub const STRUCTURE: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x1b252e);
-pub const PROPERTIES: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x1b252e);
-pub const ANALYSIS: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x1b252e);
-pub const CONSOLE: ThemeColor = ThemeColor::rgb(0xf3f5f8, 0x1d2027);
-pub const STRUCTURE_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
-pub const ANALYSIS_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
-pub const PROPERTIES_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
-pub const RAISED: ThemeColor = ThemeColor::rgb(0xd9e4ec, 0x273440);
+pub const CANVAS: ThemeColor = ThemeColor::rgb(0xffffff, 0x11181b);
+pub const SURFACE: ThemeColor = ThemeColor::rgb(0xffffff, 0x1a252a);
+pub const CHROME: ThemeColor = ThemeColor::rgb(0xe9eef2, 0x11191d);
+pub const STRUCTURE: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x192428);
+pub const PROPERTIES: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x192428);
+pub const ANALYSIS: ThemeColor = ThemeColor::rgb(0xf5f8fa, 0x192428);
+pub const CONSOLE: ThemeColor = ThemeColor::rgb(0xf3f5f8, 0x172125);
+pub const STRUCTURE_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xedf4f2);
+pub const ANALYSIS_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xedf4f2);
+pub const PROPERTIES_HEADING: ThemeColor = ThemeColor::rgb(0x20252d, 0xedf4f2);
+pub const RAISED: ThemeColor = ThemeColor::rgb(0xd9e4ec, 0x283a40);
 pub const TREE_SELECTION: ThemeColor = ThemeColor {
     accent_role: Some(AccentRole::Selection),
     ..ThemeColor::rgb(0xd7ebf7, 0x113e56)
@@ -156,25 +156,25 @@ pub const SELECTED: ThemeColor = ThemeColor {
     accent_role: Some(AccentRole::Selection),
     ..ThemeColor::rgb(0xd7ebf7, 0x113e56)
 };
-pub const TEXT: ThemeColor = ThemeColor::rgb(0x20252d, 0xe9ecf0);
-pub const SECONDARY: ThemeColor = ThemeColor::rgb(0x546779, 0xa7b9c9);
+pub const TEXT: ThemeColor = ThemeColor::rgb(0x20252d, 0xedf4f2);
+pub const SECONDARY: ThemeColor = ThemeColor::rgb(0x546779, 0xb1c2c5);
 pub const ACCENT: ThemeColor = ThemeColor {
     accent_role: Some(AccentRole::Foreground),
     ..ThemeColor::rgb(0x006899, 0x64caff)
 };
 pub(crate) const SIMULATION_LINK: ThemeColor = ThemeColor::rgb(0x693c92, 0xc6a0fa);
-pub const DIVIDER: ThemeColor = ThemeColor::rgb(0xd5dae2, 0x373f4b);
-pub const BORDER: ThemeColor = ThemeColor::rgb(0x8993a2, 0x7c8999);
-pub const DISABLED: ThemeColor = ThemeColor::rgb(0x727a86, 0xa2a8b1);
+pub const DIVIDER: ThemeColor = ThemeColor::rgb(0xd5dae2, 0x35454b);
+pub const BORDER: ThemeColor = ThemeColor::rgb(0x8993a2, 0x71888d);
+pub const DISABLED: ThemeColor = ThemeColor::rgb(0x727a86, 0x98a9ac);
 pub const FOCUS: ThemeColor = ThemeColor {
     accent_role: Some(AccentRole::Foreground),
     ..ThemeColor::rgb(0x006899, 0x64caff)
 };
-pub const SUCCESS: ThemeColor = ThemeColor::rgb(0x23633d, 0x88d4a3);
-pub const WARNING: ThemeColor = ThemeColor::rgb(0x754d08, 0xefca78);
+pub const SUCCESS: ThemeColor = ThemeColor::rgb(0x23633d, 0x8bddad);
+pub const WARNING: ThemeColor = ThemeColor::rgb(0x754d08, 0xf4d35e);
 pub const DESTRUCTIVE: ThemeColor = ThemeColor::rgb(0xfbe6e7, 0x553039);
-pub const ERROR: ThemeColor = ThemeColor::rgb(0x9c2832, 0xffacad);
-pub const INPUT: ThemeColor = ThemeColor::rgb(0xffffff, 0x2b3039);
+pub const ERROR: ThemeColor = ThemeColor::rgb(0x9c2832, 0xff9c9c);
+pub const INPUT: ThemeColor = ThemeColor::rgb(0xffffff, 0x213238);
 /// Persistent document identity, independent of selection and execution state.
 pub const fn document(kind: crate::source::Kind) -> ThemeColor {
     use crate::source::Kind;
@@ -183,20 +183,20 @@ pub const fn document(kind: crate::source::Kind) -> ThemeColor {
         Kind::Component => ThemeColor::rgb(0x883b03, 0xffb779),
         Kind::Behavior => ThemeColor::rgb(0x61339c, 0xc6abff),
         Kind::Scene => ThemeColor::rgb(0x005d48, 0x63dfb4),
-        Kind::Scenario => ThemeColor::rgb(0x902564, 0xffa1d0),
+        Kind::Scenario => ThemeColor::rgb(0x006764, 0x72ded3),
     }
 }
 
-pub const HOVER: ThemeColor = ThemeColor::rgb(0xe2e6eb, 0x2e343d);
+pub const HOVER: ThemeColor = ThemeColor::rgb(0xe2e6eb, 0x2b3d43);
 pub const VIEWPORT_SURFACE: ThemeColor = ThemeColor {
     accent_role: None,
     light: Color32::from_rgba_unmultiplied_const(247, 248, 250, 245),
-    dark: Color32::from_rgba_unmultiplied_const(33, 37, 43, 245),
+    dark: Color32::from_rgba_unmultiplied_const(22, 33, 38, 246),
 };
 pub const VIEWPORT_EDGE: ThemeColor = ThemeColor {
     accent_role: None,
     light: Color32::from_rgba_unmultiplied_const(42, 53, 68, 85),
-    dark: Color32::from_rgba_unmultiplied_const(226, 232, 240, 76),
+    dark: Color32::from_rgba_unmultiplied_const(180, 214, 218, 74),
 };
 /// Technical viewport cues are independent of action and operational-state colors.
 pub const AXES: [Color32; 3] = [
@@ -212,9 +212,9 @@ pub const ACTION_PADDING: egui::Vec2 = egui::vec2(10., 4.);
 pub const GAP: f32 = 4.;
 pub const SECTION_GAP: f32 = 16.;
 pub const FIELD_RADIUS: u8 = 4;
-pub const BUTTON_RADIUS: u8 = 4;
+pub const BUTTON_RADIUS: u8 = 6;
 pub const DIALOG_RADIUS: u8 = 8;
-pub const CARD_RADIUS: u8 = 8;
+pub const CARD_RADIUS: u8 = 10;
 
 pub fn install(ctx: &egui::Context) {
     ctx.set_style_of(egui::Theme::Light, style(egui::Theme::Light));

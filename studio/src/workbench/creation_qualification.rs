@@ -109,30 +109,35 @@ fn creation_popup_keyboard_navigation_stays_out_of_recent_work() {
             modifiers: egui::Modifiers::NONE,
         }]
     };
-    frame(&ctx, &mut editor, key(egui::Key::ArrowDown));
-    frame(&ctx, &mut editor, key(egui::Key::ArrowDown));
+    for expected in ["Component", "Scene"] {
+        let nodes = frame(&ctx, &mut editor, key(egui::Key::ArrowDown));
+        let focused = ctx.memory(|memory| memory.focused().map(|id| id.accesskit_id()));
+        assert!(
+            nodes
+                .iter()
+                .any(|(id, node)| Some(*id) == focused && node.label() == Some(expected))
+        );
+    }
     frame(&ctx, &mut editor, vec![]);
     frame(&ctx, &mut editor, key(egui::Key::Enter));
     let document = editor.document().unwrap();
-    assert_eq!(document.kind(), Kind::Scenario);
+    assert_eq!(document.kind(), Kind::Scene);
     assert_eq!(
         document.header().name,
-        "Untitled Scenario",
+        "Untitled Scene",
         "Enter must open a new draft from the menu"
     );
     assert_ne!(editor.active, Some(directory.path().join("system.xml")));
     assert!(editor.pending.is_none());
 }
 #[test]
-fn home_scenario_creation_opens_an_editable_setup() {
+fn start_empty_opens_an_editable_room_without_a_document_picker() {
     let directory = tempfile::tempdir().unwrap();
     let mut editor = editor(directory.path());
     let ctx = crate::ui_qualification::context();
     frame(&ctx, &mut editor, vec![]);
     let nodes = frame(&ctx, &mut editor, vec![]);
-    click(&ctx, &mut editor, button(&nodes, "New Document…").0);
-    let nodes = frame(&ctx, &mut editor, vec![]);
-    click(&ctx, &mut editor, button(&nodes, "Scenario").0);
+    click(&ctx, &mut editor, button(&nodes, "Start empty").0);
     assert!(editor.untitled());
     assert_eq!(editor.document().unwrap().kind(), Kind::Scenario);
     assert!(
@@ -143,7 +148,7 @@ fn home_scenario_creation_opens_an_editable_setup() {
             .children()
             .is_empty()
     );
-    assert!(crate::workbench::activity::design_active(&editor));
+    assert!(crate::workbench::activity::setup_active(&editor));
 }
 
 #[test]
@@ -254,6 +259,66 @@ fn creation_opens_each_independent_empty_editor_from_only_name_and_location() {
         editor.execute(Intent::Close).unwrap();
     }
 }
+#[test]
+fn return_saves_the_room_from_either_field_and_retains_an_invalid_destination() {
+    for parent_field in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut editor = editor(directory.path());
+        let ctx = crate::ui_qualification::context();
+        editor.new_document(Kind::Scenario);
+        editor.save_work().unwrap();
+        let new = editor.new_root.as_mut().unwrap();
+        new.parent_location = directory.path().display().to_string();
+        new.update_location();
+        let press = |editor: &mut Editor, key| {
+            for pressed in [true, false] {
+                frame(
+                    &ctx,
+                    editor,
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, vec![]);
+        }
+        let name = "Desk test";
+        frame(&ctx, &mut editor, vec![egui::Event::Text(name.into())]);
+        assert_eq!(editor.new_root.as_ref().unwrap().name, name);
+        let destination = editor.new_root.as_ref().unwrap().destination().unwrap();
+        if parent_field {
+            press(&mut editor, egui::Key::Tab);
+            press(&mut editor, egui::Key::Tab);
+        }
+        let field = ctx.memory(|m| m.focused()).unwrap();
+        let nodes = frame(&ctx, &mut editor, vec![]);
+        assert!(nodes.iter().any(|(id, node)| *id == field.accesskit_id()
+            && node.value()
+                == Some(if parent_field {
+                    directory.path().to_str().unwrap()
+                } else {
+                    name
+                })));
+        std::fs::create_dir(&destination).unwrap();
+        press(&mut editor, egui::Key::Enter);
+        assert!(editor.untitled() && editor.new_root.is_some());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+        assert!(std::fs::read_dir(&destination).unwrap().next().is_none());
+        std::fs::remove_dir(&destination).unwrap();
+        press(&mut editor, egui::Key::Enter);
+        assert!(!editor.untitled());
+        assert!(editor.new_root.is_none());
+        let saved = destination.join("scenario.xml").canonicalize().unwrap();
+        assert_eq!(editor.active.as_deref(), Some(saved.as_path()));
+    }
+}
+
 #[test]
 fn creation_cancel_and_failed_destination_preserve_source_and_form_drafts() {
     let directory = tempfile::tempdir().unwrap();
@@ -483,7 +548,9 @@ fn in_context_creation_numbers_names_without_a_dialog_and_finishes_as_one_edit()
 fn create_scenario_from_system_selects_the_saved_primary_without_changing_it() {
     let directory = tempfile::tempdir().unwrap();
     let mut editor = editor(directory.path());
-    let system = directory.path().join("system.xml").canonicalize().unwrap();
+    let system = crate::setup::starter::instantiate(directory.path())
+        .unwrap()
+        .with_file_name("system.xml");
     let original = crate::resolution::read_source(&system).unwrap();
     editor.execute(Intent::Open(system.clone())).unwrap();
     let ctx = egui::Context::default();
@@ -491,7 +558,7 @@ fn create_scenario_from_system_selects_the_saved_primary_without_changing_it() {
     ctx.enable_accesskit();
     frame(&ctx, &mut editor, vec![]);
     let nodes = frame(&ctx, &mut editor, vec![]);
-    click(&ctx, &mut editor, button(&nodes, "Simulate").0);
+    click(&ctx, &mut editor, button(&nodes, "Place in a room").0);
     let draft = editor.session.as_ref().unwrap();
     assert!(editor.untitled());
     assert_eq!(draft.root().kind(), Kind::Scenario);
